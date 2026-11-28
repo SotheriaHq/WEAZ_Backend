@@ -165,7 +165,13 @@ export type PipelineSource =
       readonly maxAgeDays: 180;
       readonly minEligibleProducts: 3;
     }
-  | { readonly kind: 'category_tiles'; readonly minEligibleProducts: 2 };
+  | { readonly kind: 'category_tiles'; readonly minEligibleProducts: 2 }
+  /** WP11 personal sources. `viewerId` is set by the server from the
+   * authenticated viewer, never from a request; these never enter a cache. */
+  | {
+      readonly kind: 'affinity' | 'recently_viewed' | 'followed_brands';
+      readonly viewerId: string;
+    };
 
 export interface PipelineSuppression {
   readonly targetKeys: ReadonlySet<string>;
@@ -187,6 +193,8 @@ export interface PipelineContext {
   readonly suppression: PipelineSuppression;
   readonly retentionHours: number;
   readonly personalEnabled: boolean;
+  /** The authenticated viewer, present only while personalEnabled is true. */
+  readonly personalViewerId?: string;
   readonly regionalEnabled: boolean;
   readonly tenure: ReadonlyMap<
     string,
@@ -249,7 +257,7 @@ export interface PipelineSection {
   readonly subtitle: string | null;
   readonly policy: PipelinePolicy;
   readonly policyVersion: 1;
-  readonly personalization: 'none';
+  readonly personalization: 'none' | 'personal';
   readonly items: readonly (MarketSectionItemDto & {
     position: number;
     explore: boolean;

@@ -207,29 +207,52 @@ export function marketSnapshotAdmissionReason(
 
 /** Hours of raw history personal templates need (AFFINITY, FOLLOWED_BRANDS). */
 export const MARKET_PERSONAL_REQUIRED_RETENTION_HOURS = 720;
+/** R2 taste profiles are deleted 90 days after their last refresh (policy v1.8 §11.1). */
+export const MARKET_PROFILE_RETENTION_MS = 90 * 24 * 60 * 60_000;
 
 /**
- * Whether WP11/WP12 surfaces may be offered to shoppers. Personal needs its
- * flag AND the R2 retention window (raised only after the policy text is
- * published); regional needs its own flag. Both default to off.
+ * The two retention modes the owner approved (27 Nov 2026):
+ * - R1: raw events 24 h, no taste profiles. The default.
+ * - R2: raw events 30 days, taste profiles 90 days. Only together with
+ *   MARKET_PERSONAL_V1, and only after the policy text is published.
+ * Any other combination is invalid: it blocks feature production and the
+ * privacy sweep falls back to the stricter R1 windows.
+ */
+export type MarketRetentionMode = 'R1' | 'R2';
+export function marketRetentionMode(
+  env: NodeJS.ProcessEnv = process.env,
+): MarketRetentionMode | null {
+  const hours = env.MARKET_RAW_SIGNAL_RETENTION_HOURS;
+  const personal = String(env.MARKET_PERSONAL_V1).toLowerCase() === 'true';
+  if ((hours === undefined || hours === '24') && !personal) return 'R1';
+  if (hours === String(MARKET_PERSONAL_REQUIRED_RETENTION_HOURS) && personal)
+    return 'R2';
+  return null;
+}
+
+/** Raw-event window the privacy sweep enforces; invalid configuration uses R1. */
+export function marketRawRetentionMs(mode: MarketRetentionMode | null): number {
+  return mode === 'R2'
+    ? MARKET_PERSONAL_REQUIRED_RETENTION_HOURS * 60 * 60_000
+    : MARKET_RAW_RETENTION_MS;
+}
+
+/**
+ * Whether WP11/WP12 surfaces may be offered to shoppers. Personal needs the
+ * valid R2 mode (flag plus 720 h retention); regional needs its own flag.
+ * Both default to off.
  */
 export function marketActivationState(env: NodeJS.ProcessEnv = process.env) {
-  const retentionHours = Number(env.MARKET_RAW_SIGNAL_RETENTION_HOURS ?? 24);
   return Object.freeze({
-    personal:
-      String(env.MARKET_PERSONAL_V1).toLowerCase() === 'true' &&
-      Number.isFinite(retentionHours) &&
-      retentionHours >= MARKET_PERSONAL_REQUIRED_RETENTION_HOURS,
+    personal: marketRetentionMode(env) === 'R2',
     regional: String(env.MARKET_REGIONAL_V1).toLowerCase() === 'true',
   });
 }
 
 export function marketIntelligenceConfig(env: NodeJS.ProcessEnv = process.env) {
-  // R2 is an activation gate, not an environment-only override in the R1 worker.
+  // Regional production lands with WP12; until then its flag still blocks.
   const activationBlocked =
-    (env.MARKET_RAW_SIGNAL_RETENTION_HOURS !== undefined &&
-      env.MARKET_RAW_SIGNAL_RETENTION_HOURS !== '24') ||
-    String(env.MARKET_PERSONAL_V1).toLowerCase() === 'true' ||
+    marketRetentionMode(env) === null ||
     String(env.MARKET_REGIONAL_V1).toLowerCase() === 'true';
   return Object.freeze({
     activationBlocked,

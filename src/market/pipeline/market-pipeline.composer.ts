@@ -444,7 +444,10 @@ export class MarketPipelineComposer {
                     subtitle: spec.subtitle,
                     policy: spec.rankingPolicy,
                     policyVersion: 1,
-                    personalization: 'none',
+                    personalization: PIPELINE_TEMPLATES[spec.template]
+                      .requiredHistoryHours
+                      ? 'personal'
+                      : 'none',
                     items,
                     exposures: items.flatMap((item) => {
                       const candidate = ranked.find(

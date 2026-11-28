@@ -48,7 +48,12 @@ export class FeedPreferencesService {
     // The marker and the profile delete commit together, so a reset never
     // leaves the old taste profile behind. Raw events expire through the
     // retention sweep; the profile builder ignores events before the reset.
-    const [reset] = await this.prisma.$transaction([
+    // The profile row lock makes a reset wait for (or block) a profile build
+    // that is running for this shopper, so the build never writes a profile
+    // from activity before the reset.
+    const [, reset] = await this.prisma.$transaction([
+      this.prisma
+        .$executeRaw`SELECT 1 FROM "UserProfile" WHERE "userId"=${userId}::uuid FOR UPDATE`,
       this.prisma.personalizationReset.create({
         data: {
           userId,

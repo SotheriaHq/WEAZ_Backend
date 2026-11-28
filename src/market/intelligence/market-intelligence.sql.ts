@@ -4,6 +4,7 @@ import {
   MARKET_FEATURE_CHUNK,
   MARKET_FEATURE_PARAMETERS,
   MARKET_WRITE_CHUNK,
+  MarketRetentionMode,
   MarketSalesSourceCoverage,
   r1FeatureCoverage,
 } from './market-intelligence.contracts';
@@ -222,6 +223,7 @@ function boundedStep(
 export function marketRetentionSteps(
   kind: MarketRetentionClass,
   cutoff: Date,
+  retention: MarketRetentionMode | null = 'R1',
 ): readonly MarketRetentionStep[] {
   const { table, mode } = retentionClass(kind);
   const id = Prisma.sql`"_id"`;
@@ -253,7 +255,29 @@ export function marketRetentionSteps(
         ),
       ];
     case 'all':
-      return [boundedStep(table, userId, Prisma.sql`true`, userId)];
+      // R1 keeps no taste profiles. R2 keeps one until it expires (90 days
+      // after its last refresh) or its owner stops being an active,
+      // opted-in, 18+-confirmed shopper.
+      if (retention !== 'R2')
+        return [boundedStep(table, userId, Prisma.sql`true`, userId)];
+      return [
+        boundedStep(
+          table,
+          userId,
+          Prisma.sql`"expiresAt"<=statement_timestamp()`,
+          Prisma.sql`"expiresAt","userId"`,
+        ),
+        boundedStep(
+          table,
+          userId,
+          Prisma.sql`NOT EXISTS(SELECT 1 FROM "User" retained_actor
+            JOIN "UserProfile" retained_profile ON retained_profile."userId"=retained_actor."_id"
+            WHERE retained_actor."_id"=${table}."userId" AND retained_actor.status='ACTIVE'
+              AND retained_actor."deactivatedAt" IS NULL AND retained_profile."marketPersonalization"
+              AND retained_profile."marketAdultConfirmedAt" IS NOT NULL)`,
+          userId,
+        ),
+      ];
     case 'runway':
       // One short-lived row per recent viewer, keyed by userId.
       return [
@@ -275,9 +299,12 @@ export function marketRetentionSteps(
 }
 
 /** Transactions per class pass: index-driven steps, then any actor scan. */
-export function marketRetentionStepCount(kind: MarketRetentionClass): number {
+export function marketRetentionStepCount(
+  kind: MarketRetentionClass,
+  retention: MarketRetentionMode | null = 'R1',
+): number {
   return (
-    marketRetentionSteps(kind, new Date(0)).length +
+    marketRetentionSteps(kind, new Date(0), retention).length +
     (marketRetentionActorSql(kind, null) ? 1 : 0)
   );
 }

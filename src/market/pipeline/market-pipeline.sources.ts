@@ -42,11 +42,15 @@ export function pipelineUnavailableReason(
   context: PipelineContext,
 ): string | null {
   const definition = PIPELINE_TEMPLATES[spec.template];
-  // WP11/12 own activation. Neither a flag nor a spec can activate these here.
-  if (definition.requiredHistoryHours)
-    return context.retentionHours < definition.requiredHistoryHours
-      ? 'RETENTION_POLICY'
-      : 'PERSONALIZATION_UNAVAILABLE';
+  // WP11 activation is resolved server-side (R2 mode plus an opted-in,
+  // 18+-confirmed viewer). A spec can never switch it on by itself.
+  if (definition.requiredHistoryHours) {
+    if (context.retentionHours < definition.requiredHistoryHours)
+      return 'RETENTION_POLICY';
+    if (!context.personalEnabled || !context.personalViewerId)
+      return 'PERSONALIZATION_UNAVAILABLE';
+    return null;
+  }
   if (definition.regional) return 'REGIONAL_UNAVAILABLE';
   if (['TREND', 'CATALOG_POPULAR', 'STARTER_PICKS'].includes(spec.template)) {
     if (!pipelineEpochReady(context)) return 'FEATURES_UNAVAILABLE';
@@ -108,6 +112,21 @@ export function pipelineSource(
       return { kind: 'new_designers', maxAgeDays: 180, minEligibleProducts: 3 };
     case 'CATEGORY_TILES':
       return { kind: 'category_tiles', minEligibleProducts: 2 };
+    case 'AFFINITY':
+    case 'RECENTLY_VIEWED':
+    case 'FOLLOWED_BRANDS':
+      // pipelineUnavailableReason runs first; reaching here without a viewer is a bug.
+      if (!context.personalEnabled || !context.personalViewerId)
+        throw new Error('Personal source requested without a personal viewer');
+      return {
+        kind:
+          spec.template === 'AFFINITY'
+            ? 'affinity'
+            : spec.template === 'RECENTLY_VIEWED'
+              ? 'recently_viewed'
+              : 'followed_brands',
+        viewerId: context.personalViewerId,
+      };
     default:
       return { kind: 'catalog', sort: 'newest', firstPublishedAfter: null };
   }

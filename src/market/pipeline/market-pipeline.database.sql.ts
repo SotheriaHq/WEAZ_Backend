@@ -124,6 +124,19 @@ function jaccard(left: Prisma.Sql, right: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`COALESCE((SELECT count(*)::float8 FROM (SELECT unnest(${left}) INTERSECT SELECT unnest(${right})) overlap)
     /NULLIF((SELECT count(*)::float8 FROM (SELECT unnest(${left}) UNION SELECT unnest(${right})) combined),0),0)`;
 }
+/** 0-1 match of a product to the viewer's taste: brand weighs 0.6 and
+ * category 0.4 in each window; the 7-day window weighs 0.6, 30-day 0.4. */
+function affinityScoreSql(viewerId: string): Prisma.Sql {
+  const weight = (vector: string, column: Prisma.Sql) =>
+    Prisma.sql`COALESCE((SELECT max((liked->>'w')::float8) FROM jsonb_array_elements(taste.${Prisma.raw(`"${vector}"`)}) liked
+      WHERE liked->>'id'=${column}::text AND (liked->>'w')::float8>0),0)`;
+  const brand = Prisma.sql`p."brandId"`;
+  const category = Prisma.sql`p."categoryId"`;
+  return Prisma.sql`(SELECT LEAST(1::float8,GREATEST(0::float8,
+    0.6*(0.6*${weight('recentBrands', brand)}+0.4*${weight('recentCategories', category)})
+    +0.4*(0.6*${weight('brands', brand)}+0.4*${weight('categories', category)}))) FROM user_market_affinity taste
+    WHERE taste."userId"=${viewerId}::uuid)`;
+}
 function plainFeatures(order: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`jsonb_build_object('popularity',NULL,'quality',NULL,'trend',NULL,'trendRatio',NULL,'actors7d',NULL,'trendEligible',false,
     'intent7d',NULL,'minStock',NULL,'sourceOrder',${order},'similarity',NULL)`;
@@ -152,8 +165,17 @@ function productQuery(
   const actors = metric('actors7d', Prisma.sql`f."actors7d"`);
   const stockValue = Prisma.sql`CASE WHEN EXISTS(SELECT 1 FROM "ProductVariant" variant WHERE variant."productId"=p."_id")
     THEN (SELECT min(variant.stock) FROM "ProductVariant" variant WHERE variant."productId"=p."_id" AND variant.stock>0) ELSE NULLIF(p."totalStock",0) END`;
+  // Personal sources reuse two existing shapes: AFFINITY ranks like SIMILAR
+  // (a 0-1 score), RECENTLY_VIEWED orders like CURATED (seconds since the view).
+  const byOrder =
+    source.kind === 'curated' || source.kind === 'recently_viewed';
+  const byScore = source.kind === 'similar' || source.kind === 'affinity';
   const orderValue =
-    source.kind === 'curated'
+    source.kind === 'recently_viewed'
+      ? Prisma.sql`(SELECT extract(epoch FROM ${time}-max(viewed."createdAt"))::float8 FROM user_feed_signals viewed
+    WHERE viewed."userId"=${source.viewerId}::uuid AND viewed."targetType"='PRODUCT' AND viewed."targetId"=p."_id"::text
+      AND viewed."signalType" IN ('OPEN','PRODUCT_VIEW'))`
+      : source.kind === 'curated'
       ? Prisma.sql`(SELECT min(placement.position) FROM "FeaturedItem" placement WHERE placement."entityType"='PRODUCT'
     AND placement."entityId"=p."_id" AND placement."placementKey"=${source.placementKey} AND placement."isActive"
     AND placement."removedAt" IS NULL AND placement."startsAt"<=${time} AND placement."expiresAt">${time})`
@@ -169,26 +191,28 @@ function productQuery(
     0.15*${jaccard(tags('PRODUCT', Prisma.sql`p."_id"`), tags('PRODUCT', Prisma.sql`mp."_id"`))}+
     0.10*(1-LEAST(1,abs((${amount})-(${productEffectivePriceSql(now, 'mp')}))/GREATEST((${amount}),(${productEffectivePriceSql(now, 'mp')}))))
     FROM "Product" mp WHERE mp."_id"=${source.productId}::uuid)`
-      : Prisma.sql`NULL::float8`;
+      : source.kind === 'affinity'
+        ? affinityScoreSql(source.viewerId)
+        : Prisma.sql`NULL::float8`;
   // The key these sources sort by is needed for the order, its cursor and the
   // candidate. OFFSET 0 keeps it one evaluation per product; keys the sort does
   // not use stay in the select list, where only the served rows pay for them.
   const sorted =
     options.keysOnly === true
       ? null
-      : source.kind === 'curated'
+      : byOrder
         ? orderValue
         : source.kind === 'low_stock'
           ? stockValue
-          : source.kind === 'similar'
+          : byScore
             ? similarityValue
             : null;
   const sortedValue = Prisma.sql`sorted.value`;
-  const order = sorted && source.kind === 'curated' ? sortedValue : orderValue;
+  const order = sorted && byOrder ? sortedValue : orderValue;
   const stock =
     sorted && source.kind === 'low_stock' ? sortedValue : stockValue;
   const similarity =
-    sorted && source.kind === 'similar' ? sortedValue : similarityValue;
+    sorted && byScore ? sortedValue : similarityValue;
   const features = Prisma.sql`jsonb_build_object('popularity',${popularity},'quality',${quality},'trend',${trend},'trendRatio',${pipelineTrendRatioSql('f')},'actors7d',${actors},
     'trendEligible',COALESCE(f."trendEligible",false),'intent7d',NULL,'minStock',${stock},'sourceOrder',${order},'similarity',${similarity})`;
   let ordering = Prisma.sql`p."firstPublishedAt" DESC,p."_id" DESC`;
@@ -196,26 +220,26 @@ function productQuery(
     ordering = Prisma.sql`${popularity} DESC NULLS LAST,p."_id" ASC`;
   if (source.kind === 'catalog' && source.sort === 'trending')
     ordering = Prisma.sql`f."trendEligible" DESC,${trend} DESC NULLS LAST,${popularity} DESC NULLS LAST,p."_id" ASC`;
-  if (source.kind === 'curated' || source.kind === 'complements')
+  if (byOrder || source.kind === 'complements')
     ordering = Prisma.sql`${order} ASC,p."firstPublishedAt" DESC,p."_id" ASC`;
   if (source.kind === 'low_stock')
     ordering = Prisma.sql`${stock} ASC,p."_id" ASC`;
-  if (source.kind === 'similar')
+  if (byScore)
     ordering = Prisma.sql`${similarity} DESC,p."firstPublishedAt" DESC,p."_id" ASC`;
   const orderKey =
     source.kind === 'low_stock'
       ? Prisma.sql`jsonb_build_array(${stock},p."_id")`
-      : source.kind === 'similar'
+      : byScore
         ? Prisma.sql`jsonb_build_array(${similarity},p."firstPublishedAt",p."_id")`
-        : source.kind === 'curated' || source.kind === 'complements'
+        : byOrder || source.kind === 'complements'
           ? Prisma.sql`jsonb_build_array(${order},p."firstPublishedAt",p."_id")`
           : Prisma.sql`jsonb_build_array(p."firstPublishedAt",p."_id")`;
   const keyExpressions =
     source.kind === 'low_stock'
       ? [stock, Prisma.sql`p."_id"`]
-      : source.kind === 'similar'
+      : byScore
         ? [similarity, Prisma.sql`p."firstPublishedAt"`, Prisma.sql`p."_id"`]
-        : source.kind === 'curated' || source.kind === 'complements'
+        : byOrder || source.kind === 'complements'
           ? [order, Prisma.sql`p."firstPublishedAt"`, Prisma.sql`p."_id"`]
           : [Prisma.sql`p."firstPublishedAt"`, Prisma.sql`p."_id"`];
   if (options.keysOnly)

@@ -31,6 +31,7 @@ function createPrisma(profile: Record<string, unknown> | null = null) {
         }),
       ),
     },
+    $executeRaw: jest.fn().mockResolvedValue(1),
     $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
   };
   return prisma;
@@ -72,6 +73,13 @@ describe('FeedPreferencesService', () => {
         where: { userId: 'user_1' },
       });
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      // The profile row is locked first so a running profile build cannot
+      // write a profile from activity before this reset.
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$executeRaw.mock.calls[0][0].join('?')).toContain(
+        'FOR UPDATE',
+      );
+      expect(result.id).toBe('reset_1');
       expect(result.resetPolicy).toEqual({
         suppressionsCleared: false,
         rawSignalsDeleted: false,

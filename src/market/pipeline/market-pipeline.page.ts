@@ -29,6 +29,7 @@ import {
 } from './market-pipeline.types';
 import { servingPipelineSpecs } from './market-published-specs';
 import { PipelineMediaResolver } from './market-pipeline.media';
+import { readPipelinePersonalState } from './market-pipeline.personal';
 
 /** Bounded best-effort shared-pool writes; never fails or delays a page beyond the wait. */
 export async function writePipelineCandidateCache(
@@ -111,8 +112,7 @@ export async function buildMarketPipelinePage(input: {
         filters: input.filters,
         ...(input.productId ? { productId: input.productId } : {}),
         signal: input.signal,
-        retentionHours: 24,
-        personalEnabled: false,
+        ...(await readPipelinePersonalState(tx, input.viewer)),
         regionalEnabled: false,
         suppression: {
           targetKeys: new Set(),
