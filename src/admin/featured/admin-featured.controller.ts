@@ -20,7 +20,8 @@ import { AdminPermissionGuard } from '../guards/admin-permission.guard';
 import { RequirePermissions } from '../decorators/require-permissions.decorator';
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { AdminFeaturedService } from './admin-featured.service';
-import { CreateFeaturedDto } from './dto';
+import { CreateFeaturedDto, UpdateFeaturedPositionDto } from './dto';
+import { parsePlacementKey } from './featured-placements';
 import { resolveSearchQuery } from 'src/common/utils/search-query';
 
 @Controller('admin/featured')
@@ -47,6 +48,7 @@ export class AdminFeaturedController {
     @Query('status') status?: string,
     @Query('entityType') entityType?: string,
     @Query('brandId') brandId?: string,
+    @Query('placementKey') placementKey?: string,
   ) {
     return this.featuredService.list({
       cursor,
@@ -54,13 +56,20 @@ export class AdminFeaturedController {
       status: status as any,
       entityType,
       brandId,
+      placementKey: parsePlacementKey(placementKey),
     });
   }
 
   @Get('active')
   @RequirePermissions(ADMIN_PERMISSIONS.FEATURED_MANAGE)
-  async listActive() {
-    return this.featuredService.listActive();
+  async listActive(@Query('placementKey') placementKey?: string) {
+    return this.featuredService.listActive(parsePlacementKey(placementKey));
+  }
+
+  @Get('placements')
+  @RequirePermissions(ADMIN_PERMISSIONS.FEATURED_MANAGE)
+  async listPlacements() {
+    return this.featuredService.listPlacements();
   }
 
   @Get('slots')
@@ -76,11 +85,13 @@ export class AdminFeaturedController {
     @Query('q') q?: string,
     @Query('search') search?: string,
     @Query('limit') limit?: string,
+    @Query('placementKey') placementKey?: string,
   ) {
     return this.featuredService.searchEligible({
       entityType,
       search: resolveSearchQuery(q, search),
       limit: limit ? parseInt(limit, 10) : undefined,
+      placementKey: parsePlacementKey(placementKey),
     });
   }
 
@@ -107,6 +118,18 @@ export class AdminFeaturedController {
   @RequirePermissions(ADMIN_PERMISSIONS.FEATURED_MANAGE)
   async getPerformance(@Param('id') id: string) {
     return this.featuredService.getPerformance(id);
+  }
+
+  @Patch(':id/position')
+  @RequirePermissions(ADMIN_PERMISSIONS.FEATURED_MANAGE)
+  async updatePosition(
+    @Param('id') id: string,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: UpdateFeaturedPositionDto,
+    @Req() req: Request,
+  ) {
+    const actorId = (req as any).user.sub;
+    return this.featuredService.updatePosition(id, dto.position, actorId, req);
   }
 
   @Delete(':id')
