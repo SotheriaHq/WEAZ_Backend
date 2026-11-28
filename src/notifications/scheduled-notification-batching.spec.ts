@@ -378,8 +378,26 @@ describe('scheduled event notification batching', () => {
 
   it('hydrates one owner for all suspended-brand featured entities and preserves individual targets', async () => {
     const items = [
-      { id: 'f1', entityType: 'DESIGN', entityId: 'design' },
-      { id: 'f2', entityType: 'PRODUCT', entityId: 'product' },
+      // Real rows always carry a placement (column default HOME_FEATURED).
+      {
+        id: 'f1',
+        entityType: 'DESIGN',
+        entityId: 'design',
+        placementKey: 'HOME_FEATURED',
+      },
+      {
+        id: 'f2',
+        entityType: 'PRODUCT',
+        entityId: 'product',
+        placementKey: 'HOME_FEATURED',
+      },
+      // Curated picks are editorial: removed, but never announced.
+      {
+        id: 'f3',
+        entityType: 'PRODUCT',
+        entityId: 'curated',
+        placementKey: 'STYLE_PICKS',
+      },
     ];
     const tx = {
       featuredItem: { updateMany: jest.fn() },

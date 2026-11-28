@@ -1,1 +1,4 @@
-export { CreateFeaturedDto } from './create-featured.dto';
+export {
+  CreateFeaturedDto,
+  UpdateFeaturedPositionDto,
+} from './create-featured.dto';

@@ -120,7 +120,10 @@ async function main() {
       try {
         await admin.query('CREATE DATABASE "' + name + '"');
         created = true;
-        const existing = fs
+        // Migrations dated after the package may build on its tables, so they
+        // apply after it, in the same name order production uses.
+        const lastPackage = packageMigrations[packageMigrations.length - 1];
+        const others = fs
           .readdirSync(migrationRoot, { withFileTypes: true })
           .filter(
             (entry) =>
@@ -128,6 +131,8 @@ async function main() {
           )
           .map((entry) => entry.name)
           .sort();
+        const existing = others.filter((name) => name < lastPackage);
+        const later = others.filter((name) => name > lastPackage);
         for (const migration of existing)
           fs.cpSync(
             path.join(migrationRoot, migration),
@@ -232,6 +237,12 @@ async function main() {
             'PASS real Prisma concurrent-index partial-prefix failure and reviewed-name rollback/retry rehearsal',
           );
         }
+        for (const migration of later)
+          fs.cpSync(
+            path.join(migrationRoot, migration),
+            path.join(migrations, migration),
+            { recursive: true },
+          );
         migrate();
         migrate();
         const applied = (
