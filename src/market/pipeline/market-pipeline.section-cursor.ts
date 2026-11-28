@@ -149,6 +149,7 @@ export function pipelineSourceKeyTerms(
         { type: 'id', direction: 'ASC' },
       ];
     case 'similar':
+    case 'affinity':
       return [
         { type: 'number', direction: 'DESC' },
         { type: 'date', direction: 'DESC' },
@@ -156,6 +157,7 @@ export function pipelineSourceKeyTerms(
       ];
     case 'curated':
     case 'complements':
+    case 'recently_viewed':
     case 'category_tiles':
     case 'new_designers':
       return [
@@ -172,6 +174,7 @@ export function pipelineSourceKeyTerms(
       ];
     case 'from_runway':
     case 'catalog':
+    case 'followed_brands':
       return [
         { type: 'date', direction: 'DESC' },
         { type: 'id', direction: 'DESC' },

@@ -16,6 +16,7 @@ import { MarketSectionService } from './market-section.service';
 import { MarketPipelineDeliveryService } from './market-pipeline-delivery.service';
 import { MarketPipelineService } from './pipeline/market-pipeline.service';
 import { defaultPipelineSpecs } from './pipeline/market-pipeline.defaults';
+import { marketActivationState } from './intelligence/market-intelligence.contracts';
 import { MarketFlagsService } from './market-flags.service';
 import { legacyPipelineSection } from './market-pipeline-facade';
 import { Throttle } from '@nestjs/throttler';
@@ -135,9 +136,18 @@ export class MarketSectionController {
     const pipelineRoute =
       !legacyCursor && !!this.flags?.isEnabled('SEE_ALL') && !!req?.originalUrl;
     // Published sections are only looked up when the pipeline route is usable.
+    // Personal rails without a fallback keep their classic See All until R2
+    // personalisation is on; "Picked for you" falls back and stays known.
+    const personal = marketActivationState().personal;
     const known =
       key === 'explore-market' ||
-      defaultPipelineSpecs().some((spec) => spec.key === key) ||
+      defaultPipelineSpecs().some(
+        (spec) =>
+          spec.key === key &&
+          (personal ||
+            (spec.template !== 'RECENTLY_VIEWED' &&
+              spec.template !== 'FOLLOWED_BRANDS')),
+      ) ||
       (pipelineRoute &&
         !!this.pipeline &&
         (await this.pipeline.isPublishedSection(key)));

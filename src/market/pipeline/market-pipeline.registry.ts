@@ -74,10 +74,11 @@ export const PIPELINE_TEMPLATES: Readonly<
     entityType: 'DESIGN',
     sorts: [],
   }),
-  AFFINITY: entry('quality_diverse', 'Picked for you', {
+  // AFFINITY ranks by the 0-1 taste match; RECENTLY_VIEWED by view recency.
+  AFFINITY: entry('similarity', 'Picked for you', {
     requiredHistoryHours: 720,
   }),
-  RECENTLY_VIEWED: entry('recency', 'Still thinking about these', {
+  RECENTLY_VIEWED: entry('curator_order', 'Still thinking about these', {
     requiredHistoryHours: 168,
   }),
   FOLLOWED_BRANDS: entry('recency', 'More from brands you like', {

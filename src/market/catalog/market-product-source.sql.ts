@@ -13,7 +13,18 @@ export type MarketProductSource =
     }
   | { readonly kind: 'low_stock'; readonly threshold: number }
   | { readonly kind: 'curated'; readonly placementKey: string }
-  | { readonly kind: 'similar' | 'complements'; readonly productId: string };
+  | { readonly kind: 'similar' | 'complements'; readonly productId: string }
+  | {
+      readonly kind: 'affinity' | 'recently_viewed' | 'followed_brands';
+      readonly viewerId: string;
+    };
+
+/** A taste profile counts as personal from 3 saves/carts/purchases/follows or
+ * 10 product opens in the 30-day window (phase3 personalization §6). */
+export const MARKET_AFFINITY_MIN_HARD_ACTIONS = 3;
+export const MARKET_AFFINITY_MIN_OPENS = 10;
+/** "Still thinking about these" looks back over the R2 raw-event window. */
+export const MARKET_RECENTLY_VIEWED_DAYS = 30;
 
 const aliases = { p: Prisma.sql`p`, mp: Prisma.sql`mp` } as const;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -30,6 +41,9 @@ export function validateMarketProductSource(
     curated: ['kind', 'placementKey'],
     similar: ['kind', 'productId'],
     complements: ['kind', 'productId'],
+    affinity: ['kind', 'viewerId'],
+    recently_viewed: ['kind', 'viewerId'],
+    followed_brands: ['kind', 'viewerId'],
   };
   if (
     typeof source.kind !== 'string' ||
@@ -67,6 +81,11 @@ export function validateMarketProductSource(
     (typeof source.productId !== 'string' || !uuid.test(source.productId))
   )
     throw new RangeError('Invalid source context');
+  if (
+    ['affinity', 'recently_viewed', 'followed_brands'].includes(source.kind) &&
+    (typeof source.viewerId !== 'string' || !uuid.test(source.viewerId))
+  )
+    throw new RangeError('Invalid personal source');
   return Object.freeze({ ...source }) as MarketProductSource;
 }
 
@@ -123,5 +142,33 @@ export function marketProductSourceSql(
       return Prisma.sql`${p}."_id"<>${source.productId}::uuid AND EXISTS(SELECT 1 FROM "Product" ${mp} WHERE ${mp}."_id"=${source.productId}::uuid
         AND ${eligibleProductSql(now, other)} AND ${usableProductImageSql(other)} AND ${mp}.currency='NGN' AND ${mp}.price<'Infinity'::numeric AND ${relationship})`;
     }
+    case 'affinity':
+      // A qualified, unexpired profile whose liked brands or categories
+      // include this product; things the viewer already bought stay out.
+      return Prisma.sql`EXISTS(SELECT 1 FROM user_market_affinity taste WHERE taste."userId"=${source.viewerId}::uuid
+        AND taste."expiresAt">${time}
+        AND (taste."hardActions">=${MARKET_AFFINITY_MIN_HARD_ACTIONS} OR taste."recentOpens">=${MARKET_AFFINITY_MIN_OPENS})
+        AND (EXISTS(SELECT 1 FROM jsonb_array_elements(taste.brands||taste."recentBrands") liked
+              WHERE liked->>'id'=${p}."brandId"::text AND (liked->>'w')::float8>0)
+          OR EXISTS(SELECT 1 FROM jsonb_array_elements(taste.categories||taste."recentCategories") liked
+              WHERE liked->>'id'=${p}."categoryId"::text AND (liked->>'w')::float8>0)))
+        AND ${notPurchasedSql(p, source.viewerId)}`;
+    case 'recently_viewed':
+      return Prisma.sql`EXISTS(SELECT 1 FROM user_feed_signals viewed WHERE viewed."userId"=${source.viewerId}::uuid
+        AND viewed."targetType"='PRODUCT' AND viewed."targetId"=${p}."_id"::text
+        AND viewed."signalType" IN ('OPEN','PRODUCT_VIEW')
+        AND viewed."createdAt">${time}-make_interval(days=>${MARKET_RECENTLY_VIEWED_DAYS})
+        AND viewed."createdAt">COALESCE((SELECT max(reset."resetAt") FROM personalization_resets reset
+          WHERE reset."userId"=${source.viewerId}::uuid AND reset."resetType" IN ('MARKET','ALL')),'-infinity'::timestamp))
+        AND ${notPurchasedSql(p, source.viewerId)}`;
+    case 'followed_brands':
+      return Prisma.sql`EXISTS(SELECT 1 FROM "Brand" followed_brand
+        JOIN "Follow" follow ON follow."followingId"=followed_brand."ownerId"
+        WHERE followed_brand."_id"=${p}."brandId" AND follow."followerId"=${source.viewerId}::uuid)`;
   }
+}
+
+function notPurchasedSql(p: Prisma.Sql, viewerId: string): Prisma.Sql {
+  return Prisma.sql`NOT EXISTS(SELECT 1 FROM "OrderItem" bought JOIN "Order" bought_order ON bought_order."_id"=bought."orderId"
+    WHERE bought."productId"=${p}."_id" AND bought_order."buyerId"=${viewerId}::uuid AND bought_order."paymentStatus"='PAID')`;
 }

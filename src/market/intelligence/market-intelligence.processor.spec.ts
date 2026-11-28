@@ -38,6 +38,9 @@ function processor() {
       failedClasses: [],
     }),
     cleanupEpochs: jest.fn().mockResolvedValue({ status: 'completed' }),
+    refreshAffinity: jest
+      .fn()
+      .mockResolvedValue({ status: 'completed', rows: 2, removed: 1 }),
   };
   return {
     service,
@@ -151,5 +154,38 @@ describe('Market Intelligence flag gating', () => {
       reason: 'PRODUCT_CAPACITY',
     });
     expect(service.publishSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('never builds taste profiles in R1', async () => {
+    process.env.MARKET_FEATURES_V1 = 'true';
+    const { service, processor: target } = processor();
+    await target.process(job(jobs.features));
+    expect(service.refreshFeatures).toHaveBeenCalled();
+    expect(service.refreshAffinity).not.toHaveBeenCalled();
+  });
+
+  it('builds taste profiles in the same job in R2', async () => {
+    process.env.MARKET_FEATURES_V1 = 'true';
+    process.env.MARKET_PERSONAL_V1 = 'true';
+    process.env.MARKET_RAW_SIGNAL_RETENTION_HOURS = '720';
+    const { service, processor: target } = processor();
+    await expect(target.process(job(jobs.features))).resolves.toMatchObject({
+      status: 'completed',
+      affinity: { status: 'completed', rows: 2, removed: 1 },
+    });
+    expect(service.refreshAffinity).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the feature refresh when the profile build fails', async () => {
+    process.env.MARKET_FEATURES_V1 = 'true';
+    process.env.MARKET_PERSONAL_V1 = 'true';
+    process.env.MARKET_RAW_SIGNAL_RETENTION_HOURS = '720';
+    const { service, processor: target } = processor();
+    service.refreshAffinity.mockRejectedValue(new Error('timeout'));
+    await expect(target.process(job(jobs.features))).resolves.toMatchObject({
+      status: 'completed',
+      affinity: { status: 'failed' },
+    });
+    expect(service.publishSnapshot).toHaveBeenCalled();
   });
 });

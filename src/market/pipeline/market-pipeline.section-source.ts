@@ -33,6 +33,7 @@ import {
   NEW_RELEASES_WIDEN_BELOW,
 } from './market-pipeline.composer';
 import { eligibleProductSql } from '../eligibility/market-eligibility';
+import { readPipelinePersonalState } from './market-pipeline.personal';
 
 function available(spec: PipelineSpec, context: PipelineContext): boolean {
   const now = context.asOf.getTime();
@@ -75,8 +76,7 @@ export async function resolvePipelineSectionSource(input: {
       filters: {},
       ...(input.productId ? { productId: input.productId } : {}),
       signal: input.signal,
-      retentionHours: 24,
-      personalEnabled: false,
+      ...(await readPipelinePersonalState(tx, input.viewer)),
       regionalEnabled: false,
       suppression: {
         targetKeys: new Set(),

@@ -73,12 +73,27 @@ export function marketPipelinePublicSpecs(inputs: readonly unknown[]) {
 function productSource(source: PipelineSource): source is Extract<
   PipelineSource,
   {
-    kind: 'catalog' | 'low_stock' | 'curated' | 'similar' | 'complements';
+    kind:
+      | 'catalog'
+      | 'low_stock'
+      | 'curated'
+      | 'similar'
+      | 'complements'
+      | 'affinity'
+      | 'recently_viewed'
+      | 'followed_brands';
   }
 > {
-  return ['catalog', 'low_stock', 'curated', 'similar', 'complements'].includes(
-    source.kind,
-  );
+  return [
+    'catalog',
+    'low_stock',
+    'curated',
+    'similar',
+    'complements',
+    'affinity',
+    'recently_viewed',
+    'followed_brands',
+  ].includes(source.kind);
 }
 
 /** Request-local composition; no singleton stores viewer state or hydrated media. */
@@ -249,6 +264,8 @@ export class MarketPipelineService {
         'CURATED_LIST',
         'COMPLEMENTS',
         'SIMILAR_ITEMS',
+        'AFFINITY',
+        'RECENTLY_VIEWED',
         'LOW_STOCK',
         'LOOKS',
         'CATEGORY_TILES',

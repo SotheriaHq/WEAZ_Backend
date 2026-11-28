@@ -37,6 +37,13 @@ export function defaultPipelineSpecs(
     spec('hot-right-now', 'TREND', 0),
     spec('fresh-drops', 'NEW_RELEASES', 1),
     spec('picked-for-you', 'AFFINITY', 2),
+    // Personal rails (WP11) on their classic keys, so a classic pause pauses
+    // both. Without R2 and an opted-in viewer they are skipped outright: no
+    // fallback, no query, no section slot.
+    spec('still-thinking-about-these', 'RECENTLY_VIEWED', 2, {
+      capacity: { minItems: 2 },
+    }),
+    spec('more-from-brands-you-like', 'FOLLOWED_BRANDS', 2),
     spec('new-designers-to-watch', 'NEW_DESIGNERS', 3),
     spec('shop-by-style', 'CATEGORY_TILES', 4, { capacity: { minItems: 3 } }),
     spec('shop-the-look', 'LOOKS', 5),

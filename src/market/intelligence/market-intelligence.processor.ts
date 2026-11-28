@@ -13,6 +13,7 @@ import {
   MARKET_LEXICON_REBUILDER,
   MarketIntelligenceResult,
   MarketLexiconRebuilder,
+  marketActivationState,
   marketIntelligenceConfig,
 } from './market-intelligence.contracts';
 import { MarketIntelligenceService } from './market-intelligence.service';
@@ -149,6 +150,24 @@ export class MarketIntelligenceProcessor extends WorkerHost {
                 retainedBytes: snapshot.retainedBytes,
               }),
             );
+        }
+        // WP11b taste profiles ride the same 15-minute job (no new schedule)
+        // and only in R2. A failure here never fails the feature refresh.
+        if (marketActivationState().personal) {
+          try {
+            result = {
+              ...(result as object),
+              affinity: await this.service.refreshAffinity(),
+            };
+          } catch (error) {
+            this.logger.warn(
+              JSON.stringify({
+                event: 'market_affinity_refresh_failed',
+                message: error instanceof Error ? error.message : 'unknown',
+              }),
+            );
+            result = { ...(result as object), affinity: { status: 'failed' } };
+          }
         }
         break;
       case jobs.epoch:

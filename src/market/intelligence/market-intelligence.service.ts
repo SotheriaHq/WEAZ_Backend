@@ -8,7 +8,8 @@ import {
   MARKET_FEATURE_STATE_KEY,
   MARKET_JOB_BUDGET_MS,
   MARKET_MAX_PRODUCTS,
-  MARKET_RAW_RETENTION_MS,
+  marketRawRetentionMs,
+  marketRetentionMode,
   MARKET_WRITE_CHUNK,
   MarketIntelligenceResult,
   parseMarketSalesCoverage,
@@ -29,6 +30,16 @@ import {
   marketSnapshotCopySql,
   marketSnapshotReadSummarySql,
 } from './market-intelligence.sql';
+import {
+  MARKET_AFFINITY_WATERMARK_KEY,
+  MarketAffinityScanRow,
+  marketAffinityLockSql,
+  marketAffinityRefreshSql,
+  marketAffinityScanSql,
+  marketAffinityStaleSql,
+  parseMarketAffinityWatermark,
+  planMarketAffinityBatches,
+} from './market-affinity.sql';
 
 type Tx = Prisma.TransactionClient;
 const SQL_BUDGET_MS = 3_000;
@@ -130,6 +141,75 @@ export class MarketIntelligenceService {
       }
       throw new Error('Market feature page budget exceeded');
     });
+  }
+
+  /**
+   * WP11b: rebuilds taste profiles for shoppers with new activity and for
+   * profiles older than a week. R2 only; the caller checks activation. Each
+   * batch commits with its own progress marker, so a run cut short resumes.
+   */
+  async refreshAffinity(
+    deadlineMs = 30_000,
+  ): Promise<MarketIntelligenceResult & { removed?: number }> {
+    const deadline = Date.now() + deadlineMs;
+    const plan = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT set_config('statement_timeout',${String(SQL_BUDGET_MS)},true)`;
+        const [marker] = await tx.$queryRaw<{ value: string }[]>`
+          SELECT value FROM system_config WHERE key=${MARKET_AFFINITY_WATERMARK_KEY}`;
+        const rows = await tx.$queryRaw<MarketAffinityScanRow[]>(
+          marketAffinityScanSql(parseMarketAffinityWatermark(marker?.value)),
+        );
+        const stale = await tx.$queryRaw<{ userId: string }[]>(
+          marketAffinityStaleSql(),
+        );
+        return planMarketAffinityBatches(
+          rows,
+          stale.map((row) => row.userId),
+        );
+      },
+      { maxWait: 2_000, timeout: 10_000 },
+    );
+    let rows = 0;
+    let removed = 0;
+    for (const batch of plan) {
+      if (Date.now() >= deadline) return { status: 'backlog', rows, removed };
+      const result = await this.prisma.$transaction(
+        async (tx) => {
+          // READ COMMITTED: the build below takes a fresh snapshot after the
+          // profile rows are locked, so it sees any reset or opt-out first.
+          await tx.$queryRaw`SELECT set_config('statement_timeout','15000',true),
+            set_config('lock_timeout','2000',true)`;
+          if (!(await this.lock(tx, 5))) return null;
+          let written = 0;
+          let deleted = 0;
+          if (batch.userIds.length) {
+            await tx.$queryRaw(marketAffinityLockSql(batch.userIds));
+            const [counts] = await tx.$queryRaw<
+              { written: number; removed: number }[]
+            >(marketAffinityRefreshSql(batch.userIds));
+            written = counts.written;
+            deleted = counts.removed;
+          }
+          if (batch.watermark)
+            await this.watermark(
+              tx,
+              MARKET_AFFINITY_WATERMARK_KEY,
+              batch.watermark,
+            );
+          return { written, deleted };
+        },
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+          maxWait: 2_000,
+          timeout: 20_000,
+        },
+      );
+      if (!result) return { status: 'skipped', rows, removed };
+      rows += result.written;
+      removed += result.deleted;
+    }
+    return { status: 'completed', rows, removed };
   }
 
   async publishSnapshot(): Promise<MarketIntelligenceResult> {
@@ -284,9 +364,11 @@ export class MarketIntelligenceService {
       if (!(await this.lock(tx, 10 + MARKET_RETENTION_CLASSES.indexOf(kind))))
         return { count: 0, remaining: true, more: false };
       const now = await this.clock(tx);
+      const mode = marketRetentionMode();
       const steps = marketRetentionSteps(
         kind,
-        new Date(now.getTime() - MARKET_RAW_RETENTION_MS),
+        new Date(now.getTime() - marketRawRetentionMs(mode)),
+        mode,
       );
       if (step < steps.length) {
         const count = await tx.$executeRaw(steps[step].delete);
@@ -344,7 +426,11 @@ export class MarketIntelligenceService {
         try {
           let remaining = false;
           let more = false;
-          for (let step = 0; step < marketRetentionStepCount(kind); step++) {
+          const stepCount = marketRetentionStepCount(
+            kind,
+            marketRetentionMode(),
+          );
+          for (let step = 0; step < stepCount; step++) {
             const result = await this.retentionStep(kind, step);
             rows += result.count;
             remaining ||= result.remaining;
