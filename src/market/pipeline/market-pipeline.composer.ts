@@ -108,6 +108,19 @@ async function bounded<T>(
   }
 }
 
+/** WP12: the default regional title names the viewer's declared state. */
+export function pipelineSectionTitle(
+  spec: PipelineSpec,
+  context: PipelineContext,
+): string {
+  if (
+    spec.template === 'REGIONAL_POPULAR' &&
+    spec.title === PIPELINE_TEMPLATES.REGIONAL_POPULAR.title &&
+    context.regionalStateLabel
+  )
+    return `Popular in ${context.regionalStateLabel}`;
+  return spec.title;
+}
 function active(spec: PipelineSpec, context: PipelineContext): boolean {
   return (
     spec.status === 'ACTIVE' &&
@@ -440,14 +453,15 @@ export class MarketPipelineComposer {
                   built = {
                     key: original.key,
                     template: spec.template,
-                    title: spec.title,
+                    title: pipelineSectionTitle(spec, context),
                     subtitle: spec.subtitle,
                     policy: spec.rankingPolicy,
                     policyVersion: 1,
-                    personalization: PIPELINE_TEMPLATES[spec.template]
-                      .requiredHistoryHours
-                      ? 'personal'
-                      : 'none',
+                    personalization:
+                      PIPELINE_TEMPLATES[spec.template].requiredHistoryHours ||
+                      PIPELINE_TEMPLATES[spec.template].regional
+                        ? 'personal'
+                        : 'none',
                     items,
                     exposures: items.flatMap((item) => {
                       const candidate = ranked.find(
@@ -492,7 +506,7 @@ export class MarketPipelineComposer {
         }
         if (!builtRows) {
           fallbackReason ??= reason;
-          for (const key of defaultPipelineFallbacks(spec)) {
+          for (const key of defaultPipelineFallbacks(spec, reason)) {
             const fallback = resolvePipelineFallback(spec, key, byKey);
             if (
               fallback &&

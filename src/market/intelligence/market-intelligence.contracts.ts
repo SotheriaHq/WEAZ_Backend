@@ -239,21 +239,25 @@ export function marketRawRetentionMs(mode: MarketRetentionMode | null): number {
 
 /**
  * Whether WP11/WP12 surfaces may be offered to shoppers. Personal needs the
- * valid R2 mode (flag plus 720 h retention); regional needs its own flag.
- * Both default to off.
+ * valid R2 mode (flag plus 720 h retention). Regional needs its own flag and
+ * R2 as well, because its 28-day window reads raw events that R1 deletes
+ * after 24 hours. Both default to off.
  */
 export function marketActivationState(env: NodeJS.ProcessEnv = process.env) {
+  const r2 = marketRetentionMode(env) === 'R2';
   return Object.freeze({
-    personal: marketRetentionMode(env) === 'R2',
-    regional: String(env.MARKET_REGIONAL_V1).toLowerCase() === 'true',
+    personal: r2,
+    regional: r2 && String(env.MARKET_REGIONAL_V1).toLowerCase() === 'true',
   });
 }
 
 export function marketIntelligenceConfig(env: NodeJS.ProcessEnv = process.env) {
-  // Regional production lands with WP12; until then its flag still blocks.
+  // An invalid retention mode blocks everything; the regional flag outside R2
+  // is a configuration error and blocks too (WP12).
+  const mode = marketRetentionMode(env);
   const activationBlocked =
-    marketRetentionMode(env) === null ||
-    String(env.MARKET_REGIONAL_V1).toLowerCase() === 'true';
+    mode === null ||
+    (String(env.MARKET_REGIONAL_V1).toLowerCase() === 'true' && mode !== 'R2');
   return Object.freeze({
     activationBlocked,
     featuresEnabled:

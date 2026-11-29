@@ -3,6 +3,7 @@ import {
   MarketPipelineComposerOptions,
   PIPELINE_CAPTURE_RESERVE,
   PIPELINE_MAX_PORT_CALLS,
+  pipelineSectionTitle,
 } from './market-pipeline.composer';
 import {
   rerankPipelineCandidates,
@@ -10,7 +11,9 @@ import {
 } from './market-pipeline.ranking';
 import { parsePipelineSpec } from './market-pipeline.schema';
 import {
+  defaultPipelineFallbacks,
   pipelineEpochReady,
+  pipelineSource,
   pipelineUnavailableReason,
 } from './market-pipeline.sources';
 import {
@@ -191,6 +194,37 @@ describe('Market pipeline immutable evidence and retention', () => {
         context(),
       ),
     ).toBe('REGIONAL_UNAVAILABLE');
+  });
+  it('serves the regional rail only with a server-resolved declared state', () => {
+    const regional = spec({ template: 'REGIONAL_POPULAR' });
+    const resolved = {
+      ...context(),
+      regionalEnabled: true,
+      regionalState: 'lagos',
+      regionalStateLabel: 'Lagos',
+    };
+    expect(pipelineUnavailableReason(regional, resolved)).toBeNull();
+    expect(pipelineSource(regional, resolved)).toEqual({
+      kind: 'regional',
+      state: 'lagos',
+    });
+    expect(pipelineSectionTitle(regional, resolved)).toBe('Popular in Lagos');
+    expect(
+      pipelineSectionTitle(
+        spec({ template: 'REGIONAL_POPULAR', title: 'Lagos favourites' }),
+        resolved,
+      ),
+    ).toBe('Lagos favourites');
+    expect(() => pipelineSource(regional, context())).toThrow();
+    // No rail for shoppers it does not apply to; popular rail when the
+    // shopper's state is below the floor.
+    expect(defaultPipelineFallbacks(regional, 'REGIONAL_UNAVAILABLE')).toEqual(
+      [],
+    );
+    expect(defaultPipelineFallbacks(regional, 'INSUFFICIENT_ITEMS')).toEqual([
+      'CATALOG_POPULAR',
+      'NEW_RELEASES',
+    ]);
   });
   it.each([
     { status: 'BUILDING' },

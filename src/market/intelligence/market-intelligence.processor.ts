@@ -169,6 +169,24 @@ export class MarketIntelligenceProcessor extends WorkerHost {
             result = { ...(result as object), affinity: { status: 'failed' } };
           }
         }
+        // WP12 per-state picks: same job, rebuilt at most hourly, only when
+        // MARKET_REGIONAL_V1 is on in R2.
+        if (marketActivationState().regional) {
+          try {
+            result = {
+              ...(result as object),
+              regional: await this.service.refreshRegional(),
+            };
+          } catch (error) {
+            this.logger.warn(
+              JSON.stringify({
+                event: 'market_regional_refresh_failed',
+                message: error instanceof Error ? error.message : 'unknown',
+              }),
+            );
+            result = { ...(result as object), regional: { status: 'failed' } };
+          }
+        }
         break;
       case jobs.epoch:
         if (!config.featuresEnabled)

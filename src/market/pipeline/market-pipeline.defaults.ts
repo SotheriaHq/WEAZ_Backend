@@ -44,6 +44,8 @@ export function defaultPipelineSpecs(
       capacity: { minItems: 2 },
     }),
     spec('more-from-brands-you-like', 'FOLLOWED_BRANDS', 2),
+    // WP12 on its classic key; skipped unless regional applies to the viewer.
+    spec('loved-near-you', 'REGIONAL_POPULAR', 2),
     spec('new-designers-to-watch', 'NEW_DESIGNERS', 3),
     spec('shop-by-style', 'CATEGORY_TILES', 4, { capacity: { minItems: 3 } }),
     spec('shop-the-look', 'LOOKS', 5),

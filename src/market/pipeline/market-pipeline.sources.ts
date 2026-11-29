@@ -51,7 +51,11 @@ export function pipelineUnavailableReason(
       return 'PERSONALIZATION_UNAVAILABLE';
     return null;
   }
-  if (definition.regional) return 'REGIONAL_UNAVAILABLE';
+  // WP12: R2 plus MARKET_REGIONAL_V1, an opted-in 18+ viewer and a declared state.
+  if (definition.regional)
+    return context.regionalEnabled && context.regionalState
+      ? null
+      : 'REGIONAL_UNAVAILABLE';
   if (['TREND', 'CATALOG_POPULAR', 'STARTER_PICKS'].includes(spec.template)) {
     if (!pipelineEpochReady(context)) return 'FEATURES_UNAVAILABLE';
     if (spec.template === 'TREND' && !context.epoch!.complete.trend)
@@ -127,6 +131,10 @@ export function pipelineSource(
               : 'followed_brands',
         viewerId: context.personalViewerId,
       };
+    case 'REGIONAL_POPULAR':
+      if (!context.regionalEnabled || !context.regionalState)
+        throw new Error('Regional source requested without a declared state');
+      return { kind: 'regional', state: context.regionalState };
     default:
       return { kind: 'catalog', sort: 'newest', firstPublishedAfter: null };
   }
@@ -151,15 +159,21 @@ export function templateFallback(
 }
 export function defaultPipelineFallbacks(
   spec: PipelineSpec,
+  reason?: string | null,
 ): readonly string[] {
   if (spec.fallback.length) return spec.fallback;
   if (spec.template === 'TREND') return ['CATALOG_POPULAR', 'NEW_RELEASES'];
+  // WP12: shoppers the regional rail does not apply to get no rail at all, so
+  // the default page is unchanged; an opted-in shopper whose state is below
+  // the floor gets the popular rail instead (Testing §4).
+  if (spec.template === 'REGIONAL_POPULAR')
+    return reason === 'REGIONAL_UNAVAILABLE'
+      ? []
+      : ['CATALOG_POPULAR', 'NEW_RELEASES'];
   if (spec.template === 'AFFINITY') return ['STARTER_PICKS', 'NEW_RELEASES'];
-  if (
-    spec.template === 'REGIONAL_POPULAR' ||
-    spec.template === 'CATALOG_POPULAR' ||
-    spec.template === 'STARTER_PICKS'
-  )
+  // Like the personal rails, "Popular in your state" is skipped outright for
+  // everyone it does not apply to, so the default page is unchanged.
+  if (spec.template === 'CATALOG_POPULAR' || spec.template === 'STARTER_PICKS')
     return ['NEW_RELEASES'];
   return [];
 }

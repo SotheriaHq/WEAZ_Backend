@@ -4,6 +4,10 @@ import {
   eligibleProductSql,
   usableProductImageSql,
 } from '../eligibility/market-eligibility';
+import {
+  MARKET_REGIONAL_FRESH_HOURS,
+  MARKET_REGIONAL_MIN_PRODUCT_ACTORS,
+} from '../intelligence/market-regional.sql';
 
 export type MarketProductSource =
   | {
@@ -17,7 +21,10 @@ export type MarketProductSource =
   | {
       readonly kind: 'affinity' | 'recently_viewed' | 'followed_brands';
       readonly viewerId: string;
-    };
+    }
+  /** WP12: `state` is the viewer's declared state in stored form, set by the
+   * server from the profile, never from a request. */
+  | { readonly kind: 'regional'; readonly state: string };
 
 /** A taste profile counts as personal from 3 saves/carts/purchases/follows or
  * 10 product opens in the 30-day window (phase3 personalization §6). */
@@ -44,6 +51,7 @@ export function validateMarketProductSource(
     affinity: ['kind', 'viewerId'],
     recently_viewed: ['kind', 'viewerId'],
     followed_brands: ['kind', 'viewerId'],
+    regional: ['kind', 'state'],
   };
   if (
     typeof source.kind !== 'string' ||
@@ -86,6 +94,15 @@ export function validateMarketProductSource(
     (typeof source.viewerId !== 'string' || !uuid.test(source.viewerId))
   )
     throw new RangeError('Invalid personal source');
+  if (
+    source.kind === 'regional' &&
+    (typeof source.state !== 'string' ||
+      source.state.length < 1 ||
+      source.state.length > 64 ||
+      source.state !== source.state.trim().toLowerCase() ||
+      /[\u0000-\u001f]/.test(source.state))
+  )
+    throw new RangeError('Invalid regional source');
   return Object.freeze({ ...source }) as MarketProductSource;
 }
 
@@ -165,6 +182,13 @@ export function marketProductSourceSql(
       return Prisma.sql`EXISTS(SELECT 1 FROM "Brand" followed_brand
         JOIN "Follow" follow ON follow."followingId"=followed_brand."ownerId"
         WHERE followed_brand."_id"=${p}."brandId" AND follow."followerId"=${source.viewerId}::uuid)`;
+    case 'regional':
+      // Only rows from a recent rebuild of a state over the floor, with enough
+      // different shoppers behind the product.
+      return Prisma.sql`EXISTS(SELECT 1 FROM market_item_features_regional regional
+        WHERE regional."productId"=${p}."_id" AND regional.state=${source.state}
+          AND regional."actors28d">=${MARKET_REGIONAL_MIN_PRODUCT_ACTORS}
+          AND regional."computedAt">${time}-make_interval(hours=>${MARKET_REGIONAL_FRESH_HOURS}))`;
   }
 }
 

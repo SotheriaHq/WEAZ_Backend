@@ -84,7 +84,8 @@ export const PIPELINE_TEMPLATES: Readonly<
   FOLLOWED_BRANDS: entry('recency', 'More from brands you like', {
     requiredHistoryHours: 720,
   }),
-  REGIONAL_POPULAR: entry('decayed_popularity', 'Popular now', {
+  // Ranks by the state's 0-1 intent share (intent / the state's top intent).
+  REGIONAL_POPULAR: entry('similarity', 'Popular in your state', {
     regional: true,
   }),
 });

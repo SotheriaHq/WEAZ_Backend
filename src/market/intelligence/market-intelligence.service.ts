@@ -40,6 +40,11 @@ import {
   parseMarketAffinityWatermark,
   planMarketAffinityBatches,
 } from './market-affinity.sql';
+import {
+  MARKET_REGIONAL_REBUILT_KEY,
+  marketRegionalDue,
+  marketRegionalRefreshSql,
+} from './market-regional.sql';
 
 type Tx = Prisma.TransactionClient;
 const SQL_BUDGET_MS = 3_000;
@@ -210,6 +215,47 @@ export class MarketIntelligenceService {
       removed += result.deleted;
     }
     return { status: 'completed', rows, removed };
+  }
+
+  /**
+   * WP12 per-state picks: one statement rebuilds every state, at most once an
+   * hour, inside the existing features job. Callers check activation first.
+   */
+  async refreshRegional(): Promise<
+    MarketIntelligenceResult & { removed?: number; states?: number }
+  > {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT set_config('statement_timeout','30000',true),
+          set_config('lock_timeout','2000',true)`;
+        if (!(await this.lock(tx, 6))) return { status: 'skipped', rows: 0 };
+        const [marker] = await tx.$queryRaw<{ value: string }[]>`
+          SELECT value FROM system_config WHERE key=${MARKET_REGIONAL_REBUILT_KEY}`;
+        const now = await this.clock(tx);
+        let last: string | null = null;
+        try {
+          const parsed = marker?.value ? JSON.parse(marker.value) : null;
+          last = typeof parsed?.at === 'string' ? parsed.at : null;
+        } catch {
+          // An unreadable marker rebuilds now.
+        }
+        if (!marketRegionalDue(last, now))
+          return { status: 'skipped', rows: 0, reason: 'NOT_DUE' };
+        const [counts] = await tx.$queryRaw<
+          { written: number; removed: number; states: number }[]
+        >(marketRegionalRefreshSql());
+        await this.watermark(tx, MARKET_REGIONAL_REBUILT_KEY, {
+          at: now.toISOString(),
+        });
+        return {
+          status: 'completed',
+          rows: counts.written,
+          removed: counts.removed,
+          states: counts.states,
+        };
+      },
+      { maxWait: 2_000, timeout: 35_000 },
+    );
   }
 
   async publishSnapshot(): Promise<MarketIntelligenceResult> {

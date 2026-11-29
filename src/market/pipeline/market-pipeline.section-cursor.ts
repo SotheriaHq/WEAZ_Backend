@@ -150,6 +150,7 @@ export function pipelineSourceKeyTerms(
       ];
     case 'similar':
     case 'affinity':
+    case 'regional':
       return [
         { type: 'number', direction: 'DESC' },
         { type: 'date', direction: 'DESC' },

@@ -173,6 +173,9 @@ describe('FeedPreferencesService', () => {
     });
 
     it('needs a declared state for a regional opt-in, and always accepts an opt-out', async () => {
+      // Regional needs R2 (28 days of events) as well as its own flag.
+      process.env.MARKET_PERSONAL_V1 = 'true';
+      process.env.MARKET_RAW_SIGNAL_RETENTION_HOURS = '720';
       process.env.MARKET_REGIONAL_V1 = 'true';
       const prisma = createPrisma({
         state: '  ',

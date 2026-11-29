@@ -310,7 +310,8 @@ function requestsFor(
       if (current.depth > 2 || tried.has(label)) continue;
       tried.add(label);
       const spec = current.spec;
-      if (!pipelineUnavailableReason(spec, context)) {
+      const unavailable = pipelineUnavailableReason(spec, context);
+      if (!unavailable) {
         const windows =
           spec.template === 'NEW_RELEASES'
             ? [
@@ -337,7 +338,7 @@ function requestsFor(
           if (!result.has(key)) result.set(key, { key, request, spec });
         }
       }
-      for (const key of defaultPipelineFallbacks(spec)) {
+      for (const key of defaultPipelineFallbacks(spec, unavailable)) {
         const fallback = resolvePipelineFallback(spec, key, byKey);
         if (fallback)
           queue.push({
