@@ -1,6 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import * as os from 'os';
+import {
+  MarketReportRow,
+  marketReportSql,
+  renderMarketReport,
+} from 'src/market/telemetry/market-report.sql';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { EVENT_POLICY, MonitoringEventKey } from './monitoring-events';
 import { REPORT_RECORD_TTL_SECONDS } from './monitoring-keys';
@@ -48,6 +53,8 @@ export type ReportData = {
       }
     | { available: false; reason: string };
   infra: InfraSnapshot | null;
+  /** WP13 Market discovery aggregates; null when unreadable. */
+  market: MarketReportRow | null;
   queryMs: number;
 };
 
@@ -84,13 +91,15 @@ export class MonitoringReportService {
 
   async collect(window: ReportWindow): Promise<ReportData> {
     const started = Date.now();
-    const [platform, payments, counters, sentry, infra] = await Promise.all([
-      this.platformMetrics(window),
-      this.paymentMetrics(window),
-      this.counterTotals(window),
-      this.sentryMetrics(window),
-      this.infra.snapshot().catch(() => null),
-    ]);
+    const [platform, payments, counters, sentry, infra, market] =
+      await Promise.all([
+        this.platformMetrics(window),
+        this.paymentMetrics(window),
+        this.counterTotals(window),
+        this.sentryMetrics(window),
+        this.infra.snapshot().catch(() => null),
+        this.marketMetrics(window),
+      ]);
     return {
       window,
       generatedAt: new Date(),
@@ -99,8 +108,28 @@ export class MonitoringReportService {
       counters,
       sentry,
       infra,
+      market,
       queryMs: Date.now() - started,
     };
+  }
+
+  /** WP13: one bounded read-only aggregate; never fails the report. */
+  private async marketMetrics(
+    window: ReportWindow,
+  ): Promise<MarketReportRow | null> {
+    try {
+      const [row] = await this.bounded(
+        this.prisma.$queryRaw<MarketReportRow[]>(
+          marketReportSql(window.start, window.end),
+        ),
+      );
+      return row ?? null;
+    } catch (error) {
+      this.logger.warn(
+        `Report metric "market" unavailable: ${describe(error)}`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -480,6 +509,7 @@ export class MonitoringReportService {
       counters: data.counters !== null ? 'ok' : 'unavailable',
       sentry: data.sentry.available ? 'ok' : 'unavailable',
       infra: data.infra ? 'ok' : 'unavailable',
+      market: data.market ? 'ok' : 'unavailable',
     };
   }
 
@@ -624,6 +654,7 @@ export class MonitoringReportService {
     const sections = [
       header,
       platform.join('\n'),
+      renderMarketReport(data.market).join('\n'),
       failures.join('\n'),
       sentry.join('\n'),
       infra.join('\n'),
