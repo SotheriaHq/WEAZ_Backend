@@ -138,7 +138,8 @@ export class MarketSectionController {
     // Published sections are only looked up when the pipeline route is usable.
     // Personal rails without a fallback keep their classic See All until R2
     // personalisation is on; "Picked for you" falls back and stays known.
-    const personal = marketActivationState().personal;
+    const activation = marketActivationState();
+    const personal = activation.personal;
     const known =
       key === 'explore-market' ||
       defaultPipelineSpecs().some(
@@ -146,7 +147,8 @@ export class MarketSectionController {
           spec.key === key &&
           (personal ||
             (spec.template !== 'RECENTLY_VIEWED' &&
-              spec.template !== 'FOLLOWED_BRANDS')),
+              spec.template !== 'FOLLOWED_BRANDS')) &&
+          (activation.regional || spec.template !== 'REGIONAL_POPULAR'),
       ) ||
       (pipelineRoute &&
         !!this.pipeline &&

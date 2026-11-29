@@ -77,7 +77,6 @@ export async function resolvePipelineSectionSource(input: {
       ...(input.productId ? { productId: input.productId } : {}),
       signal: input.signal,
       ...(await readPipelinePersonalState(tx, input.viewer)),
-      regionalEnabled: false,
       suppression: {
         targetKeys: new Set(),
         brandIds: new Set(),
@@ -156,7 +155,7 @@ export async function resolvePipelineSectionSource(input: {
           });
         }
       }
-      for (const name of defaultPipelineFallbacks(current.spec)) {
+      for (const name of defaultPipelineFallbacks(current.spec, unavailable)) {
         const fallback = resolvePipelineFallback(current.spec, name, byKey);
         if (fallback && fallback.status === 'ACTIVE')
           queue.push({

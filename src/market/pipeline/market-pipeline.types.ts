@@ -171,7 +171,9 @@ export type PipelineSource =
   | {
       readonly kind: 'affinity' | 'recently_viewed' | 'followed_brands';
       readonly viewerId: string;
-    };
+    }
+  /** WP12: the viewer's declared state, set by the server; never cached. */
+  | { readonly kind: 'regional'; readonly state: string };
 
 export interface PipelineSuppression {
   readonly targetKeys: ReadonlySet<string>;
@@ -196,6 +198,10 @@ export interface PipelineContext {
   /** The authenticated viewer, present only while personalEnabled is true. */
   readonly personalViewerId?: string;
   readonly regionalEnabled: boolean;
+  /** The viewer's declared state, present only while regionalEnabled is true. */
+  readonly regionalState?: string;
+  /** The declared state as written, used only in the regional title. */
+  readonly regionalStateLabel?: string;
   readonly tenure: ReadonlyMap<
     string,
     {

@@ -41,6 +41,12 @@ function processor() {
     refreshAffinity: jest
       .fn()
       .mockResolvedValue({ status: 'completed', rows: 2, removed: 1 }),
+    refreshRegional: jest.fn().mockResolvedValue({
+      status: 'completed',
+      rows: 5,
+      removed: 0,
+      states: 1,
+    }),
   };
   return {
     service,
@@ -185,6 +191,40 @@ describe('Market Intelligence flag gating', () => {
     await expect(target.process(job(jobs.features))).resolves.toMatchObject({
       status: 'completed',
       affinity: { status: 'failed' },
+    });
+    expect(service.publishSnapshot).toHaveBeenCalled();
+  });
+
+  it('builds per-state picks only when MARKET_REGIONAL_V1 is on in R2', async () => {
+    process.env.MARKET_FEATURES_V1 = 'true';
+    process.env.MARKET_PERSONAL_V1 = 'true';
+    process.env.MARKET_RAW_SIGNAL_RETENTION_HOURS = '720';
+    const off = processor();
+    await off.processor.process(job(jobs.features));
+    expect(off.service.refreshRegional).not.toHaveBeenCalled();
+
+    process.env.MARKET_REGIONAL_V1 = 'true';
+    const on = processor();
+    await expect(
+      on.processor.process(job(jobs.features)),
+    ).resolves.toMatchObject({
+      status: 'completed',
+      affinity: { status: 'completed' },
+      regional: { status: 'completed', rows: 5, states: 1 },
+    });
+    expect(on.service.refreshRegional).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the feature refresh when the per-state build fails', async () => {
+    process.env.MARKET_FEATURES_V1 = 'true';
+    process.env.MARKET_PERSONAL_V1 = 'true';
+    process.env.MARKET_RAW_SIGNAL_RETENTION_HOURS = '720';
+    process.env.MARKET_REGIONAL_V1 = 'true';
+    const { service, processor: target } = processor();
+    service.refreshRegional.mockRejectedValue(new Error('timeout'));
+    await expect(target.process(job(jobs.features))).resolves.toMatchObject({
+      status: 'completed',
+      regional: { status: 'failed' },
     });
     expect(service.publishSnapshot).toHaveBeenCalled();
   });

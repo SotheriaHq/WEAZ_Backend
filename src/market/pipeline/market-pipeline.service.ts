@@ -81,7 +81,8 @@ function productSource(source: PipelineSource): source is Extract<
       | 'complements'
       | 'affinity'
       | 'recently_viewed'
-      | 'followed_brands';
+      | 'followed_brands'
+      | 'regional';
   }
 > {
   return [
@@ -93,6 +94,7 @@ function productSource(source: PipelineSource): source is Extract<
     'affinity',
     'recently_viewed',
     'followed_brands',
+    'regional',
   ].includes(source.kind);
 }
 
@@ -266,6 +268,7 @@ export class MarketPipelineService {
         'SIMILAR_ITEMS',
         'AFFINITY',
         'RECENTLY_VIEWED',
+        'REGIONAL_POPULAR',
         'LOW_STOCK',
         'LOOKS',
         'CATEGORY_TILES',

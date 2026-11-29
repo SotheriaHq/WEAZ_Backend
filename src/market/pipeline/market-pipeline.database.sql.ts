@@ -137,6 +137,12 @@ function affinityScoreSql(viewerId: string): Prisma.Sql {
     +0.4*(0.6*${weight('brands', brand)}+0.4*${weight('categories', category)}))) FROM user_market_affinity taste
     WHERE taste."userId"=${viewerId}::uuid)`;
 }
+/** 0-1 share of the state's top intent; the (state, intent desc) index serves the max. */
+function regionalScoreSql(state: string): Prisma.Sql {
+  return Prisma.sql`(SELECT LEAST(1::float8,GREATEST(0::float8,regional."intent28d"/NULLIF((SELECT max(top."intent28d")
+    FROM market_item_features_regional top WHERE top.state=regional.state),0)))
+    FROM market_item_features_regional regional WHERE regional."productId"=p."_id" AND regional.state=${state})`;
+}
 function plainFeatures(order: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`jsonb_build_object('popularity',NULL,'quality',NULL,'trend',NULL,'trendRatio',NULL,'actors7d',NULL,'trendEligible',false,
     'intent7d',NULL,'minStock',NULL,'sourceOrder',${order},'similarity',NULL)`;
@@ -169,17 +175,20 @@ function productQuery(
   // (a 0-1 score), RECENTLY_VIEWED orders like CURATED (seconds since the view).
   const byOrder =
     source.kind === 'curated' || source.kind === 'recently_viewed';
-  const byScore = source.kind === 'similar' || source.kind === 'affinity';
+  const byScore =
+    source.kind === 'similar' ||
+    source.kind === 'affinity' ||
+    source.kind === 'regional';
   const orderValue =
     source.kind === 'recently_viewed'
       ? Prisma.sql`(SELECT extract(epoch FROM ${time}-max(viewed."createdAt"))::float8 FROM user_feed_signals viewed
     WHERE viewed."userId"=${source.viewerId}::uuid AND viewed."targetType"='PRODUCT' AND viewed."targetId"=p."_id"::text
       AND viewed."signalType" IN ('OPEN','PRODUCT_VIEW'))`
       : source.kind === 'curated'
-      ? Prisma.sql`(SELECT min(placement.position) FROM "FeaturedItem" placement WHERE placement."entityType"='PRODUCT'
+        ? Prisma.sql`(SELECT min(placement.position) FROM "FeaturedItem" placement WHERE placement."entityType"='PRODUCT'
     AND placement."entityId"=p."_id" AND placement."placementKey"=${source.placementKey} AND placement."isActive"
     AND placement."removedAt" IS NULL AND placement."startsAt"<=${time} AND placement."expiresAt">${time})`
-      : Prisma.sql`0::int`;
+        : Prisma.sql`0::int`;
   const similarityValue =
     source.kind === 'similar'
       ? Prisma.sql`(SELECT
@@ -193,7 +202,9 @@ function productQuery(
     FROM "Product" mp WHERE mp."_id"=${source.productId}::uuid)`
       : source.kind === 'affinity'
         ? affinityScoreSql(source.viewerId)
-        : Prisma.sql`NULL::float8`;
+        : source.kind === 'regional'
+          ? regionalScoreSql(source.state)
+          : Prisma.sql`NULL::float8`;
   // The key these sources sort by is needed for the order, its cursor and the
   // candidate. OFFSET 0 keeps it one evaluation per product; keys the sort does
   // not use stay in the select list, where only the served rows pay for them.
@@ -211,8 +222,7 @@ function productQuery(
   const order = sorted && byOrder ? sortedValue : orderValue;
   const stock =
     sorted && source.kind === 'low_stock' ? sortedValue : stockValue;
-  const similarity =
-    sorted && byScore ? sortedValue : similarityValue;
+  const similarity = sorted && byScore ? sortedValue : similarityValue;
   const features = Prisma.sql`jsonb_build_object('popularity',${popularity},'quality',${quality},'trend',${trend},'trendRatio',${pipelineTrendRatioSql('f')},'actors7d',${actors},
     'trendEligible',COALESCE(f."trendEligible",false),'intent7d',NULL,'minStock',${stock},'sourceOrder',${order},'similarity',${similarity})`;
   let ordering = Prisma.sql`p."firstPublishedAt" DESC,p."_id" DESC`;

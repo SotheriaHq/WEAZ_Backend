@@ -113,7 +113,6 @@ export async function buildMarketPipelinePage(input: {
         ...(input.productId ? { productId: input.productId } : {}),
         signal: input.signal,
         ...(await readPipelinePersonalState(tx, input.viewer)),
-        regionalEnabled: false,
         suppression: {
           targetKeys: new Set(),
           brandIds: new Set(),

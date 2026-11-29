@@ -214,11 +214,13 @@ async function main() {
       assert.deepEqual(await readPipelinePersonalState(prisma, { userId: s1 }, R1), {
         retentionHours: 24,
         personalEnabled: false,
+        regionalEnabled: false,
       });
       assert.deepEqual(await readPipelinePersonalState(prisma, { userId: s1 }, R2), {
         retentionHours: 720,
         personalEnabled: true,
         personalViewerId: s1,
+        regionalEnabled: false,
       });
       for (const viewer of [s2, s3])
         assert.equal((await readPipelinePersonalState(prisma, { userId: viewer }, R2)).personalEnabled, false);
