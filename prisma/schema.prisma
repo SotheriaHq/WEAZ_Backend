@@ -6582,51 +6582,6 @@ model MarketChipSet {
   @@index([surface, status, startsAt])
 }
 
-model MarketRankingProfile {
-  id                    String                       @id @default(uuid()) @map("_id") @db.Uuid
-  profileKey            String                       @unique @db.VarChar(80)
-  name                  String                       @db.VarChar(120)
-  description           String?                      @db.VarChar(500)
-  enabled               Boolean                      @default(false)
-  shadowMode            Boolean                      @default(true)
-  sectionKeys           Json?
-  formulaVersionId      String?                      @db.Uuid
-  formulaVersion        MarketRankingFormulaVersion? @relation(fields: [formulaVersionId], references: [id], onDelete: SetNull)
-  explorationPercent    Int                          @default(10)
-  brandMaxShare         Int                          @default(35)
-  aggregateTimeoutMs    Int                          @default(150)
-  rolloutPercent        Int                          @default(0)
-  fallbackDeterministic Boolean                      @default(true)
-  metadata              Json?
-  createdById           String?                      @db.Uuid
-  updatedById           String?                      @db.Uuid
-  createdAt             DateTime                     @default(now())
-  updatedAt             DateTime                     @updatedAt
-
-  @@index([enabled, shadowMode])
-  @@index([formulaVersionId])
-  @@index([createdById])
-  @@index([updatedById])
-}
-
-model MarketRankingFormulaVersion {
-  id           String                 @id @default(uuid()) @map("_id") @db.Uuid
-  versionKey   String                 @unique @db.VarChar(80)
-  name         String                 @db.VarChar(120)
-  status       String                 @default("DRAFT") @db.VarChar(40)
-  weights      Json
-  bounds       Json?
-  notes        String?                @db.Text
-  createdById  String?                @db.Uuid
-  createdAt    DateTime               @default(now())
-  activatedAt  DateTime?
-  deprecatedAt DateTime?
-  profiles     MarketRankingProfile[]
-
-  @@index([status, activatedAt])
-  @@index([createdById])
-}
-
 model MarketSuggestionBlockConfig {
   id                 String   @id @default(uuid()) @map("_id") @db.Uuid
   blockKey           String   @unique @db.VarChar(120)

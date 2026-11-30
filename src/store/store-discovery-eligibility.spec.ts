@@ -1,26 +1,6 @@
 import { StoreService } from './store.service';
 
 describe('Store public discovery boundaries', () => {
-  it('cannot replace the positive-price gate with zero-valued requested bounds', async () => {
-    const prisma = {
-      product: {
-        findMany: jest.fn().mockResolvedValue([]),
-        count: jest.fn().mockResolvedValue(0),
-      },
-    };
-    const service = new StoreService(
-      prisma as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    );
-    await service.getMarketplaceProducts({ minPrice: 0, maxPrice: 0 });
-    const where = prisma.product.findMany.mock.calls[0][0].where;
-    expect(where.price).toEqual({ gt: 0 });
-    expect(where.AND).toContainEqual({ price: { gte: 0, lte: 0 } });
-    expect(prisma.product.count).toHaveBeenCalledWith({ where });
-  });
-
   it.each(['DRAFT', 'IN_REVIEW', 'CHANGES_REQUESTED', 'REJECTED'])(
     'preserves a saved record but never discloses its new %s content',
     async (publicationStatus) => {

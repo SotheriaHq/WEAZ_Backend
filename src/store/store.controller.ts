@@ -12,9 +12,6 @@ import {
   ValidationPipe,
   UploadedFile,
   UseInterceptors,
-  Optional,
-  Header,
-  BadRequestException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { StoreService } from './store.service';
@@ -48,29 +45,12 @@ import { multerOptionsForFileType } from 'src/upload/upload-policy';
 import { FileType } from 'src/upload/upload.enums';
 import { Request } from 'express';
 import { LegalActionDto } from 'src/legal/dto/legal-acceptance.dto';
-import { MarketFlagsService } from '../market/market-flags.service';
-import { MarketCatalogService } from '../market/catalog/market-catalog.service';
-import {
-  createMarketCatalogScope,
-  MarketCatalogViewer,
-} from '../market/catalog/market-catalog-scope';
-import {
-  mapLegacyMarketPage,
-  parseLegacyMarketRoute,
-  isLegacyMarketCursor,
-  legacyMarketFallbackReason,
-  MarketLegacyFallbackLog,
-} from '../market/catalog/market-legacy-facade';
 
 @Controller()
 export class StoreController {
-  private readonly marketFallbackLog = new MarketLegacyFallbackLog();
-
   constructor(
     private readonly storeService: StoreService,
     private readonly sizeComputation: SizeComputationService,
-    @Optional() private readonly marketFlags?: MarketFlagsService,
-    @Optional() private readonly marketCatalog?: MarketCatalogService,
   ) {}
 
   private parseListParam(value?: string | string[]): string[] | undefined {
@@ -349,98 +329,6 @@ export class StoreController {
   @Throttle({ default: { limit: 120, ttl: 60000 } })
   async resolveProductBySlug(@Param('slug') slug: string, @Req() req: any) {
     return this.storeService.resolvePublicProductBySlug(slug, req.user?.id);
-  }
-
-  @UseGuards(OptionalJwtAuthGuard)
-  @Get(['products/market', 'store/products/market'])
-  @Header('Cache-Control', 'private, no-store')
-  @Throttle({ default: { limit: 120, ttl: 60000 } })
-  async getMarketplaceProducts(
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-    @Query('cursor') cursor?: string,
-    @Query('collectionId') collectionId?: string,
-    @Query('category') category?: string,
-    @Query('gender') gender?: string,
-    @Query('minPrice') minPrice?: string,
-    @Query('maxPrice') maxPrice?: string,
-    @Query('sizes') sizes?: string | string[],
-    @Query('colors') colors?: string | string[],
-    @Query('tags') tags?: string | string[],
-    @Query('onSale') onSale?: string,
-    @Query('isOnSale') isOnSale?: string,
-    @Query('isFeatured') isFeatured?: string,
-    @Query('sortBy') sortBy?: 'newest' | 'price_asc' | 'price_desc' | 'popular',
-    @Query('sort') sort?: 'newest' | 'price_asc' | 'price_desc' | 'popular',
-    @Query('q') q?: string,
-    @Query('search') search?: string,
-    @Req() req?: Request & { user?: { id?: string; sub?: string } },
-  ) {
-    const catalogEnabled = this.marketFlags?.isEnabled('CATALOG') ?? false;
-    if (!catalogEnabled && req) {
-      const currentCursor = new URL(
-        req.originalUrl,
-        'https://catalog.invalid',
-      ).searchParams.get('cursor');
-      if (currentCursor && !isLegacyMarketCursor(currentCursor))
-        throw new BadRequestException({
-          code: 'INVALID_CURSOR',
-          message: 'Refresh this list to continue after a Market update.',
-        });
-    }
-    if (catalogEnabled && this.marketCatalog && req) {
-      const route = parseLegacyMarketRoute(
-        new URL(req.originalUrl, 'https://catalog.invalid').searchParams,
-      );
-      if (route.kind === 'catalogue') {
-        const id = req.user?.id ?? req.user?.sub;
-        const viewer: MarketCatalogViewer = id ? { userId: id } : {};
-        const trusted = {
-          scope: createMarketCatalogScope({
-            key: 'catalog',
-            version: '1',
-            viewer,
-            ...(route.collectionId ? { collectionId: route.collectionId } : {}),
-          }),
-          fixedFilters: {},
-          includeTotal: true,
-          includeLegacyOptions: true,
-        };
-        try {
-          return mapLegacyMarketPage(
-            await this.marketCatalog.getPage(route.query, viewer, trusted),
-          );
-        } catch (error) {
-          // Refused before any database work: the existing V1 reader answers
-          // this unsigned request. Everything else surfaces unchanged.
-          const reason = legacyMarketFallbackReason(error, route);
-          if (!reason) throw error;
-          this.marketFallbackLog.record(reason);
-        }
-      }
-    }
-    const resolvedSortBy = sortBy ?? sort;
-    const resolvedOnSale =
-      this.parseBoolParam(onSale) ?? this.parseBoolParam(isOnSale);
-    const resolvedIsFeatured = this.parseBoolParam(isFeatured);
-
-    return this.storeService.getMarketplaceProducts({
-      page: page ? parseInt(page, 10) : 1,
-      limit: limit ? parseInt(limit, 10) : 40,
-      cursor,
-      collectionId,
-      category,
-      gender,
-      minPrice: minPrice ? parseFloat(minPrice) : undefined,
-      maxPrice: maxPrice ? parseFloat(maxPrice) : undefined,
-      sizes: this.parseListParam(sizes),
-      colors: this.parseListParam(colors),
-      tags: this.parseListParam(tags),
-      onSale: resolvedOnSale === true,
-      isFeatured: resolvedIsFeatured,
-      sortBy: resolvedSortBy,
-      search: resolveSearchQuery(q, search),
-    });
   }
 
   @UseGuards(OptionalJwtAuthGuard)

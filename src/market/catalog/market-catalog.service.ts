@@ -59,46 +59,6 @@ interface CatalogRow extends MarketOrderedRow {
   trendEligible?: boolean;
   trendScore?: number | null;
 }
-export interface MarketLegacySellingOptions {
-  readonly sizes: readonly string[];
-  readonly colors: readonly string[];
-  readonly sizeStock: unknown;
-  readonly slug?: string | null;
-  readonly isFeatured?: boolean;
-  readonly gender?: string;
-  readonly saleStartAt?: string | null;
-  readonly saleEndAt?: string | null;
-  readonly categoryType?: {
-    id: string;
-    categoryId: string;
-    slug: string;
-    name: string;
-  } | null;
-  readonly filters?: readonly {
-    dimensionId: string;
-    dimensionSlug: string;
-    dimensionName: string;
-    valueId: string;
-    valueSlug: string;
-    valueName: string;
-  }[];
-  readonly gallery?: readonly {
-    url: string;
-    fileId: string;
-    width: number | null;
-    height: number | null;
-    aspectRatio: number | null;
-  }[];
-  readonly variants: readonly {
-    id: string;
-    size: string | null;
-    color: string | null;
-    stock: number;
-    price: string | null;
-    sku: string | null;
-    colorHex: string | null;
-  }[];
-}
 export type MarketCatalogNotStartedReason =
   | 'ADMISSION'
   | 'CURSOR_CONFIGURATION';
@@ -171,8 +131,6 @@ export class MarketCatalogService {
     trusted?: {
       readonly scope: MarketCatalogScope;
       readonly fixedFilters: CanonicalMarketFilters;
-      readonly includeTotal?: boolean;
-      readonly includeLegacyOptions?: boolean;
     },
   ) {
     const request = parseMarketCatalogRequest(query);
@@ -183,9 +141,7 @@ export class MarketCatalogService {
       createMarketCatalogScope({ key: 'catalog', version: '1', viewer });
     const fixedFilters = trusted?.fixedFilters ?? {};
     const captured = await this.reads
-      .run((tx) =>
-        this.capturePage(tx, request, codec, scope, fixedFilters, trusted),
-      )
+      .run((tx) => this.capturePage(tx, request, codec, scope, fixedFilters))
       .catch((error: unknown) => {
         // Only the first admission precedes all database work. A refusal of
         // the later media authorization read is a failure of a query that ran.
@@ -197,10 +153,7 @@ export class MarketCatalogService {
         throw error;
       });
     const authorizedGallery = new Map<string, ReadonlySet<string>>();
-    const mediaOf = (card: CapturedMarketCard) =>
-      trusted?.includeLegacyOptions
-        ? card.product.media.map((media) => media.file)
-        : [card.file];
+    const mediaOf = (card: CapturedMarketCard) => [card.file];
     const logosOf = (cards: readonly CapturedMarketCard[]) =>
       cards.flatMap((card) =>
         card.logoFileId
@@ -371,52 +324,6 @@ export class MarketCatalogService {
             : null,
       },
       ...(captured.facets ? { facets: captured.facets } : {}),
-      ...(captured.total === undefined ? {} : { total: captured.total }),
-      ...(captured.legacyOptions === undefined
-        ? {}
-        : {
-            legacyOptions: new Map(
-              captured.cards
-                .filter((card) =>
-                  items.some((item) => item.id === card.product.id),
-                )
-                .map((card) => [
-                  card.product.id,
-                  {
-                    ...captured.legacyOptions!.get(card.product.id)!,
-                    slug: card.product.slug,
-                    saleStartAt:
-                      card.product.saleStartAt?.toISOString() ?? null,
-                    saleEndAt: card.product.saleEndAt?.toISOString() ?? null,
-                    gallery: card.product.media.flatMap((media) => {
-                      const url = authorizedGallery
-                        .get(card.product.id)
-                        ?.has(media.file.id)
-                        ? delivery.originals.get(media.file.id)
-                        : undefined;
-                      if (!url) return [];
-                      const width =
-                          media.file.width && media.file.width > 0
-                            ? media.file.width
-                            : null,
-                        height =
-                          media.file.height && media.file.height > 0
-                            ? media.file.height
-                            : null;
-                      return [
-                        {
-                          url,
-                          fileId: media.file.id,
-                          width,
-                          height,
-                          aspectRatio: width && height ? width / height : null,
-                        },
-                      ];
-                    }),
-                  },
-                ]),
-            ),
-          }),
     };
   }
 
@@ -501,10 +408,6 @@ export class MarketCatalogService {
     codec: MarketCursorCodec,
     scope: MarketCatalogScope,
     fixedFilters: CanonicalMarketFilters,
-    legacy?: {
-      readonly includeTotal?: boolean;
-      readonly includeLegacyOptions?: boolean;
-    },
   ) {
     const context = await captureMarketReadContext(tx, true, true);
     const { asOf } = context;
@@ -622,70 +525,6 @@ export class MarketCatalogService {
     const lookAhead = rows.length === scanLimit;
     if (lookAhead) rows = rows.slice(0, -1);
     const cards = await captureMarketCatalogCards(tx, { rows, asOf });
-    let total: number | undefined;
-    if (legacy?.includeTotal) {
-      const counts = await tx.$queryRaw<Array<{ count: string }>>(
-        isOrdered(sort)
-          ? Prisma.sql`SELECT count(*)::text AS count FROM "Product" p WHERE ${marketCatalogProductFiltersSql([request.filters, fixedFilters], asOf, 'p', scope)}${sort === 'newest' ? Prisma.sql` AND p."firstPublishedAt" IS NOT NULL AND p."firstPublishedAt"<=${asOf.toISOString()}::timestamptz` : Prisma.empty}`
-          : marketSnapshotPageSql({
-              epochId: availability.epoch!.id,
-              sort,
-              filters: request.filters,
-              fixedFilters,
-              scope,
-              now: asOf,
-              limit: 1,
-              countOnly: true,
-            }),
-      );
-      total = Number(counts[0]?.count);
-      if (!Number.isSafeInteger(total) || total < 0)
-        throw new ServiceUnavailableException({
-          code: 'CATALOGUE_COUNT_UNAVAILABLE',
-          message: 'The catalogue is updating. Please try again shortly.',
-        });
-    }
-    let legacyOptions:
-      | ReadonlyMap<string, MarketLegacySellingOptions>
-      | undefined;
-    if (legacy?.includeLegacyOptions) {
-      const options = cards.length
-        ? await tx.$queryRaw<
-            Array<{
-              id: string;
-              options: MarketLegacySellingOptions;
-              variantCount: bigint;
-              filterCount: bigint;
-            }>
-          >(Prisma.sql`SELECT p."_id" AS id,
-        jsonb_build_object('sizes',p.sizes,'colors',p.colors,'sizeStock',p."sizeStock",'gender',p.gender::text,'isFeatured',p."isFeatured",
-          'categoryType',CASE WHEN type."isActive" AND category."isActive" AND type."categoryId"=p."categoryId" THEN jsonb_build_object('id',type."_id",'categoryId',type."categoryId",'slug',type.slug,'name',type.name) ELSE NULL END,
-          'filters',COALESCE(filters.rows,'[]'::jsonb),'variants',COALESCE(variants.rows,'[]'::jsonb)) AS options,variants.count AS "variantCount",filters.count AS "filterCount"
-        FROM "Product" p
-        LEFT JOIN "CollectionCategoryType" type ON type."_id"=p."categoryTypeId"
-        LEFT JOIN "CollectionCategory" category ON category."_id"=p."categoryId"
-        LEFT JOIN LATERAL (
-          SELECT jsonb_agg(jsonb_build_object('id',v."_id",'size',v.size,'color',v.color,'stock',v.stock,'price',v.price::text,'sku',v.sku,'colorHex',v."colorHex") ORDER BY v."_id") AS rows,count(*) AS count
-          FROM (SELECT * FROM "ProductVariant" option_variant WHERE option_variant."productId"=p."_id" ORDER BY option_variant."_id" LIMIT 513) v
-        ) variants ON true LEFT JOIN LATERAL (
-          SELECT jsonb_agg(option_filter.payload ORDER BY option_filter.dimension,option_filter.value) AS rows,count(*) AS count FROM (
-            SELECT jsonb_build_object('dimensionId',d."_id",'dimensionSlug',d.slug,'dimensionName',d.name,'valueId',v."_id",'valueSlug',v.slug,'valueName',v.name) AS payload,d.slug AS dimension,v.slug AS value
-            FROM "EntityFilter" binding JOIN "FilterValue" v ON v."_id"=binding."filterValueId" AND v."isActive"
-            JOIN "FilterDimension" d ON d."_id"=v."dimensionId" AND d."isActive" AND 'PRODUCT'=ANY(d."appliesTo")
-            WHERE binding."entityType"='PRODUCT' AND binding."entityId"=p."_id" ORDER BY d.slug,v.slug LIMIT 257
-          ) option_filter
-        ) filters ON true WHERE p."_id" IN (${Prisma.join(cards.map((card) => Prisma.sql`${card.product.id}::uuid`))})`)
-        : [];
-      if (
-        options.some((row) => row.variantCount > 512n || row.filterCount > 256n)
-      )
-        throw new ServiceUnavailableException({
-          code: 'CATALOGUE_OPTIONS_LIMIT',
-          message:
-            'The catalogue options are updating. Please try again shortly.',
-        });
-      legacyOptions = new Map(options.map((row) => [row.id, row.options]));
-    }
     const facets = request.includeFacets
       ? await readMarketFacets(tx, {
           filters: request.filters,
@@ -697,8 +536,6 @@ export class MarketCatalogService {
     return {
       rows,
       cards,
-      total,
-      legacyOptions,
       lookAhead,
       sort,
       asOf,

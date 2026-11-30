@@ -3,9 +3,9 @@ import { StoreService } from './store.service';
 /**
  * What a product COST the brand is the brand's business, and nobody else's.
  *
- * `transformProduct` is the single serializer behind `GET /products/:id`,
- * `GET /products/market` and `GET /brands/:brandId/products`. All three answer
- * an unauthenticated request, and all three were emitting `costPerItem` and
+ * `transformProduct` is the single serializer behind `GET /products/:id` and
+ * `GET /brands/:brandId/products`. Both answer
+ * an unauthenticated request, and they were emitting `costPerItem` and
  * `profitMargin` — so any shopper browsing the market, or a competitor with
  * curl, could read every brand's unit cost and margin straight out of the
  * public feed.
