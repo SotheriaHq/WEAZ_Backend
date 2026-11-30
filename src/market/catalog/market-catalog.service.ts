@@ -1,7 +1,9 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -21,7 +23,11 @@ import {
   MarketCatalogRequest,
   parseMarketCatalogRequest,
 } from './market-catalog-request';
-import { CanonicalMarketFilters, marketFilterHash } from './market-filters';
+import {
+  CanonicalMarketFilters,
+  encodeMarketFilters,
+  marketFilterHash,
+} from './market-filters';
 import {
   MarketCatalogScope,
   MarketCatalogViewer,
@@ -48,6 +54,10 @@ import {
 import { captureMarketCatalogCardsBatched as captureMarketCatalogCards } from './market-catalog-card-batch';
 import { MarketFacetsResponse, readMarketFacets } from './market-facets';
 import { MarketFacetsCache } from './market-facets-cache';
+import {
+  MARKET_DEFAULT_FACETS_STORE,
+  MarketDefaultFacetsStore,
+} from './market-default-facets';
 import { validateMarketDimensionLayers } from './market-filter-dictionary';
 import { MARKET_FEATURE_MAX_SOURCE_AGE_MS } from '../intelligence/market-intelligence.contracts';
 import { rememberReadResource } from '../../auth/access/read-resource-context';
@@ -108,6 +118,9 @@ export class MarketCatalogService {
     private readonly reads: MarketCatalogReadService,
     private readonly media: MarketPublicMediaService,
     private readonly config: ConfigService,
+    @Optional()
+    @Inject(MARKET_DEFAULT_FACETS_STORE)
+    private readonly defaultFacets?: MarketDefaultFacetsStore,
   ) {}
 
   private codec(): MarketCursorCodec {
@@ -379,8 +392,16 @@ export class MarketCatalogService {
         ]),
       )
       .digest('base64url');
-    return this.facetCache.read(key, () =>
-      this.reads.run(async (tx) => {
+    // The worker precomputes exactly this read: no filters, no trusted scope
+    // and no hides. Anything else, or a missing/old value, reads live.
+    const precomputed =
+      !trusted &&
+      !fingerprint &&
+      encodeMarketFilters(request.filters).toString() === '';
+    return this.facetCache.read(key, async () => {
+      const stored = precomputed ? await this.defaultFacets?.read() : null;
+      if (stored) return { value: stored, cacheable: true };
+      return this.reads.run(async (tx) => {
         const context = await captureMarketReadContext(tx, false);
         await validateMarketDimensionLayers(tx, [
           request.filters,
@@ -398,8 +419,8 @@ export class MarketCatalogService {
           !identified ||
           (await marketSuppressionFingerprint(tx, viewer)) === fingerprint;
         return { value, cacheable };
-      }),
-    );
+      });
+    });
   }
 
   private async capturePage(
