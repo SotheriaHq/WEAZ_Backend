@@ -487,6 +487,15 @@ export class SubscriptionsService {
       userId,
       brandId,
     );
+    // A brand that has never published its store has no use for a plan yet:
+    // everything a plan unlocks needs a live store, and the notice would lead
+    // an unfinished brand toward Studio. Nothing is claimed, so the notice
+    // still arrives once the store is published.
+    const store = await this.prisma.brand.findUnique({
+      where: { id: resolved.brandId },
+      select: { storePublishedAt: true },
+    });
+    if (!store?.storePublishedAt) return { notice: null };
     return this.prisma.$transaction(async (tx) => {
       await this.lock(tx, resolved.brandId);
       const now = new Date();

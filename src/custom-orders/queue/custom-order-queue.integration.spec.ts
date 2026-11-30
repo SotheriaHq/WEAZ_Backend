@@ -107,6 +107,8 @@ integration('paid queue PostgreSQL transaction integration', () => {
         name: 'Queue integration fixture',
         ownerId,
         verificationStatus: 'APPROVED',
+        // A published store: the plan notice is only offered to one.
+        storePublishedAt: new Date('2026-10-01T00:00:00Z'),
         activeOrderCapOverride: 1,
         queueJumpEnabled: true,
       },
