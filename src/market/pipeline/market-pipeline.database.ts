@@ -143,6 +143,63 @@ function capturedRetrieve(
       .slice(0, request.limit);
   };
 }
+/**
+ * Public-pool source batches ignore the viewer (productScope reads `{}`), so
+ * identical concurrent batches can share one statement. When a shared pool in
+ * the candidate cache expires, every concurrent HOME request would otherwise
+ * run the same full cold batch at once. Each viewer's CURRENT suppression is
+ * still enforced later by currentPipelineSourcesSql; nothing is kept after the
+ * statement settles, so this is a stampede guard, not a cache.
+ */
+const publicPipelineBatches = new Map<
+  string,
+  Promise<readonly PipelineDatabaseRow[]>
+>();
+
+export function publicPipelineBatchKey(
+  requests: readonly {
+    readonly key: string;
+    readonly request: PipelineSourceRequest;
+  }[],
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify(
+        requests.map(({ key, request }) => [
+          key,
+          request.limit,
+          request.cachedIds ?? null,
+        ]),
+      ),
+    )
+    .digest('hex');
+}
+
+export async function sharePublicPipelineBatch(
+  key: string,
+  read: () => Promise<PipelineDatabaseRow[]>,
+): Promise<PipelineDatabaseRow[]> {
+  const running = publicPipelineBatches.get(key);
+  if (running) {
+    try {
+      // Followers get their own copy; rows are never shared by reference.
+      return structuredClone([...(await running)]);
+    } catch {
+      // The leader's request ended or timed out; read within this request.
+      return read();
+    }
+  }
+  const next = read();
+  publicPipelineBatches.set(key, next);
+  next
+    .finally(() => {
+      if (publicPipelineBatches.get(key) === next)
+        publicPipelineBatches.delete(key);
+    })
+    .catch(() => undefined);
+  return next;
+}
+
 export function pipelineRequestKey(request: PipelineSourceRequest): string {
   return createHash('sha256')
     .update(
@@ -449,15 +506,22 @@ export async function captureMarketPipelinePage(
         });
     }
   }
-  const rows = requests.length
-    ? await tx.$queryRaw<PipelineDatabaseRow[]>(
-        marketPlanIf(
-          isUnfilteredMarketRead(input.context.filters),
-          'page-sources',
-          pipelineBatchSourcesSql(requests, input.viewer),
-        ),
-      )
-    : [];
+  const readBatch = () =>
+    tx.$queryRaw<PipelineDatabaseRow[]>(
+      marketPlanIf(
+        isUnfilteredMarketRead(input.context.filters),
+        'page-sources',
+        pipelineBatchSourcesSql(requests, input.viewer),
+      ),
+    );
+  const rows = !requests.length
+    ? []
+    : requests.every(({ request }) => request.suppressionMode === 'public_pool')
+      ? await sharePublicPipelineBatch(
+          publicPipelineBatchKey(requests),
+          readBatch,
+        )
+      : await readBatch();
   if (rows.length > requests.length * 61)
     throw new RangeError('Source batch overflow');
   const rowsByRequest = new Map<string, PipelineDatabaseRow[]>();

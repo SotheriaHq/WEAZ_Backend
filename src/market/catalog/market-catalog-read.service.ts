@@ -186,7 +186,9 @@ export function marketReadSetupSql(transactionMs?: number): string {
   const lockMs = Math.min(250, transactionMs ?? 250);
   return (
     'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;' +
-    `SET LOCAL statement_timeout=${statementMs};SET LOCAL lock_timeout=${lockMs}` +
+    // JIT never pays off inside these short budgets: on a large catalogue a
+    // custom plan crosses jit_above_cost and compiling alone took ~400 ms.
+    `SET LOCAL statement_timeout=${statementMs};SET LOCAL lock_timeout=${lockMs};SET LOCAL jit=off` +
     (transactionMs === undefined
       ? ''
       : `;SET LOCAL transaction_timeout=${transactionMs}`)

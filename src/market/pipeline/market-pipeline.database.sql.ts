@@ -262,8 +262,8 @@ function productQuery(
     FROM "Product" p JOIN "Brand" b ON b."_id"=p."brandId"
     LEFT JOIN "CollectionCategory" category ON category."_id"=p."categoryId"
     LEFT JOIN "CollectionCategoryType" category_type ON category_type."_id"=p."categoryTypeId"
-    LEFT JOIN market_item_feature_snapshots f ON f."productId"=p."_id" AND f."epochId"=${epoch}::uuid
-      AND f."sourceFeatureSchemaVersion"=1 AND f."sourcePolicyVersion"=1
+    LEFT JOIN LATERAL (SELECT * FROM market_item_feature_snapshots f WHERE f."epochId"=${epoch}::uuid AND f."productId"=p."_id"
+      AND f."sourceFeatureSchemaVersion"=1 AND f."sourcePolicyVersion"=1 LIMIT 1) f ON true
     ${sorted ? Prisma.sql`CROSS JOIN LATERAL (SELECT ${sorted} AS value OFFSET 0) sorted` : Prisma.empty}
     WHERE ${eligibility} AND ${restriction} AND p."firstPublishedAt" IS NOT NULL AND p."firstPublishedAt"<=${time}
     ORDER BY ${ordering} ${options.unbounded ? Prisma.empty : Prisma.sql`LIMIT ${Math.min(request.limit, 61)}`}`;
