@@ -615,6 +615,42 @@ describe('catalogue service boundary and composed read', () => {
       }),
     });
   });
+  it('shares cached facet counts between viewers without hides', async () => {
+    const { service, query } = fixture();
+    query.mockResolvedValue([{ fingerprint: null }]);
+    jest.mocked(readMarketFacets).mockClear();
+    jest.mocked(readMarketFacets).mockResolvedValue({ colors: [] });
+    await service.facets(new URLSearchParams('color=red'), { userId: first });
+    await service.facets(new URLSearchParams('color=red'), { userId: second });
+    await service.facets(new URLSearchParams('color=red'));
+    expect(readMarketFacets).toHaveBeenCalledTimes(1);
+    await service.facets(new URLSearchParams('color=blue'));
+    expect(readMarketFacets).toHaveBeenCalledTimes(2);
+  });
+  it('keys cached facet counts by the viewer hides', async () => {
+    const { service, query } = fixture();
+    jest.mocked(readMarketFacets).mockClear();
+    jest.mocked(readMarketFacets).mockResolvedValue({ colors: [] });
+    query.mockResolvedValue([{ fingerprint: 'hides-a' }]);
+    await service.facets(new URLSearchParams(''), { userId: first });
+    await service.facets(new URLSearchParams(''), { userId: first });
+    expect(readMarketFacets).toHaveBeenCalledTimes(1);
+    query.mockResolvedValue([{ fingerprint: 'hides-b' }]);
+    await service.facets(new URLSearchParams(''), { userId: first });
+    expect(readMarketFacets).toHaveBeenCalledTimes(2);
+  });
+  it('does not cache counts when the hides change during the read', async () => {
+    const { service, query } = fixture();
+    jest.mocked(readMarketFacets).mockClear();
+    jest.mocked(readMarketFacets).mockResolvedValue({ colors: [] });
+    query
+      .mockResolvedValueOnce([{ fingerprint: 'before' }])
+      .mockResolvedValueOnce([{ fingerprint: 'after' }])
+      .mockResolvedValue([{ fingerprint: 'before' }]);
+    await service.facets(new URLSearchParams(''), { userId: first });
+    await service.facets(new URLSearchParams(''), { userId: first });
+    expect(readMarketFacets).toHaveBeenCalledTimes(2);
+  });
   it.each([
     'surface=HOME',
     'surface=CATALOG&surface=CATALOG',

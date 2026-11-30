@@ -7,7 +7,10 @@ import {
   marketCatalogLayerFiltersSql,
   marketCatalogProductFiltersSql,
 } from './market-filter.sql';
-import { marketStockSelectionSql } from './market-stock-selection.sql';
+import {
+  marketStockOptionRowsSql,
+  marketStockSelectionSql,
+} from './market-stock-selection.sql';
 import { MarketCatalogScope } from './market-catalog-scope';
 
 export const MARKET_FACET_LIMITS = Object.freeze({
@@ -48,6 +51,31 @@ export const sizeVocabulary = Prisma.sql`SELECT unnest(p.sizes) AS value
 export const colorVocabulary = Prisma.sql`SELECT unnest(p.colors) AS value
   WHERE p."customOrderEnabled"=true OR NOT EXISTS(SELECT 1 FROM "ProductVariant" any_variant WHERE any_variant."productId"=p."_id")
   UNION SELECT v.color FROM "ProductVariant" v WHERE v."productId"=p."_id" AND v.stock>0`;
+
+/** The same vocabularies over a whole relation (aliased `p`) in one pass each,
+ * instead of one lateral per product. Rows may repeat; callers take DISTINCT. */
+const sizeVocabularyRows = (source: Prisma.Sql) =>
+  Prisma.sql`SELECT unnest(p.sizes) AS value FROM ${source} p
+  UNION ALL SELECT v.size FROM ${source} p JOIN "ProductVariant" v ON v."productId"=p."_id" AND v.stock>0
+  UNION ALL SELECT s.key FROM ${source} p CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(p."sizeStock"::jsonb)='object'
+    THEN p."sizeStock"::jsonb ELSE '{}'::jsonb END) s WHERE ${positiveWhole(Prisma.sql`s.value`)}`;
+const colorVocabularyRows = (source: Prisma.Sql) =>
+  Prisma.sql`SELECT unnest(p.colors) AS value FROM ${source} p
+  WHERE p."customOrderEnabled"=true OR NOT EXISTS(SELECT 1 FROM "ProductVariant" any_variant WHERE any_variant."productId"=p."_id")
+  UNION ALL SELECT v.color FROM ${source} p JOIN "ProductVariant" v ON v."productId"=p."_id" AND v.stock>0`;
+
+/** `option_rows`, `tokens` and `counts` CTEs: distinct products per token.
+ * Each distinct raw option is normalised once, not once per product row.
+ * `token` must read `raw.value`. */
+const optionCounts = (token: Prisma.Sql, rows: Prisma.Sql) =>
+  Prisma.sql`option_rows AS MATERIALIZED (
+    SELECT DISTINCT id,value FROM (${rows}) admitted WHERE value IS NOT NULL
+  ), tokens AS (
+    SELECT raw.value AS raw,${token} AS value FROM (SELECT DISTINCT value FROM option_rows) raw
+  ), counts AS (
+    SELECT t.value,count(DISTINCT o.id) AS count
+    FROM option_rows o JOIN tokens t ON t.raw=o.value GROUP BY 1
+  )`;
 
 /** Bound the transferred rows, preserve selected approved options, and expose
  * the pre-limit cardinality. No per-option database round trips. */
@@ -231,13 +259,17 @@ export function marketFacetQueries(
   const colors = boundedOptions(
     Prisma.sql`WITH vocabulary AS (
     SELECT DISTINCT lower(${normalizeTokenSql(Prisma.sql`option.value`)}) AS value
-    FROM ${products} p CROSS JOIN LATERAL (${colorVocabulary}) option
-  ), counts AS (
-    SELECT lower(${normalizeTokenSql(Prisma.sql`option.value`)}) AS value,count(DISTINCT p."_id") AS count
-    FROM ${products} p CROSS JOIN LATERAL (${colorVocabulary}) option
-    WHERE ${predicate('color')} AND ${marketStockSelectionSql(stockLayers('color'), 'p', { color: Prisma.sql`option.value` })}
-    GROUP BY 1
-  ) SELECT ${row(
+    FROM (SELECT DISTINCT value FROM (${colorVocabularyRows(products)}) raw) option
+  ), color_base AS MATERIALIZED (
+    SELECT p.* FROM ${products} p WHERE ${predicate('color')}
+  ), ${optionCounts(
+    Prisma.sql`lower(${normalizeTokenSql(Prisma.sql`raw.value`)})`,
+    marketStockOptionRowsSql(
+      stockLayers('color'),
+      Prisma.sql`color_base`,
+      'color',
+    ),
+  )} SELECT ${row(
     'color',
     Prisma.sql`v.value`,
     Prisma.sql`v.value`,
@@ -258,21 +290,21 @@ export function marketFacetQueries(
   const sizes = boundedOptions(
     Prisma.sql`WITH base AS MATERIALIZED (
     SELECT p.* FROM ${products} p WHERE ${predicate('size')}
-  ), custom AS (SELECT count(*) AS count FROM base p WHERE ${custom}), vocabulary AS (
+  ), custom AS (SELECT count(*) AS count FROM base p WHERE ${custom}), stock_base AS (
+    SELECT p.* FROM base p WHERE NOT (${custom})
+  ), vocabulary AS (
     SELECT DISTINCT ${normalizeTokenSql(Prisma.sql`option.value`)} AS value
-    FROM ${products} p CROSS JOIN LATERAL (${sizeVocabulary}) option
+    FROM (SELECT DISTINCT value FROM (${sizeVocabularyRows(products)}) raw) option
     ${
       filters.sizes?.length
         ? Prisma.sql`UNION SELECT unnest(ARRAY[${Prisma.join([...filters.sizes])}]::text[])
       WHERE EXISTS(SELECT 1 FROM ${products} p WHERE p."customOrderEnabled"=true)`
         : Prisma.empty
     }
-  ), counts AS (
-    SELECT ${normalizeTokenSql(Prisma.sql`option.value`)} AS value,count(DISTINCT p."_id") AS count
-    FROM base p CROSS JOIN LATERAL (${sizeVocabulary}) option
-    WHERE NOT (${custom}) AND ${marketStockSelectionSql(sizeLayers, 'p', { size: Prisma.sql`option.value`, channel: 'STOCK' })}
-    GROUP BY 1
-  ) SELECT ${row(
+  ), ${optionCounts(
+    normalizeTokenSql(Prisma.sql`raw.value`),
+    marketStockOptionRowsSql(sizeLayers, Prisma.sql`stock_base`, 'size'),
+  )} SELECT ${row(
     'size',
     Prisma.sql`v.value`,
     Prisma.sql`v.value`,

@@ -102,3 +102,100 @@ export function marketStockSelectionSql(
   if (channel === 'STOCK') return Prisma.sql`(${variant} OR (${aggregate}))`;
   return Prisma.sql`(${custom} OR ${variant} OR (${aggregate}))`;
 }
+
+const positiveWholeSql = (value: Prisma.Sql) => Prisma.sql`CASE
+  WHEN jsonb_typeof(${value})='number' THEN
+    (${value} #>> '{}')::numeric BETWEEN 1 AND 2147483647
+    AND trunc((${value} #>> '{}')::numeric)=(${value} #>> '{}')::numeric
+  ELSE false END`;
+const listColorSql = (
+  lists: readonly (readonly string[])[],
+  value: Prisma.Sql,
+) =>
+  lists.map(
+    (colors) => Prisma.sql`lower(${normalizeTokenSql(value)}) IN (
+      ${Prisma.join(colors.map((color) => Prisma.sql`lower(${normalizeTokenSql(Prisma.sql`${color}::text`)})`))}
+    )`,
+  );
+const listSizeSql = (
+  lists: readonly (readonly string[])[],
+  value: Prisma.Sql,
+) =>
+  lists.map(
+    (sizes) =>
+      Prisma.sql`${normalizeTokenSql(value)} IN (${Prisma.join(sizes.map((size) => normalizeTokenSql(Prisma.sql`${size}::text`)))})`,
+  );
+const andSql = (conditions: readonly Prisma.Sql[]) =>
+  conditions.length
+    ? Prisma.sql`AND ${Prisma.join(conditions, ' AND ')}`
+    : Prisma.empty;
+
+/**
+ * Set-based form of evaluating `marketStockSelectionSql(layers, 'p',
+ * { [facet]: option })` once per product × vocabulary option. Returns rows
+ * `(id, value)`: every raw option of a product in `source` (a relation aliased
+ * `p`) for which that per-option predicate holds. Every admitted option is
+ * already in the product's facet vocabulary, so grouping these rows by token
+ * gives the same counts without the product × option cross join.
+ * Colour uses the ANY channel; size uses the STOCK channel (the caller counts
+ * the custom-fit channel separately).
+ */
+export function marketStockOptionRowsSql(
+  layers: readonly CanonicalMarketFilters[],
+  source: Prisma.Sql,
+  facet: 'color' | 'size',
+): Prisma.Sql {
+  const colorLists = layers.flatMap((filters) =>
+    filters.colors?.length ? [filters.colors] : [],
+  );
+  const sizeLists = layers.flatMap((filters) =>
+    filters.sizes?.length ? [filters.sizes] : [],
+  );
+  const stockSizes = Prisma.sql`jsonb_each(CASE WHEN jsonb_typeof(p."sizeStock"::jsonb)='object'
+      THEN p."sizeStock"::jsonb ELSE '{}'::jsonb END) stock_size`;
+  const noVariant = Prisma.sql`NOT EXISTS (SELECT 1 FROM "ProductVariant" any_variant
+    WHERE any_variant."productId"=p."_id")`;
+  const variantRows = (
+    value: Prisma.Sql,
+  ) => Prisma.sql`SELECT p."_id" AS id,${value} AS value
+    FROM ${source} p JOIN "ProductVariant" v ON v."productId"=p."_id" AND v.stock>0
+    ${andSql(listColorSql(colorLists, Prisma.sql`v.color`))}
+    ${andSql(listSizeSql(sizeLists, Prisma.sql`v.size`))}`;
+  if (facet === 'size') {
+    const productColor = colorLists.length
+      ? Prisma.sql`AND EXISTS (SELECT 1 FROM unnest(p.colors) filter_color
+          WHERE ${Prisma.join(listColorSql(colorLists, Prisma.sql`filter_color`), ' AND ')})`
+      : Prisma.empty;
+    return Prisma.sql`${variantRows(Prisma.sql`v.size`)}
+    UNION ALL SELECT p."_id",stock_size.key
+    FROM ${source} p CROSS JOIN LATERAL ${stockSizes}
+    WHERE ${positiveWholeSql(Prisma.sql`stock_size.value`)}
+      ${andSql(listSizeSql(sizeLists, Prisma.sql`stock_size.key`))}
+      AND ${noVariant} ${productColor}`;
+  }
+  const permitsCustom = layers.every(
+    (filters) => filters.fulfilment !== 'READY_TO_WEAR' && !filters.inStockOnly,
+  );
+  const colorMatch = andSql(listColorSql(colorLists, Prisma.sql`option_color`));
+  const productSize = sizeLists.length
+    ? Prisma.sql`AND EXISTS (SELECT 1 FROM ${stockSizes}
+        WHERE ${Prisma.join(listSizeSql(sizeLists, Prisma.sql`stock_size.key`), ' AND ')}
+          AND ${positiveWholeSql(Prisma.sql`stock_size.value`)})`
+    : Prisma.empty;
+  return Prisma.join(
+    [
+      ...(permitsCustom
+        ? [
+            Prisma.sql`SELECT p."_id" AS id,option_color AS value
+    FROM ${source} p CROSS JOIN LATERAL unnest(p.colors) option_color
+    WHERE p."customOrderEnabled"=true ${colorMatch}`,
+          ]
+        : []),
+      variantRows(Prisma.sql`v.color`),
+      Prisma.sql`SELECT p."_id",option_color
+    FROM ${source} p CROSS JOIN LATERAL unnest(p.colors) option_color
+    WHERE ${noVariant} ${colorMatch} ${productSize}`,
+    ],
+    ' UNION ALL ',
+  );
+}

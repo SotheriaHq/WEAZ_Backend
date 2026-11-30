@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -25,6 +26,7 @@ import {
   MarketCatalogScope,
   MarketCatalogViewer,
   createMarketCatalogScope,
+  marketCatalogOwnerSql,
   marketCatalogSourceContext,
   marketCatalogViewerContext,
 } from './market-catalog-scope';
@@ -44,7 +46,8 @@ import {
   hydrateMarketCatalogCards,
 } from './market-catalog-cards';
 import { captureMarketCatalogCardsBatched as captureMarketCatalogCards } from './market-catalog-card-batch';
-import { readMarketFacets } from './market-facets';
+import { MarketFacetsResponse, readMarketFacets } from './market-facets';
+import { MarketFacetsCache } from './market-facets-cache';
 import { validateMarketDimensionLayers } from './market-filter-dictionary';
 import { MARKET_FEATURE_MAX_SOURCE_AGE_MS } from '../intelligence/market-intelligence.contracts';
 import { rememberReadResource } from '../../auth/access/read-resource-context';
@@ -114,8 +117,33 @@ const isOrdered = (
 ): sort is 'newest' | 'price_asc' | 'price_desc' =>
   ['newest', 'price_asc', 'price_desc'].includes(sort);
 
+/** Identity of the viewer's active hides; '' when there are none. */
+async function marketSuppressionFingerprint(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  viewer: MarketCatalogViewer,
+): Promise<string> {
+  const rows = await tx.$queryRaw<Array<{ fingerprint: string | null }>>`
+    SELECT md5(string_agg(s."_id"::text||':'||s."updatedAt"::text||':'||coalesce(s."expiresAt"::text,''),
+      ',' ORDER BY s."_id"))::text AS fingerprint
+    FROM user_content_suppressions s
+    WHERE ${marketCatalogOwnerSql(viewer)}
+      AND (s."expiresAt" IS NULL OR s."expiresAt">clock_timestamp())`;
+  return (Array.isArray(rows) && rows[0]?.fingerprint) || '';
+}
+
 @Injectable()
 export class MarketCatalogService {
+  private readonly logger = new Logger(MarketCatalogService.name);
+  private readonly facetCache = new MarketFacetsCache<MarketFacetsResponse>(
+    undefined,
+    (error) =>
+      this.logger.warn(
+        JSON.stringify({
+          event: 'market_facets_refresh_failed',
+          message: error instanceof Error ? error.message : 'unknown',
+        }),
+      ),
+  );
   constructor(
     private readonly reads: MarketCatalogReadService,
     private readonly media: MarketPublicMediaService,
@@ -424,26 +452,47 @@ export class MarketCatalogService {
         code: 'INVALID_FILTER',
         message: 'Facet counts do not accept pagination or sort controls.',
       });
-    return this.reads.run(async (tx) => {
-      const context = await captureMarketReadContext(tx, false);
-      await validateMarketDimensionLayers(tx, [
-        request.filters,
-        trusted?.fixedFilters ?? {},
-        ...(trusted?.scope.filterLayers ?? []),
-      ]);
-      return readMarketFacets(tx, {
-        filters: request.filters,
-        fixedFilters: trusted?.fixedFilters,
-        now: context.asOf,
-        scope:
-          trusted?.scope ??
-          createMarketCatalogScope({
-            key: 'catalog',
-            version: '1',
-            viewer,
-          }),
-      });
-    });
+    const scope =
+      trusted?.scope ??
+      createMarketCatalogScope({ key: 'catalog', version: '1', viewer });
+    // The viewer changes the counts only through their active hides, so every
+    // viewer without hides shares one entry; a hide or unhide changes the key.
+    const identified = Boolean(viewer.userId || viewer.anonymousSessionId);
+    const fingerprint = identified
+      ? await this.reads.run((tx) => marketSuppressionFingerprint(tx, viewer))
+      : '';
+    const shared = { ...scope, viewer: undefined };
+    const key = createHash('sha256')
+      .update(
+        JSON.stringify([
+          shared,
+          trusted?.fixedFilters ?? {},
+          request.filters,
+          fingerprint,
+        ]),
+      )
+      .digest('base64url');
+    return this.facetCache.read(key, () =>
+      this.reads.run(async (tx) => {
+        const context = await captureMarketReadContext(tx, false);
+        await validateMarketDimensionLayers(tx, [
+          request.filters,
+          trusted?.fixedFilters ?? {},
+          ...(trusted?.scope.filterLayers ?? []),
+        ]);
+        const value = await readMarketFacets(tx, {
+          filters: request.filters,
+          fixedFilters: trusted?.fixedFilters,
+          now: context.asOf,
+          scope,
+        });
+        // Store only when the hides the counts used are the ones in the key.
+        const cacheable =
+          !identified ||
+          (await marketSuppressionFingerprint(tx, viewer)) === fingerprint;
+        return { value, cacheable };
+      }),
+    );
   }
 
   private async capturePage(
