@@ -270,8 +270,19 @@ FOR EACH ROW EXECUTE FUNCTION aru_market_flags_file_variant();
 ANALYZE "Product", "Brand", "User", "StoreCollection", "StoreCollectionProduct",
   "ProductMedia", "FileUpload", "FileVariant";
 
--- Backfill: the BEFORE trigger replaces this value with the computed flags.
-UPDATE "Product" SET "marketEligibleBase" = false;
+-- Backfill the flags and nothing else. Every BEFORE UPDATE trigger on Product
+-- would run for each row (trg_product_publication_dates would infer
+-- firstPublishedAt and trg_product_price_cache would recompute effectivePrice),
+-- doing the bounded market backfill's work inside this transaction. Product's
+-- user triggers are off for this one statement, and the flags are computed
+-- explicitly. Rows already correct are left alone.
+ALTER TABLE "Product" DISABLE TRIGGER USER;
+UPDATE "Product" p
+SET "marketEligibleBase" = aru_market_product_base_eligible(p),
+    "marketCoverReady" = aru_market_product_cover_ready(p)
+WHERE p."marketEligibleBase" IS DISTINCT FROM aru_market_product_base_eligible(p)
+   OR p."marketCoverReady" IS DISTINCT FROM aru_market_product_cover_ready(p);
+ALTER TABLE "Product" ENABLE TRIGGER USER;
 
 -- Statistics again, now that the flags hold real values: the readers filter on
 -- them, and stats taken before the backfill say every flag is false, which
