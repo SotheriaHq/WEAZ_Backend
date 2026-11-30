@@ -21,7 +21,7 @@ describe('private billing settings and shared notice tracker', () => {
       brand: {
         findUnique: jest
           .fn()
-          .mockResolvedValue({}),
+          .mockResolvedValue({ storePublishedAt: new Date('2026-10-01') }),
       },
       subscriptionTier: {
         findUnique: jest.fn(({ where }) => ({
@@ -99,6 +99,17 @@ describe('private billing settings and shared notice tracker', () => {
       (await service.claimNotice('owner', 'brand-one')).notice?.tierKey,
     ).toBe('THREAD');
   });
+  it.each([null, { storePublishedAt: null }])(
+    'shows no notice, and claims nothing, before the store is published (%j)',
+    async (brand) => {
+      prisma.brand.findUnique.mockResolvedValue(brand);
+      expect(
+        (await service.claimNotice('owner', 'brand-one')).notice,
+      ).toBeNull();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.subscriptionNoticeReceipt.upsert).not.toHaveBeenCalled();
+    },
+  );
   it('rejects another brand’s history cursor and bounds the page to 25', async () => {
     prisma.brandSubscriptionInvoice.findFirst.mockResolvedValue(null);
     await expect(
