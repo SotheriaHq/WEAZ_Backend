@@ -12,7 +12,9 @@ import {
   ValidationPipe,
   UploadedFile,
   UseInterceptors,
+  NotFoundException,
 } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { StoreService } from './store.service';
 import { CreateProductDto, UpdateProductDto } from './dto/create-product.dto';
@@ -45,6 +47,15 @@ import { multerOptionsForFileType } from 'src/upload/upload-policy';
 import { FileType } from 'src/upload/upload.enums';
 import { Request } from 'express';
 import { LegalActionDto } from 'src/legal/dto/legal-acceptance.dto';
+
+/**
+ * Product ids are UUIDs. Any other path segment (for example the retired
+ * /products/market) names no product: answer 404 instead of letting the
+ * database reject the cast as a server error.
+ */
+function assertProductId(productId: string) {
+  if (!isUUID(productId)) throw new NotFoundException('Product not found');
+}
 
 @Controller()
 export class StoreController {
@@ -335,6 +346,7 @@ export class StoreController {
   @Get(['products/:id/bag-status', 'store/products/:id/bag-status'])
   @Throttle({ default: { limit: 120, ttl: 60000 } })
   async getProductBagStatus(@Param('id') productId: string, @Req() req: any) {
+    assertProductId(productId);
     return this.storeService.getProductBagStatus(productId, req.user?.id);
   }
 
@@ -369,6 +381,7 @@ export class StoreController {
     @Req() req: any,
     @Query('includeDeleted') includeDeleted?: string,
   ) {
+    assertProductId(productId);
     const includeDeletedFlag = this.parseBoolParam(includeDeleted) === true;
     return this.storeService.getProduct(
       productId,

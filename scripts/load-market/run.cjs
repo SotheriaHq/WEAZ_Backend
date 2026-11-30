@@ -27,6 +27,7 @@ const { marketSnapshotPageSql } = require('../../src/market/catalog/market-snaps
 const { marketFacetQueries, marketFacetStatementSql } = require('../../src/market/catalog/market-facets.sql');
 const { pipelineBatchSourcesSql } = require('../../src/market/pipeline/market-pipeline.database.sql');
 const { pipelineRequestKey } = require('../../src/market/pipeline/market-pipeline.database');
+const { createMarketPlanNames, marketPlan } = require('../../src/market/catalog/market-read-plans');
 const { seedCatalogue } = require('../lib/search-quality-fixture.cjs');
 const { seedWithoutMarketFlagTriggers } = require('../lib/market-eligibility-flags-fixture.cjs');
 
@@ -58,10 +59,20 @@ function percentile(sorted, p) {
   return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
 }
 
+// Statements marked with marketPlan() are named prepared statements in
+// production (market-read-prisma.service.ts), so their plans are reused per
+// connection. Sending them unnamed would re-plan every call and measure a path
+// production never takes.
+const planNames = createMarketPlanNames();
+const send = (pool, sql) => {
+  const name = planNames({ sql: sql.text });
+  return pool.query(name ? { name, text: sql.text, values: sql.values } : { text: sql.text, values: sql.values });
+};
+
 async function measure(pool, name, build) {
   const cold = performance.now();
   const first = build();
-  await pool.query(first.text, first.values);
+  await send(pool, first);
   const coldMs = performance.now() - cold;
   const samples = [];
   let errors = 0;
@@ -73,7 +84,7 @@ async function measure(pool, name, build) {
         const sql = build();
         const started = performance.now();
         try {
-          await pool.query(sql.text, sql.values);
+          await send(pool, sql);
           samples.push(performance.now() - started);
         } catch (error) {
           errors++;
@@ -226,7 +237,9 @@ async function main() {
         fixedFilterLayers: [{}],
         filters: {},
         asOf: now,
-        epoch: null,
+        // Production requests popular/trending only with a READY epoch
+        // (pipelineUnavailableReason), so the measured batch carries it too.
+        epoch: { id: epoch.id },
         limit: 61,
         suppressionMode: 'public_pool',
         signal: new AbortController().signal,
@@ -255,7 +268,9 @@ async function main() {
             Prisma.sql`SELECT ${index}::int AS "group",COALESCE(jsonb_agg(to_jsonb(facet_row)),'[]'::jsonb) AS rows FROM (${query}) facet_row`,
         ),
       ));
-    await run('home_sources_miss', () => pipelineBatchSourcesSql(sources, {}));
+    // Unfiltered home sources are marked 'page-sources' exactly as
+    // market-pipeline.database.ts does, so they reuse a prepared plan.
+    await run('home_sources_miss', () => marketPlan('page-sources', pipelineBatchSourcesSql(sources, {})));
     await run('signal_ingest', () => {
       const user = pick(userIds);
       const values = [];
