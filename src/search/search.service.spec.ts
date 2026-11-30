@@ -290,11 +290,10 @@ describe('SearchService', () => {
       ([sql]: any[]) => sql.values,
     );
 
-    expect(sqlText).toContain('p."publicationStatus"');
+    // WP17: the stored flag carries publication, archive and store rules;
+    // publishAt depends on the clock and stays live.
+    expect(sqlText).toContain('p."marketEligibleBase" = true');
     expect(sqlText).toContain('p."publishAt"');
-    expect(sqlText).toContain('p."archivedAt" IS NULL');
-    expect(sqlText).toContain('eligibility_brand."isStoreOpen" = true');
-    expect(sqlText).toContain("'PUBLISHED'");
     expect(sqlValues.some((value: unknown) => value instanceof Date)).toBe(
       true,
     );

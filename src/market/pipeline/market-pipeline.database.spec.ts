@@ -102,7 +102,9 @@ describe('Market pipeline database source shapes', () => {
     expect(sql.text).not.toMatch(
       /"email"|"firstName"|"lastName"|"phone"|"pendingCategoryName"/,
     );
-    expect(sql.text).toMatch(/PUBLISHED|isStoreOpen/);
+    // WP17: product sources read the stored flag; design sources keep their
+    // own publication rule.
+    expect(sql.text).toMatch(/"marketEligibleBase" = true|PUBLISHED/);
   });
   it('uses parameter binding for placements and context IDs', () => {
     const input = request({ kind: 'curated', placementKey: 'STYLE_PICKS' });
@@ -139,7 +141,7 @@ describe('Market pipeline database source shapes', () => {
     ).text;
     expect(pairs).toContain("status='APPROVED'");
     expect(pairs).toContain('NOT EXISTS');
-    expect(pairs).toContain('publicationStatus');
+    expect(pairs).toContain('"marketEligibleBase" = true');
   });
   it('separates global source keys from viewer-filtered ones', () => {
     const global = request({
@@ -175,8 +177,7 @@ describe('Market pipeline captured database adapter', () => {
     );
     expect(sql.text).toContain('LIMIT 8');
     expect(sql.text).not.toContain('bool_and');
-    expect(sql.text).toContain('"publicationStatus"');
-    expect(sql.text).toContain('eligibility_owner.status');
+    expect(sql.text).toContain('"marketEligibleBase" = true');
     expect(sql.values).toContain(date.toISOString());
   });
   it('rechecks membership for the exact source even when another source still allows the same item', async () => {

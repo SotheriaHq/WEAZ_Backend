@@ -13,6 +13,7 @@ const {
   marketPriceWritesSinceSql,
 } = require('../src/market/catalog/market-price-fence.sql');
 const { parseMarketSnapshot } = require('../src/market/catalog/market-cursor');
+const { installMarketEligibilityFlags } = require('./lib/market-eligibility-flags-fixture.cjs');
 
 async function main() {
   const source = new URL(process.env.DATABASE_URL || '');
@@ -65,6 +66,7 @@ async function main() {
     await db.query(
       'CREATE INDEX "Product_market_price_change_idx" ON "Product" ("priceChangeXid","_id")',
     );
+    await installMarketEligibilityFlags((sql) => db.query(sql).then((result) => result.rows));
     const ids = (
       await db.query(
         'INSERT INTO "Product" (price) VALUES (100),(200) RETURNING "_id"',

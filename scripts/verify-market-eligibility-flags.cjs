@@ -1,0 +1,348 @@
+// Proves the WP17 stored eligibility flags against real PostgreSQL built from
+// the full migration history. The oracle is the pre-WP17 live SQL rule, so
+// every mutation of every source table must leave the stored flags equal to
+// what readers used to compute row by row. Loopback only; the disposable
+// database is dropped afterwards.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { Client } = require('pg');
+require('dotenv').config({ quiet: true, ...(process.env.DOTENV_PATH ? { path: process.env.DOTENV_PATH } : {}) });
+require('ts-node').register({ transpileOnly: true });
+require('tsconfig-paths/register');
+const { Prisma } = require('@prisma/client');
+const { eligibleProductSql } = require('../src/market/eligibility/market-eligibility');
+const { marketRenderableCoverSql } = require('../src/market/catalog/market-filter.sql');
+
+const TRIM =
+  '\u0009\u000a\u000b\u000c\u000d                  　﻿';
+
+// Pre-WP17 eligibleProductSql without the publishAt clause, verbatim.
+const ORACLE_BASE = `p."isActive" = true
+    AND p."publicationStatus" = 'PUBLISHED'
+    AND p."deletedAt" IS NULL AND p."archivedAt" IS NULL
+    AND p.price > 0
+    AND (p."totalStock" > 0 OR p."customOrderEnabled" = true)
+    AND (p.thumbnail IS NOT NULL OR cardinality(p.images) > 0)
+    AND EXISTS (
+      SELECT 1 FROM "Brand" eligibility_brand
+      JOIN "User" eligibility_owner ON eligibility_owner."_id" = eligibility_brand."ownerId"
+      WHERE eligibility_brand."_id" = p."brandId"
+        AND eligibility_brand."isStoreOpen" = true
+        AND eligibility_owner.status = 'ACTIVE'
+    )
+    AND (
+      NOT EXISTS (SELECT 1 FROM "StoreCollectionProduct" eligibility_link WHERE eligibility_link."productId" = p."_id")
+      OR EXISTS (
+        SELECT 1 FROM "StoreCollectionProduct" eligibility_link
+        JOIN "StoreCollection" eligibility_collection ON eligibility_collection."_id" = eligibility_link."collectionId"
+        WHERE eligibility_link."productId" = p."_id"
+          AND eligibility_collection.status = 'PUBLISHED'
+          AND eligibility_collection."isAvailableInStore" = true
+          AND eligibility_collection."deletedAt" IS NULL
+      )
+    )`;
+// Pre-WP17 marketRenderableCoverSql, verbatim, trim characters bound as $1.
+const ORACLE_COVER = `EXISTS (
+    SELECT 1 FROM (
+      SELECT COALESCE(NULLIF(btrim(p.thumbnail,$1), ''), (
+        SELECT btrim(cover_image.value,$1) FROM unnest(p.images) WITH ORDINALITY cover_image(value, position)
+        WHERE length(btrim(cover_image.value,$1)) > 0 ORDER BY cover_image.position LIMIT 1
+      )) AS url
+    ) card_cover
+    JOIN "ProductMedia" cover_media ON cover_media."productId" = p."_id"
+    JOIN "FileUpload" cover_file ON cover_file."_id" = cover_media."fileUploadId"
+    WHERE char_length(card_cover.url) <= 4096
+      AND cover_media."reviewStatus" = 'APPROVED' AND cover_file."processingStatus" = 'READY'
+      AND cover_file."originalDeletedAt" IS NULL
+      AND cover_file."mimeType" IN ('image/jpeg','image/png','image/webp','image/avif','image/gif')
+      AND (btrim(cover_file."s3Url",$1) = card_cover.url OR EXISTS (
+        SELECT 1 FROM "FileVariant" cover_variant
+        WHERE cover_variant."fileUploadId" = cover_file."_id"
+          AND cover_variant."assetVersion" = cover_file."assetVersion"
+          AND cover_variant."s3Url" = card_cover.url
+      ))
+  )`;
+
+function migrate(url) {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    const child = spawn(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
+      cwd: path.resolve(__dirname, '..'),
+      windowsHide: true,
+      env: { ...process.env, DATABASE_URL: url, THREADLY_PRISMA_SKIP_SEED: 'true' },
+    });
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    child.once('error', reject);
+    child.once('close', (code) =>
+      code === 0 ? resolve() : reject(new Error('migrate deploy failed\n' + output.slice(-2000))),
+    );
+  });
+}
+
+async function main() {
+  const source = new URL(process.env.DATABASE_URL || '');
+  assert(
+    ['postgres:', 'postgresql:'].includes(source.protocol) &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(source.hostname),
+    'Requires a loopback PostgreSQL connection',
+  );
+  const database = 'aru_market_flags_' + randomUUID().replaceAll('-', '');
+  assert(/^aru_market_flags_[a-f0-9]{32}$/.test(database));
+  const adminUrl = new URL(source);
+  adminUrl.pathname = '/postgres';
+  const testUrl = new URL(source);
+  testUrl.pathname = '/' + database;
+  const admin = new Client({ connectionString: adminUrl.toString() });
+  let created = false;
+  const clients = [];
+  let passed = 0;
+  const check = async (name, fn) => {
+    await fn();
+    passed += 1;
+    console.log('ok -', name);
+  };
+  await admin.connect();
+  try {
+    await admin.query('CREATE DATABASE "' + database + '"');
+    created = true;
+    await migrate(testUrl.toString());
+    const connect = async () => {
+      const client = new Client({ connectionString: testUrl.toString() });
+      await client.connect();
+      clients.push(client);
+      return client;
+    };
+    const db = await connect();
+    const q = (text, values = []) => db.query(text, values);
+    const now = new Date();
+
+    const user = async (status = 'ACTIVE') => {
+      const id = randomUUID();
+      await q(`INSERT INTO "User"("_id",username,email,status,"updatedAt") VALUES ($1,$2,$3,$4,now())`,
+        [id, 'u' + id.slice(0, 12), id + '@example.invalid', status]);
+      return id;
+    };
+    const brand = async (ownerId) => {
+      const id = randomUUID();
+      await q(`INSERT INTO "Brand"("_id",name,"ownerId","isStoreOpen","updatedAt") VALUES ($1,$2,$3,true,now())`,
+        [id, 'Brand ' + id.slice(0, 6), ownerId]);
+      return id;
+    };
+    const file = async (ownerId, url) => {
+      const id = randomUUID();
+      await q(`INSERT INTO "FileUpload"("_id","userId","originalName","fileName","fileType","mimeType",size,"s3Key","s3Url","processingStatus","updatedAt")
+        VALUES ($1,$2,'a.webp','a.webp','POST_IMAGE','image/webp',10,$4,$3,'READY',now())`, [id, ownerId, url, 'uploads/' + id]);
+      return id;
+    };
+    const product = async (brandId, ownerId, { cover = true } = {}) => {
+      const id = randomUUID();
+      const url = 'products/' + id + '.webp';
+      await q(`INSERT INTO "Product"("_id","brandId",name,price,"isActive","publicationStatus","totalStock",thumbnail,"updatedAt")
+        VALUES ($1,$2,'Piece',15000,true,'PUBLISHED',5,$3,now())`, [id, brandId, '  ' + url + ' ']);
+      let fileId = null;
+      if (cover) {
+        fileId = await file(ownerId, url);
+        await q(`INSERT INTO "ProductMedia"("_id","productId","fileUploadId","brandId","createdById","viewSlot","updatedAt") VALUES (gen_random_uuid(),$1,$2,$3,$4,'FRONT',now())`,
+          [id, fileId, brandId, ownerId]);
+      }
+      return { id, url, fileId };
+    };
+
+    // Stored flags equal the oracle for every product; readers equal the
+    // pre-WP17 full rule (oracle plus the live publishAt clause).
+    const parity = async (label) => {
+      const reader = Prisma.sql`SELECT p."_id" AS id FROM "Product" p
+        WHERE ${eligibleProductSql(now)} AND ${marketRenderableCoverSql('p')} ORDER BY 1`;
+      const { rows } = await q(
+        `SELECT p."_id" AS id, COALESCE((${ORACLE_BASE}), false) AS base, (${ORACLE_COVER}) AS cover,
+           (p."publishAt" IS NULL OR p."publishAt" <= $2) AS live,
+           p."marketEligibleBase" AS "storedBase", p."marketCoverReady" AS "storedCover"
+         FROM "Product" p ORDER BY 1`, [TRIM, now]);
+      for (const row of rows) {
+        assert.equal(row.storedBase, row.base, `${label}: base flag for ${row.id}`);
+        assert.equal(row.storedCover, row.cover, `${label}: cover flag for ${row.id}`);
+      }
+      const expected = rows.filter((r) => r.base && r.cover && r.live).map((r) => r.id);
+      const actual = (await q(reader.text, reader.values)).rows.map((r) => r.id);
+      assert.deepEqual(actual, expected, `${label}: reader set`);
+      return rows;
+    };
+    const flags = async (id) =>
+      (await q(`SELECT "marketEligibleBase" AS base,"marketCoverReady" AS cover FROM "Product" WHERE "_id"=$1`, [id])).rows[0];
+
+    const owner = await user();
+    const b = await brand(owner);
+    const a = await product(b, owner);
+    const bare = await product(b, owner, { cover: false });
+
+    await check('a published product with an approved ready cover is flagged on insert', async () => {
+      assert.deepEqual(await flags(a.id), { base: true, cover: true });
+      assert.deepEqual(await flags(bare.id), { base: true, cover: false });
+      await parity('insert');
+    });
+
+    await check('product writes recompute both flags', async () => {
+      for (const [set, reset] of [
+        [`"isActive"=false`, `"isActive"=true`],
+        [`price=0`, `price=15000`],
+        [`"totalStock"=0`, `"totalStock"=5`],
+        [`"totalStock"=0,"customOrderEnabled"=true`, `"totalStock"=5,"customOrderEnabled"=false`],
+        [`"deletedAt"=now()`, `"deletedAt"=NULL`],
+        [`"archivedAt"=now()`, `"archivedAt"=NULL`],
+        [`"publicationStatus"='DRAFT'`, `"publicationStatus"='PUBLISHED'`],
+        [`thumbnail='other.webp'`, `thumbnail='${a.url}'`],
+        [`thumbnail=NULL,images=ARRAY['  ','${a.url}']`, `thumbnail='${a.url}',images=ARRAY[]::text[]`],
+      ]) {
+        await q(`UPDATE "Product" SET ${set} WHERE "_id"=$1`, [a.id]);
+        await parity(set);
+        await q(`UPDATE "Product" SET ${reset} WHERE "_id"=$1`, [a.id]);
+        await parity(reset);
+      }
+      assert.deepEqual(await flags(a.id), { base: true, cover: true });
+    });
+
+    await check('a direct write of a flag is replaced by the computed value', async () => {
+      await q(`UPDATE "Product" SET "marketEligibleBase"=false,"marketCoverReady"=false WHERE "_id"=$1`, [a.id]);
+      assert.deepEqual(await flags(a.id), { base: true, cover: true });
+    });
+
+    await check('brand and owner changes refresh every product of the brand', async () => {
+      await q(`UPDATE "Brand" SET "isStoreOpen"=false WHERE "_id"=$1`, [b]);
+      await parity('store closed');
+      assert.equal((await flags(a.id)).base, false);
+      await q(`UPDATE "Brand" SET "isStoreOpen"=true WHERE "_id"=$1`, [b]);
+      await q(`UPDATE "User" SET status='SUSPENDED' WHERE "_id"=$1`, [owner]);
+      await parity('owner suspended');
+      assert.equal((await flags(a.id)).base, false);
+      await q(`UPDATE "User" SET status='ACTIVE' WHERE "_id"=$1`, [owner]);
+      const other = await user();
+      await q(`UPDATE "User" SET status='SUSPENDED' WHERE "_id"=$1`, [other]);
+      await q(`UPDATE "Brand" SET "ownerId"=$2 WHERE "_id"=$1`, [b, other]);
+      await parity('owner changed to suspended user');
+      await q(`UPDATE "Brand" SET "ownerId"=$2 WHERE "_id"=$1`, [b, owner]);
+      await parity('owner restored');
+      assert.equal((await flags(a.id)).base, true);
+    });
+
+    await check('collection links and collection state refresh linked products', async () => {
+      const c = randomUUID();
+      await q(`INSERT INTO "StoreCollection"("_id","ownerId",status,"isAvailableInStore","updatedAt") VALUES ($1,$2,'DRAFT',true,now())`, [c, owner]);
+      const link = randomUUID();
+      await q(`INSERT INTO "StoreCollectionProduct"("_id","collectionId","productId") VALUES ($1,$2,$3)`, [link, c, a.id]);
+      await parity('linked to draft');
+      assert.equal((await flags(a.id)).base, false);
+      await q(`UPDATE "StoreCollection" SET status='PUBLISHED' WHERE "_id"=$1`, [c]);
+      await parity('collection published');
+      assert.equal((await flags(a.id)).base, true);
+      await q(`UPDATE "StoreCollection" SET "isAvailableInStore"=false WHERE "_id"=$1`, [c]);
+      await parity('collection hidden from store');
+      await q(`UPDATE "StoreCollection" SET "isAvailableInStore"=true,"deletedAt"=now() WHERE "_id"=$1`, [c]);
+      await parity('collection deleted');
+      assert.equal((await flags(a.id)).base, false);
+      const c2 = randomUUID();
+      await q(`INSERT INTO "StoreCollection"("_id","ownerId",status,"isAvailableInStore","updatedAt") VALUES ($1,$2,'PUBLISHED',true,now())`, [c2, owner]);
+      await q(`UPDATE "StoreCollectionProduct" SET "collectionId"=$2 WHERE "_id"=$1`, [link, c2]);
+      await parity('link moved to a published collection');
+      assert.equal((await flags(a.id)).base, true);
+      await q(`UPDATE "StoreCollectionProduct" SET "collectionId"=$2 WHERE "_id"=$1`, [link, c]);
+      await parity('link moved back');
+      await q(`DELETE FROM "StoreCollectionProduct" WHERE "_id"=$1`, [link]);
+      await parity('link deleted');
+      assert.equal((await flags(a.id)).base, true);
+    });
+
+    await check('media, file and variant changes refresh the cover flag', async () => {
+      const fileOf = `(SELECT "fileUploadId" FROM "ProductMedia" WHERE "productId"=$1)`;
+      const steps = [
+        [`UPDATE "ProductMedia" SET "reviewStatus"='PENDING' WHERE "productId"=$1`, false],
+        [`UPDATE "ProductMedia" SET "reviewStatus"='APPROVED' WHERE "productId"=$1`, true],
+        [`UPDATE "FileUpload" SET "processingStatus"='FAILED' WHERE "_id"=${fileOf}`, false],
+        [`UPDATE "FileUpload" SET "processingStatus"='READY' WHERE "_id"=${fileOf}`, true],
+        [`UPDATE "FileUpload" SET "originalDeletedAt"=now() WHERE "_id"=${fileOf}`, false],
+        [`UPDATE "FileUpload" SET "originalDeletedAt"=NULL,"mimeType"='application/pdf' WHERE "_id"=${fileOf}`, false],
+        [`UPDATE "FileUpload" SET "mimeType"='image/webp',"s3Url"='replaced/original.webp' WHERE "_id"=${fileOf}`, false],
+      ];
+      for (const [sql, expected] of steps) {
+        await q(sql, [a.id]);
+        await parity(sql);
+        assert.equal((await flags(a.id)).cover, expected, sql);
+      }
+      // The card URL now matches only a current-version variant.
+      const variant = randomUUID();
+      await q(`INSERT INTO "FileVariant"("_id","fileUploadId","variantKind",format,width,height,"sizeBytes",quality,"s3Key","s3Url","assetVersion","updatedAt")
+        VALUES ($1,$2,'CARD','WEBP',10,10,10,80,$4,$3,1,now())`, [variant, a.fileId, a.url, 'variants/' + variant]);
+      await parity('variant inserted');
+      assert.equal((await flags(a.id)).cover, true);
+      await q(`UPDATE "FileUpload" SET "assetVersion"=2 WHERE "_id"=$1`, [a.fileId]);
+      await parity('file version bumped past the variant');
+      assert.equal((await flags(a.id)).cover, false);
+      await q(`UPDATE "FileVariant" SET "assetVersion"=2 WHERE "_id"=$1`, [variant]);
+      await parity('variant version caught up');
+      assert.equal((await flags(a.id)).cover, true);
+      await q(`DELETE FROM "FileVariant" WHERE "_id"=$1`, [variant]);
+      await parity('variant deleted');
+      assert.equal((await flags(a.id)).cover, false);
+      await q(`UPDATE "FileUpload" SET "s3Url"=$2 WHERE "_id"=$1`, [a.fileId, a.url]);
+      await parity('original URL restored');
+      assert.equal((await flags(a.id)).cover, true);
+      await q(`DELETE FROM "ProductMedia" WHERE "productId"=$1`, [a.id]);
+      await parity('media removed');
+      assert.equal((await flags(a.id)).cover, false);
+      await q(`INSERT INTO "ProductMedia"("_id","productId","fileUploadId","brandId","createdById","viewSlot","updatedAt") VALUES (gen_random_uuid(),$1,$2,$3,$4,'FRONT',now())`,
+        [a.id, a.fileId, b, owner]);
+      await parity('media restored');
+      assert.equal((await flags(a.id)).cover, true);
+    });
+
+    await check('publishAt stays a live clock check in readers', async () => {
+      await q(`UPDATE "Product" SET "publishAt"=$2 WHERE "_id"=$1`, [a.id, new Date(now.getTime() + 3_600_000)]);
+      assert.equal((await flags(a.id)).base, true);
+      await parity('scheduled');
+      await q(`UPDATE "Product" SET "publishAt"=NULL WHERE "_id"=$1`, [a.id]);
+    });
+
+    await check('a refresh skips a row another transaction holds, and the sweep repairs it', async () => {
+      const holder = await connect();
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM "Product" WHERE "_id"=$1 FOR UPDATE`, [a.id]);
+      const started = Date.now();
+      await q(`UPDATE "Brand" SET "isStoreOpen"=false WHERE "_id"=$1`, [b]);
+      assert.ok(Date.now() - started < 3000, 'brand write must not wait on the product lock');
+      assert.equal((await flags(a.id)).base, true, 'held row is skipped, not waited on');
+      assert.equal((await flags(bare.id)).base, false, 'unheld rows refresh immediately');
+      await holder.query('COMMIT');
+      const [{ repaired }] = (await q('SELECT aru_market_repair_product_flags(500) AS repaired')).rows;
+      assert.equal(repaired, 1);
+      await parity('after repair');
+      await q(`UPDATE "Brand" SET "isStoreOpen"=true WHERE "_id"=$1`, [b]);
+      await parity('store reopened');
+    });
+
+    await check('the bounded repair converges drift written behind the triggers', async () => {
+      for (let i = 0; i < 5; i++) await product(b, owner);
+      await q('ALTER TABLE "Product" DISABLE TRIGGER trg_product_market_flags');
+      await q(`UPDATE "Product" SET "marketEligibleBase"=NOT "marketEligibleBase","marketCoverReady"=NOT "marketCoverReady"`);
+      await q('ALTER TABLE "Product" ENABLE TRIGGER trg_product_market_flags');
+      const total = Number((await q('SELECT count(*) FROM "Product"')).rows[0].count);
+      assert.equal((await q('SELECT aru_market_repair_product_flags(3) AS r')).rows[0].r, 3);
+      let rounds = 0;
+      while ((await q('SELECT aru_market_repair_product_flags(3) AS r')).rows[0].r > 0) rounds++;
+      assert.ok(rounds <= Math.ceil(total / 3));
+      await parity('converged');
+    });
+
+    console.log(`\n${passed} checks passed`);
+  } finally {
+    for (const client of clients) await client.end().catch(() => {});
+    if (created) await admin.query('DROP DATABASE "' + database + '" WITH (FORCE)');
+    await admin.end();
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

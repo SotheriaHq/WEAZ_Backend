@@ -5502,6 +5502,10 @@ model Product {
   effectivePriceComputedAt DateTime?                @db.Timestamptz(3)
   effectivePriceValidUntil DateTime?                @db.Timestamptz(3)
   priceChangeXid          Unsupported("xid8")?
+  /// Derived by trg_product_market_flags; never written by the application.
+  marketEligibleBase      Boolean                  @default(false)
+  /// Derived by trg_product_market_flags; never written by the application.
+  marketCoverReady        Boolean                  @default(false)
 
   // Product details
   sku              String?

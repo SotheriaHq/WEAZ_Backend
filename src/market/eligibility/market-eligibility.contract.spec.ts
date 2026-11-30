@@ -173,7 +173,14 @@ describe('canonical product eligibility', () => {
 
   it('uses a closed identifier registry and parameterized date values', () => {
     const sql = eligibleProductSql(now);
-    expect(sql.text).toContain('p."isActive"');
+    // WP17: the base rule is stored by trg_product_market_flags.
+    expect(sql.text).toContain('p."marketEligibleBase" = true');
+    // Partial-index predicate of Product_market_*: must stay stated verbatim.
+    expect(sql.text).toContain('p."isActive" = true');
+    expect(sql.text).toContain(`p."publicationStatus" = 'PUBLISHED'`);
+    expect(sql.text).toContain(
+      'p."deletedAt" IS NULL AND p."archivedAt" IS NULL',
+    );
     expect(sql.values).toContainEqual(now);
     expect(sql.values).not.toContain('p');
     expect(() =>

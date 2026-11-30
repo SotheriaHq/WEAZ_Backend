@@ -16,6 +16,7 @@ const {
   marketReadDatabaseUrl,
 } = require('../src/market/catalog/market-read-prisma.service');
 const { runPipelineFixture } = require('./lib/market-pipeline-fixture.cjs');
+const { installMarketEligibilityFlags } = require('./lib/market-eligibility-flags-fixture.cjs');
 
 async function main() {
   const source = new URL(process.env.DATABASE_URL || '');
@@ -77,6 +78,7 @@ async function main() {
       'Expected actual current schema',
     );
     await db.query(generated.stdout);
+    await installMarketEligibilityFlags((sql) => db.query(sql).then((result) => result.rows));
     console.log(
       'SETUP current Prisma schema applied to guarded disposable database (migration guards not claimed)',
     );
