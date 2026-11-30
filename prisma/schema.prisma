@@ -272,13 +272,13 @@ model UserProfile {
 }
 
 model ProfilePhotoView {
-  id             String   @id @default(uuid()) @map("_id") @db.Uuid
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @map("_id") @db.Uuid
   ownerId        String   @db.Uuid
   viewerId       String   @db.Uuid
   photoUpdatedAt DateTime
   viewedAt       DateTime @default(now())
   createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  updatedAt      DateTime @default(now()) @updatedAt
 
   owner  User @relation("ProfilePhotoViewOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   viewer User @relation("ProfilePhotoViewViewer", fields: [viewerId], references: [id], onDelete: Cascade)
@@ -2731,6 +2731,7 @@ model CollectionMediaReaction {
 
   @@unique([collectionMediaId, userId])
   @@index([collectionMediaId])
+  @@index([userId, createdAt(sort: Desc)], map: "CollectionMediaReaction_user_time_idx")
 }
 
 // ===== New Social Models =====
@@ -2991,7 +2992,7 @@ model Brand {
 /// `recoveredAmount` is kept here rather than inferred from a balance that
 /// nobody can explain afterwards.
 model BrandBalanceAdjustment {
-  id              String                       @id @default(uuid()) @db.Uuid
+  id              String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   brandId         String                       @db.Uuid
   brand           Brand                        @relation(fields: [brandId], references: [id], onDelete: Cascade)
   type            BrandBalanceAdjustmentType
@@ -3028,7 +3029,7 @@ model BrandBalanceAdjustment {
 
 /// One payment against one debt, so the history reads as a statement.
 model BrandBalanceRecovery {
-  id            String                 @id @default(uuid()) @db.Uuid
+  id            String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   adjustmentId  String                 @db.Uuid
   adjustment    BrandBalanceAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Cascade)
   amount        Decimal                @db.Decimal(18, 2)
@@ -3735,7 +3736,7 @@ model TagProjectionOutbox {
   lockExpiresAt DateTime?
   lastError String?
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime @default(now()) @updatedAt
 
   @@id([entityType, entityId])
   @@index([status, availableAt])
@@ -3753,7 +3754,7 @@ model TagUsageOutbox {
   lockExpiresAt DateTime?
   lastError String?
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime @default(now()) @updatedAt
 
   @@index([status, availableAt])
   @@index([status, lockExpiresAt])
@@ -6256,7 +6257,7 @@ model RunwayAffinityCache {
 }
 
 model FeedCategory {
-  id                        String              @id @default(uuid()) @map("_id") @db.Uuid
+  id                        String              @id @default(dbgenerated("gen_random_uuid()")) @map("_id") @db.Uuid
   key                       String              @unique @db.VarChar(80)
   label                     String              @db.VarChar(120)
   description               String?             @db.VarChar(240)
@@ -6272,7 +6273,7 @@ model FeedCategory {
   status                    FeedCategoryStatus  @default(ACTIVE)
   metadata                  Json?
   createdAt                 DateTime            @default(now())
-  updatedAt                 DateTime            @updatedAt
+  updatedAt                 DateTime            @default(now()) @updatedAt
 
   @@index([surface, status, displayOrder])
   @@index([status, displayOrder])
@@ -7322,7 +7323,7 @@ model SecurityFactor {
   replacesFactorId String? @db.Uuid
   recoveryRequestId String? @db.Uuid
   recoveryRequest SecurityMfaRecoveryRequest? @relation(fields: [recoveryRequestId, userId], references: [id, userId], onDelete: NoAction, onUpdate: NoAction)
-  replacementOf SecurityFactor? @relation("SecurityFactorReplacement", fields: [replacesFactorId, userId], references: [id, userId], onDelete: NoAction, onUpdate: NoAction)
+  replacementOf SecurityFactor? @relation("SecurityFactorReplacement", fields: [replacesFactorId, userId], references: [id, userId], onDelete: NoAction, onUpdate: NoAction, map: "SecurityFactor_replacement_owner_fkey")
   replacements SecurityFactor[] @relation("SecurityFactorReplacement")
   secretCiphertext String?
   credentialId String? @unique
