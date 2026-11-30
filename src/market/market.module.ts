@@ -25,6 +25,7 @@ import { MarketPublishedSpecsService } from './pipeline/market-published-specs';
 import { MarketPipelineDeliveryService } from './market-pipeline-delivery.service';
 import { QueueModule } from '../queue/queue.module';
 import { marketPipelineCacheProvider } from './pipeline/market-pipeline-cache.provider';
+import { marketDefaultFacetsStoreProvider } from './catalog/market-default-facets';
 
 @Module({
   imports: [PrismaModule, UploadModule, QueueModule],
@@ -40,6 +41,7 @@ import { marketPipelineCacheProvider } from './pipeline/market-pipeline-cache.pr
   providers: [
     MarketReadPrismaService,
     marketPipelineCacheProvider,
+    marketDefaultFacetsStoreProvider,
     MarketPublishedSpecsService,
     MarketPipelineService,
     MarketPipelineDeliveryService,

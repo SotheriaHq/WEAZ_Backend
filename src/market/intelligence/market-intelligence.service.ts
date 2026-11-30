@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { computeDefaultMarketFacets } from '../catalog/market-default-facets';
 import {
   MARKET_FEATURE_CHUNK,
   MARKET_FEATURE_PARAMETERS,
@@ -383,6 +384,11 @@ export class MarketIntelligenceService {
         "updatedAt"=statement_timestamp() WHERE key=${MARKET_FEATURE_STATE_KEY}`;
       return { status: 'completed', rows, epochId: id };
     });
+  }
+
+  /** WP08: default facet counts for the API filter panel (read-only). */
+  computeDefaultFacets() {
+    return computeDefaultMarketFacets(this.prisma);
   }
 
   async sweepPrices(): Promise<MarketIntelligenceResult> {

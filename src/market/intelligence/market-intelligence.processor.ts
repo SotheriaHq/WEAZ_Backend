@@ -17,6 +17,10 @@ import {
   marketIntelligenceConfig,
 } from './market-intelligence.contracts';
 import { MarketIntelligenceService } from './market-intelligence.service';
+import {
+  MARKET_DEFAULT_FACETS_STORE,
+  MarketDefaultFacetsStore,
+} from '../catalog/market-default-facets';
 
 @Injectable()
 export class MarketIntelligenceScheduler implements OnApplicationBootstrap {
@@ -104,8 +108,33 @@ export class MarketIntelligenceProcessor extends WorkerHost {
     @Optional()
     @Inject(MARKET_LEXICON_REBUILDER)
     private readonly lexicon?: MarketLexiconRebuilder,
+    @Optional()
+    @Inject(MARKET_DEFAULT_FACETS_STORE)
+    private readonly defaultFacets?: MarketDefaultFacetsStore,
   ) {
     super();
+  }
+
+  private async refreshDefaultFacets(): Promise<{
+    status: 'completed' | 'skipped' | 'failed';
+    bytes?: number;
+    ms?: number;
+  }> {
+    if (!this.defaultFacets) return { status: 'skipped' };
+    const started = Date.now();
+    try {
+      const { value, asOf } = await this.service.computeDefaultFacets();
+      const bytes = await this.defaultFacets.write(value, asOf);
+      return { status: 'completed', bytes, ms: Date.now() - started };
+    } catch (error) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'market_default_facets_refresh_failed',
+          message: error instanceof Error ? error.message : 'unknown',
+        }),
+      );
+      return { status: 'failed' };
+    }
   }
 
   async process(job: Job): Promise<unknown> {
@@ -196,6 +225,12 @@ export class MarketIntelligenceProcessor extends WorkerHost {
         break;
       case jobs.price:
         result = await this.service.sweepPrices();
+        // WP08 rides the same 10-minute job (no new schedule). A failure here
+        // never fails the sweep; the API then reads facet counts live.
+        result = {
+          ...(result as object),
+          defaultFacets: await this.refreshDefaultFacets(),
+        };
         break;
       case jobs.privacy:
       case jobs.retention: {

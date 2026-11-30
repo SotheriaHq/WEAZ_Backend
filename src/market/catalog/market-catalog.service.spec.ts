@@ -24,6 +24,7 @@ import {
   MARKET_FEATURE_STATE_KEY,
 } from '../intelligence/market-intelligence.contracts';
 import { readMarketFacets } from './market-facets';
+import { MarketDefaultFacetsStore } from './market-default-facets';
 import { validateMarketDimensionLayers } from './market-filter-dictionary';
 import { createMarketCatalogScope } from './market-catalog-scope';
 
@@ -64,7 +65,10 @@ const capturedCard = (id: string, logoFileId: string | null = null) =>
     file: { id, assetVersion: 4 },
     logoFileId,
   }) as Awaited<ReturnType<typeof captureMarketCatalogCards>>[number];
-function fixture(settings: Record<string, string | undefined> = {}) {
+function fixture(
+  settings: Record<string, string | undefined> = {},
+  defaultFacets?: MarketDefaultFacetsStore,
+) {
   const config: Record<string, string | undefined> = {
     MARKET_CURSOR_SECRET: secret,
     MARKET_CATALOG_NAMESPACE: namespace,
@@ -103,6 +107,7 @@ function fixture(settings: Record<string, string | undefined> = {}) {
     { run } as unknown as MarketCatalogReadService,
     { resolve } as unknown as MarketPublicMediaService,
     { get: jest.fn((key: string) => config[key]) } as unknown as ConfigService,
+    defaultFacets,
   );
   return { service, tx, query, run, publicProducts, mediaTx, resolve };
 }
@@ -618,6 +623,40 @@ describe('catalogue service boundary and composed read', () => {
     query.mockResolvedValue([{ fingerprint: 'hides-b' }]);
     await service.facets(new URLSearchParams(''), { userId: first });
     expect(readMarketFacets).toHaveBeenCalledTimes(2);
+  });
+  it('serves precomputed default counts without a database read', async () => {
+    const stored = { colors: [] };
+    const read = jest.fn().mockResolvedValue(stored);
+    const { service, run } = fixture({}, {
+      read,
+    } as unknown as MarketDefaultFacetsStore);
+    await expect(service.facets(new URLSearchParams(''))).resolves.toBe(stored);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+  });
+  it('reads live when the default counts are missing or the request is filtered', async () => {
+    const read = jest.fn().mockResolvedValue(null);
+    const { service, run } = fixture({}, {
+      read,
+    } as unknown as MarketDefaultFacetsStore);
+    jest.mocked(readMarketFacets).mockResolvedValue({ colors: [] });
+    await service.facets(new URLSearchParams(''));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(1);
+    await service.facets(new URLSearchParams('color=red'));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+  it('never serves default counts to a viewer with hides', async () => {
+    const read = jest.fn().mockResolvedValue({ colors: [] });
+    const { service, query } = fixture({}, {
+      read,
+    } as unknown as MarketDefaultFacetsStore);
+    jest.mocked(readMarketFacets).mockResolvedValue({ colors: [] });
+    query.mockResolvedValue([{ fingerprint: 'hides-a' }]);
+    await service.facets(new URLSearchParams(''), { userId: first });
+    expect(read).not.toHaveBeenCalled();
+    expect(readMarketFacets).toHaveBeenCalled();
   });
   it('does not cache counts when the hides change during the read', async () => {
     const { service, query } = fixture();

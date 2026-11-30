@@ -229,3 +229,46 @@ describe('Market Intelligence flag gating', () => {
     expect(service.publishSnapshot).toHaveBeenCalled();
   });
 });
+
+describe('Market default facet precompute (WP08)', () => {
+  const asOf = new Date('2026-11-30T12:00:00.000Z');
+  function withStore(write: jest.Mock) {
+    const { service } = processor();
+    const computeDefaultFacets = jest
+      .fn()
+      .mockResolvedValue({ value: { colors: [] }, asOf });
+    const target = new MarketIntelligenceProcessor(
+      { ...service, computeDefaultFacets } as never,
+      undefined,
+      { write } as never,
+    );
+    return { service, computeDefaultFacets, target };
+  }
+
+  it('stores the default counts after each price sweep', async () => {
+    const write = jest.fn().mockResolvedValue(128);
+    const { service, target } = withStore(write);
+    await expect(target.process(job(jobs.price))).resolves.toMatchObject({
+      status: 'completed',
+      defaultFacets: { status: 'completed', bytes: 128 },
+    });
+    expect(service.sweepPrices).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith({ colors: [] }, asOf);
+  });
+
+  it('never fails the sweep when the counts cannot be stored', async () => {
+    const write = jest.fn().mockRejectedValue(new Error('redis down'));
+    const { target } = withStore(write);
+    await expect(target.process(job(jobs.price))).resolves.toMatchObject({
+      status: 'completed',
+      defaultFacets: { status: 'failed' },
+    });
+  });
+
+  it('skips the counts when no store is bound', async () => {
+    const { processor: target } = processor();
+    await expect(target.process(job(jobs.price))).resolves.toMatchObject({
+      defaultFacets: { status: 'skipped' },
+    });
+  });
+});

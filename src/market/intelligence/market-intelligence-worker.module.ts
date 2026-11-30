@@ -12,6 +12,7 @@ import {
   MarketLexiconRebuilder,
 } from './market-intelligence.contracts';
 import { MarketIntelligenceService } from './market-intelligence.service';
+import { marketDefaultFacetsStoreProvider } from '../catalog/market-default-facets';
 import {
   MarketIntelligenceProcessor,
   MarketIntelligenceScheduler,
@@ -28,6 +29,7 @@ import {
     MarketIntelligenceService,
     MarketIntelligenceProcessor,
     MarketIntelligenceScheduler,
+    marketDefaultFacetsStoreProvider,
   ],
 })
 export class MarketIntelligenceWorkerModule {
