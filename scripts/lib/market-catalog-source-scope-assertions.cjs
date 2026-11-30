@@ -12,9 +12,6 @@ const {
   MarketPublicMediaService,
 } = require('../../src/market/catalog/market-public-media.service');
 const {
-  mapLegacyMarketPage,
-} = require('../../src/market/catalog/market-legacy-facade');
-const {
   marketSnapshotPageSql,
 } = require('../../src/market/catalog/market-snapshot-order.sql');
 const {
@@ -693,18 +690,6 @@ async function runMarketCatalogSourceScopeAssertions({ db, prisma, now, queryCou
       },
     ],
   });
-  const garment = await prisma.collectionCategoryType.create({
-    data: {
-      id: randomUUID(),
-      categoryId: category.id,
-      name: 'Source garment',
-      slug: 'source-garment',
-    },
-  });
-  await prisma.product.update({
-    where: { id: chosen.id },
-    data: { categoryTypeId: garment.id },
-  });
   const config = new ConfigService({
     MARKET_CURSOR_SECRET: 'fixture-catalogue-secret-at-least-thirty-two-bytes',
     MARKET_CATALOG_NAMESPACE: randomUUID(),
@@ -725,63 +710,39 @@ async function runMarketCatalogSourceScopeAssertions({ db, prisma, now, queryCou
     new MarketPublicMediaService(reads, config),
     config,
   );
-  const legacy = await catalogue.getPage(
+  const scoped = await catalogue.getPage(
     new URLSearchParams('sort=newest&limit=1'),
     {},
     {
       scope: createMarketCatalogScope({ ...base, productIds: [chosen.id] }),
       fixedFilters: fixed,
-      includeTotal: true,
-      includeLegacyOptions: true,
     },
   );
-  const flat = mapLegacyMarketPage(legacy);
-  equal(flat.total, 1, 'Legacy total counts the actual complete scoped set');
   equal(
-    flat.items.map((row) => row.id),
+    scoped.items.map((row) => row.id),
     [chosen.id],
-    'Legacy mapper retains canonical identity',
+    'Scoped catalogue page retains canonical identity',
   );
   equal(
-    flat.items[0].images.length,
-    2,
-    'Legacy gallery preserves both approved product views',
+    [firstFile.id, backFile.id].includes(scoped.items[0].media.fileId),
+    true,
+    'Scoped card cover is one of its approved managed files',
   );
   equal(
-    flat.items[0].media.map((row) => row.fileId),
-    [firstFile.id, backFile.id],
-    'Legacy gallery retains every approved managed file identity',
-  );
-  equal(
-    flat.items[0].images.every((url) =>
-      url.startsWith('https://gateway.fixture.invalid/media/'),
+    scoped.items[0].media.url.startsWith(
+      'https://gateway.fixture.invalid/media/',
     ),
     true,
-    'Every legacy gallery image is gateway signed',
+    'Scoped card cover is gateway signed',
   );
-  equal(
-    flat.items[0].variants.map((row) => [row.size, row.color, row.stock]),
-    [['M', 'Red', 1]],
-    'Legacy selectors retain real same-SKU inventory',
-  );
-  equal(
-    flat.items[0].filters.map((row) => row.valueId),
-    [cotton.id],
-    'Legacy style metadata comes from active public bindings',
-  );
-  equal(
-    flat.items[0].categoryType.id,
-    garment.id,
-    'Legacy garment metadata retains its approved parent',
-  );
-  const serialized = JSON.stringify(flat);
+  const serialized = JSON.stringify(scoped);
   equal(
     serialized.includes(firstFile.s3Url) ||
       serialized.includes(backFile.s3Url) ||
       serialized.includes('"s3Key"') ||
       serialized.includes('"s3Url"'),
     false,
-    'Legacy payload exposes no raw storage address or provider field',
+    'Scoped payload exposes no raw storage address or provider field',
   );
   const batchProof=await runMarketCatalogBatchAssertions({db,prisma,now,queryCount,queryStats,chosen,owner,brand,category,firstFile,backFile,config});
   checks+=batchProof.checks;

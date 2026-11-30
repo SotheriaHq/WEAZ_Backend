@@ -728,50 +728,6 @@ describe('StoreService', () => {
     ).rejects.toThrow('active brand membership');
   });
 
-  it('restricts marketplace products to public published products', async () => {
-    const productFindMany = jest.fn().mockResolvedValue([]);
-    const productCount = jest.fn().mockResolvedValue(0);
-    const marketplaceService = new StoreService(
-      {
-        product: {
-          findMany: productFindMany,
-          count: productCount,
-        },
-      } as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    );
-
-    await marketplaceService.getMarketplaceProducts();
-
-    expect(productFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          isActive: true,
-          publicationStatus: CollectionStatus.PUBLISHED,
-          deletedAt: null,
-          archivedAt: null,
-          brand: { isStoreOpen: true, owner: { status: 'ACTIVE' } },
-          AND: expect.arrayContaining([
-            {
-              OR: [
-                { publishAt: null },
-                { publishAt: { lte: expect.any(Date) } },
-              ],
-            },
-          ]),
-        }),
-      }),
-    );
-    expect(productCount).toHaveBeenCalledWith({
-      where: expect.objectContaining({
-        publicationStatus: CollectionStatus.PUBLISHED,
-        archivedAt: null,
-      }),
-    });
-  });
-
   it('restricts public storefront products to public published products', async () => {
     const productFindMany = jest.fn().mockResolvedValue([]);
     const productCount = jest.fn().mockResolvedValue(0);

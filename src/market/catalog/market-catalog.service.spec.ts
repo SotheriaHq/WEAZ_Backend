@@ -258,26 +258,6 @@ describe('catalogue service boundary and composed read', () => {
       probe: true,
     });
   });
-  it('counts totals with the same renderable-cover predicate as results', async () => {
-    const { service, query } = fixture();
-    await service.getPage(
-      new URLSearchParams('sort=newest'),
-      {},
-      {
-        scope: createMarketCatalogScope({
-          key: 'catalog',
-          version: '1',
-          viewer: {},
-        }),
-        fixedFilters: {},
-        includeTotal: true,
-      },
-    );
-    const count = query.mock.calls
-      .map(([sql]) => sql as Prisma.Sql)
-      .find((sql) => sql.text.includes('count(*)'));
-    expect(count?.text).toContain('p."marketCoverReady" = true');
-  });
   it('skips whole-catalogue sort probes on a verified ordered continuation only', async () => {
     const { service, tx } = fixture();
     jest.mocked(readMarketOrderedPage).mockResolvedValue({

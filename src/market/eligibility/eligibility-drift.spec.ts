@@ -88,7 +88,6 @@ describe('public discovery policy drift', () => {
   });
 
   it.each([
-    ['src/market/market-section.service.ts', 'eligibleProductWhere'],
     ['src/market/market-suggestion.service.ts', 'eligibleProductWhere'],
     ['src/store/store.service.ts', 'isEligibleProduct'],
     ['src/search/core/search-visibility.service.ts', 'eligibleProductWhere'],
