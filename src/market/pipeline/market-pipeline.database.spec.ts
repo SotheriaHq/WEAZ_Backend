@@ -3,7 +3,9 @@ import { CapturedMarketCard } from '../catalog/market-catalog-cards';
 import {
   captureMarketPipelinePage,
   pipelineRequestKey,
+  publicPipelineBatchKey,
   readPipelineEpochContext,
+  sharePublicPipelineBatch,
   resolveCapturedPipelinePorts,
   guardPipelineMembership,
 } from './market-pipeline.database';
@@ -456,5 +458,59 @@ describe('shared candidate pools at capture', () => {
     const result = await capture(readTx([]), cache, { onSale: true });
     expect(cache.getMany).not.toHaveBeenCalled();
     expect(result.cacheWrites).toEqual([]);
+  });
+});
+
+describe('public pipeline batch stampede guard', () => {
+  const row = { requestKey: 'a'.repeat(64), candidate: { id: productId } };
+  it('runs one statement for concurrent identical public batches', async () => {
+    let release!: (rows: unknown[]) => void;
+    const read = jest.fn(
+      () => new Promise<any[]>((resolve) => (release = resolve as never)),
+    );
+    const leader = sharePublicPipelineBatch('k1', read);
+    const followers = [1, 2, 3].map(() => sharePublicPipelineBatch('k1', read));
+    release([row]);
+    const [first, ...rest] = await Promise.all([leader, ...followers]);
+    expect(read).toHaveBeenCalledTimes(1);
+    for (const copy of rest) {
+      expect(copy).toEqual(first);
+      expect(copy[0]).not.toBe(first[0]);
+    }
+  });
+  it('keeps nothing once the statement settles', async () => {
+    const read = jest.fn(async () => [row] as any[]);
+    await sharePublicPipelineBatch('k2', read);
+    await sharePublicPipelineBatch('k2', read);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it('lets a follower read itself when the leader fails', async () => {
+    let fail!: (error: Error) => void;
+    const leaderRead = jest.fn(
+      () => new Promise<any[]>((_, reject) => (fail = reject)),
+    );
+    const followerRead = jest.fn(async () => [row] as any[]);
+    const leader = sharePublicPipelineBatch('k3', leaderRead);
+    const follower = sharePublicPipelineBatch('k3', followerRead);
+    fail(new Error('Request ended'));
+    await expect(leader).rejects.toThrow('Request ended');
+    await expect(follower).resolves.toEqual([row]);
+    expect(followerRead).toHaveBeenCalledTimes(1);
+  });
+  it('keys batches by request identity, limit and cached ids', () => {
+    const request = { limit: 61 } as PipelineSourceRequest;
+    const base = publicPipelineBatchKey([{ key: 'a', request }]);
+    expect(publicPipelineBatchKey([{ key: 'a', request }])).toBe(base);
+    expect(
+      publicPipelineBatchKey([
+        { key: 'a', request: { ...request, limit: 12 } },
+      ]),
+    ).not.toBe(base);
+    expect(
+      publicPipelineBatchKey([
+        { key: 'a', request: { ...request, cachedIds: [productId] } },
+      ]),
+    ).not.toBe(base);
+    expect(publicPipelineBatchKey([{ key: 'b', request }])).not.toBe(base);
   });
 });

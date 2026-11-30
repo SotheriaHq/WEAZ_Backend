@@ -105,7 +105,7 @@ describe('catalogue read admission', () => {
         expect(tx.$queryRaw).not.toHaveBeenCalled();
         expect(tx.$executeRawUnsafe.mock.calls).toEqual([
           [
-            'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;SET LOCAL statement_timeout=1500;SET LOCAL lock_timeout=250',
+            'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;SET LOCAL statement_timeout=1500;SET LOCAL lock_timeout=250;SET LOCAL jit=off',
           ],
         ]);
         return ['result'];
@@ -125,7 +125,7 @@ describe('catalogue read admission', () => {
   );
   it('keeps statement and lock limits inside a shorter transaction budget', () => {
     expect(marketReadSetupSql(90)).toBe(
-      'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;SET LOCAL statement_timeout=90;SET LOCAL lock_timeout=90;SET LOCAL transaction_timeout=90',
+      'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;SET LOCAL statement_timeout=90;SET LOCAL lock_timeout=90;SET LOCAL jit=off;SET LOCAL transaction_timeout=90',
     );
   });
 

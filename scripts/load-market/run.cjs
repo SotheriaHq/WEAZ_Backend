@@ -26,7 +26,7 @@ const { marketPricePageSql } = require('../../src/market/catalog/market-price-or
 const { marketSnapshotPageSql } = require('../../src/market/catalog/market-snapshot-order.sql');
 const { marketFacetQueries, marketFacetStatementSql } = require('../../src/market/catalog/market-facets.sql');
 const { pipelineBatchSourcesSql } = require('../../src/market/pipeline/market-pipeline.database.sql');
-const { pipelineRequestKey } = require('../../src/market/pipeline/market-pipeline.database');
+const { pipelineRequestKey, publicPipelineBatchKey, sharePublicPipelineBatch } = require('../../src/market/pipeline/market-pipeline.database');
 const { createMarketPlanNames, marketPlan } = require('../../src/market/catalog/market-read-plans');
 const { seedCatalogue } = require('../lib/search-quality-fixture.cjs');
 const { seedWithoutMarketFlagTriggers } = require('../lib/market-eligibility-flags-fixture.cjs');
@@ -69,10 +69,10 @@ const send = (pool, sql) => {
   return pool.query(name ? { name, text: sql.text, values: sql.values } : { text: sql.text, values: sql.values });
 };
 
-async function measure(pool, name, build) {
+async function measure(pool, name, build, exec = (sql) => send(pool, sql)) {
   const cold = performance.now();
   const first = build();
-  await send(pool, first);
+  await exec(first);
   const coldMs = performance.now() - cold;
   const samples = [];
   let errors = 0;
@@ -84,7 +84,7 @@ async function measure(pool, name, build) {
         const sql = build();
         const started = performance.now();
         try {
-          await send(pool, sql);
+          await exec(sql);
           samples.push(performance.now() - started);
         } catch (error) {
           errors++;
@@ -217,7 +217,8 @@ async function main() {
     assert(epoch, 'A READY feature epoch exists');
 
     pool = new Pool({ connectionString: withUtcDatabaseUrl(target.toString()), max: VUS });
-    pool.on('connect', (client) => client.query("SET statement_timeout='30s'"));
+    // Production market reads run with jit=off (marketReadSetupSql).
+    pool.on('connect', (client) => client.query("SET statement_timeout='30s'; SET jit=off"));
     const now = new Date();
     const [{ brand }] = await query(`SELECT "brandId"::text AS brand FROM "Product" WHERE "marketEligibleBase" GROUP BY 1 ORDER BY count(*) DESC LIMIT 1`);
     const filtered = { price: { min: 5000, max: 80000 }, brandIds: [brand] };
@@ -251,7 +252,7 @@ async function main() {
     const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
     const results = [];
-    const run = async (op, build) => results.push(await measure(pool, op, build));
+    const run = async (op, build, exec) => results.push(await measure(pool, op, build, exec));
     await run('catalog_newest', () => marketNewestPageSql({ filters: {}, now, limit: 25 }));
     await run('catalog_price', () => marketPricePageSql({ filters: {}, now, dirty: [], sort: 'price_asc', limit: 25 }));
     await run('catalog_popular', () => marketSnapshotPageSql({ epochId: epoch.id, sort: 'popular', filters: {}, now, limit: 25 }));
@@ -270,7 +271,11 @@ async function main() {
       ));
     // Unfiltered home sources are marked 'page-sources' exactly as
     // market-pipeline.database.ts does, so they reuse a prepared plan.
-    await run('home_sources_miss', () => marketPlan('page-sources', pipelineBatchSourcesSql(sources, {})));
+    // Concurrent cold misses share one statement through the same stampede
+    // guard captureMarketPipelinePage uses for public-pool HOME batches.
+    const homeKey = publicPipelineBatchKey(sources);
+    await run('home_sources_miss', () => marketPlan('page-sources', pipelineBatchSourcesSql(sources, {})),
+      (sql) => sharePublicPipelineBatch(homeKey, () => send(pool, sql).then((result) => result.rows)));
     await run('signal_ingest', () => {
       const user = pick(userIds);
       const values = [];
