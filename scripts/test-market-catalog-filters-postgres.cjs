@@ -23,6 +23,7 @@ const { parseMarketFilters } = require('../src/market/catalog/market-filters');
 const {
   marketProductFilterSql,
 } = require('../src/market/catalog/market-filter.sql');
+const { installMarketEligibilityFlags } = require('./lib/market-eligibility-flags-fixture.cjs');
 
 async function main() {
   const source = new URL(process.env.DATABASE_URL || '');
@@ -86,6 +87,7 @@ async function main() {
       CREATE INDEX ON "TagBinding" ("entityType","entityId");
     `);
     await db.query(RENDERABLE_COVER_FIXTURE_SQL);
+    await installMarketEligibilityFlags((sql) => db.query(sql).then((result) => result.rows));
     const readUrl = new URL(withUtcDatabaseUrl(testUrl.toString()));
     readUrl.searchParams.set(
       'options',

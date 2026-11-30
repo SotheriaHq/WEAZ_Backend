@@ -120,7 +120,8 @@ export function marketSnapshotPageSql(input: {
       SELECT p."_id",p."brandId",p."isActive",p."publicationStatus",p."deletedAt",p."archivedAt",
         p."publishAt",p.price,p.currency,p."salePrice",p."saleStartAt",p."saleEndAt",
         p.thumbnail,p.images,p."totalStock",p."customOrderEnabled",p."standardCheckoutEnabled",p."trackInventory",p."firstPublishedAt",
-        p."categoryId",p."categoryTypeId",p.gender,p.colors,p."sizeStock"
+        p."categoryId",p."categoryTypeId",p.gender,p.colors,p."sizeStock",
+        p."marketEligibleBase",p."marketCoverReady"
       FROM "Product" p WHERE p."_id"=f."productId" LIMIT 1
     ) p ON true
     WHERE f."epochId"=${epochId}::uuid AND e.status='READY'

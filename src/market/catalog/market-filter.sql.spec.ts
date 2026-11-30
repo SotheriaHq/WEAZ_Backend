@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { usableProductImageSql } from '../eligibility/market-eligibility';
 import {
   marketCatalogProductFiltersSql,
@@ -14,15 +16,30 @@ import {
 
 const now = new Date('2026-11-21T12:00:00.000Z');
 const epochId = '00000000-0000-0000-0000-000000000001';
-const cover = '"ProductMedia" cover_media';
+const cover = '"marketCoverReady" = true';
 const occurrences = (text: string, fragment: string) =>
   text.split(fragment).length - 1;
+// WP17: the cover rule lives in the migration; readers use the stored flag.
+const coverRule = (() => {
+  const sql = readFileSync(
+    join(
+      __dirname,
+      '../../../prisma/migrations/20261129090000_product_market_eligibility_flags/migration.sql',
+    ),
+    'utf8',
+  );
+  const start = sql.indexOf('CREATE FUNCTION aru_market_product_cover_ready');
+  return sql.slice(start, sql.indexOf('$$;', start));
+})();
 
 describe('catalogue renderable cover predicate', () => {
+  it('reads the stored cover flag for the selected alias', () => {
+    expect(marketRenderableCoverSql('p').text).toBe(`p.${cover}`);
+  });
   it('mirrors card capture: first usable image matched to an approved, ready product image', () => {
-    const { text } = marketRenderableCoverSql('p');
+    const text = coverRule;
     expect(text).toContain(
-      `JOIN ${cover} ON cover_media."productId" = p."_id"`,
+      'JOIN "ProductMedia" cover_media ON cover_media."productId" = p."_id"',
     );
     expect(text).toContain('cover_media."reviewStatus" = \'APPROVED\'');
     expect(text).toContain('cover_file."processingStatus" = \'READY\'');
@@ -33,12 +50,12 @@ describe('catalogue renderable cover predicate', () => {
     expect(text).toContain('char_length(card_cover.url) <= 4096');
     // Thumbnail first, then the first non-blank image in array order, trimmed
     // with the same ECMAScript whitespace set as String.prototype.trim.
-    expect(text).toMatch(/COALESCE\(NULLIF\(btrim\(p\.thumbnail,/);
+    expect(text).toContain('COALESCE(NULLIF(aru_market_trim(p.thumbnail)');
     expect(text).toContain('unnest(p.images) WITH ORDINALITY');
     expect(text).toContain('ORDER BY cover_image.position LIMIT 1');
     // Original URL match (trimmed) or a variant of the file's current version.
-    expect(text).toMatch(
-      /btrim\(cover_file\."s3Url",\$\d+\) = card_cover\.url/,
+    expect(text).toContain(
+      'aru_market_trim(cover_file."s3Url") = card_cover.url',
     );
     expect(text).toContain(
       'cover_variant."assetVersion" = cover_file."assetVersion"',
@@ -46,9 +63,7 @@ describe('catalogue renderable cover predicate', () => {
     expect(text).toContain('cover_variant."s3Url" = card_cover.url');
   });
   it('binds the selected product alias and refuses any other identifier', () => {
-    expect(marketRenderableCoverSql('mp').text).toContain(
-      'cover_media."productId" = mp."_id"',
-    );
+    expect(marketRenderableCoverSql('mp').text).toBe(`mp.${cover}`);
     expect(() => marketRenderableCoverSql('x' as unknown as 'p')).toThrow(
       RangeError,
     );
@@ -80,7 +95,7 @@ describe('catalogue renderable cover predicate', () => {
       limit: 21,
     }).text;
     expect(occurrences(price, cover)).toBe(2);
-    expect(price).toContain('cover_media."productId" = mp."_id"');
+    expect(price).toContain(`mp.${cover}`);
     for (const countOnly of [false, true])
       expect(
         occurrences(

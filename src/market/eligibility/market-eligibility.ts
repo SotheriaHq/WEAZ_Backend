@@ -235,36 +235,18 @@ export function eligibleProductSql(
     throw new Error('Unsupported product eligibility SQL alias');
   }
   const p = PRODUCT_ALIASES[alias];
+  // marketEligibleBase is maintained by trg_product_market_flags from the
+  // product, brand, owner and collection rule (aru_market_product_base_eligible).
+  // publishAt depends on the clock, not a write, so it stays live here.
+  // The four column tests repeat part of the stored rule on purpose: they are
+  // the exact WHERE clause of the Product_market_* partial indexes, and the
+  // planner can use those indexes only when the query states that predicate.
   return Prisma.sql`
     ${p}."isActive" = true
     AND ${p}."publicationStatus" = 'PUBLISHED'
     AND ${p}."deletedAt" IS NULL AND ${p}."archivedAt" IS NULL
-    AND (${p}."publishAt" IS NULL OR ${p}."publishAt" <= ${now})
-    AND ${p}.price > 0
-    AND (${p}."totalStock" > 0 OR ${p}."customOrderEnabled" = true)
-    AND (${p}.thumbnail IS NOT NULL OR cardinality(${p}.images) > 0)
-    AND EXISTS (
-      SELECT 1 FROM "Brand" eligibility_brand
-      JOIN "User" eligibility_owner ON eligibility_owner."_id" = eligibility_brand."ownerId"
-      WHERE eligibility_brand."_id" = ${p}."brandId"
-        AND eligibility_brand."isStoreOpen" = true
-        AND eligibility_owner.status = 'ACTIVE'
-    )
-    AND (
-      NOT EXISTS (
-        SELECT 1 FROM "StoreCollectionProduct" eligibility_link
-        WHERE eligibility_link."productId" = ${p}."_id"
-      )
-      OR EXISTS (
-        SELECT 1 FROM "StoreCollectionProduct" eligibility_link
-        JOIN "StoreCollection" eligibility_collection
-          ON eligibility_collection."_id" = eligibility_link."collectionId"
-        WHERE eligibility_link."productId" = ${p}."_id"
-          AND eligibility_collection.status = 'PUBLISHED'
-          AND eligibility_collection."isAvailableInStore" = true
-          AND eligibility_collection."deletedAt" IS NULL
-      )
-    )`;
+    AND ${p}."marketEligibleBase" = true
+    AND (${p}."publishAt" IS NULL OR ${p}."publishAt" <= ${now})`;
 }
 
 export function isEligibleProduct(

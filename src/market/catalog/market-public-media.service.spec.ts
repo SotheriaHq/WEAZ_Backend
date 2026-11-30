@@ -170,8 +170,7 @@ describe('bounded current-public media resolution', () => {
     const sql = query.mock.calls[0][0] as Prisma.Sql;
     expect(sql.text).toContain('media."reviewStatus"=\'APPROVED\'');
     expect(sql.text).toContain('cover."assetVersion"=file."assetVersion"');
-    expect(sql.text).toContain('publicationStatus');
-    expect(sql.text).toContain("'ACTIVE'");
+    expect(sql.text).toContain('"marketEligibleBase" = true');
     expect(sql.text).not.toContain('"UserProfile"');
   });
   it('proves logos by the active owner, the linked profile and, when given, an open store', async () => {

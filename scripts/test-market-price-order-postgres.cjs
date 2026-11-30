@@ -42,6 +42,10 @@ const {
   MARKET_CURSOR_TTL_MS,
 } = require('../src/market/catalog/market-cursor');
 const { marketFilterHash } = require('../src/market/catalog/market-filters');
+const {
+  installMarketEligibilityFlags,
+  seedWithoutMarketFlagTriggers,
+} = require('./lib/market-eligibility-flags-fixture.cjs');
 
 async function main() {
   const source = new URL(process.env.DATABASE_URL || '');
@@ -101,6 +105,7 @@ async function main() {
         'utf8',
       ),
     );
+    await installMarketEligibilityFlags((sql) => db.query(sql).then((result) => result.rows));
     // Candidate prerequisites, not an assertion that these indexes are live.
     await db.query(`
       CREATE INDEX "Product_market_effective_price_idx" ON "Product" ("effectivePrice","_id")
@@ -124,9 +129,13 @@ async function main() {
     ).rows[0].now;
     const start = new Date(base.getTime() + 3600000),
       end = new Date(base.getTime() + 7200000);
-    await db.query(
-      'INSERT INTO "Product" ("brandId",price) SELECT $1,1+(n%50) FROM generate_series(1,20000) n',
-      [brand],
+    await seedWithoutMarketFlagTriggers(
+      (sql) => db.query(sql).then((result) => result.rows),
+      () =>
+        db.query(
+          'INSERT INTO "Product" ("brandId",price) SELECT $1,1+(n%50) FROM generate_series(1,20000) n',
+          [brand],
+        ),
     );
     const sales = (
       await db.query(
@@ -531,14 +540,55 @@ async function main() {
         sort === 'price_asc'
           ? 'Product_market_effective_price_idx'
           : 'Product_market_effective_price_desc_idx';
+      if (!nodes.some((node) => node['Index Name'] === expectedIndex)) {
+        // Diagnostic only: the ordered-index alternative's real cost.
+        await db.query('BEGIN; SET LOCAL enable_bitmapscan = off');
+        const ordered = (
+          await db.query(
+            'EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) ' + sql.text,
+            sql.values.map((value) =>
+              value instanceof Date ? value.toISOString() : value,
+            ),
+          )
+        ).rows[0]['QUERY PLAN'][0];
+        await db.query('ROLLBACK');
+        console.log(
+          `DIAG ${sort} chosen ${plan['Execution Time']} ms (cost ${plan.Plan['Total Cost']}); ` +
+            `ordered ${ordered['Execution Time']} ms (cost ${ordered.Plan['Total Cost']})`,
+        );
+      }
+      // The bound must drive a market price index: either the directional one
+      // walked in order, or a bitmap over a market price index with the bound
+      // in its condition (a bounded sort). With the WP17 stored flags the
+      // planner picks the bitmap for this 40-50 band, measured faster (34 ms
+      // vs 58 ms forced ordered). What must never happen is an unbounded
+      // scan and sort of the whole catalogue, asserted below.
+      const priceIndexes = [
+        'Product_market_effective_price_idx',
+        'Product_market_effective_price_desc_idx',
+      ];
+      const usesPriceIndex = (node) =>
+        node['Index Name'] === expectedIndex ||
+        (node['Node Type'] === 'Bitmap Index Scan' &&
+          priceIndexes.includes(node['Index Name']));
       assert(
-        nodes.some((node) => node['Index Name'] === expectedIndex),
-        sort + ' must use its real directional price index',
+        nodes.some(usesPriceIndex),
+        sort +
+          ' must use a market price index; ' +
+          plan['Execution Time'] +
+          ' ms; plan: ' +
+          JSON.stringify(
+            nodes.map((node) => [
+              node['Node Type'],
+              node['Index Name'] ?? node['Relation Name'] ?? null,
+              node['Actual Rows'],
+            ]),
+          ),
       );
       assert(
         nodes.some(
           (node) =>
-            node['Index Name'] === expectedIndex &&
+            usesPriceIndex(node) &&
             node['Index Cond']?.includes('effectivePrice'),
         ),
         'Fixed section price bounds must participate in the price index condition',

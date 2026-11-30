@@ -20,6 +20,7 @@ const {
   r1FeatureCoverage,
   parseMarketSnapshotReadSummary,
 } = require('../src/market/intelligence/market-intelligence.contracts');
+const { installMarketEligibilityFlags } = require('./lib/market-eligibility-flags-fixture.cjs');
 
 async function main() {
   const source = new URL(process.env.DATABASE_URL || '');
@@ -150,6 +151,7 @@ async function main() {
       inactive = randomUUID(),
       brand = randomUUID(),
       product = randomUUID();
+    await installMarketEligibilityFlags((sql) => db.query(sql).then((result) => result.rows));
     await db.query(
       "INSERT INTO \"User\"(\"_id\",status,role) VALUES ($1,'ACTIVE','User'),($2,'ACTIVE','User'),($3,'ACTIVE','User'),($4,'ACTIVE','Admin'),($5,'SUSPENDED','User')",
       [owner, staff, buyer, adminUser, inactive],

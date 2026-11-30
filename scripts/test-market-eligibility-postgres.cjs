@@ -21,6 +21,7 @@ const {
   PRODUCT_ELIGIBILITY_FIELDS,
   PRODUCT_ELIGIBILITY_BRAND_FIELDS,
 } = require('../src/market/eligibility/market-eligibility');
+const { installMarketEligibilityFlags } = require('./lib/market-eligibility-flags-fixture.cjs');
 
 async function main() {
   const source = new URL(process.env.DATABASE_URL || '');
@@ -85,6 +86,7 @@ async function main() {
         "productId" uuid NOT NULL REFERENCES "Product", "orderIndex" integer NOT NULL DEFAULT 0
       );
     `);
+    await installMarketEligibilityFlags((sql) => db.query(sql).then((result) => result.rows));
     prisma = new PrismaClient({
       adapter: new PrismaPg({ connectionString: testUrl.toString() }),
     });

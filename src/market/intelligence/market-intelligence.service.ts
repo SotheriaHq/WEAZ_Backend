@@ -396,9 +396,32 @@ export class MarketIntelligenceService {
       }, 10_000);
       if (count === -1) return { status: 'skipped', rows };
       rows += count;
-      if (count < MARKET_WRITE_CHUNK) return { status: 'completed', rows };
+      if (count < MARKET_WRITE_CHUNK) {
+        await this.repairEligibilityFlags();
+        return { status: 'completed', rows };
+      }
     }
+    await this.repairEligibilityFlags();
     return { status: 'backlog', rows };
+  }
+
+  /**
+   * Stored eligibility flags are refreshed by triggers that skip rows another
+   * transaction holds; this bounded pass repairs any row a race left stale.
+   */
+  private async repairEligibilityFlags(): Promise<number> {
+    const [row] = await this.transaction(
+      async (tx) =>
+        tx.$queryRaw<{ repaired: number }[]>(
+          Prisma.sql`SELECT aru_market_repair_product_flags(${MARKET_WRITE_CHUNK}::int) AS repaired`,
+        ),
+      10_000,
+    );
+    if (row?.repaired)
+      this.logger.warn(
+        `market_eligibility_flags_repaired count=${row.repaired}`,
+      );
+    return row?.repaired ?? 0;
   }
 
   /** Each step is its own short transaction under the class lock. */

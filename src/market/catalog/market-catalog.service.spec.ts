@@ -276,7 +276,7 @@ describe('catalogue service boundary and composed read', () => {
     const count = query.mock.calls
       .map(([sql]) => sql as Prisma.Sql)
       .find((sql) => sql.text.includes('count(*)'));
-    expect(count?.text).toContain('"ProductMedia" cover_media');
+    expect(count?.text).toContain('p."marketCoverReady" = true');
   });
   it('skips whole-catalogue sort probes on a verified ordered continuation only', async () => {
     const { service, tx } = fixture();
@@ -429,9 +429,7 @@ describe('catalogue service boundary and composed read', () => {
     expect(grant.logos).toEqual([]);
     expect(grant.value.size).toBe(0);
     const sql = publicProducts.mock.calls[0][0] as Prisma.Sql;
-    expect(sql.text).toContain('publicationStatus');
-    expect(sql.text).toContain("'PUBLISHED'");
-    expect(sql.text).toContain("'ACTIVE'");
+    expect(sql.text).toContain('"marketEligibleBase" = true');
   });
   it('revalidates approved cover associations and same-owner profile logos before media signing', async () => {
     const { service, publicProducts, resolve, mediaTx } = fixture();
