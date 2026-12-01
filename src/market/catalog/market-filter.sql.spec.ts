@@ -131,5 +131,17 @@ describe('catalogue renderable cover predicate', () => {
     expect(occurrences(statement, 'market_facet_public AS MATERIALIZED')).toBe(
       1,
     );
+    // Filtered products are joined as small id sets, never through a filter
+    // in the join condition (that planned as a per-row rescan of the public set).
+    for (const scope of [
+      'category_scope',
+      'type_scope',
+      'brand_scope',
+      'tag_scope',
+    ])
+      expect(occurrences(statement, `${scope} AS MATERIALIZED`)).toBe(1);
+    expect(statement).toContain(
+      'color_base AS MATERIALIZED (\n    SELECT p."_id" AS id',
+    );
   });
 });
