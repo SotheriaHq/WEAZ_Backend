@@ -401,6 +401,10 @@ export class MarketCatalogService {
     return this.facetCache.read(key, async () => {
       const stored = precomputed ? await this.defaultFacets?.read() : null;
       if (stored) return { value: stored, cacheable: true };
+      // Filter-independent size/colour vocabularies from the worker; a miss
+      // (or an open circuit) rebuilds them inside the statement as before.
+      const vocabulary =
+        (await this.defaultFacets?.readVocabulary()) ?? undefined;
       return this.reads.run(async (tx) => {
         const context = await captureMarketReadContext(tx, false);
         await validateMarketDimensionLayers(tx, [
@@ -413,6 +417,7 @@ export class MarketCatalogService {
           fixedFilters: trusted?.fixedFilters,
           now: context.asOf,
           scope,
+          vocabulary,
         });
         // Store only when the hides the counts used are the ones in the key.
         const cacheable =

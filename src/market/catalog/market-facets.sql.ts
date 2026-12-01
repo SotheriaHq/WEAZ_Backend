@@ -30,6 +30,15 @@ export interface MarketFacetsInput {
   readonly scope?: MarketCatalogScope;
   /** The surrounding repeatable-read transaction's captured database clock. */
   readonly now: Date;
+  /** Worker-computed public size/colour vocabularies; absent means live. */
+  readonly vocabulary?: MarketFacetVocabulary;
+}
+
+/** Normalised size and colour tokens of the whole public catalogue. They do
+ * not depend on any filter, so the worker computes them on the price sweep. */
+export interface MarketFacetVocabulary {
+  readonly sizes: readonly string[];
+  readonly colors: readonly string[];
 }
 
 const selectedSql = (value: Prisma.Sql, values: readonly string[] = []) =>
@@ -108,6 +117,33 @@ function boundedOptions(
 const MARKET_FACET_PUBLIC = Prisma.raw('market_facet_public');
 /** Public catalogue rows; every facet adds only its own layers and scope. */
 const products = Prisma.sql`(SELECT p.* FROM "Product" p JOIN ${MARKET_FACET_PUBLIC} pub ON pub.id=p."_id")`;
+
+/** Live public vocabularies: one normalised token per distinct raw option. */
+const sizeVocabularySql = Prisma.sql`SELECT DISTINCT ${normalizeTokenSql(Prisma.sql`option.value`)} AS value
+    FROM (SELECT DISTINCT value FROM (${sizeVocabularyRows(products)}) raw) option`;
+const colorVocabularySql = Prisma.sql`SELECT DISTINCT lower(${normalizeTokenSql(Prisma.sql`option.value`)}) AS value
+    FROM (SELECT DISTINCT value FROM (${colorVocabularyRows(products)}) raw) option`;
+const cachedVocabularySql = (values: readonly string[] | undefined) =>
+  values ? Prisma.sql`SELECT unnest(${[...values]}::text[]) AS value` : null;
+/**
+ * Options to list: the vocabulary plus every token that has counts. A live
+ * vocabulary already holds every counted token, so the union changes nothing
+ * then; with a cached vocabulary it keeps an option with stock visible even if
+ * it appeared after the worker's last sweep.
+ */
+const knownOptions = Prisma.sql`(SELECT value FROM vocabulary UNION SELECT value FROM counts)`;
+
+/** Worker only: both public vocabularies in one statement, bounded per token. */
+export function marketFacetVocabularySql(now: Date): Prisma.Sql {
+  const list = (kind: string, vocabulary: Prisma.Sql) =>
+    Prisma.sql`SELECT ${kind}::text AS kind,
+      coalesce(array_agg(v.value ORDER BY v.value COLLATE "C"),'{}'::text[]) AS "values"
+    FROM (${vocabulary}) v WHERE v.value IS NOT NULL AND v.value<>'' AND char_length(v.value)<=120`;
+  return marketFacetStatementSql({ now }, [
+    list('sizes', sizeVocabularySql),
+    list('colors', colorVocabularySql),
+  ]);
+}
 
 /**
  * Wraps the facet groups in one statement. Canonical eligibility and the
@@ -272,8 +308,7 @@ export function marketFacetQueries(
   ORDER BY r.key COLLATE "C",r.count DESC,r.value COLLATE "C"`;
   const colors = boundedOptions(
     Prisma.sql`WITH vocabulary AS (
-    SELECT DISTINCT lower(${normalizeTokenSql(Prisma.sql`option.value`)}) AS value
-    FROM (SELECT DISTINCT value FROM (${colorVocabularyRows(products)}) raw) option
+    ${cachedVocabularySql(input.vocabulary?.colors) ?? colorVocabularySql}
   ), color_base AS MATERIALIZED (
     SELECT p."_id" AS id FROM ${products} p WHERE ${predicate('color')}
   ), color_rows AS NOT MATERIALIZED (
@@ -294,7 +329,7 @@ export function marketFacetQueries(
       ? Prisma.sql`v.value IN (${Prisma.join(filters.colors.map((color) => Prisma.sql`lower(${normalizeTokenSql(Prisma.sql`${color}::text`)})`))})`
       : Prisma.sql`false`,
   )}
-    FROM vocabulary v LEFT JOIN counts c ON c.value=v.value
+    FROM ${knownOptions} v LEFT JOIN counts c ON c.value=v.value
     WHERE v.value IS NOT NULL AND v.value<>'' AND char_length(v.value)<=120
       AND v.value !~ '[[:cntrl:]�]'`,
     MARKET_FACET_LIMITS.color,
@@ -309,8 +344,7 @@ export function marketFacetQueries(
   ), custom AS (SELECT count(*) FILTER (WHERE b.custom) AS count FROM base b), stock_base AS NOT MATERIALIZED (
     SELECT p.* FROM ${products} p JOIN base b ON b.id=p."_id" WHERE NOT b.custom
   ), vocabulary AS (
-    SELECT DISTINCT ${normalizeTokenSql(Prisma.sql`option.value`)} AS value
-    FROM (SELECT DISTINCT value FROM (${sizeVocabularyRows(products)}) raw) option
+    ${cachedVocabularySql(input.vocabulary?.sizes) ?? sizeVocabularySql}
     ${
       filters.sizes?.length
         ? Prisma.sql`UNION SELECT unnest(ARRAY[${Prisma.join([...filters.sizes])}]::text[])
@@ -327,7 +361,7 @@ export function marketFacetQueries(
     Prisma.sql`coalesce(c.count,0)+custom.count`,
     selectedSql(Prisma.sql`v.value`, filters.sizes),
   )}
-    FROM vocabulary v LEFT JOIN counts c ON c.value=v.value CROSS JOIN custom
+    FROM ${knownOptions} v LEFT JOIN counts c ON c.value=v.value CROSS JOIN custom
     WHERE v.value IS NOT NULL AND v.value<>'' AND char_length(v.value)<=120
       AND v.value !~ '[[:cntrl:]�]'
     UNION ALL SELECT ${row('sizeCustomFit', Prisma.sql`'ANY'`, Prisma.sql`'Custom fit'`, Prisma.sql`custom.count`, Prisma.sql`false`)}

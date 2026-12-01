@@ -629,6 +629,7 @@ describe('catalogue service boundary and composed read', () => {
     const read = jest.fn().mockResolvedValue(stored);
     const { service, run } = fixture({}, {
       read,
+      readVocabulary: jest.fn().mockResolvedValue(null),
     } as unknown as MarketDefaultFacetsStore);
     await expect(service.facets(new URLSearchParams(''))).resolves.toBe(stored);
     expect(read).toHaveBeenCalledTimes(1);
@@ -638,6 +639,7 @@ describe('catalogue service boundary and composed read', () => {
     const read = jest.fn().mockResolvedValue(null);
     const { service, run } = fixture({}, {
       read,
+      readVocabulary: jest.fn().mockResolvedValue(null),
     } as unknown as MarketDefaultFacetsStore);
     jest.mocked(readMarketFacets).mockResolvedValue({ colors: [] });
     await service.facets(new URLSearchParams(''));
@@ -647,10 +649,33 @@ describe('catalogue service boundary and composed read', () => {
     expect(read).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledTimes(2);
   });
+  it('passes stored vocabularies to live reads and rebuilds them on a miss', async () => {
+    const vocabulary = { sizes: ['m'], colors: ['red'] };
+    const readVocabulary = jest
+      .fn()
+      .mockResolvedValueOnce(vocabulary)
+      .mockResolvedValueOnce(null);
+    const { service, tx } = fixture({}, {
+      read: jest.fn(),
+      readVocabulary,
+    } as unknown as MarketDefaultFacetsStore);
+    jest.mocked(readMarketFacets).mockResolvedValue({ colors: [] });
+    await service.facets(new URLSearchParams('color=red'));
+    expect(readMarketFacets).toHaveBeenLastCalledWith(
+      tx,
+      expect.objectContaining({ vocabulary }),
+    );
+    await service.facets(new URLSearchParams('color=blue'));
+    expect(
+      jest.mocked(readMarketFacets).mock.calls.at(-1)?.[1].vocabulary,
+    ).toBeUndefined();
+    expect(readVocabulary).toHaveBeenCalledTimes(2);
+  });
   it('never serves default counts to a viewer with hides', async () => {
     const read = jest.fn().mockResolvedValue({ colors: [] });
     const { service, query } = fixture({}, {
       read,
+      readVocabulary: jest.fn().mockResolvedValue(null),
     } as unknown as MarketDefaultFacetsStore);
     jest.mocked(readMarketFacets).mockResolvedValue({ colors: [] });
     query.mockResolvedValue([{ fingerprint: 'hides-a' }]);

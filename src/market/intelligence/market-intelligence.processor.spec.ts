@@ -256,6 +256,27 @@ describe('Market default facet precompute (WP08)', () => {
     expect(write).toHaveBeenCalledWith({ colors: [] }, asOf);
   });
 
+  it('stores the size/colour vocabularies from the same snapshot', async () => {
+    const write = jest.fn().mockResolvedValue(128);
+    const writeVocabulary = jest.fn().mockResolvedValue(64);
+    const { service } = processor();
+    const vocabulary = { sizes: ['m'], colors: ['red'] };
+    const target = new MarketIntelligenceProcessor(
+      {
+        ...service,
+        computeDefaultFacets: jest
+          .fn()
+          .mockResolvedValue({ value: { colors: [] }, vocabulary, asOf }),
+      } as never,
+      undefined,
+      { write, writeVocabulary } as never,
+    );
+    await expect(target.process(job(jobs.price))).resolves.toMatchObject({
+      defaultFacets: { status: 'completed', bytes: 192 },
+    });
+    expect(writeVocabulary).toHaveBeenCalledWith(vocabulary, asOf);
+  });
+
   it('never fails the sweep when the counts cannot be stored', async () => {
     const write = jest.fn().mockRejectedValue(new Error('redis down'));
     const { target } = withStore(write);
