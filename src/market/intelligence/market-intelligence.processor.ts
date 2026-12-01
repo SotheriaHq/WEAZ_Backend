@@ -123,8 +123,12 @@ export class MarketIntelligenceProcessor extends WorkerHost {
     if (!this.defaultFacets) return { status: 'skipped' };
     const started = Date.now();
     try {
-      const { value, asOf } = await this.service.computeDefaultFacets();
-      const bytes = await this.defaultFacets.write(value, asOf);
+      const { value, vocabulary, asOf } =
+        await this.service.computeDefaultFacets();
+      let bytes = await this.defaultFacets.write(value, asOf);
+      // Filtered facet reads use these instead of rebuilding them live.
+      if (vocabulary)
+        bytes += await this.defaultFacets.writeVocabulary(vocabulary, asOf);
       return { status: 'completed', bytes, ms: Date.now() - started };
     } catch (error) {
       this.logger.warn(

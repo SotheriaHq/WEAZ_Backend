@@ -144,4 +144,26 @@ describe('catalogue renderable cover predicate', () => {
       'color_base AS MATERIALIZED (\n    SELECT p."_id" AS id',
     );
   });
+  it('reads worker vocabularies as bound arrays instead of rescanning the catalogue', () => {
+    const publicRows = '"Product" p JOIN market_facet_public pub';
+    const text = (vocabulary?: { sizes: string[]; colors: string[] }) =>
+      marketFacetQueries({ filters: { colors: ['red'] }, now, vocabulary })
+        .map((query) => query.text)
+        .join('\n');
+    const live = text();
+    const cached = text({ sizes: ['m'], colors: ['red'] });
+    expect(occurrences(live, '::text[]) AS value')).toBe(0);
+    expect(occurrences(cached, '::text[]) AS value')).toBe(2);
+    // Three size and two colour vocabulary scans of the public set are gone.
+    expect(
+      occurrences(live, publicRows) - occurrences(cached, publicRows),
+    ).toBe(5);
+    // Options with counts stay listed even when the vocabulary lacks them.
+    expect(
+      occurrences(
+        cached,
+        '(SELECT value FROM vocabulary UNION SELECT value FROM counts)',
+      ),
+    ).toBe(2);
+  });
 });
