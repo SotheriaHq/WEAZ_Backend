@@ -144,6 +144,38 @@ describe('catalogue renderable cover predicate', () => {
       'color_base AS MATERIALIZED (\n    SELECT p."_id" AS id',
     );
   });
+  it('matches the toggle layers once per distinct layer set', () => {
+    const toggles = (
+      filters: Parameters<typeof marketFacetQueries>[0]['filters'],
+    ) => marketFacetQueries({ filters, now })[7].text;
+    const scopes = (text: string) =>
+      occurrences(text, ' AS MATERIALIZED (SELECT p."_id"');
+    // All seven rows count one shared set when no toggle is selected.
+    const shared = toggles({ colors: ['red'] });
+    expect(scopes(shared)).toBe(1);
+    expect(occurrences(shared, 'JOIN toggle_scope_0 s ON')).toBe(7);
+    // Only the set scans the public catalogue.
+    expect(
+      occurrences(
+        shared,
+        '"Product" p JOIN market_facet_public pub ON pub.id=p."_id") p WHERE',
+      ),
+    ).toBe(1);
+    // SKU stock is matched by the set and re-checked only by the in-stock and
+    // ready-to-wear rows, which close the custom channel.
+    expect(occurrences(shared, 'FROM "ProductVariant" filter_variant')).toBe(3);
+    // A selected toggle is dropped only for its own rows.
+    expect(scopes(toggles({ colors: ['red'], audience: ['MEN'] }))).toBe(2);
+    expect(
+      scopes(
+        toggles({
+          onSale: true,
+          inStockOnly: true,
+          fulfilment: 'MADE_TO_ORDER',
+        }),
+      ),
+    ).toBe(4);
+  });
   it('reads worker vocabularies as bound arrays instead of rescanning the catalogue', () => {
     const publicRows = '"Product" p JOIN market_facet_public pub';
     const text = (vocabulary?: { sizes: string[]; colors: string[] }) =>
