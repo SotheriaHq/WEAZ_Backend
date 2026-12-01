@@ -6458,6 +6458,16 @@ model MarketSectionExposure {
   @@map("market_section_exposure")
 }
 
+/// WP01/WP17: products withdrawn while their eligibility flag refresh skipped
+/// a locked row. Readers hide them until the sweep repairs the flag. No
+/// relation on purpose: an FK check would wait on the holder's row lock.
+model MarketProductFlagHold {
+  productId String   @id @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@map("market_product_flag_holds")
+}
+
 model MarketSectionConfig {
   draftDefinition Json?
   draftRevision Int @default(0)
