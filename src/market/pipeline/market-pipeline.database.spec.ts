@@ -497,6 +497,43 @@ describe('public pipeline batch stampede guard', () => {
     await expect(follower).resolves.toEqual([row]);
     expect(followerRead).toHaveBeenCalledTimes(1);
   });
+  it('elects one new leader when the leader fails, instead of one read per follower', async () => {
+    let fail!: (error: Error) => void;
+    const leaderRead = jest.fn(
+      () => new Promise<any[]>((_, reject) => (fail = reject)),
+    );
+    let release!: (rows: unknown[]) => void;
+    const followerRead = jest.fn(
+      () => new Promise<any[]>((resolve) => (release = resolve as never)),
+    );
+    const leader = sharePublicPipelineBatch('k4', leaderRead);
+    const followers = [1, 2, 3, 4].map(() =>
+      sharePublicPipelineBatch('k4', followerRead),
+    );
+    fail(new Error('statement timeout'));
+    await expect(leader).rejects.toThrow('statement timeout');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(followerRead).toHaveBeenCalledTimes(1);
+    release([row]);
+    const results = await Promise.all(followers);
+    for (const result of results) expect(result).toEqual([row]);
+    expect(followerRead).toHaveBeenCalledTimes(1);
+  });
+  it('sheds load when the re-elected leader fails too', async () => {
+    const failing = () =>
+      jest.fn(() => Promise.reject(new Error('database overloaded')));
+    const leaderRead = failing();
+    const followerRead = failing();
+    const leader = sharePublicPipelineBatch('k5', leaderRead);
+    const followers = [1, 2, 3].map(() =>
+      sharePublicPipelineBatch('k5', followerRead),
+    );
+    await expect(leader).rejects.toThrow('database overloaded');
+    for (const follower of followers)
+      await expect(follower).rejects.toThrow('database overloaded');
+    expect(followerRead).toHaveBeenCalledTimes(1);
+    await sharePublicPipelineBatch('k5', async () => [row] as any[]);
+  });
   it('keys batches by request identity, limit and cached ids', () => {
     const request = { limit: 61 } as PipelineSourceRequest;
     const base = publicPipelineBatchKey([{ key: 'a', request }]);
