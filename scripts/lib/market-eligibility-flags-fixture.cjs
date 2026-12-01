@@ -11,7 +11,11 @@ const MIGRATION = path.resolve(
   __dirname,
   '../../prisma/migrations/20261129090000_product_market_eligibility_flags/migration.sql',
 );
-const BASE_TABLES = ['Brand', 'User', 'StoreCollection', 'StoreCollectionProduct'];
+const HOLDS_MIGRATION = path.resolve(
+  __dirname,
+  '../../prisma/migrations/20261201120000_market_flag_withdrawal_holds/migration.sql',
+);
+const BASE_TABLES =['Brand', 'User', 'StoreCollection', 'StoreCollectionProduct'];
 const MEDIA_TABLES = ['ProductMedia', 'FileUpload', 'FileVariant'];
 const PRODUCT_COLUMNS = [
   'isActive', 'publicationStatus', 'deletedAt', 'archivedAt', 'price', 'totalStock',
@@ -92,6 +96,12 @@ async function installMarketEligibilityFlags(query) {
         if (!(trigger && error && error.code === '42703')) throw error;
       }
     }
+    // WP01/WP17 withdrawal holds: the table readers anti-join and the refresh
+    // and repair functions that maintain it, exactly as production runs them.
+    for (const statement of statements(fs.readFileSync(HOLDS_MIGRATION, 'utf8'))) {
+      if (/^(BEGIN|COMMIT|SET LOCAL)\b/i.test(statement)) continue;
+      await query(statement);
+    }
   } finally {
     await query('RESET check_function_bodies');
   }
@@ -119,4 +129,10 @@ async function seedWithoutMarketFlagTriggers(query, seed) {
   await query('ANALYZE "Product"');
 }
 
-module.exports = { installMarketEligibilityFlags, seedWithoutMarketFlagTriggers, MIGRATION, statements };
+module.exports = {
+  installMarketEligibilityFlags,
+  seedWithoutMarketFlagTriggers,
+  MIGRATION,
+  HOLDS_MIGRATION,
+  statements,
+};
