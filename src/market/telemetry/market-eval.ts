@@ -80,9 +80,15 @@ export function ndcgAtK(
   return dcg(ranked.slice(0, k).map((id) => relevance.get(id) ?? 0)) / best;
 }
 
-/** Gini of a distribution; 0 is even, values near 1 are concentrated. */
+/**
+ * Gini of a distribution over a whole population; 0 is even, values near 1
+ * are concentrated. Zeros are members: pass every eligible member, shown or
+ * not. Dropping them would make one member taking everything read as 0.
+ */
 export function gini(counts: readonly number[]): number | null {
-  const values = counts.filter((n) => n > 0).sort((a, b) => a - b);
+  const values = counts
+    .filter((n) => Number.isFinite(n) && n >= 0)
+    .sort((a, b) => a - b);
   const total = values.reduce((sum, n) => sum + n, 0);
   if (values.length === 0 || total === 0) return null;
   const weighted = values.reduce((sum, n, i) => sum + (i + 1) * n, 0);
