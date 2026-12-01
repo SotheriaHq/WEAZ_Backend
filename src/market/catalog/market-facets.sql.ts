@@ -34,6 +34,13 @@ export interface MarketFacetsInput {
   readonly vocabulary?: MarketFacetVocabulary;
 }
 
+/** Facet groups plus the matched-product id sets they join. */
+export interface MarketFacetQuerySet {
+  /** Statement-level CTEs, one per distinct layer set; see `marketFacetQueries`. */
+  readonly scopes: readonly Prisma.Sql[];
+  readonly groups: readonly Prisma.Sql[];
+}
+
 /** Normalised size and colour tokens of the whole public catalogue. They do
  * not depend on any filter, so the worker computes them on the price sweep. */
 export interface MarketFacetVocabulary {
@@ -153,17 +160,18 @@ export function marketFacetVocabularySql(now: Date): Prisma.Sql {
 export function marketFacetStatementSql(
   input: Pick<MarketFacetsInput, 'now'>,
   groups: readonly Prisma.Sql[],
+  scopes: readonly Prisma.Sql[] = [],
 ): Prisma.Sql {
   if (!groups.length) throw new RangeError('Empty catalogue facet statement');
   return Prisma.sql`WITH ${MARKET_FACET_PUBLIC} AS MATERIALIZED (
     SELECT p."_id" AS id,p."brandId" AS brand_id FROM "Product" p
     WHERE ${marketCatalogProductFiltersSql([{}], input.now)}
-  ) ${Prisma.join(groups, ' UNION ALL ')}`;
+  )${scopes.length ? Prisma.sql`,${Prisma.join(scopes, ',')}` : Prisma.empty} ${Prisma.join(groups, ' UNION ALL ')}`;
 }
 
 export function marketFacetQueries(
   input: MarketFacetsInput,
-): readonly Prisma.Sql[] {
+): MarketFacetQuerySet {
   const { filters, now } = input,
     fixed = input.fixedFilters ?? {};
   const layers = (key: MarketFacetKey) => [
@@ -193,20 +201,34 @@ export function marketFacetQueries(
    * Joining products with the predicate in the ON clause let the planner
    * expect one row and re-run the whole public scan per outer row (a size
    * filter made the tag group take 2.2 s on 9.4k products).
+   * Facets whose layers are equal (every facet but the filtered ones) share
+   * one statement-level set: one public scan per distinct layer set instead
+   * of one per group. The set is a subset of the public catalogue, so groups
+   * join it to "Product" directly.
    */
-  const scoped = (key: MarketFacetKey, columns: Prisma.Sql = Prisma.empty) =>
-    Prisma.sql`MATERIALIZED (SELECT p."_id"${columns} FROM ${products} p WHERE ${predicate(key)})`;
+  const scopeSql: Prisma.Sql[] = [];
+  const scopeNames = new Map<string, Prisma.Sql>();
+  const matched = (key: MarketFacetKey) => {
+    const id = JSON.stringify(filtersForMarketFacet(filters, key));
+    let name = scopeNames.get(id);
+    if (!name) {
+      name = Prisma.raw(`facet_scope_${scopeNames.size}`);
+      scopeNames.set(id, name);
+      scopeSql.push(Prisma.sql`${name} AS MATERIALIZED (
+    SELECT p."_id",p."categoryId",p."categoryTypeId",p."brandId" FROM ${products} p WHERE ${predicate(key)}
+  )`);
+    }
+    return name;
+  };
   const taxonomy = boundedOptions(
-    Prisma.sql`WITH category_scope AS ${scoped('category', Prisma.sql`,p."categoryId"`)},
-    type_scope AS ${scoped('type', Prisma.sql`,p."categoryId",p."categoryTypeId"`)}
-    SELECT ${row(
+    Prisma.sql`SELECT ${row(
       'category',
       Prisma.sql`c."_id"`,
       Prisma.sql`c.name`,
       Prisma.sql`count(p."_id")`,
       selectedSql(Prisma.sql`c."_id"::text`, filters.categoryIds),
     )}
-    FROM "CollectionCategory" c LEFT JOIN category_scope p ON p."categoryId"=c."_id"
+    FROM "CollectionCategory" c LEFT JOIN ${matched('category')} p ON p."categoryId"=c."_id"
     WHERE c."isActive"=true GROUP BY c."_id",c.name
     UNION ALL
     SELECT ${row(
@@ -218,14 +240,13 @@ export function marketFacetQueries(
       Prisma.sql`t."categoryId"::text`,
     )}
     FROM "CollectionCategoryType" t JOIN "CollectionCategory" c ON c."_id"=t."categoryId" AND c."isActive"=true
-    LEFT JOIN type_scope p ON p."categoryTypeId"=t."_id" AND p."categoryId"=t."categoryId"
+    LEFT JOIN ${matched('type')} p ON p."categoryTypeId"=t."_id" AND p."categoryId"=t."categoryId"
     WHERE t."isActive"=true GROUP BY t."_id",t.name,t."categoryId"`,
     MARKET_FACET_LIMITS.type,
     MARKET_FACET_LIMITS.category,
   );
   const brands = boundedOptions(
-    Prisma.sql`WITH brand_scope AS ${scoped('brand', Prisma.sql`,p."brandId"`)}
-    SELECT ${row(
+    Prisma.sql`SELECT ${row(
       'brand',
       Prisma.sql`b."_id"`,
       Prisma.sql`b.name`,
@@ -233,7 +254,7 @@ export function marketFacetQueries(
       selectedSql(Prisma.sql`b."_id"::text`, filters.brandIds),
     )}
     FROM "Brand" b JOIN "User" u ON u."_id"=b."ownerId" AND u.status='ACTIVE'
-    LEFT JOIN brand_scope p ON p."brandId"=b."_id"
+    LEFT JOIN ${matched('brand')} p ON p."brandId"=b."_id"
     WHERE b."isStoreOpen"=true AND EXISTS(SELECT 1 FROM ${MARKET_FACET_PUBLIC} pub WHERE pub.brand_id=b."_id")
     GROUP BY b."_id",b.name`,
     MARKET_FACET_LIMITS.brand,
@@ -248,7 +269,7 @@ export function marketFacetQueries(
     SELECT t."_id",r.value,r.label,t."aliasOfTagId",r.path||t."_id",r.depth+1
     FROM roots r JOIN "Tag" t ON t."_id"=r."aliasOfTagId"
     WHERE r.depth<16 AND NOT t."_id"=ANY(r.path) AND t.status='APPROVED' AND t."isBanned"=false
-  ), tag_scope AS ${scoped('tag')} SELECT ${row(
+  ) SELECT ${row(
     'tag',
     Prisma.sql`r.value`,
     Prisma.sql`r.label`,
@@ -256,7 +277,7 @@ export function marketFacetQueries(
     selectedSql(Prisma.sql`r.value`, filters.tags),
   )}
     FROM roots r LEFT JOIN "TagBinding" binding ON binding."tagId"=r."_id" AND binding."entityType"='PRODUCT'
-    LEFT JOIN tag_scope p ON p."_id"=binding."entityId"
+    LEFT JOIN ${matched('tag')} p ON p."_id"=binding."entityId"
     WHERE r."aliasOfTagId" IS NULL GROUP BY r.value,r.label
     HAVING count(DISTINCT p."_id")>=2 OR ${selectedSql(Prisma.sql`r.value`, filters.tags)}`,
     MARKET_FACET_LIMITS.tag,
@@ -309,10 +330,8 @@ export function marketFacetQueries(
   const colors = boundedOptions(
     Prisma.sql`WITH vocabulary AS (
     ${cachedVocabularySql(input.vocabulary?.colors) ?? colorVocabularySql}
-  ), color_base AS MATERIALIZED (
-    SELECT p."_id" AS id FROM ${products} p WHERE ${predicate('color')}
   ), color_rows AS NOT MATERIALIZED (
-    SELECT p.* FROM ${products} p JOIN color_base b ON b.id=p."_id"
+    SELECT p.* FROM "Product" p JOIN ${matched('color')} b ON b."_id"=p."_id"
   ), ${optionCounts(
     Prisma.sql`lower(${normalizeTokenSql(Prisma.sql`raw.value`)})`,
     marketStockOptionRowsSql(
@@ -340,9 +359,9 @@ export function marketFacetQueries(
   });
   const sizes = boundedOptions(
     Prisma.sql`WITH base AS MATERIALIZED (
-    SELECT p."_id" AS id,(${custom}) AS custom FROM ${products} p WHERE ${predicate('size')}
+    SELECT p."_id" AS id,(${custom}) AS custom FROM "Product" p JOIN ${matched('size')} s ON s."_id"=p."_id"
   ), custom AS (SELECT count(*) FILTER (WHERE b.custom) AS count FROM base b), stock_base AS NOT MATERIALIZED (
-    SELECT p.* FROM ${products} p JOIN base b ON b.id=p."_id" WHERE NOT b.custom
+    SELECT p.* FROM "Product" p JOIN base b ON b.id=p."_id" WHERE NOT b.custom
   ), vocabulary AS (
     ${cachedVocabularySql(input.vocabulary?.sizes) ?? sizeVocabularySql}
     ${
@@ -370,7 +389,7 @@ export function marketFacetQueries(
   );
   const effective = productEffectivePriceSql(now, 'p');
   const price = Prisma.sql`WITH prices AS MATERIALIZED (
-    SELECT (${effective})::numeric AS amount FROM ${products} p WHERE ${predicate('price')}
+    SELECT (${effective})::numeric AS amount FROM "Product" p JOIN ${matched('price')} s ON s."_id"=p."_id"
   ), stats AS (SELECT count(*)::text AS count,min(amount)::text AS min,max(amount)::text AS max,
     percentile_cont(ARRAY[0.30,0.60,0.85]) WITHIN GROUP(ORDER BY amount) AS percentiles FROM prices),
   cuts AS (SELECT DISTINCT round(value/(CASE WHEN value<100000 THEN 5000 ELSE 10000 END))
@@ -391,25 +410,13 @@ export function marketFacetQueries(
    * lists, and the custom channel can only close (in stock / ready to wear).
    * So every product matching `layers(key) + candidate` also matches
    * `layers(key)`, and each toggle row is evaluated only inside that key's
-   * matched set, built once per distinct layer set (one set when no toggle is
-   * selected) instead of each row scanning the whole public catalogue.
+   * matched set (shared with the other facets of equal layers) instead of
+   * each row scanning the whole public catalogue.
    * A candidate without colour, size, in-stock or ready-to-wear leaves the
    * SKU stock selection unchanged, so inside the set only its own column
    * conditions remain. The two that close the custom channel keep the full
    * predicate.
    */
-  const toggleScopeSql: Prisma.Sql[] = [];
-  const toggleScopes = new Map<string, Prisma.Sql>();
-  const toggleScope = (key: MarketFacetKey) => {
-    const id = JSON.stringify(filtersForMarketFacet(filters, key));
-    let name = toggleScopes.get(id);
-    if (!name) {
-      name = Prisma.raw(`toggle_scope_${toggleScopes.size}`);
-      toggleScopes.set(id, name);
-      toggleScopeSql.push(Prisma.sql`${name} AS ${scoped(key)}`);
-    }
-    return name;
-  };
   const booleanGroup = (
     key: MarketFacetKey,
     value: string,
@@ -431,7 +438,7 @@ export function marketFacetQueries(
               : Boolean(filters.inStockOnly)
       }`,
     )}
-      FROM ${products} p JOIN ${toggleScope(key)} s ON s."_id"=p."_id"
+      FROM "Product" p JOIN ${matched(key)} s ON s."_id"=p."_id"
       WHERE ${
         candidate.inStockOnly || candidate.fulfilment === 'READY_TO_WEAR'
           ? marketCatalogLayerFiltersSql(
@@ -460,9 +467,9 @@ export function marketFacetQueries(
     ],
     ' UNION ALL ',
   );
-  const toggles = boundedOptions(
-    Prisma.sql`WITH ${Prisma.join(toggleScopeSql, ',')} ${toggleRows}`,
-    8,
-  );
-  return [taxonomy, brands, tags, dimensions, colors, sizes, price, toggles];
+  const toggles = boundedOptions(toggleRows, 8);
+  return {
+    scopes: scopeSql,
+    groups: [taxonomy, brands, tags, dimensions, colors, sizes, price, toggles],
+  };
 }

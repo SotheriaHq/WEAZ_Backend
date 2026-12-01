@@ -114,11 +114,11 @@ export async function readMarketFacets(
   input: MarketFacetsInput,
 ): Promise<MarketFacetsResponse> {
   const response: MarketFacetsResponse = {};
-  const queries = marketFacetQueries(input);
+  const { scopes, groups: queries } = marketFacetQueries(input);
   const byKey = new Map<string, FacetRow[]>();
   let prices: PriceRow[] = [];
-  // Grouped SQL scans stay independent, but only one database/network round
-  // trip is needed. Limits remain inside each facet query before aggregation.
+  // One database/network round trip; groups of equal layers share one matched
+  // set. Limits remain inside each facet query before aggregation.
   const groups = await tx.$queryRaw<
     Array<{ group: number; rows: FacetRow[] | PriceRow[] }>
   >(
@@ -128,6 +128,7 @@ export async function readMarketFacets(
         (query, index) =>
           Prisma.sql`SELECT ${index}::int AS "group",COALESCE(jsonb_agg(to_jsonb(facet_row)),'[]'::jsonb) AS rows FROM (${query}) facet_row`,
       ),
+      scopes,
     ),
   );
   if (
