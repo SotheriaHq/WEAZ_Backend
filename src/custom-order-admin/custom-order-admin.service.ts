@@ -1998,7 +1998,7 @@ export class CustomOrderAdminService {
           Debt comes off the top, before anything becomes payable.
 
           This is the "deducted from subsequent orders" half of the refund
-          policy: WIEZ pays a refunded shopper immediately, the brand carries
+          policy: ARU pays a refunded shopper immediately, the brand carries
           the shortfall, and the brand's next earnings settle it — oldest debt
           first. The brand's position already counts these eligible earnings,
           so the payout is capped at that position: what the brand is ACTUALLY

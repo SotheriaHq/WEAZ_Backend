@@ -340,7 +340,7 @@ export class StandardOrderRefundsService {
     try {
       found = await this.provider.findByNote(
         row.capture,
-        this.note(row),
+        [this.note(row), this.legacyNote(row)],
         row.createdAt,
       );
     } catch {
@@ -911,6 +911,12 @@ export class StandardOrderRefundsService {
   }
 
   private note(row: { id: string }) {
+    return `ARU standard refund ${row.id}`;
+  }
+
+  /** The note refunds carried before the ARU rename. Reconciliation must
+   * still find a refund submitted under it, or it could be submitted twice. */
+  private legacyNote(row: { id: string }) {
     return `WIEZ standard refund ${row.id}`;
   }
 

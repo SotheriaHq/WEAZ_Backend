@@ -14,35 +14,35 @@ const NOTIFICATION_TEMPLATES: Record<
   { subject: string; body: string }
 > = {
   'account.suspended': {
-    subject: 'Important: Your WIEZ account status has changed',
-    body: 'Your WIEZ account has been suspended by an administrator. If you believe this was in error, please contact support.',
+    subject: 'Important: Your ARU account status has changed',
+    body: 'Your ARU account has been suspended by an administrator. If you believe this was in error, please contact support.',
   },
   'account.reactivated': {
-    subject: '✅ Your WIEZ account is active again',
-    body: 'Your WIEZ account has been reactivated. You can now log in and use all features.',
+    subject: '✅ Your ARU account is active again',
+    body: 'Your ARU account has been reactivated. You can now log in and use all features.',
   },
   'brand.verified': {
-    subject: '✅ Your brand is verified on WIEZ',
-    body: 'Congratulations! Your brand on WIEZ has been verified by our team.',
+    subject: '✅ Your brand is verified on ARU',
+    body: 'Congratulations! Your brand on ARU has been verified by our team.',
   },
   'brand.suspended': {
-    subject: 'Important: Your WIEZ brand status has changed',
-    body: 'Your brand on WIEZ has been suspended. Products and store are temporarily hidden.',
+    subject: 'Important: Your ARU brand status has changed',
+    body: 'Your brand on ARU has been suspended. Products and store are temporarily hidden.',
   },
   'payout.processed': {
-    subject: '💸 Your WIEZ payout has been processed',
-    body: 'Your payout on WIEZ has been processed and funds are on their way.',
+    subject: '💸 Your ARU payout has been processed',
+    body: 'Your payout on ARU has been processed and funds are on their way.',
   },
   'dispute.opened': {
-    subject: 'WIEZ dispute update: a dispute has been opened',
-    body: 'A dispute has been opened regarding your transaction on WIEZ.',
+    subject: 'ARU dispute update: a dispute has been opened',
+    body: 'A dispute has been opened regarding your transaction on ARU.',
   },
   'dispute.resolved': {
-    subject: '✅ Your WIEZ dispute has been resolved',
+    subject: '✅ Your ARU dispute has been resolved',
     body: 'A dispute you were involved in has been resolved by our team.',
   },
   'password.reset.required': {
-    subject: 'WIEZ security alert: password reset required',
+    subject: 'ARU security alert: password reset required',
     body: 'An administrator has required you to reset your password on your next login.',
   },
 };
@@ -82,7 +82,7 @@ export class AdminNotificationsService {
     req: Request,
   ) {
     const template = NOTIFICATION_TEMPLATES[dto.messageTemplate];
-    const subject = template?.subject ?? `WIEZ update: ${dto.messageTemplate}`;
+    const subject = template?.subject ?? `ARU update: ${dto.messageTemplate}`;
     const body = dto.customMessage
       ? `${template?.body ?? ''}\n\nAdmin note: ${dto.customMessage}`
       : (template?.body ?? '');

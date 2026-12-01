@@ -354,7 +354,7 @@ export class PayoutService {
       throw new BadRequestException({
         code: 'PAYOUT_EMAIL_NOT_VERIFIED',
         message:
-          'Verify your email address before requesting a payout. WIEZ sends the payout confirmation code there.',
+          'Verify your email address before requesting a payout. ARU sends the payout confirmation code there.',
       });
     }
 
@@ -1471,7 +1471,7 @@ export class PayoutService {
       throw new BadRequestException({
         code: 'PAYOUT_ACCOUNT_MISSING',
         message:
-          'Add the bank account WIEZ should pay you into before requesting a payout.',
+          'Add the bank account ARU should pay you into before requesting a payout.',
       });
     }
 
@@ -1490,7 +1490,7 @@ export class PayoutService {
       throw new BadRequestException({
         code: 'PAYOUT_RECIPIENT_INACTIVE',
         message:
-          'Your bank account still needs to be verified before WIEZ can pay into it. Open your payout settings to finish.',
+          'Your bank account still needs to be verified before ARU can pay into it. Open your payout settings to finish.',
       });
     }
   }

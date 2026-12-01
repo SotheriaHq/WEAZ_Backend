@@ -23,7 +23,7 @@ export type PushPresentation = {
    * The body when the user has turned message previews off. It says what KIND
    * of thing happened — never the content — so a lock screen stays private and
    * the push is still worth reading. There is no single generic line any more:
-   * "Something new for you on WIEZ" told nobody anything (SIT, Nov 2026).
+   * "Something new for you on ARU" told nobody anything (SIT, Nov 2026).
    */
   hiddenBody: string;
   /** True only for the last-resort branch; a spec keeps every type off it. */
@@ -44,15 +44,15 @@ const SECURITY_TYPES = new Set<string>([
 const SIGNUP_PRESENTATION: Record<string, { title: string; hiddenBody: string }> = {
   SIGNUP: {
     title: 'Welcome to ARU 👋',
-    hiddenBody: 'Wiez 👋 Your account is ready.',
+    hiddenBody: 'Aru 👋 Your account is ready.',
   },
   VERIFY_EMAIL: {
     title: 'Verify your email ✉️',
-    hiddenBody: 'Wiez 👋 Verify your email to finish setting up.',
+    hiddenBody: 'Aru 👋 Verify your email to finish setting up.',
   },
   EMAIL_VERIFIED: {
     title: 'Email verified ✅',
-    hiddenBody: 'Wiez 🎉 Your email is verified.',
+    hiddenBody: 'Aru 🎉 Your email is verified.',
   },
 };
 
@@ -62,35 +62,35 @@ const CONTENT_REVIEW_PRESENTATION: Record<
 > = {
   CONTENT_SUBMITTED_FOR_REVIEW: {
     title: 'Sent for review 📝',
-    hiddenBody: 'Wiez 👋 Your upload is in review. We’ll tell you when it’s live.',
+    hiddenBody: 'Aru 👋 Your upload is in review. We’ll tell you when it’s live.',
   },
   CONTENT_RESUBMITTED: {
     title: 'Back in review 📝',
-    hiddenBody: 'Wiez 👋 Your update is back in review.',
+    hiddenBody: 'Aru 👋 Your update is back in review.',
   },
   CONTENT_CHANGES_REQUESTED: {
     title: 'Changes requested ✏️',
-    hiddenBody: 'Wiez 👋 A few changes were requested on one of your uploads.',
+    hiddenBody: 'Aru 👋 A few changes were requested on one of your uploads.',
   },
   CONTENT_REVIEW_APPROVED: {
     title: 'Approved 🎉',
-    hiddenBody: 'Wiez 👋 One of your uploads was approved.',
+    hiddenBody: 'Aru 👋 One of your uploads was approved.',
   },
   CONTENT_PUBLISHED: {
     title: 'Live now 🎉',
-    hiddenBody: 'Wiez 👋 One of your uploads is live.',
+    hiddenBody: 'Aru 👋 One of your uploads is live.',
   },
   CONTENT_REVIEW_REJECTED: {
     title: 'Not approved this time',
-    hiddenBody: 'Wiez 👋 One of your uploads needs another look.',
+    hiddenBody: 'Aru 👋 One of your uploads needs another look.',
   },
   CONTENT_REVIEW_FAILED: {
     title: 'Needs a retry',
-    hiddenBody: 'Wiez 👋 We couldn’t finish checking one of your uploads.',
+    hiddenBody: 'Aru 👋 We couldn’t finish checking one of your uploads.',
   },
   CONTENT_PUBLISH_FAILED: {
     title: 'Needs a retry',
-    hiddenBody: 'Wiez 👋 We couldn’t finish publishing one of your uploads.',
+    hiddenBody: 'Aru 👋 We couldn’t finish publishing one of your uploads.',
   },
 };
 
@@ -101,7 +101,7 @@ const CONTENT_REVIEW_PRESENTATION: Record<
  * verification". The owner approved a brand's documents on SIT and the brand
  * got exactly that: no word that the documents passed, nor that a physical
  * visit is the next phase (owner, Nov 2026: "educate users on the next
- * verification step"). Good news opens with "Wiez 🎉"; the rest with the
+ * verification step"). Good news opens with "Aru 🎉"; the rest with the
  * usual wave. Agent- and admin-facing steps say which brand-side event
  * happened. None of these names a brand or a document.
  */
@@ -112,126 +112,126 @@ const VERIFICATION_PRESENTATION: Record<
   VERIFICATION_SUBMITTED: {
     title: 'Verification submitted 📝',
     hiddenBody:
-      'Wiez 👋 Your verification request is in. We’ll tell you when review starts.',
+      'Aru 👋 Your verification request is in. We’ll tell you when review starts.',
   },
   VERIFICATION_IN_REVIEW: {
     title: 'Verification in review 🔎',
     hiddenBody:
-      'Wiez 👋 Your brand documents are being reviewed. We’ll tell you the outcome.',
+      'Aru 👋 Your brand documents are being reviewed. We’ll tell you the outcome.',
   },
   VERIFICATION_INFO_REQUESTED: {
     title: 'More information needed 📎',
     hiddenBody:
-      'Wiez 👋 Your verification needs a little more information. Open ARU to see what to add.',
+      'Aru 👋 Your verification needs a little more information. Open ARU to see what to add.',
   },
   VERIFICATION_INFO_RESUBMITTED: {
     title: 'Verification updated 📎',
-    hiddenBody: 'Wiez 👋 A brand sent the verification updates you asked for.',
+    hiddenBody: 'Aru 👋 A brand sent the verification updates you asked for.',
   },
   VERIFICATION_PHYSICAL_REQUIRED: {
     title: 'Documents approved 🎉',
     hiddenBody:
-      'Wiez 🎉 Your brand documents are approved. Last step: a short verification visit — we’ll send you times to choose from.',
+      'Aru 🎉 Your brand documents are approved. Last step: a short verification visit — we’ll send you times to choose from.',
   },
   VERIFICATION_APPROVED: {
     title: 'Verification approved 🎉',
-    hiddenBody: 'Wiez 🎉 Your brand verification is approved.',
+    hiddenBody: 'Aru 🎉 Your brand verification is approved.',
   },
   // Visit or video call: one line that fits both.
   VERIFICATION_VISIT_PROPOSED: {
     title: 'Pick a time 📅',
     hiddenBody:
-      'Wiez 👋 Times for your verification are ready. Open ARU to choose one.',
+      'Aru 👋 Times for your verification are ready. Open ARU to choose one.',
   },
   VERIFICATION_VISIT_CONFIRMED: {
     title: 'Visit confirmed 📅',
-    hiddenBody: 'Wiez 👋 A brand confirmed its verification visit time.',
+    hiddenBody: 'Aru 👋 A brand confirmed its verification visit time.',
   },
   VERIFICATION_VISIT_RESCHEDULE_REQUESTED: {
     title: 'New visit time requested 📅',
     hiddenBody:
-      'Wiez 👋 A brand asked for a different verification visit time.',
+      'Aru 👋 A brand asked for a different verification visit time.',
   },
   VERIFICATION_VISIT_RESCHEDULE_ACCEPTED: {
     title: 'Visit time confirmed 📅',
-    hiddenBody: 'Wiez 👋 Your new verification visit time is confirmed.',
+    hiddenBody: 'Aru 👋 Your new verification visit time is confirmed.',
   },
   VERIFICATION_VISIT_RESCHEDULE_DECLINED: {
     title: 'Visit postponed',
     hiddenBody:
-      'Wiez 👋 Your verification visit is postponed. New times will be offered.',
+      'Aru 👋 Your verification visit is postponed. New times will be offered.',
   },
   VERIFICATION_VISIT_DECLINED: {
     title: 'Visit declined',
     hiddenBody:
-      'Wiez 👋 The verification visit was declined, so verification didn’t complete.',
+      'Aru 👋 The verification visit was declined, so verification didn’t complete.',
   },
   VERIFICATION_VISIT_REMINDER: {
     title: 'Verification coming up 📅',
     hiddenBody:
-      'Wiez 👋 A verification appointment is coming up. Open ARU for the time.',
+      'Aru 👋 A verification appointment is coming up. Open ARU for the time.',
   },
   VERIFICATION_VISIT_RESPONSE_DUE: {
     title: 'Visit needs your answer 📅',
-    hiddenBody: 'Wiez 👋 A verification visit is waiting on your answer.',
+    hiddenBody: 'Aru 👋 A verification visit is waiting on your answer.',
   },
   VERIFICATION_VISIT_OVERDUE: {
     title: 'Visit outcome missing',
     hiddenBody:
-      'Wiez 👋 A verification visit has passed with no outcome recorded.',
+      'Aru 👋 A verification visit has passed with no outcome recorded.',
   },
   VERIFICATION_VISIT_ASSIGNED: {
     title: 'Visit assigned 🧭',
-    hiddenBody: 'Wiez 👋 A verification visit was assigned to you.',
+    hiddenBody: 'Aru 👋 A verification visit was assigned to you.',
   },
   VERIFICATION_VIDEO_CALL_REQUESTED: {
     title: 'Video call requested 🎥',
     hiddenBody:
-      'Wiez 👋 A brand asked for a video call instead of a visit. Send call times with a link.',
+      'Aru 👋 A brand asked for a video call instead of a visit. Send call times with a link.',
   },
   VERIFICATION_PHYSICAL_PASSED: {
     title: 'You’re verified 🎉',
-    hiddenBody: 'Wiez 🎉 Your brand is verified.',
+    hiddenBody: 'Aru 🎉 Your brand is verified.',
   },
   VERIFICATION_PHYSICAL_FAILED: {
     title: 'Visit didn’t pass',
     hiddenBody:
-      'Wiez 👋 Your verification visit didn’t pass. Open ARU to see why.',
+      'Aru 👋 Your verification visit didn’t pass. Open ARU to see why.',
   },
   VERIFICATION_REJECTED: {
     title: 'Verification not approved',
     hiddenBody:
-      'Wiez 👋 Your brand verification wasn’t approved this time. Open ARU to see why.',
+      'Aru 👋 Your brand verification wasn’t approved this time. Open ARU to see why.',
   },
   VERIFICATION_CANCELLED: {
     title: 'Verification cancelled',
-    hiddenBody: 'Wiez 👋 Your verification request was cancelled.',
+    hiddenBody: 'Aru 👋 Your verification request was cancelled.',
   },
   VERIFICATION_CANCELLED_ADMIN: {
     title: 'Verification withdrawn',
-    hiddenBody: 'Wiez 👋 A brand cancelled its verification request.',
+    hiddenBody: 'Aru 👋 A brand cancelled its verification request.',
   },
   VERIFICATION_COOLDOWN_EXPIRED: {
     title: 'Ready to apply again ✅',
-    hiddenBody: 'Wiez 👋 You can submit your brand verification again.',
+    hiddenBody: 'Aru 👋 You can submit your brand verification again.',
   },
   VERIFICATION_NUDGE: {
     title: 'Get verified ✅',
     hiddenBody:
-      'Wiez 👋 Verifying your brand adds a stronger trust signal to your store.',
+      'Aru 👋 Verifying your brand adds a stronger trust signal to your store.',
   },
   VERIFICATION_SLA_WARNING: {
     title: 'Review deadline close ⏳',
-    hiddenBody: 'Wiez 👋 A verification review is close to its deadline.',
+    hiddenBody: 'Aru 👋 A verification review is close to its deadline.',
   },
   VERIFICATION_SLA_BREACH: {
     title: 'Review deadline passed ⏳',
-    hiddenBody: 'Wiez 👋 A verification review has passed its deadline.',
+    hiddenBody: 'Aru 👋 A verification review has passed its deadline.',
   },
   VERIFICATION_REVIEW_DELAYED: {
     title: 'Review taking longer ⏳',
     hiddenBody:
-      'Wiez 👋 Your verification review is taking longer than expected. We’ll tell you the outcome.',
+      'Aru 👋 Your verification review is taking longer than expected. We’ll tell you the outcome.',
   },
 };
 
@@ -263,7 +263,7 @@ export function getPushPresentation(
     return {
       channelId: PUSH_CHANNEL_IDS.messages,
       title: 'New message 💬',
-      hiddenBody: 'Wiez 👋 You have a new message.',
+      hiddenBody: 'Aru 👋 You have a new message.',
     };
   }
 
@@ -271,7 +271,7 @@ export function getPushPresentation(
     return {
       channelId: PUSH_CHANNEL_IDS.orders,
       title: 'Order update 📦',
-      hiddenBody: 'Wiez 👋 There’s an update on one of your orders.',
+      hiddenBody: 'Aru 👋 There’s an update on one of your orders.',
     };
   }
 
@@ -284,42 +284,42 @@ export function getPushPresentation(
     return {
       channelId: PUSH_CHANNEL_IDS.system,
       title: 'Verification update ✅',
-      hiddenBody: 'Wiez 👋 There’s news on your brand verification.',
+      hiddenBody: 'Aru 👋 There’s news on your brand verification.',
     };
   }
   if (value.startsWith('SIZE_FIT_')) {
     return {
       channelId: PUSH_CHANNEL_IDS.system,
       title: 'Fit update 📐',
-      hiddenBody: 'Wiez 👋 There’s an update on your fit profile.',
+      hiddenBody: 'Aru 👋 There’s an update on your fit profile.',
     };
   }
   if (SECURITY_TYPES.has(value)) {
     return {
       channelId: PUSH_CHANNEL_IDS.system,
       title: 'Security alert 🔐',
-      hiddenBody: 'Wiez 👋 There was sign-in activity on your account.',
+      hiddenBody: 'Aru 👋 There was sign-in activity on your account.',
     };
   }
   if (value === 'ADMIN_ACTION') {
     return {
       channelId: PUSH_CHANNEL_IDS.system,
       title: 'Account update',
-      hiddenBody: 'Wiez 👋 There’s an update on your account.',
+      hiddenBody: 'Aru 👋 There’s an update on your account.',
     };
   }
   if (value.startsWith('ADMIN_EMAIL_CHANGE_')) {
     return {
       channelId: PUSH_CHANNEL_IDS.system,
       title: 'Email change ✉️',
-      hiddenBody: 'Wiez 👋 There’s an update on your email change request.',
+      hiddenBody: 'Aru 👋 There’s an update on your email change request.',
     };
   }
   if (value.startsWith('BRAND_BALANCE_')) {
     return {
       channelId: PUSH_CHANNEL_IDS.system,
       title: 'Balance update 💳',
-      hiddenBody: 'Wiez 👋 Your brand balance changed.',
+      hiddenBody: 'Aru 👋 Your brand balance changed.',
     };
   }
 
@@ -327,42 +327,42 @@ export function getPushPresentation(
     return {
       channelId: PUSH_CHANNEL_IDS.commerce,
       title: 'Back in stock 🎉',
-      hiddenBody: 'Wiez 👋 Something on your wishlist is back.',
+      hiddenBody: 'Aru 👋 Something on your wishlist is back.',
     };
   }
   if (value === 'WISHLIST_PRODUCT_UNAVAILABLE') {
     return {
       channelId: PUSH_CHANNEL_IDS.commerce,
       title: 'Wishlist update',
-      hiddenBody: 'Wiez 👋 Something on your wishlist changed.',
+      hiddenBody: 'Aru 👋 Something on your wishlist changed.',
     };
   }
   if (value === 'BAG_ITEM_ADDED') {
     return {
       channelId: PUSH_CHANNEL_IDS.commerce,
       title: 'In your bag 🛍️',
-      hiddenBody: 'Wiez 👋 Your bag was updated.',
+      hiddenBody: 'Aru 👋 Your bag was updated.',
     };
   }
   if (value === 'BAG_CHECKOUT_REMINDER') {
     return {
       channelId: PUSH_CHANNEL_IDS.commerce,
       title: 'Your bag misses you 🛍️',
-      hiddenBody: 'Wiez 👋 Your bag is still waiting for you.',
+      hiddenBody: 'Aru 👋 Your bag is still waiting for you.',
     };
   }
   if (value === 'PRODUCT_UPLOAD') {
     return {
       channelId: PUSH_CHANNEL_IDS.commerce,
       title: 'New drop 🔥',
-      hiddenBody: 'Wiez 👋 A brand you follow just dropped a new piece.',
+      hiddenBody: 'Aru 👋 A brand you follow just dropped a new piece.',
     };
   }
   if (value === 'ITEM_FEATURED' || value === 'FEATURED_AUTO_REMOVED') {
     return {
       channelId: PUSH_CHANNEL_IDS.commerce,
       title: 'Featured ⭐',
-      hiddenBody: 'Wiez 👋 There’s news about a featured spot.',
+      hiddenBody: 'Aru 👋 There’s news about a featured spot.',
     };
   }
 
@@ -370,42 +370,42 @@ export function getPushPresentation(
     return {
       channelId: PUSH_CHANNEL_IDS.social,
       title: 'New thread 🧵',
-      hiddenBody: 'Wiez 👋 Someone threaded your work.',
+      hiddenBody: 'Aru 👋 Someone threaded your work.',
     };
   }
   if (value === 'COMMENT' || value.includes('REPLY')) {
     return {
       channelId: PUSH_CHANNEL_IDS.social,
       title: 'New comment 💬',
-      hiddenBody: 'Wiez 👋 You have a new comment.',
+      hiddenBody: 'Aru 👋 You have a new comment.',
     };
   }
   if (value === 'FOLLOW') {
     return {
       channelId: PUSH_CHANNEL_IDS.social,
       title: 'New follower 🎉',
-      hiddenBody: 'Wiez 👋 You have a new follower.',
+      hiddenBody: 'Aru 👋 You have a new follower.',
     };
   }
   if (value === 'TAG_MENTION') {
     return {
       channelId: PUSH_CHANNEL_IDS.social,
       title: 'You got a mention 👋',
-      hiddenBody: 'Wiez 👋 Someone mentioned you.',
+      hiddenBody: 'Aru 👋 Someone mentioned you.',
     };
   }
   if (value === 'PATCH' || value.startsWith('BRAND_PATCH_')) {
     return {
       channelId: PUSH_CHANNEL_IDS.social,
       title: 'Patch update 🧵',
-      hiddenBody: 'Wiez 👋 There’s a new patch update.',
+      hiddenBody: 'Aru 👋 There’s a new patch update.',
     };
   }
   if (value.startsWith('REVIEW_')) {
     return {
       channelId: PUSH_CHANNEL_IDS.social,
       title: 'Review update ⭐',
-      hiddenBody: 'Wiez 👋 There’s an update on a review.',
+      hiddenBody: 'Aru 👋 There’s an update on a review.',
     };
   }
   if (
@@ -416,7 +416,7 @@ export function getPushPresentation(
     return {
       channelId: PUSH_CHANNEL_IDS.social,
       title: 'Collection update 🧵',
-      hiddenBody: 'Wiez 👋 There’s an update on a collection.',
+      hiddenBody: 'Aru 👋 There’s an update on a collection.',
     };
   }
 
@@ -425,7 +425,7 @@ export function getPushPresentation(
   return {
     channelId: PUSH_CHANNEL_IDS.default,
     title: 'ARU',
-    hiddenBody: 'Wiez 👋 You have an update waiting in ARU.',
+    hiddenBody: 'Aru 👋 You have an update waiting in ARU.',
     isFallback: true,
   };
 }

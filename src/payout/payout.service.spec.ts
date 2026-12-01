@@ -37,7 +37,7 @@ describe('PayoutService', () => {
 
     emailService = {
       send: jest.fn().mockResolvedValue({ status: 'QUEUED' }),
-      getAppName: jest.fn().mockReturnValue('WIEZ'),
+      getAppName: jest.fn().mockReturnValue('ARU'),
     };
     passwordService = {
       hashPassword: jest.fn().mockResolvedValue('hashed-code'),

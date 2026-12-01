@@ -38,7 +38,7 @@ export type BrandProfileMetrics = {
    */
   collectionsCount: number;
   /**
-   * Preferred product-facing name for collectionsCount while WIEZ aligns on "designs".
+   * Preferred product-facing name for collectionsCount while ARU aligns on "designs".
    */
   designsCount: number;
   /**
@@ -51,7 +51,7 @@ export type BrandProfileMetrics = {
   patchesCount: number;
   followersCount: number;
   /**
-   * Source of truth for WIEZ engagement. Aggregates public collection and collection-media THREAD counts.
+   * Source of truth for ARU engagement. Aggregates public collection and collection-media THREAD counts.
    */
   totalThreads: number;
   /**

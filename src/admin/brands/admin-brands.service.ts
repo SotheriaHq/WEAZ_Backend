@@ -745,7 +745,7 @@ export class AdminBrandsService {
           actorId,
           payload: {
             brandId,
-            // The push greets the brand by name ("Wiez <brand> 🎉").
+            // The push greets the brand by name ("Aru <brand> 🎉").
             brandName: brand.name,
             // Free brands are told they may choose a live video call.
             videoCallAllowed:

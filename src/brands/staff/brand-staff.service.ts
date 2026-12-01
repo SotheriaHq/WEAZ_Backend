@@ -187,7 +187,7 @@ export class BrandStaffService {
       ]);
       const inviteLink = this.buildInviteLink(params.token);
       const email = emailTemplates.brandStaffInviteEmail({
-        brandName: brand?.name ?? 'WIEZ brand',
+        brandName: brand?.name ?? 'ARU brand',
         inviterDisplayName: this.getDisplayName(actor),
         inviterEmail: actor?.email ?? null,
         role: params.invite.role,

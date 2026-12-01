@@ -170,9 +170,9 @@ describe('PushNotificationsService', () => {
       expect.objectContaining({
         to: 'ExponentPushToken[abcdef1234567890]',
         // The type's own title and a per-type line; never the old
-        // "Something new for you on WIEZ" (SIT, Nov 2026).
+        // "Something new for you on ARU" (SIT, Nov 2026).
         title: 'New thread 🧵',
-        body: 'Wiez 👋 Someone threaded your work.',
+        body: 'Aru 👋 Someone threaded your work.',
         sound: 'default',
         data: expect.objectContaining({
           notificationId: notification.id,

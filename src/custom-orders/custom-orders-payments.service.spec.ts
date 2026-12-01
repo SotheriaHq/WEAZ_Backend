@@ -467,7 +467,7 @@ describe('CustomOrdersPaymentsService', () => {
       buyerId: 'buyer_1',
       brandId: 'brand_1',
       currency: 'NGN',
-      sourceBrandNameSnapshot: 'WIEZ Atelier',
+      sourceBrandNameSnapshot: 'ARU Atelier',
       productionLeadDaysSnapshot: 5,
       deliveryMaxDaysSnapshot: 4,
       buyerPriceSummaryJson: { grandTotal: 1000 },
@@ -614,7 +614,7 @@ describe('CustomOrdersPaymentsService', () => {
       buyerId: 'buyer_1',
       brandId: 'brand_2',
       currency: 'NGN',
-      sourceBrandNameSnapshot: 'WIEZ Atelier',
+      sourceBrandNameSnapshot: 'ARU Atelier',
       buyerPriceSummaryJson: { grandTotal: 825 },
     });
     prisma.paymentAttempt.findUnique.mockResolvedValue({
@@ -662,7 +662,7 @@ describe('CustomOrdersPaymentsService', () => {
       buyerId: 'buyer_1',
       brandId: 'brand_2',
       currency: 'NGN',
-      sourceBrandNameSnapshot: 'WIEZ Atelier',
+      sourceBrandNameSnapshot: 'ARU Atelier',
       buyerPriceSummaryJson: { grandTotal: 825 },
     });
     prisma.paymentAttempt.findUnique.mockResolvedValue({
@@ -696,7 +696,7 @@ describe('CustomOrdersPaymentsService', () => {
       buyerId: 'buyer_1',
       brandId: 'brand_2',
       currency: 'NGN',
-      sourceBrandNameSnapshot: 'WIEZ Atelier',
+      sourceBrandNameSnapshot: 'ARU Atelier',
       buyerPriceSummaryJson: { grandTotal: 825 },
     });
     prisma.paymentAttempt.findUnique.mockResolvedValue({
@@ -800,7 +800,7 @@ describe('CustomOrdersPaymentsService', () => {
       buyerId: 'buyer_1',
       brandId: 'brand_2',
       currency: 'NGN',
-      sourceBrandNameSnapshot: 'WIEZ Atelier',
+      sourceBrandNameSnapshot: 'ARU Atelier',
       productionLeadDaysSnapshot: 5,
       deliveryMaxDaysSnapshot: 4,
       buyerPriceSummaryJson: { grandTotal: 825 },
@@ -941,7 +941,7 @@ describe('CustomOrdersPaymentsService', () => {
       buyerId: 'buyer_1',
       brandId: 'brand_4',
       currency: 'NGN',
-      sourceBrandNameSnapshot: 'WIEZ Atelier',
+      sourceBrandNameSnapshot: 'ARU Atelier',
       productionLeadDaysSnapshot: 5,
       deliveryMaxDaysSnapshot: 4,
       buyerPriceSummaryJson: { grandTotal: 2000 },

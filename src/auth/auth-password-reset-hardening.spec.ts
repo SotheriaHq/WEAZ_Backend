@@ -62,7 +62,7 @@ describe('AuthService password reset hardening', () => {
     };
     mockEmailService = {
       send: jest.fn().mockResolvedValue({ dispatchStatus: 'SENT' }),
-      getAppName: jest.fn(() => 'WIEZ'),
+      getAppName: jest.fn(() => 'ARU'),
     };
     mockNotifications = {
       create: jest.fn(),

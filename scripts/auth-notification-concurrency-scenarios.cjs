@@ -48,7 +48,7 @@ module.exports = async function verifyAuthNotifications({ prisma, queries }) {
     } });
     const value = target[key]; return typeof value === 'function' ? value.bind(target) : value;
   } });
-  const settings = { APP_NAME: 'WIEZ', EMAIL_PROVIDER: 'resend', EMAIL_MODE: 'live', RESEND_API_KEY: 'fixture-only-not-a-real-key', RESEND_FROM: 'WIEZ <fixture@example.invalid>' };
+  const settings = { APP_NAME: 'ARU', EMAIL_PROVIDER: 'resend', EMAIL_MODE: 'live', RESEND_API_KEY: 'fixture-only-not-a-real-key', RESEND_FROM: 'ARU <fixture@example.invalid>' };
   const config = { get: key => settings[key] }, email = new EmailService(config, gated);
   email.logger = { log() {}, debug() {}, warn() {}, error() {} };
   email.sendNow = async () => { providerCalls++; throw Error('No email transport in auth fixture'); };

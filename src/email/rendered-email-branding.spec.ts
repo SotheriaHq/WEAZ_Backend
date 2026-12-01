@@ -13,7 +13,7 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
   const LEGAL_ENTITY = 'Soteria Genesis Limited';
 
   const inspectNoLegacyBranding = (text: string, context: string) => {
-    // Prohibit WIEZ, WEAZ, Wiezing, and Threadly in rendered customer-facing strings
+    // Prohibit ARU, WEAZ, Wiezing, and Threadly in rendered customer-facing strings
     // Note: Temporary asset filename stems (e.g. wiez-email-logo.png) and preserved
     // operational domains (e.g. weaz.me) are excluded from copy checks per PO Decisions 1 & 4.
     const copyOnly = text
@@ -239,8 +239,8 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
       } as unknown as ConfigService;
     };
 
-    // 1. WIEZ sender display name becomes ARU
-    const configA = resolveEmailConfig(createConfig('WIEZ <noreply@weaz.me>'));
+    // 1. ARU sender display name becomes ARU
+    const configA = resolveEmailConfig(createConfig('ARU <noreply@weaz.me>'));
     expect(configA.fromName).toBe('ARU');
     expect(configA.from).toBe('ARU <noreply@weaz.me>');
 
@@ -286,9 +286,9 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     expect(historicalPayload.note).toBe('WEAZ account migrated');
 
     // 11. User-generated content remains unchanged (e.g. brand name with legacy token)
-    const customBrandEmail = templates.brandVerificationApprovedEmail('Wiez Vintage Co.', APP);
-    expect(customBrandEmail.subject).toContain('"Wiez Vintage Co." is now verified on ARU');
-    expect(customBrandEmail.html).toContain('<strong>Wiez Vintage Co.</strong> is now verified on ARU');
+    const customBrandEmail = templates.brandVerificationApprovedEmail('Aru Vintage Co.', APP);
+    expect(customBrandEmail.subject).toContain('"Aru Vintage Co." is now verified on ARU');
+    expect(customBrandEmail.html).toContain('<strong>Aru Vintage Co.</strong> is now verified on ARU');
 
     // 12. Malformed sender configuration is handled safely
     const malformedConfig = resolveEmailConfig(createConfig('not-a-valid-email'));

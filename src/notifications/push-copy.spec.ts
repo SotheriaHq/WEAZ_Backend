@@ -9,8 +9,8 @@ import { wiezGreeting } from './wiez-voice';
 
 /*
  * No push reads generically (owner, Nov 2026: "I don't want users getting
- * those"). SIT showed every content-review push as "WIEZ / Something new for
- * you on WIEZ 👀" because the recipient had previews off. Now every type has
+ * those"). SIT showed every content-review push as "ARU / Something new for
+ * you on ARU 👀" because the recipient had previews off. Now every type has
  * its own title and its own preview-off line, and these checks keep it so.
  */
 
@@ -22,9 +22,9 @@ describe('push copy: every notification type speaks for itself', () => {
   it.each(Object.values(NotificationType))('%s has its own title and preview-off line', (type) => {
     const presentation = getPushPresentation(type);
     expect(presentation.isFallback).not.toBe(true);
-    expect(presentation.title).not.toBe('WIEZ');
+    expect(presentation.title).not.toBe('ARU');
     // Good news opens with 🎉 (documents approved, verified); the rest wave.
-    expect(presentation.hiddenBody).toMatch(/^Wiez (👋|🎉) /);
+    expect(presentation.hiddenBody).toMatch(/^Aru (👋|🎉) /);
     expect(presentation.hiddenBody).not.toMatch(GENERIC);
   });
 
@@ -53,7 +53,7 @@ describe('content review copy', () => {
     expect(`${push} ${inbox}`).not.toMatch(/admin/i);
   });
 
-  it('changes requested: greets with "Wiez <brand> 👋" and points at the fix', () => {
+  it('changes requested: greets with "Aru <brand> 👋" and points at the fix', () => {
     const input = {
       ...design,
       recipientName: "Ebi's Lines",
@@ -62,7 +62,7 @@ describe('content review copy', () => {
     };
     const push = contentReviewPushBody('CONTENT_CHANGES_REQUESTED', input);
     const inbox = contentReviewInboxMessage('CONTENT_CHANGES_REQUESTED', input);
-    expect(push).toBe("Wiez Ebi's Lines 👋 A few changes were requested on “Ankara Wrap Dress”. Tap to see what to update.");
+    expect(push).toBe("Aru Ebi's Lines 👋 A few changes were requested on “Ankara Wrap Dress”. Tap to see what to update.");
     expect(inbox).toContain('What to update: Poor image quality — The front view is blurry.');
     expect(inbox).toContain('resubmit for review');
     expect(`${push} ${inbox}`).not.toMatch(/admin/i);
@@ -91,7 +91,7 @@ describe('content review copy', () => {
     };
     expect(config.formatter(notification)).toBe('Stored inbox text.');
     expect(config.pushFormatter!(notification)).toBe(
-      "Wiez Ebi's Lines 👋 A few changes were requested on “Ankara Wrap Dress”. Tap to see what to update.",
+      "Aru Ebi's Lines 👋 A few changes were requested on “Ankara Wrap Dress”. Tap to see what to update.",
     );
   });
 });
@@ -117,16 +117,16 @@ describe('signup pushes: welcome, verify your email, verified', () => {
   });
 });
 
-describe('Wiez is how WIEZ says hello', () => {
+describe('Aru is how ARU says hello', () => {
   it('greets by name, or on its own', () => {
-    expect(wiezGreeting('Ebi')).toBe('Wiez Ebi 👋');
-    expect(wiezGreeting('  ')).toBe('Wiez 👋');
-    expect(wiezGreeting(null)).toBe('Wiez 👋');
+    expect(wiezGreeting('Ebi')).toBe('Aru Ebi 👋');
+    expect(wiezGreeting('  ')).toBe('Aru 👋');
+    expect(wiezGreeting(null)).toBe('Aru 👋');
   });
 
   it('celebrates good news with 🎉', () => {
-    expect(wiezGreeting('Ebi', '🎉')).toBe('Wiez Ebi 🎉');
-    expect(wiezGreeting(undefined, '🎉')).toBe('Wiez 🎉');
+    expect(wiezGreeting('Ebi', '🎉')).toBe('Aru Ebi 🎉');
+    expect(wiezGreeting(undefined, '🎉')).toBe('Aru 🎉');
   });
 });
 
@@ -148,7 +148,7 @@ describe('brand verification pushes say what happened and what is next', () => {
     );
     expect(new Set(lines).size).toBe(lines.length);
     for (const line of lines) {
-      expect(line).not.toBe('Wiez 👋 There’s news on your brand verification.');
+      expect(line).not.toBe('Aru 👋 There’s news on your brand verification.');
     }
   });
 
@@ -156,7 +156,7 @@ describe('brand verification pushes say what happened and what is next', () => {
     const presentation = getPushPresentation(physicalRequired);
     expect(presentation.title).toBe('Documents approved 🎉');
     expect(presentation.hiddenBody).toMatch(
-      /^Wiez 🎉 Your brand documents are approved\. Last step: a short verification visit/,
+      /^Aru 🎉 Your brand documents are approved\. Last step: a short verification visit/,
     );
 
     const config =
@@ -165,7 +165,7 @@ describe('brand verification pushes say what happened and what is next', () => {
       payload: { brandId: 'b1', brandName: "Ebi's Lines" },
     };
     expect(config.pushFormatter!(notification)).toBe(
-      "Wiez Ebi's Lines 🎉 Your brand documents are approved. Last step: a short verification visit — we’ll send you times to choose from.",
+      "Aru Ebi's Lines 🎉 Your brand documents are approved. Last step: a short verification visit — we’ll send you times to choose from.",
     );
     expect(config.formatter(notification)).toMatch(
       /approved\. Last step: a short physical verification visit\. We’ll send you times/,
@@ -189,7 +189,7 @@ describe('brand verification pushes say what happened and what is next', () => {
     const presentation = getPushPresentation(type);
     expect(presentation.title).toBe('Video call requested 🎥');
     expect(presentation.hiddenBody).toMatch(
-      /^Wiez 👋 A brand asked for a video call instead of a visit/,
+      /^Aru 👋 A brand asked for a video call instead of a visit/,
     );
     const config = NotificationRegistry.createDefault().getConfig(type)!;
     expect(config.formatter({ payload: { brandName: 'Nuel' } })).toBe(

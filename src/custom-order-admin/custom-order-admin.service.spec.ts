@@ -149,7 +149,7 @@ describe('CustomOrderAdminService', () => {
       .mockResolvedValueOnce([{ brandId: 'brand_1' }])
       .mockResolvedValueOnce([{ brandId: 'brand_1' }]);
     prisma.brand.findMany.mockResolvedValue([
-      { id: 'brand_1', name: 'WIEZ Atelier' },
+      { id: 'brand_1', name: 'ARU Atelier' },
     ]);
 
     const result = await service.getSummary();
@@ -166,7 +166,7 @@ describe('CustomOrderAdminService', () => {
     expect(result.data.brandRisk).toEqual([
       {
         brandId: 'brand_1',
-        brandName: 'WIEZ Atelier',
+        brandName: 'ARU Atelier',
         stale: 1,
         disputes: 1,
         rejections: 1,
@@ -178,7 +178,7 @@ describe('CustomOrderAdminService', () => {
     prisma.customOrder.findUnique.mockResolvedValue({
       id: 'co_1',
       brandId: 'brand_1',
-      brand: { id: 'brand_1', name: 'WIEZ Atelier', ownerId: 'owner_1' },
+      brand: { id: 'brand_1', name: 'ARU Atelier', ownerId: 'owner_1' },
     });
 
     const result = await service.remindBrand(
@@ -241,7 +241,7 @@ describe('CustomOrderAdminService', () => {
       { customOrderId: 'co_2', customOrder: { brandId: 'brand_1' } },
     ]);
     prisma.brand.findMany.mockResolvedValue([
-      { id: 'brand_1', name: 'WIEZ Atelier' },
+      { id: 'brand_1', name: 'ARU Atelier' },
     ]);
 
     const result = await service.getRiskDashboard({ days: 30, limit: 5 });
@@ -262,7 +262,7 @@ describe('CustomOrderAdminService', () => {
     expect(result.data.brandRisk).toEqual([
       expect.objectContaining({
         brandId: 'brand_1',
-        brandName: 'WIEZ Atelier',
+        brandName: 'ARU Atelier',
         ordersPlaced: 2,
         rushOrders: 1,
         brandRejections: 1,
@@ -285,12 +285,12 @@ describe('CustomOrderAdminService', () => {
           paymentStatus: 'REFUNDED',
           paymentReference: 'ref_1',
           sourceTitleSnapshot: 'Custom Jacket',
-          sourceBrandNameSnapshot: 'WIEZ Atelier',
+          sourceBrandNameSnapshot: 'ARU Atelier',
           createdAt: new Date('2026-03-12T10:00:00.000Z'),
           updatedAt: new Date('2026-03-12T11:00:00.000Z'),
           brand: {
             id: 'brand_1',
-            name: 'WIEZ Atelier',
+            name: 'ARU Atelier',
             ownerId: 'owner_1',
           },
           disputes: [{ id: 'dispute_1' }],
@@ -377,7 +377,7 @@ describe('CustomOrderAdminService', () => {
       brandId: 'brand_1',
       status: CustomOrderStatus.ACCEPTED,
       paymentStatus: PaymentStatus.PAID,
-      sourceBrandNameSnapshot: 'WIEZ Atelier',
+      sourceBrandNameSnapshot: 'ARU Atelier',
       brand: { ownerId: 'brand_owner_1' },
     });
 
@@ -464,7 +464,7 @@ describe('CustomOrderAdminService', () => {
       sourceType: 'DESIGN',
       sourceId: 'design_1',
       sourceTitleSnapshot: 'Agbada set',
-      sourceBrandNameSnapshot: 'WIEZ Atelier',
+      sourceBrandNameSnapshot: 'ARU Atelier',
       sourcePrimaryMediaUrlSnapshot: null,
       configurationId: 'config_1',
       configurationVersionId: 'config_v1',
@@ -642,7 +642,7 @@ describe('CustomOrderAdminService', () => {
             brandId: 'brand_1',
             buyerId: 'buyer_1',
             sourceTitleSnapshot: 'Custom Jacket',
-            sourceBrandNameSnapshot: 'WIEZ Atelier',
+            sourceBrandNameSnapshot: 'ARU Atelier',
             status: CustomOrderStatus.COMPLETED,
           },
           payout: {
@@ -755,7 +755,7 @@ describe('CustomOrderAdminService', () => {
 
   it('pays a brand debt off the top and writes no payout when it swallows the batch', async () => {
     /*
-      The recovery half of the refund policy: WIEZ refunds a shopper straight
+      The recovery half of the refund policy: ARU refunds a shopper straight
       away, the brand carries the shortfall, and its next earnings settle it
       before anything is payable. A batch entirely consumed by debt must leave
       no payout row behind — a zero-value payout is something an approver then

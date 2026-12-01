@@ -661,7 +661,7 @@ export class CustomOrderQueueRefundsService {
       tx,
       row,
       'QUEUE_REFUND_NEEDS_ATTENTION',
-      'Your custom-order refund needs WIEZ attention. Your request remains recorded. You can contact WIEZ through your order conversation.',
+      'Your custom-order refund needs ARU attention. Your request remains recorded. You can contact ARU through your order conversation.',
     );
     return true;
   }

@@ -120,7 +120,7 @@ export class CategorySuggestionsService {
         });
         if (named.length > 1)
           throw new BadRequestException(
-            'Multiple approved categories have this name. Ask WIEZ to resolve the taxonomy before proposing a garment type.',
+            'Multiple approved categories have this name. Ask ARU to resolve the taxonomy before proposing a garment type.',
           );
         const slug = named[0]?.slug ?? proposedSlug;
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`category-request-slug:${slug}`},0))`;

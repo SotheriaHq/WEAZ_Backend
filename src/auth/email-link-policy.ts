@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 
 /**
- * How long anything WIEZ emails to prove control of an inbox stays usable:
+ * How long anything ARU emails to prove control of an inbox stays usable:
  * email verification, password reset and email-change confirmation links.
  * (Typed sign-in and setup codes are shorter still: 10 minutes.)
  *

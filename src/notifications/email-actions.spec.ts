@@ -11,7 +11,7 @@ import { renderNotificationEmail } from './email.policy';
  */
 describe('notification email actions', () => {
   const baseArgs = {
-    appName: 'WIEZ',
+    appName: 'ARU',
     heading: 'Custom order admin review triggered',
     message: '#CO-F9967352 needs a quick review. Tap to open it and take action.',
     notificationType: NotificationType.CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED,
@@ -31,7 +31,7 @@ describe('notification email actions', () => {
     expect(rendered.html).toMatch(/>#CO-F9967352<\/a>/);
   });
 
-  it('names the destination on the button instead of "Open in WIEZ"', () => {
+  it('names the destination on the button instead of "Open in ARU"', () => {
     const admin = renderNotificationEmail({
       ...baseArgs,
       targetUrl: 'https://weaz.me/admin/custom-orders/f9967352',
@@ -43,7 +43,7 @@ describe('notification email actions', () => {
       targetUrl: 'https://weaz.me/custom-orders/f9967352',
     });
     expect(buyer.html).toContain('View order #CO-F9967352');
-    expect(buyer.html).not.toContain('Open in WIEZ');
+    expect(buyer.html).not.toContain('Open in ARU');
   });
 
   it('offers the raw link too, for clients that mangle the button', () => {
@@ -74,7 +74,7 @@ describe('notification email actions', () => {
 
   it('links the customer to their profile and shows the order as its code', () => {
     const rendered = renderNotificationEmail({
-      appName: 'WIEZ',
+      appName: 'ARU',
       heading: 'Custom order review required',
       message: 'Payment confirmed. The order is ready for production updates.',
       notificationType: NotificationType.CUSTOM_ORDER_REVIEW_REQUIRED,
@@ -100,7 +100,7 @@ describe('notification email actions', () => {
   */
   it('escapes names and never emits raw markup from a payload', () => {
     const rendered = renderNotificationEmail({
-      appName: 'WIEZ',
+      appName: 'ARU',
       heading: 'Custom order review required',
       message: 'Payment confirmed.',
       notificationType: NotificationType.CUSTOM_ORDER_REVIEW_REQUIRED,

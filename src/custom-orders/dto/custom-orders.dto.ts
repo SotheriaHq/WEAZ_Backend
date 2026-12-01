@@ -237,7 +237,7 @@ export class AcceptCustomOrderDto {
   note?: string;
 
   /**
-   * Required only when the brand owes WIEZ money.
+   * Required only when the brand owes ARU money.
    *
    * Accepting then means agreeing that this order's earnings are applied to the
    * debt before anything becomes payable. The API refuses the acceptance

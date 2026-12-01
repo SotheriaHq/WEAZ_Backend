@@ -81,7 +81,7 @@ export class SeoService {
             canonicalPath: '/market',
             title: `Discover Designs on ${getDefaultSiteTitle()}`,
             description:
-              'Browse runway designs, trending fashion, and independent brands on WIEZ.',
+              'Browse runway designs, trending fashion, and independent brands on ARU.',
             robots: defaultRobots,
             ogType: 'website',
           });
@@ -336,7 +336,7 @@ ${jsonLd}
     return this.buildMeta({
       canonicalPath,
       title: `${label} on ${getDefaultSiteTitle()}`,
-      description: `Explore ${label.toLowerCase()} on WIEZ — African fashion social commerce.`,
+      description: `Explore ${label.toLowerCase()} on ARU — African fashion social commerce.`,
       robots,
       ogType: 'website',
     });
@@ -379,7 +379,7 @@ ${jsonLd}
     const description = this.truncate(
       brand?.tagline ||
         brand?.description ||
-        `Shop ${storefront.displayName || brand?.name || slug} on WIEZ.`,
+        `Shop ${storefront.displayName || brand?.name || slug} on ARU.`,
     );
 
     const brandPath = buildBrandPath(canonicalSlug);
@@ -480,7 +480,7 @@ ${jsonLd}
     const description = this.truncate(
       product.metaDescription?.trim() ||
         product.description?.trim() ||
-        `Shop ${product.name} on WIEZ.`,
+        `Shop ${product.name} on ARU.`,
     );
 
     // Active sale price only counts while inside the sale window.
@@ -594,7 +594,7 @@ ${jsonLd}
 
     const title = `${design.title?.trim() || 'Design'}${MAX_TITLE_SUFFIX}`;
     const description = this.truncate(
-      design.description?.trim() || 'Explore this design on WIEZ.',
+      design.description?.trim() || 'Explore this design on ARU.',
     );
 
     const designPath = buildDesignPath(design.id);
@@ -646,7 +646,7 @@ ${jsonLd}
 
     const title = `${collection.title?.trim() || 'Collection'}${MAX_TITLE_SUFFIX}`;
     const description = this.truncate(
-      collection.description?.trim() || 'Explore this collection on WIEZ.',
+      collection.description?.trim() || 'Explore this collection on ARU.',
     );
 
     return this.buildMeta({
@@ -721,7 +721,7 @@ ${jsonLd}
     return this.buildMeta({
       canonicalPath,
       title: `${displayName}${MAX_TITLE_SUFFIX}`,
-      description: `View ${displayName} on WIEZ.`,
+      description: `View ${displayName} on ARU.`,
       robots,
       imageUrl: profile.bannerImage || profile.profileImage || getDefaultSeoImageUrl(),
       ogType: 'profile',

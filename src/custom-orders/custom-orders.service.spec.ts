@@ -50,7 +50,7 @@ describe('CustomOrdersService', () => {
     sourceTitleSnapshot: 'Custom Jacket',
     sourceSlugSnapshot: 'custom-jacket',
     sourcePrimaryMediaUrlSnapshot: null,
-    sourceBrandNameSnapshot: 'WIEZ Atelier',
+    sourceBrandNameSnapshot: 'ARU Atelier',
     configurationVersionId: 'configuration_version_1',
     currency: 'NGN',
     rushSelected: false,
@@ -216,7 +216,7 @@ describe('CustomOrdersService', () => {
         },
         BagValidationService,
         {
-          // Accepting a custom order now checks whether the brand owes WIEZ
+          // Accepting a custom order now checks whether the brand owes ARU
           // money, because a brand in debt has to acknowledge it first.
           provide: BrandBalanceService,
           useValue: brandBalance,

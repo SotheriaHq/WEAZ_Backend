@@ -13,7 +13,7 @@ module.exports = async function verifyNotificationChannels({ prisma, queries }) 
   const [database] = await prisma.$queryRaw`SELECT current_database() AS name`;
   assert(/^wiez_checkout_media_[a-f0-9]{32}$/.test(database.name));
   const cases = []; let providerCalls = 0;
-  const values = { APP_NAME: 'WIEZ', EMAIL_PROVIDER: 'resend', EMAIL_MODE: 'live', RESEND_API_KEY: 'fixture-only-not-a-real-key', RESEND_FROM: 'WIEZ <fixture@example.invalid>' };
+  const values = { APP_NAME: 'ARU', EMAIL_PROVIDER: 'resend', EMAIL_MODE: 'live', RESEND_API_KEY: 'fixture-only-not-a-real-key', RESEND_FROM: 'ARU <fixture@example.invalid>' };
   const config = { get: key => values[key] }, registry = NotificationRegistry.createDefault();
   const email = new EmailService(config, prisma);
   email.logger = { log() {}, debug() {}, warn() {}, error() {} };

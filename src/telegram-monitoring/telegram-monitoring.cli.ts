@@ -140,7 +140,7 @@ async function main(): Promise<number> {
         const note =
           typeof flags.note === 'string' ? `\nNote: ${flags.note}` : '';
         const result = await client.sendMessage(
-          `🧪 [${config.environment}] WIEZ monitoring — delivery test\n\nSent from the ${config.environment} server by the monitoring CLI. No action needed.${note}\n\nSent: ${formatZoned(new Date(), config.reportTimeZone)}`,
+          `🧪 [${config.environment}] ARU monitoring — delivery test\n\nSent from the ${config.environment} server by the monitoring CLI. No action needed.${note}\n\nSent: ${formatZoned(new Date(), config.reportTimeZone)}`,
         );
         print('Delivered message id', String(result.messageId));
         return 0;
@@ -236,7 +236,7 @@ async function main(): Promise<number> {
           scope.setFingerprint(['wiez-monitoring-synthetic-test', marker]);
           return Sentry.captureException(
             new Error(
-              `[WIEZ monitoring synthetic test] Controlled ${config.environment} error at ${marker} — safe to resolve`,
+              `[ARU monitoring synthetic test] Controlled ${config.environment} error at ${marker} — safe to resolve`,
             ),
           );
         });
@@ -268,12 +268,12 @@ async function main(): Promise<number> {
           action: 'triggered',
           installation: { uuid: 'selftest' },
           data: {
-            triggered_rule: 'WIEZ monitoring self-test (signed locally)',
+            triggered_rule: 'ARU monitoring self-test (signed locally)',
             event: {
               event_id: `selftest${now.getTime()}`,
               issue_id: '0',
               title:
-                '[WIEZ monitoring self-test] Signed webhook delivery check',
+                '[ARU monitoring self-test] Signed webhook delivery check',
               level: 'error',
               culprit: 'telegram-monitoring.cli sentry-webhook-selftest',
               environment: env,

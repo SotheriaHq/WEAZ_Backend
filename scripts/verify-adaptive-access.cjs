@@ -74,7 +74,7 @@ async function main() {
     } };
     const strong = new StrongAuthenticationService(prisma, config, { verifyPassword: async (hash, value) => hash === 'fixture-password-hash' && value === 'correct fixture password' }, email);
     const request = (device = 'device-fixture-aaaaaaaaaaaa') => ({ headers: { 'x-client-platform': 'mobile', 'x-wiez-security-device': device,
-      'x-wiez-device-name': 'A17 fixture', 'user-agent': 'WIEZ regression device' }, ip: '127.0.0.1' });
+      'x-wiez-device-name': 'A17 fixture', 'user-agent': 'ARU regression device' }, ip: '127.0.0.1' });
     const response = () => ({ cookie() {}, clearCookie() {} });
     const makeUser = async (role = 'User') => {
       const id = randomUUID(), brandId = randomUUID();
@@ -130,7 +130,7 @@ async function main() {
     const approval = await strong.confirmEnrollmentEmail(b.actor, bootstrap.challengeId, sentCode);
     const enrollment = await strong.beginTotp(b.actor, 'correct fixture password', approval.enrollmentProof);
     await assert.rejects(() => strong.beginTotp(b.actor, 'correct fixture password', approval.enrollmentProof), /already used/);
-    const totp = new TOTP({ issuer: 'WIEZ', secret: Secret.fromBase32(enrollment.secret), algorithm: 'SHA1', digits: 6, period: 30 });
+    const totp = new TOTP({ issuer: 'ARU', secret: Secret.fromBase32(enrollment.secret), algorithm: 'SHA1', digits: 6, period: 30 });
     const enabled = await strong.confirmTotp(b.actor, enrollment.factorId, totp.generate());
     assert.equal(enabled.recoveryCodes.length, 10); assert.equal(new Set(enabled.recoveryCodes).size, 10);
     const storedFactor = await prisma.securityFactor.findUniqueOrThrow({ where: { id: enrollment.factorId } });
@@ -241,10 +241,10 @@ async function main() {
     const c = await makeUser();
     riskService = new SessionRiskService(prisma, config);
     const snapshot = await prisma.refreshToken.findUniqueOrThrow({ where: { id: c.actor.sid } });
-    const risk = await riskService.observe(c.actor, snapshot, { userAgent: 'WIEZ regression device', ip: '127.0.0.1' }, false);
+    const risk = await riskService.observe(c.actor, snapshot, { userAgent: 'ARU regression device', ip: '127.0.0.1' }, false);
     assert.equal(risk.state, 'NORMAL'); assert.equal(risk.actorId, c.actor.id);
     for (let n = 0; n < 5; n++) await riskService.recordDenied(c.actor);
-    const observed = await riskService.observe(c.actor, snapshot, { userAgent: 'WIEZ regression device', ip: '127.0.0.1' }, false);
+    const observed = await riskService.observe(c.actor, snapshot, { userAgent: 'ARU regression device', ip: '127.0.0.1' }, false);
     assert.equal(observed.state, 'NORMAL'); assert(observed.score >= 70);
     record('real Redis counters retain risk evidence in observation mode without inventing a trusted-device bypass');
     await prisma.brand.delete({ where: { id: c.brandId } });

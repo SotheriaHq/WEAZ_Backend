@@ -247,7 +247,9 @@ export class RefundProviderClient {
   }
 
   /**
-   * Refunds the provider holds for this capture whose note carries `marker`.
+   * Refunds the provider holds for this capture whose note carries `marker`
+   * (or any one of `marker` when a list is given, so a renamed note still
+   * finds refunds submitted under its earlier wording).
    * Used after an uncertain submission to find the refund that was created,
    * instead of creating another. Paystack only; others return null (unknown).
    * Use the current documented transaction-id filter and inspect every reported
@@ -257,9 +259,10 @@ export class RefundProviderClient {
    */
   async findByNote(
     capture: RefundCapture,
-    marker: string,
+    marker: string | readonly string[],
     since?: Date,
   ): Promise<ProviderRefund[] | null> {
+    const markers = new Set(typeof marker === 'string' ? [marker] : marker);
     const gateway = this.gateway(capture.provider);
     if (gateway !== 'PAYSTACK') return null;
     const transaction = capture.providerTransactionId;
@@ -289,7 +292,7 @@ export class RefundProviderClient {
         return null;
       for (const item of payload.data) {
         const refund = await this.normalize(gateway, capture, object(item));
-        if (refund.note.trim() !== marker) continue;
+        if (!markers.has(refund.note.trim())) continue;
         if (!refund.id || ids.has(refund.id)) return null;
         ids.add(refund.id);
         matches.push(refund);

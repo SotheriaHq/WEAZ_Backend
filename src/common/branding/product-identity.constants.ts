@@ -1,5 +1,5 @@
 /**
- * The single source for WIEZ's name and palette on the backend.
+ * The single source for ARU's name and palette on the backend.
  *
  * Export names match `fthreadly/src/brand/identity.ts` and
  * `threadly-mobile/src/brand/identity.ts` exactly, so a value can be grepped

@@ -131,12 +131,12 @@ function fixture(count = 25) {
   );
   const email = {
     send: jest.fn().mockResolvedValue({}),
-    getAppName: () => 'WIEZ',
+    getAppName: () => 'ARU',
   };
   const push = {
     enqueue: jest.fn().mockResolvedValue({}),
     buildPushPayload: jest.fn().mockReturnValue({
-      title: 'WIEZ',
+      title: 'ARU',
       body: 'Fixture',
       data: {},
       sound: true,

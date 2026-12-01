@@ -172,7 +172,7 @@ function runSuite() {
   passed++;
 
   // Scenario 2: Legacy only
-  assert.strictEqual(extractSecurityDevice({ headers: { 'x-wiez-device-name': 'iPhone 15 WIEZ' } }, user).deviceName, 'iPhone 15 WIEZ');
+  assert.strictEqual(extractSecurityDevice({ headers: { 'x-wiez-device-name': 'iPhone 15 ARU' } }, user).deviceName, 'iPhone 15 ARU');
   passed++;
 
   // Scenario 3: Both identical

@@ -955,7 +955,7 @@ export class CustomOrderDisputeService {
         },
       });
 
-      // Clearing the intervention is what lets the order leave the "WIEZ is
+      // Clearing the intervention is what lets the order leave the "ARU is
       // reviewing this" state on both clients.
       let resumedStatus: CustomOrderStatus | undefined;
       const anotherDisputeOpen = dto.resolution === CustomOrderDisputeResolution.PARTIAL_REFUND && await tx.customOrderDispute.count({ where: { customOrderId: dispute.customOrderId, status: { in: [...ACTIVE_DISPUTE_STATUSES] } } }) > 0;

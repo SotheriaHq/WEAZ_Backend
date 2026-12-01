@@ -7,7 +7,7 @@ const { RefundProviderClient } = require('../src/finance/refund-provider.client'
 
 const capture = { reference: 'charge-reference', provider: 'PAYSTACK', providerMode: 'test', providerTransactionId: '12345', amount: new Prisma.Decimal(100), currency: 'NGN', settlementAmount: null, settlementCurrency: null };
 const target = { amount: new Prisma.Decimal(10), currency: 'NGN' };
-const marker = 'WIEZ standard refund 90000000-0000-4000-8000-000000000001';
+const marker = 'ARU standard refund 90000000-0000-4000-8000-000000000001';
 const refund = (overrides = {}) => ({ id: 7, transaction: 12345, currency: 'NGN', amount: 1000, status: 'processed', merchant_note: marker, ...overrides });
 async function fixture(run, handler) {
   const previous = process.env.PAYSTACK_SECRET_KEY;

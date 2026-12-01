@@ -31,7 +31,7 @@ async function main() {
       maxAttempts: 2,
     });
     const bucket = report.bucket;
-    const body = Buffer.from(`WIEZ private R2 test ${prefix}`);
+    const body = Buffer.from(`ARU private R2 test ${prefix}`);
     phase = 'put';
     await client.send(new PutObjectCommand({ Bucket: bucket, Key: keys[0], Body: body, ContentType: 'text/plain' }));
     pass('put');

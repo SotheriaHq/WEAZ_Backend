@@ -2528,7 +2528,7 @@ export class CustomOrdersService {
           buyerStatement: statement,
           // The brand owes an answer, and the clock is visible to both sides.
           brandRespondByAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
-          // WIEZ owes one too: the dispute enters the admin queue with its own
+          // ARU owes one too: the dispute enters the admin queue with its own
           // claim deadline rather than waiting to be noticed.
           claimDueAt: resolveClaimDueAt(now),
         },
@@ -2611,7 +2611,7 @@ export class CustomOrdersService {
       {
         issueType: dto.issueType,
         message:
-          'The shopper has raised a delay dispute on this order. Answer it in your studio — and keep producing unless WIEZ tells you otherwise.',
+          'The shopper has raised a delay dispute on this order. Answer it in your studio — and keep producing unless ARU tells you otherwise.',
       },
       userId,
     );
@@ -2621,7 +2621,7 @@ export class CustomOrdersService {
       order.id,
       {
         message:
-          'We have logged your delay report. Your order is still live — WIEZ is now reviewing it with your maker.',
+          'We have logged your delay report. Your order is still live — ARU is now reviewing it with your maker.',
       },
       userId,
     );
@@ -3003,7 +3003,7 @@ export class CustomOrdersService {
             requestId,
             response,
             message:
-              'You declined the extra time. Your order is not cancelled — WIEZ is now reviewing it with the maker and will be in touch.',
+              'You declined the extra time. Your order is not cancelled — ARU is now reviewing it with the maker and will be in touch.',
           },
           null,
           tx,

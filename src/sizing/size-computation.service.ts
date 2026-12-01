@@ -647,7 +647,7 @@ export class SizeComputationService {
         reasons: [],
         warnings: [
           explained.length > 0
-            ? `${explained.map((problem) => problem.message).join(' ')} Until that is corrected WIEZ will not guess a size for you.`
+            ? `${explained.map((problem) => problem.message).join(' ')} Until that is corrected ARU will not guess a size for you.`
             : `${blocking.map((key) => labelFor(key)).join(' and ')} ${blocking.length === 1 ? 'is the measurement that decides' : 'are the measurements that decide'} this size, so it cannot be worked out without ${blocking.length === 1 ? 'it' : 'them'}.`,
         ],
         chartSource: input.chartSelection.source,
@@ -733,7 +733,7 @@ export class SizeComputationService {
         confidenceLabel: RecommendationConfidenceLabel.LOW,
         reasons: [],
         warnings: [
-          'Important measurements are missing, so WIEZ cannot compute a reliable size estimate.',
+          'Important measurements are missing, so ARU cannot compute a reliable size estimate.',
         ],
         chartSource: input.chartSelection.source,
         chartVersion: version.version ?? null,
