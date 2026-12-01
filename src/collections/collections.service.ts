@@ -8,19 +8,9 @@ import {
   PRODUCT_ELIGIBILITY_BRAND_FIELDS,
 } from 'src/market/eligibility/market-eligibility';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
-import {
-  draftListPage,
-  draftListCursor,
-  type DraftListOptions,
-} from './draft-list-query';
-import {
-  canViewContent,
-  canViewStoreContent,
-} from 'src/common/content-audience';
-import {
-  rememberReadResource,
-  type AuthorizedDisplayFile,
-} from 'src/auth/access/read-resource-context';
+import { draftListPage, draftListCursor, type DraftListOptions } from './draft-list-query';
+import { canViewContent, canViewStoreContent } from 'src/common/content-audience';
+import { rememberReadResource, type AuthorizedDisplayFile } from 'src/auth/access/read-resource-context';
 import {
   BULK_IMPORT_BATCH_SIZE,
   claimBulkImport,
@@ -5272,17 +5262,8 @@ export class CollectionsService {
     if (orderIndexSet.size !== items.length) {
       throw new BadRequestException('Duplicate orderIndex in reorder request');
     }
-    if (
-      items.some(
-        (item) =>
-          !Number.isInteger(item.orderIndex) ||
-          item.orderIndex < 0 ||
-          item.orderIndex > 2_147_483_647,
-      )
-    ) {
-      throw new BadRequestException(
-        'orderIndex must be a nonnegative whole number within the supported range',
-      );
+    if (items.some((item) => !Number.isInteger(item.orderIndex) || item.orderIndex < 0 || item.orderIndex > 2_147_483_647)) {
+      throw new BadRequestException('orderIndex must be a nonnegative whole number within the supported range');
     }
 
     const existing = await this.prisma.storeCollectionProduct.findMany({
@@ -5884,13 +5865,9 @@ export class CollectionsService {
     },
   ) {
     const collection = await this.assertOwner(collectionId, ownerId, 'STORE');
-    if (template.basePrice !== undefined)
-      validateProductCommercialInput({ price: template.basePrice });
+    if (template.basePrice !== undefined) validateProductCommercialInput({ price: template.basePrice });
     const links = await this.prisma.storeCollectionProduct.findMany({
-      where: {
-        collectionId,
-        product: { brand: { ownerId: collection.ownerId } },
-      },
+      where: { collectionId, product: { brand: { ownerId: collection.ownerId } } },
       select: { productId: true },
     });
     const productIds = links.map((l) => l.productId);
@@ -5934,19 +5911,12 @@ export class CollectionsService {
           id: { in: productIds },
           brand: { ownerId: collection.ownerId },
           collections: { some: { collectionId } },
-          ...(price === undefined
-            ? {}
-            : {
-                AND: [
-                  { OR: [{ salePrice: null }, { salePrice: { lte: price } }] },
-                  {
-                    OR: [
-                      { costPerItem: null },
-                      { costPerItem: { lte: price } },
-                    ],
-                  },
-                ],
-              }),
+          ...(price === undefined ? {} : {
+            AND: [
+              { OR: [{ salePrice: null }, { salePrice: { lte: price } }] },
+              { OR: [{ costPerItem: null }, { costPerItem: { lte: price } }] },
+            ],
+          }),
         },
         data,
       });
@@ -6218,13 +6188,8 @@ export class CollectionsService {
         )
       : [];
     const mediaSignedUrls = mediaFileIds.length
-      ? await this.uploadService.getBatchAuthorizedDisplayUrls(
-          mediaFileIds,
-          mediaFileIds.map((fileId) => ({
-            fileId,
-            source: { type: 'COLLECTION', id, viewer: requesterId },
-          })),
-        )
+      ? await this.uploadService.getBatchAuthorizedDisplayUrls(mediaFileIds,
+          mediaFileIds.map(fileId => ({ fileId, source: { type: 'COLLECTION', id, viewer: requesterId } })))
       : new Map<string, string>();
 
     const mappedMedias = Array.isArray(medias)
@@ -6401,15 +6366,12 @@ export class CollectionsService {
    */
   async getMyDraftCollections(userId: string, options: DraftListOptions = {}) {
     const { limit, query } = draftListPage(userId, options);
-    const candidates =
-      await this.prisma.$queryRaw<
-        Array<{ id: string; createdAt: Date; coverMediaId: string | null }>
-      >(query);
+    const candidates = await this.prisma.$queryRaw<Array<{ id: string; createdAt: Date; coverMediaId: string | null }>>(query);
     const hasMore = candidates.length > limit;
     const page = candidates.slice(0, limit);
     const items = await this.prisma.collection.findMany({
       where: {
-        id: { in: page.map((row) => row.id) },
+        id: { in: page.map(row => row.id) },
         ...(options.domain ? { domain: options.domain } : {}),
         ownerId: userId,
         status: 'DRAFT',
@@ -6425,13 +6387,7 @@ export class CollectionsService {
         createdAt: true,
         coverMediaId: true,
         medias: {
-          where: {
-            id: {
-              in: page.flatMap((row) =>
-                row.coverMediaId ? [row.coverMediaId] : [],
-              ),
-            },
-          },
+          where: { id: { in: page.flatMap(row => row.coverMediaId ? [row.coverMediaId] : []) } },
           include: { file: true },
           orderBy: { orderIndex: 'asc' },
         },
@@ -6453,35 +6409,16 @@ export class CollectionsService {
     // Authorized batch: every row here is `ownerId: userId` + `status: DRAFT`,
     // so the public signer rejected all of them and every draft card rendered a
     // broken image. See UploadService.getBatchAuthorizedDisplayUrls.
-    const signedUrlMap = await this.uploadService.getBatchAuthorizedDisplayUrls(
-      fileIds,
-      items.flatMap((c) => {
+    const signedUrlMap =
+      await this.uploadService.getBatchAuthorizedDisplayUrls(fileIds, items.flatMap(c => {
         rememberReadResource({ type: 'COLLECTION', id: c.id, viewer: userId });
-        const fileId = this.resolveCoverMedia(
-          c.medias,
-          c.coverMediaId ?? null,
-        )?.fileUploadId;
-        return fileId
-          ? [
-              {
-                fileId,
-                source: {
-                  type: 'COLLECTION' as const,
-                  id: c.id,
-                  viewer: userId,
-                },
-              },
-            ]
-          : [];
-      }),
-    );
+        const fileId = this.resolveCoverMedia(c.medias, c.coverMediaId ?? null)?.fileUploadId;
+        return fileId ? [{ fileId, source: { type: 'COLLECTION' as const, id: c.id, viewer: userId } }] : [];
+      }));
 
     return {
       hasMore,
-      nextCursor:
-        hasMore && page.length
-          ? draftListCursor(userId, page[page.length - 1])
-          : null,
+      nextCursor: hasMore && page.length ? draftListCursor(userId, page[page.length - 1]) : null,
       items: items.map((c) => {
         const cover = this.resolveCoverMedia(c.medias, c.coverMediaId ?? null);
         const coverFileId = cover?.fileUploadId ?? null;
@@ -6756,12 +6693,8 @@ export class CollectionsService {
     const coverFileIdByCollection = new Map<string, string>();
     const authorizedFiles: AuthorizedDisplayFile[] = [];
     data.forEach((c) => {
-      const source = {
-        type: 'COLLECTION' as const,
-        id: c.id,
-        viewer: requesterId,
-        allowDeletedByOwner: shouldIncludeDeleted || shouldOnlyDeleted,
-      };
+      const source = { type: 'COLLECTION' as const, id: c.id, viewer: requesterId,
+        allowDeletedByOwner: shouldIncludeDeleted || shouldOnlyDeleted };
       rememberReadResource(source);
       // Cover image (prefer coverMediaId)
       const preferredCover = c.coverMediaId
@@ -7149,12 +7082,8 @@ export class CollectionsService {
     const logoFileIds = new Set<string>();
     const authorizedFiles: AuthorizedDisplayFile[] = [];
     data.forEach((c: any) => {
-      rememberReadResource({
-        type: 'STORE_COLLECTION',
-        id: c.id,
-        viewer: requesterId,
-        allowDeletedByOwner: shouldIncludeDeleted || shouldOnlyDeleted,
-      });
+      rememberReadResource({ type: 'STORE_COLLECTION', id: c.id, viewer: requesterId,
+        allowDeletedByOwner: shouldIncludeDeleted || shouldOnlyDeleted });
       const owner = this.mapCollectionOwner(c.owner);
       const ownerLogoFileId =
         owner?.profileImageFile?.id ?? owner?.profileImageId;
@@ -7199,15 +7128,8 @@ export class CollectionsService {
                 : [];
               const candidates = thumbnail ? [thumbnail, ...images] : images;
               for (const candidate of candidates) {
-                if (isUuid(candidate))
-                  authorizedFiles.push({
-                    fileId: candidate,
-                    source: {
-                      type: 'PRODUCT',
-                      id: product.id,
-                      viewer: requesterId,
-                    },
-                  });
+                if (isUuid(candidate)) authorizedFiles.push({ fileId: candidate,
+                  source: { type: 'PRODUCT', id: product.id, viewer: requesterId } });
               }
               return candidates;
             })
@@ -8516,20 +8438,18 @@ export class CollectionsService {
       return { status: 'PENDING', message: 'Contribution request resent' };
     }
 
-    const { count: created } = await this.prisma.contributionRequest.createMany(
-      {
-        data: [
-          {
-            id: uuidv4(),
-            requesterId,
-            collectionId,
-            message,
-            status: PatchStatus.PENDING,
-          },
-        ],
-        skipDuplicates: true,
-      },
-    );
+    const { count: created } = await this.prisma.contributionRequest.createMany({
+      data: [
+        {
+          id: uuidv4(),
+          requesterId,
+          collectionId,
+          message,
+          status: PatchStatus.PENDING,
+        },
+      ],
+      skipDuplicates: true,
+    });
     if (created === 0) {
       throw new BadRequestException('Contribution request already pending');
     }
@@ -8948,52 +8868,51 @@ export class CollectionsService {
     const can = await this.canViewMedia(mediaId, userId);
     if (!can) throw new NotFoundException('Media not found');
 
-    const { nowThreaded, updated, changed } = await retryDatabaseTransaction(
-      () =>
-        this.prisma.$transaction(async (tx) => {
-          const locked = await tx.$queryRaw<
-            Array<{ id: string; threadsCount: number }>
-          >`
+    const { nowThreaded, updated, changed } = await retryDatabaseTransaction(() =>
+      this.prisma.$transaction(async (tx) => {
+        const locked = await tx.$queryRaw<
+          Array<{ id: string; threadsCount: number }>
+        >`
         SELECT "_id" AS id, "likesCount" AS "threadsCount" FROM "CollectionMedia" WHERE "_id"=${mediaId}::uuid FOR UPDATE
       `;
-          if (!locked.length) throw new NotFoundException('Media not found');
-          const existing = await tx.collectionMediaReaction.findUnique({
-            where: {
-              collectionMediaId_userId: { collectionMediaId: mediaId, userId },
-            },
+        if (!locked.length) throw new NotFoundException('Media not found');
+        const existing = await tx.collectionMediaReaction.findUnique({
+          where: {
+            collectionMediaId_userId: { collectionMediaId: mediaId, userId },
+          },
+        });
+        if (desired !== undefined && desired === Boolean(existing)) {
+          return {
+            nowThreaded: desired,
+            updated: { threadsCount: locked[0].threadsCount },
+            changed: false,
+          };
+        }
+        if (existing) {
+          await tx.collectionMediaReaction.delete({
+            where: { id: existing.id },
           });
-          if (desired !== undefined && desired === Boolean(existing)) {
-            return {
-              nowThreaded: desired,
-              updated: { threadsCount: locked[0].threadsCount },
-              changed: false,
-            };
-          }
-          if (existing) {
-            await tx.collectionMediaReaction.delete({
-              where: { id: existing.id },
-            });
-          } else {
-            await tx.collectionMediaReaction.create({
-              data: {
-                id: uuidv4(),
-                collectionMediaId: mediaId,
-                userId,
-                type: ReactionType.THREAD,
-              },
-            });
-          }
-          const updated = await tx.collectionMedia.update({
-            where: { id: mediaId },
+        } else {
+          await tx.collectionMediaReaction.create({
             data: {
-              threadsCount: Math.max(
-                0,
-                locked[0].threadsCount + (existing ? -1 : 1),
-              ),
+              id: uuidv4(),
+              collectionMediaId: mediaId,
+              userId,
+              type: ReactionType.THREAD,
             },
           });
-          return { nowThreaded: !existing, updated, changed: true };
-        }),
+        }
+        const updated = await tx.collectionMedia.update({
+          where: { id: mediaId },
+          data: {
+            threadsCount: Math.max(
+              0,
+              locked[0].threadsCount + (existing ? -1 : 1),
+            ),
+          },
+        });
+        return { nowThreaded: !existing, updated, changed: true };
+      }),
     );
 
     if (nowThreaded && changed && this.notifications) {
