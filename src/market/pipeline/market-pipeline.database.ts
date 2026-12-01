@@ -178,15 +178,21 @@ export function publicPipelineBatchKey(
 export async function sharePublicPipelineBatch(
   key: string,
   read: () => Promise<PipelineDatabaseRow[]>,
+  reelected = false,
 ): Promise<PipelineDatabaseRow[]> {
   const running = publicPipelineBatches.get(key);
   if (running) {
     try {
       // Followers get their own copy; rows are never shared by reference.
       return structuredClone([...(await running)]);
-    } catch {
-      // The leader's request ended or timed out; read within this request.
-      return read();
+    } catch (error) {
+      // The leader's request ended or timed out. Its entry is already gone
+      // (the settle handler runs before any follower resumes), so the first
+      // follower back becomes the new leader and the rest share its read:
+      // one statement, not one per follower, when the database is already
+      // slow. If that leader fails too, shed the load instead of stampeding.
+      if (reelected) throw error;
+      return sharePublicPipelineBatch(key, read, true);
     }
   }
   const next = read();

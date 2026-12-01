@@ -56,6 +56,15 @@ describe('market offline evaluation metrics', () => {
     expect(gini([0, 0])).toBeNull();
   });
 
+  it('gini counts unshown members, so a monopoly is concentrated, not even', () => {
+    // One of 20 eligible members takes everything: 1 - 1/20.
+    expect(gini([...Array(19).fill(0), 50])).toBeCloseTo(0.95, 12);
+    expect(gini([0, 0, 7])).toBeCloseTo(2 / 3, 12);
+    expect(gini([5, 0, 5, 0])).toBeCloseTo(0.5, 12);
+    expect(gini([7])).toBe(0);
+    expect(gini([NaN, -1, 4, 4])).toBeCloseTo(0, 12);
+  });
+
   it('macro-averages only judged lists and counts distinct products shown', () => {
     const result = evaluateMarketLists(
       [

@@ -241,12 +241,18 @@ export function eligibleProductSql(
   // The four column tests repeat part of the stored rule on purpose: they are
   // the exact WHERE clause of the Product_market_* partial indexes, and the
   // planner can use those indexes only when the query states that predicate.
+  // A held product is a withdrawal whose flag refresh skipped a locked row;
+  // it stays hidden until the sweep repairs the flag (the table is near empty).
   return Prisma.sql`
     ${p}."isActive" = true
     AND ${p}."publicationStatus" = 'PUBLISHED'
     AND ${p}."deletedAt" IS NULL AND ${p}."archivedAt" IS NULL
     AND ${p}."marketEligibleBase" = true
-    AND (${p}."publishAt" IS NULL OR ${p}."publishAt" <= ${now})`;
+    AND (${p}."publishAt" IS NULL OR ${p}."publishAt" <= ${now})
+    AND NOT EXISTS (
+      SELECT 1 FROM market_product_flag_holds flag_hold
+      WHERE flag_hold."productId" = ${p}."_id"
+    )`;
 }
 
 export function isEligibleProduct(

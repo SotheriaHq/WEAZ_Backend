@@ -82,10 +82,25 @@ async function main() {
           thumbnail: 'fixtures/' + id + '.jpg',
         },
       });
+      // An approved, ready cover, so the product is in the renderable cohort.
+      const ownerId = (await prisma.brand.findUnique({ where: { id: brandId }, select: { ownerId: true } })).ownerId;
+      const fileId = randomUUID();
+      await prisma.$executeRaw`INSERT INTO "FileUpload"("_id","userId","originalName","fileName","fileType","mimeType",size,"s3Key","s3Url","processingStatus","updatedAt")
+        VALUES (${fileId}::uuid,${ownerId}::uuid,'a.jpg','a.jpg','POST_IMAGE','image/jpeg',10,${'uploads/' + fileId},${'fixtures/' + id + '.jpg'},'READY',now())`;
+      await prisma.$executeRaw`INSERT INTO "ProductMedia"("_id","productId","fileUploadId","brandId","createdById","viewSlot","updatedAt")
+        VALUES (gen_random_uuid(),${id}::uuid,${fileId}::uuid,${brandId}::uuid,${ownerId}::uuid,'FRONT',now())`;
       return id;
     };
+    // Scenarios share one database; each opens only its own brands' stores,
+    // which is exactly how the cohort changes in production.
+    const allBrands = [];
+    const only = (brands) =>
+      prisma.$executeRaw`UPDATE "Brand" SET "isStoreOpen" = ("_id" = ANY(${brands}::uuid[]))
+        WHERE "_id" = ANY(${allBrands}::uuid[])`;
+    const report = async (from, to) => (await prisma.$queryRaw(marketReportSql(new Date(from), new Date(to))))[0];
     const brandA = await makeBrand();
     const brandB = await makeBrand();
+    allBrands.push(brandA, brandB);
     const a = [await makeProduct(brandA), await makeProduct(brandA), await makeProduct(brandA)];
     const b = [await makeProduct(brandB)];
     const unseen = await makeProduct(brandB);
@@ -114,8 +129,10 @@ async function main() {
       assert.equal(row.hides, 1);
     });
 
-    await check('measures coverage against products eligible at the window end', async () => {
-      assert.ok(row.eligibleProducts >= 0 && row.eligibleProducts <= 5, JSON.stringify(row));
+    await check('measures coverage against the cohort eligible at the window end', async () => {
+      assert.equal(row.eligibleProducts, 5, JSON.stringify(row));
+      assert.equal(row.eligibleBrands, 2);
+      assert.equal(row.brandsExposed, 2);
     });
 
     await check('computes brand diversity in the first 8 and the brand Gini', async () => {
@@ -127,9 +144,65 @@ async function main() {
 
     await check('reads aggregates only, with no identifiers in the result', async () => {
       assert.deepEqual(Object.keys(row).sort(), [
-        'brandGini', 'eligibleProducts', 'exposures', 'hides', 'productsExposed',
-        'regionalStates', 'sections', 'tasteProfiles', 'top8Brands',
+        'brandGini', 'brandsExposed', 'eligibleBrands', 'eligibleProducts', 'exposures', 'hides',
+        'productsExposed', 'regionalStates', 'sections', 'tasteProfiles', 'top8Brands',
       ]);
+    });
+
+    // 20 eligible brands, one product each.
+    const many = [];
+    for (let i = 0; i < 20; i++) {
+      const brand = await makeBrand();
+      allBrands.push(brand);
+      many.push({ brand, product: await makeProduct(brand) });
+    }
+    const manyBrands = many.map((m) => m.brand);
+
+    await check('a monopoly over 20 eligible brands breaches the 0.8 guardrail (0.95), not 0', async () => {
+      await only(manyBrands);
+      // Epochs are 6-hour boundaries and slots 0-11 (table check); vary the section.
+      for (let i = 0; i < 10; i++)
+        await expose('monopoly-' + i, many[0].product, '2026-11-20T00:00:00.000Z', 0);
+      const r = await report('2026-11-20T00:00:00.000Z', '2026-11-20T06:00:00.000Z');
+      assert.equal(r.eligibleBrands, 20);
+      assert.equal(r.brandsExposed, 1);
+      // Sorted [0 x19, n]: G = 2*20n/(20n) - 21/20 = 0.95.
+      assert.ok(Math.abs(r.brandGini - 0.95) < 1e-9, String(r.brandGini));
+      assert.ok(r.brandGini > 0.8);
+    });
+
+    await check('equal exposure across every eligible brand reads 0', async () => {
+      await only(manyBrands);
+      for (const [i, m] of many.entries()) {
+        await expose('equal', m.product, '2026-11-21T00:00:00.000Z', i % 12);
+        await expose('equal', m.product, '2026-11-21T06:00:00.000Z', i % 12);
+      }
+      const r = await report('2026-11-21T00:00:00.000Z', '2026-11-21T12:00:00.000Z');
+      assert.equal(r.brandsExposed, 20);
+      assert.ok(Math.abs(r.brandGini) < 1e-9, String(r.brandGini));
+      assert.equal(r.productsExposed, 20);
+      assert.equal(r.eligibleProducts, 20);
+    });
+
+    await check('no placements in the window: Gini undefined and coverage zero, never even', async () => {
+      await only(manyBrands);
+      const r = await report('2026-11-22T00:00:00.000Z', '2026-11-22T06:00:00.000Z');
+      assert.equal(r.exposures, 0);
+      assert.equal(r.productsExposed, 0);
+      assert.equal(r.eligibleBrands, 20);
+      assert.equal(r.brandGini, null);
+    });
+
+    await check('catalogue turnover cannot push coverage past 100%', async () => {
+      // 20 products shown in the window, then 15 of their brands close.
+      await only(manyBrands.slice(0, 5));
+      const r = await report('2026-11-21T00:00:00.000Z', '2026-11-21T12:00:00.000Z');
+      assert.equal(r.exposures, 40, 'placements still count every row');
+      assert.equal(r.eligibleProducts, 5);
+      assert.equal(r.productsExposed, 5, 'only cohort products count toward coverage');
+      assert.ok(r.productsExposed <= r.eligibleProducts);
+      assert.equal(r.eligibleBrands, 5);
+      assert.ok(Math.abs(r.brandGini) < 1e-9, 'the remaining cohort was shown evenly');
     });
 
     console.log(`\n${results.length} checks passed`);

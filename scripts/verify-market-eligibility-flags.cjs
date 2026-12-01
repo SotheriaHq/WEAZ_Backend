@@ -304,7 +304,37 @@ async function main() {
       await q(`UPDATE "Product" SET "publishAt"=NULL WHERE "_id"=$1`, [a.id]);
     });
 
-    await check('a refresh skips a row another transaction holds, and the sweep repairs it', async () => {
+    // What a shopper can see, through the production reader, independent of
+    // whether the stored flag has caught up yet.
+    const visible = async (id, client = db) => {
+      const reader = Prisma.sql`SELECT 1 FROM "Product" p
+        WHERE p."_id"=${id}::uuid AND ${eligibleProductSql(new Date())} AND ${marketRenderableCoverSql('p')}`;
+      return (await client.query(reader.text, reader.values)).rowCount === 1;
+    };
+    const holds = async () =>
+      Number((await q('SELECT count(*) FROM market_product_flag_holds')).rows[0].count);
+
+    await check('a product write queued behind the store close never resurrects the product (EPQ)', async () => {
+      const closer = await connect();
+      const writer = await connect();
+      await closer.query('BEGIN');
+      await closer.query(`UPDATE "Brand" SET "isStoreOpen"=false WHERE "_id"=$1`, [b]);
+      // The closer's trigger has locked and flipped the row; this write starts
+      // with the pre-close snapshot and waits on that lock.
+      const queued = writer.query(`UPDATE "Product" SET "totalStock"="totalStock"+1 WHERE "_id"=$1`, [a.id]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await closer.query('COMMIT');
+      await queued;
+      assert.equal((await flags(a.id)).base, false, 'the queued write recomputes against the committed close');
+      assert.equal(await visible(a.id), false);
+      await parity('after queued write');
+      await q(`UPDATE "Brand" SET "isStoreOpen"=true WHERE "_id"=$1`, [b]);
+      await q(`UPDATE "Product" SET "totalStock"=5 WHERE "_id"=$1`, [a.id]);
+      await parity('store reopened after queued write');
+    });
+
+    await check('closing a store withdraws a product at once even while another transaction holds its row', async () => {
+      assert.equal(await visible(a.id), true, 'visible before the close');
       const holder = await connect();
       await holder.query('BEGIN');
       await holder.query(`SELECT 1 FROM "Product" WHERE "_id"=$1 FOR UPDATE`, [a.id]);
@@ -313,12 +343,65 @@ async function main() {
       assert.ok(Date.now() - started < 3000, 'brand write must not wait on the product lock');
       assert.equal((await flags(a.id)).base, true, 'held row is skipped, not waited on');
       assert.equal((await flags(bare.id)).base, false, 'unheld rows refresh immediately');
+      // Acceptance: the stale flag must never reach a shopper.
+      assert.equal(await visible(a.id), false, 'withdrawn product is hidden while its flag is stale');
+      assert.equal(await holds(), 1, 'exactly the skipped withdrawal is held');
+      // The holder writes the row with its pre-close view and commits: still hidden.
+      await holder.query(`UPDATE "Product" SET "totalStock"="totalStock"+1 WHERE "_id"=$1`, [a.id]);
       await holder.query('COMMIT');
+      assert.equal(await visible(a.id), false, 'still hidden after the holder commits');
       const [{ repaired }] = (await q('SELECT aru_market_repair_product_flags(500) AS repaired')).rows;
-      assert.equal(repaired, 1);
+      assert.ok(repaired <= 1, 'repair touches at most the one stale row');
+      assert.equal(await holds(), 0, 'the sweep releases the hold once the flag is correct');
+      assert.equal(await visible(a.id), false, 'repaired flag keeps it hidden');
       await parity('after repair');
       await q(`UPDATE "Brand" SET "isStoreOpen"=true WHERE "_id"=$1`, [b]);
       await parity('store reopened');
+      assert.equal(await visible(a.id), true, 'reopened store shows it again');
+      await q(`UPDATE "Product" SET "totalStock"=5 WHERE "_id"=$1`, [a.id]);
+    });
+
+    await check('rejecting the cover withdraws at once while the row is held', async () => {
+      const holder = await connect();
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM "Product" WHERE "_id"=$1 FOR UPDATE`, [a.id]);
+      await q(`UPDATE "ProductMedia" SET "reviewStatus"='REJECTED' WHERE "productId"=$1`, [a.id]);
+      assert.equal((await flags(a.id)).cover, true, 'held row is skipped');
+      assert.equal(await visible(a.id), false, 'rejected cover is hidden while the flag is stale');
+      await holder.query('COMMIT');
+      await q('SELECT aru_market_repair_product_flags(500)');
+      assert.equal(await holds(), 0);
+      await q(`UPDATE "ProductMedia" SET "reviewStatus"='APPROVED' WHERE "productId"=$1`, [a.id]);
+      await parity('cover approved again');
+      assert.equal(await visible(a.id), true);
+    });
+
+    await check('a product becoming eligible is never held', async () => {
+      await q(`UPDATE "Brand" SET "isStoreOpen"=false WHERE "_id"=$1`, [b]);
+      const holder = await connect();
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM "Product" WHERE "_id"=$1 FOR UPDATE`, [a.id]);
+      await q(`UPDATE "Brand" SET "isStoreOpen"=true WHERE "_id"=$1`, [b]);
+      assert.equal(await holds(), 0, 'only withdrawals are held');
+      await holder.query('COMMIT');
+      await q('SELECT aru_market_repair_product_flags(500)');
+      await parity('reopen repaired');
+    });
+
+    await check('the sweep drops holds for deleted products', async () => {
+      const gone = await product(b, owner);
+      const holder = await connect();
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM "Product" WHERE "_id"=$1 FOR UPDATE`, [gone.id]);
+      await q(`UPDATE "Brand" SET "isStoreOpen"=false WHERE "_id"=$1`, [b]);
+      assert.equal(await holds(), 1);
+      await holder.query(`DELETE FROM "ProductMedia" WHERE "productId"=$1`, [gone.id]);
+      await holder.query(`DELETE FROM "Product" WHERE "_id"=$1`, [gone.id]);
+      await holder.query('COMMIT');
+      await q('SELECT aru_market_repair_product_flags(500)');
+      assert.equal(await holds(), 0);
+      await q(`UPDATE "Brand" SET "isStoreOpen"=true WHERE "_id"=$1`, [b]);
+      await parity('after deleted-product hold');
     });
 
     await check('the bounded repair converges drift written behind the triggers', async () => {
@@ -332,6 +415,44 @@ async function main() {
       while ((await q('SELECT aru_market_repair_product_flags(3) AS r')).rows[0].r > 0) rounds++;
       assert.ok(rounds <= Math.ceil(total / 3));
       await parity('converged');
+    });
+
+    await check('the hold guard keeps the ordered partial-index plans and hides held rows', async () => {
+      // 6,000 eligible rows; price and publication triggers fill their caches,
+      // the flags are set directly (no cover rows needed), three are held.
+      await q('ALTER TABLE "Product" DISABLE TRIGGER trg_product_market_flags');
+      await q(`INSERT INTO "Product"("_id","brandId",name,price,"isActive","publicationStatus","totalStock",thumbnail,
+          "marketEligibleBase","marketCoverReady","updatedAt")
+        SELECT gen_random_uuid(),$1,'Bulk',1000+n,true,'PUBLISHED',5,'bulk.webp',true,true,now()
+        FROM generate_series(1,6000) n`, [b]);
+      await q('ALTER TABLE "Product" ENABLE TRIGGER trg_product_market_flags');
+      const held = (await q(`INSERT INTO market_product_flag_holds("productId")
+        SELECT "_id" FROM "Product" WHERE name='Bulk' ORDER BY "firstPublishedAt" DESC LIMIT 3 RETURNING "productId"`)).rows.map((r) => r.productId);
+      await q('ANALYZE "Product"');
+      await q('ANALYZE market_product_flag_holds');
+      const at = new Date();
+      for (const [label, order, index] of [
+        ['newest', Prisma.sql`p."firstPublishedAt" DESC, p."_id" DESC`, 'Product_market_first_publication_idx'],
+        ['price', Prisma.sql`p."effectivePrice", p."_id"`, 'Product_market_effective_price_idx'],
+      ]) {
+        const page = Prisma.sql`SELECT p."_id" AS id FROM "Product" p
+          WHERE ${eligibleProductSql(at)} AND ${marketRenderableCoverSql('p')} ORDER BY ${order} LIMIT 20`;
+        const [{ 'QUERY PLAN': [plan] }] = (await q('EXPLAIN (ANALYZE, FORMAT JSON) ' + page.text, page.values)).rows;
+        const names = [];
+        const nodes = [];
+        (function visit(node) {
+          nodes.push(node['Node Type']);
+          if (node['Index Name']) names.push(node['Index Name']);
+          for (const child of node.Plans || []) visit(child);
+        })(plan.Plan);
+        assert.ok(names.includes(index), `${label}: expected ${index}, got ${names.join(',')} (${nodes.join('>')})`);
+        assert.ok(!nodes.includes('Sort'), `${label}: the page must stream from the index, not sort the catalogue`);
+        const ids = (await q(page.text, page.values)).rows.map((r) => r.id);
+        assert.equal(ids.length, 20);
+        if (label === 'newest') for (const id of held) assert.ok(!ids.includes(id), 'held rows never appear');
+        console.log(`   ${label}: ${index}, ${nodes.join('>')}, ${plan['Execution Time'].toFixed(2)} ms`);
+      }
+      await q('DELETE FROM market_product_flag_holds');
     });
 
     console.log(`\n${passed} checks passed`);

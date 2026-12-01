@@ -39,10 +39,12 @@ async function main() {
     db = new Client({ connectionString: testUrl.toString() });
     await db.connect();
     await db.query(`
-      CREATE TABLE market_section_exposure ("sectionKey" varchar(80),"productId" uuid,epoch timestamptz(3),slot int);
+      CREATE TABLE market_section_exposure ("sectionKey" varchar(80),"productId" uuid,epoch timestamptz(3),"epochId" uuid,slot int);
       CREATE TABLE user_feed_signals ("_id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),"userId" uuid,
-        "targetType" text,"targetId" varchar(128),"signalType" text,"createdAt" timestamp(3));
-      CREATE TABLE market_feature_epochs (id uuid PRIMARY KEY,status text,"epochStart" timestamptz(3));
+        "targetType" text,"targetId" varchar(128),"signalType" text,"sectionKey" varchar(80),"createdAt" timestamp(3));
+      CREATE TABLE market_feature_epochs (id uuid PRIMARY KEY,status text,"epochStart" timestamptz(3),"sourceAsOf" timestamptz(3));
+      CREATE TABLE "CartItem" ("productId" uuid,"sourceSection" varchar(80),"createdAt" timestamp(3));
+      CREATE TABLE "OrderItem" ("productId" uuid,"sourceSection" varchar(80),"createdAt" timestamp(3));
       CREATE TABLE market_item_feature_snapshots ("epochId" uuid,"productId" uuid,purchasable boolean,
         "decayedPopularity" float8,"trendEligible" boolean,"trendScore" float8,"savesCount" int,"units28d" int);
     `);
@@ -50,21 +52,23 @@ async function main() {
     const [rising1, rising2, rising3, rising4, cooling1, cooling2, cooling3, cooling4] = ids;
     const t0 = new Date('2026-11-20T06:00:00.000Z');
     const at = (hours) => new Date(t0.getTime() + hours * 3_600_000);
-    const signal = (productId, type, hours, targetType = 'PRODUCT') =>
-      db.query(`INSERT INTO user_feed_signals("userId","targetType","targetId","signalType","createdAt") VALUES ($1,$2,$3,$4,$5)`,
-        [randomUUID(), targetType, productId, type, at(hours)]);
-
-    // Served: fresh-drops shows a cooling item first, then a rising one.
-    const served = [cooling1, rising1, cooling2, rising2];
-    for (const [slot, productId] of served.entries())
-      await db.query(`INSERT INTO market_section_exposure VALUES ('fresh-drops',$1,$2,$3)`, [productId, t0, slot]);
-    // Outside the window: ignored.
-    await db.query(`INSERT INTO market_section_exposure VALUES ('fresh-drops',$1,$2,0)`, [cooling3, at(24 * 10)]);
+    const signal = (productId, type, hours, targetType = 'PRODUCT', sectionKey = 'fresh-drops') =>
+      db.query(`INSERT INTO user_feed_signals("userId","targetType","targetId","signalType","sectionKey","createdAt") VALUES ($1,$2,$3,$4,$5,$6)`,
+        [randomUUID(), targetType, productId, type, sectionKey, at(hours)]);
+    const expose = (sectionKey, productId, epochAt, slot, epochId = null) =>
+      db.query(`INSERT INTO market_section_exposure("sectionKey","productId",epoch,"epochId",slot) VALUES ($1,$2,$3,$4,$5)`,
+        [sectionKey, productId, epochAt, epochId, slot]);
 
     // Feature epoch: popularity favours the cooling items, trend favours the rising ones.
     const epoch = randomUUID();
-    await db.query(`INSERT INTO market_feature_epochs VALUES ($1,'READY',$2)`, [epoch, t0]);
-    await db.query(`INSERT INTO market_feature_epochs VALUES ($1,'BUILDING',$2)`, [randomUUID(), t0]);
+    await db.query(`INSERT INTO market_feature_epochs VALUES ($1,'READY',$2,$2)`, [epoch, t0]);
+    await db.query(`INSERT INTO market_feature_epochs VALUES ($1,'BUILDING',$2,$2)`, [randomUUID(), t0]);
+
+    // Served: fresh-drops shows a cooling item first, then a rising one.
+    const served = [cooling1, rising1, cooling2, rising2];
+    for (const [slot, productId] of served.entries()) await expose('fresh-drops', productId, t0, slot, epoch);
+    // Outside the window: ignored.
+    await expose('fresh-drops', cooling3, at(24 * 10), 0);
     for (const [index, productId] of [rising1, rising2, rising3, rising4].entries())
       await db.query(`INSERT INTO market_item_feature_snapshots VALUES ($1,$2,true,$3,true,$4,1,0)`, [epoch, productId, 10 + index, 90 - index]);
     for (const [index, productId] of [cooling1, cooling2, cooling3, cooling4].entries())
@@ -108,9 +112,66 @@ async function main() {
       assert.equal(report.candidates.best_selling.precisionAtK, 0);
     });
 
+    // Leakage window, 20 days on: the snapshot read signals up to t1+3h.
+    const t1 = at(24 * 20);
+    const hoursAfter = (base, hours) => new Date(base.getTime() + hours * 3_600_000);
+    const [leak1, leak2, unshown] = [randomUUID(), randomUUID(), randomUUID()];
+    const epoch2 = randomUUID();
+    await db.query(`INSERT INTO market_feature_epochs VALUES ($1,'READY',$2,$3)`, [epoch2, t1, hoursAfter(t1, 3)]);
+    await db.query(`INSERT INTO market_item_feature_snapshots VALUES ($1,$2,true,1,true,90,0,0)`, [epoch2, leak1]);
+    await db.query(`INSERT INTO market_item_feature_snapshots VALUES ($1,$2,true,1,true,80,0,0)`, [epoch2, leak2]);
+    await db.query(`INSERT INTO market_item_feature_snapshots VALUES ($1,$2,true,1,true,10,0,0)`, [epoch2, unshown]);
+    await expose('leak-test', leak1, t1, 0, epoch2);
+    await expose('leak-test', leak2, t1, 1, epoch2);
+    const leakSignal = (productId, type, hours) =>
+      db.query(`INSERT INTO user_feed_signals("userId","targetType","targetId","signalType","sectionKey","createdAt") VALUES ($1,'PRODUCT',$2,$3,'leak-test',$4)`,
+        [randomUUID(), productId, type, hoursAfter(t1, hours)]);
+    await leakSignal(leak1, 'PURCHASE', 1); // already inside the features: must not count
+    await leakSignal(leak2, 'OPEN', 4); // after sourceAsOf: counts
+    const leak = await replay(db, { from: hoursAfter(t1, -1), to: hoursAfter(t1, 24), k: 2, horizon: 72 });
+
+    await check('outcomes start at the snapshot sourceAsOf: signals that fed the ranking never score it', async () => {
+      const relevance = new Map([[leak2, 1]]);
+      const section = leak.served.sections['leak-test'];
+      assert.equal(section.precisionAtK, precisionAtK([leak1, leak2], relevance, 2));
+      assert.equal(section.precisionAtK, 0.5, 'the pre-sourceAsOf purchase is excluded');
+      assert.equal(leak.candidates.trending.precisionAtK, 0.5, 'candidate outcomes start at sourceAsOf too');
+    });
+
+    await check('exposure concentration counts eligible products that were never shown', async () => {
+      assert.equal(leak.served.eligibleProducts, 3);
+      // Shown [1, 1] plus the unshown eligible product [0]: 1/3, not 0.
+      assert.ok(Math.abs(leak.served.exposureGini - gini([1, 1, 0])) < 1e-12);
+      assert.ok(Math.abs(leak.served.exposureGini - 1 / 3) < 1e-12);
+    });
+
+    // Attribution window, 30 days on, no snapshot: outcomes credit a served
+    // list only when attributed to that section.
+    const t2 = at(24 * 30);
+    const [x1, x2, x3, x4] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    for (const [slot, productId] of [x1, x2, x3, x4].entries()) await expose('attr', productId, t2, slot);
+    const attrSignal = (productId, sectionKey, hours) =>
+      db.query(`INSERT INTO user_feed_signals("userId","targetType","targetId","signalType","sectionKey","createdAt") VALUES ($1,'PRODUCT',$2,'PURCHASE',$3,$4)`,
+        [randomUUID(), productId, sectionKey, hoursAfter(t2, hours)]);
+    await attrSignal(x1, 'other-rail', 1); // another shopper, another rail
+    await attrSignal(x4, null, 1); // no section context at all
+    await db.query(`INSERT INTO "OrderItem" VALUES ($1,'attr',$2)`, [x2, hoursAfter(t2, 2)]);
+    await db.query(`INSERT INTO "CartItem" VALUES ($1,'attr',$2)`, [x3, hoursAfter(t2, 2)]);
+    await db.query(`INSERT INTO "CartItem" VALUES ($1,'other-rail',$2)`, [x1, hoursAfter(t2, 2)]);
+    const attr = await replay(db, { from: hoursAfter(t2, -1), to: hoursAfter(t2, 24), k: 4, horizon: 72 });
+
+    await check('served lists credit only outcomes attributed to their own section', async () => {
+      const relevance = new Map([[x2, 4], [x3, 3]]);
+      const section = attr.served.sections.attr;
+      assert.equal(section.precisionAtK, 0.5, 'wrong-rail and section-less purchases earn nothing');
+      assert.ok(Math.abs(section.ndcgAtK - ndcgAtK([x1, x2, x3, x4], relevance, 4)) < 1e-12);
+    });
+
     await check('reports aggregates only, with exposure concentration', async () => {
       assert.equal(report.served.productsShown, 4);
-      assert.equal(report.served.exposureGini, gini([1, 1, 1, 1]));
+      // Shown [1, 1, 1, 1] plus the 4 snapshot products never shown.
+      assert.equal(report.served.eligibleProducts, 8);
+      assert.equal(report.served.exposureGini, gini([1, 1, 1, 1, 0, 0, 0, 0]));
       const text = JSON.stringify(report);
       for (const id of ids) assert.ok(!text.includes(id), 'no product id in the report');
       assert.ok(!/userId|anonymousSessionId/.test(text));

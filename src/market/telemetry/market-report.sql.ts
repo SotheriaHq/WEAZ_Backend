@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { marketRenderableCoverSql } from '../catalog/market-filter.sql';
 import { eligibleProductSql } from '../eligibility/market-eligibility';
 
 /**
@@ -8,13 +9,20 @@ import { eligibleProductSql } from '../eligibility/market-eligibility';
  * statement timeout.
  */
 export type MarketReportRow = {
+  /** Every placement in the window, cohort or not. */
   exposures: number;
   sections: number;
+  /** Cohort products placed at least once in the window. */
   productsExposed: number;
+  /** The cohort: products eligible and renderable at the window end. */
   eligibleProducts: number;
+  /** Brands with at least one cohort product. */
+  eligibleBrands: number;
+  /** Cohort brands with at least one cohort product placed in the window. */
+  brandsExposed: number;
   /** Average distinct brands in slots 1-8 per (section, epoch). */
   top8Brands: number | null;
-  /** Gini of exposures by brand; 0 is even, 1 is one brand. */
+  /** Gini of cohort placements over every cohort brand, zeros included. */
   brandGini: number | null;
   hides: number;
   tasteProfiles: number;
@@ -24,15 +32,34 @@ export type MarketReportRow = {
 /** Guardrail from Testing §3: any breach blocks further rollout. */
 export const MARKET_BRAND_GINI_GUARDRAIL = 0.8;
 
+/**
+ * One cohort on both sides of every ratio (Testing §3): products eligible and
+ * renderable at the window end, and the brands that own them. Coverage counts
+ * only cohort products, so turnover cannot push it past 100%. The Gini ranges
+ * over every cohort brand with zeros, so one brand taking every placement
+ * reads as concentrated (1 - 1/k), never as perfectly even.
+ */
 export function marketReportSql(start: Date, end: Date): Prisma.Sql {
   const from = Prisma.sql`${start.toISOString()}::timestamptz`;
   const to = Prisma.sql`${end.toISOString()}::timestamptz`;
-  return Prisma.sql`WITH exposed AS (
+  return Prisma.sql`WITH cohort AS MATERIALIZED (
+    SELECT p."_id",p."brandId" FROM "Product" p
+    WHERE ${eligibleProductSql(end)} AND ${marketRenderableCoverSql('p')}
+  ),
+  exposed AS (
     SELECT e."sectionKey",e."productId",e.epoch,e.slot,p."brandId"
     FROM market_section_exposure e JOIN "Product" p ON p."_id"=e."productId"
     WHERE e.epoch>=${from} AND e.epoch<${to}
   ),
-  by_brand AS (SELECT count(*)::float8 AS n FROM exposed GROUP BY "brandId"),
+  cohort_exposed AS (
+    SELECT x."productId",x."brandId" FROM exposed x JOIN cohort c ON c."_id"=x."productId"
+  ),
+  by_brand AS (
+    SELECT count(x."productId")::float8 AS n
+    FROM (SELECT DISTINCT "brandId" FROM cohort) b
+    LEFT JOIN cohort_exposed x ON x."brandId"=b."brandId"
+    GROUP BY b."brandId"
+  ),
   ranked AS (
     SELECT n,row_number() OVER (ORDER BY n)::float8 AS i,count(*) OVER ()::float8 AS k,sum(n) OVER () AS total
     FROM by_brand
@@ -42,8 +69,10 @@ export function marketReportSql(start: Date, end: Date): Prisma.Sql {
   )
   SELECT (SELECT count(*) FROM exposed)::int AS exposures,
     (SELECT count(DISTINCT "sectionKey") FROM exposed)::int AS sections,
-    (SELECT count(DISTINCT "productId") FROM exposed)::int AS "productsExposed",
-    (SELECT count(*) FROM "Product" p WHERE ${eligibleProductSql(end)})::int AS "eligibleProducts",
+    (SELECT count(DISTINCT "productId") FROM cohort_exposed)::int AS "productsExposed",
+    (SELECT count(*) FROM cohort)::int AS "eligibleProducts",
+    (SELECT count(DISTINCT "brandId") FROM cohort)::int AS "eligibleBrands",
+    (SELECT count(DISTINCT "brandId") FROM cohort_exposed)::int AS "brandsExposed",
     (SELECT avg(brands) FROM top8)::float8 AS "top8Brands",
     (SELECT CASE WHEN max(k)>0 AND max(total)>0
       THEN 2*sum(i*n)/(max(k)*max(total))-(max(k)+1)/max(k) END FROM ranked)::float8 AS "brandGini",
@@ -67,9 +96,13 @@ export function renderMarketReport(row: MarketReportRow | null): string[] {
   lines.push(
     `• Sections shown: ${row.sections} (${row.exposures} product placements)`,
     `• Catalogue coverage: ${coverage} of ${row.eligibleProducts} eligible products shown at least once`,
+    `• Brand coverage: ${row.brandsExposed} of ${row.eligibleBrands} eligible brands shown`,
     `• Brands in the first 8 (average per section): ${row.top8Brands === null ? 'n/a' : row.top8Brands.toFixed(1)}`,
   );
-  if (row.brandGini === null) lines.push('• Brand concentration (Gini): n/a');
+  if (row.brandGini === null)
+    lines.push(
+      `• Brand concentration (Gini): n/a${row.eligibleBrands > 0 ? ' (nothing shown)' : ''}`,
+    );
   else
     lines.push(
       `• Brand concentration (Gini): ${row.brandGini.toFixed(2)}${row.brandGini > MARKET_BRAND_GINI_GUARDRAIL ? ` ⚠️ above the ${MARKET_BRAND_GINI_GUARDRAIL} guardrail` : ''}`,

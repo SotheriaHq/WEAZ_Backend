@@ -13,6 +13,7 @@ const {
   MARKET_EVAL_POLICIES,
   marketEvalServedSql,
   marketEvalEpochsSql,
+  marketEvalCohortSql,
   marketEvalCandidateSql,
   marketEvalOutcomesSql,
 } = require('../../src/market/telemetry/market-eval.sql');
@@ -54,6 +55,10 @@ async function replay(db, { from, to, k, horizon }) {
   );
   const exposuresByProduct = new Map();
   for (const row of served) exposuresByProduct.set(row.productId, (exposuresByProduct.get(row.productId) || 0) + 1);
+  // Concentration over every eligible product, shown or not (zeros count).
+  const exposureCounts = new Map(exposuresByProduct);
+  for (const { productId } of await run(db, marketEvalCohortSql(from, to)))
+    if (!exposureCounts.has(productId)) exposureCounts.set(productId, 0);
 
   const candidates = {};
   const epochs = await run(db, marketEvalEpochsSql(from, to));
@@ -61,7 +66,9 @@ async function replay(db, { from, to, k, horizon }) {
     const policyLists = [];
     for (const epoch of epochs) {
       const ranked = (await run(db, marketEvalCandidateSql(epoch.id, policy, k))).map((r) => r.productId);
-      const outcomes = await run(db, marketEvalOutcomesSql(new Date(epoch.epochStart), horizon));
+      // Outcomes begin when the features stopped reading signals, not at the
+      // epoch start: earlier signals already shaped this ranking.
+      const outcomes = await run(db, marketEvalOutcomesSql(new Date(epoch.sourceAsOf ?? epoch.epochStart), horizon));
       const relevance = new Map(outcomes.filter((o) => o.gain > 0).map((o) => [o.productId, o.gain]));
       policyLists.push({ key: policy + '@' + epoch.id, ranked, relevance });
     }
@@ -72,7 +79,8 @@ async function replay(db, { from, to, k, horizon }) {
     served: {
       lists: lists.size,
       productsShown: exposuresByProduct.size,
-      exposureGini: gini([...exposuresByProduct.values()]),
+      eligibleProducts: exposureCounts.size,
+      exposureGini: gini([...exposureCounts.values()]),
       sections,
     },
     epochs: epochs.length,
