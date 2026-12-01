@@ -112,75 +112,68 @@ describe('catalogue renderable cover predicate', () => {
       ).toBe(1);
   });
   it('applies the same requirement to every facet count group', () => {
-    const queries = marketFacetQueries({ filters: { colors: ['red'] }, now });
-    expect(queries).toHaveLength(8);
-    // Each group reads products only through the shared public set...
-    for (const query of queries) {
-      expect(occurrences(query.text, 'market_facet_public')).toBeGreaterThan(0);
-      expect(
-        occurrences(query.text, '"Product" p') -
-          occurrences(
-            query.text,
-            '"Product" p JOIN market_facet_public pub ON pub.id=p."_id"',
-          ),
-      ).toBe(0);
-    }
+    const { scopes, groups } = marketFacetQueries({
+      filters: { colors: ['red'] },
+      now,
+    });
+    expect(groups).toHaveLength(8);
+    // Products are read only through the shared public set, or through a
+    // matched set (or the size group's split of one) drawn from it...
+    const publicJoin =
+      '"Product" p JOIN market_facet_public pub ON pub.id=p."_id"';
+    const unguarded = (text: string) =>
+      occurrences(text, '"Product" p') -
+      occurrences(text, publicJoin) -
+      occurrences(text, '"Product" p JOIN facet_scope_') -
+      occurrences(text, '"Product" p JOIN base b ON');
+    for (const query of [...scopes, ...groups])
+      expect(unguarded(query.text)).toBe(0);
+    for (const scope of scopes) expect(scope.text).toContain(publicJoin);
     // ...whose single definition carries eligibility and the cover rule.
-    const statement = marketFacetStatementSql({ now }, queries).text;
+    const statement = marketFacetStatementSql({ now }, groups, scopes).text;
     expect(occurrences(statement, cover)).toBe(1);
     expect(occurrences(statement, 'market_facet_public AS MATERIALIZED')).toBe(
       1,
     );
     // Filtered products are joined as small id sets, never through a filter
-    // in the join condition (that planned as a per-row rescan of the public set).
-    for (const scope of [
-      'category_scope',
-      'type_scope',
-      'brand_scope',
-      'tag_scope',
-    ])
-      expect(occurrences(statement, `${scope} AS MATERIALIZED`)).toBe(1);
-    expect(statement).toContain(
-      'color_base AS MATERIALIZED (\n    SELECT p."_id" AS id',
-    );
+    // in the join condition (that planned as a per-row rescan of the public
+    // set). Facets of equal layers share one: only colour drops its own.
+    expect(scopes).toHaveLength(2);
+    for (const name of ['facet_scope_0', 'facet_scope_1'])
+      expect(occurrences(statement, `${name} AS MATERIALIZED`)).toBe(1);
   });
-  it('matches the toggle layers once per distinct layer set', () => {
-    const toggles = (
+  it('matches each distinct layer set once for the whole statement', () => {
+    const plan = (
       filters: Parameters<typeof marketFacetQueries>[0]['filters'],
-    ) => marketFacetQueries({ filters, now })[7].text;
-    const scopes = (text: string) =>
-      occurrences(text, ' AS MATERIALIZED (SELECT p."_id"');
-    // All seven rows count one shared set when no toggle is selected.
-    const shared = toggles({ colors: ['red'] });
-    expect(scopes(shared)).toBe(1);
-    expect(occurrences(shared, 'JOIN toggle_scope_0 s ON')).toBe(7);
-    // Only the set scans the public catalogue.
-    expect(
-      occurrences(
-        shared,
-        '"Product" p JOIN market_facet_public pub ON pub.id=p."_id") p WHERE',
-      ),
-    ).toBe(1);
+    ) => marketFacetQueries({ filters, now });
+    const shared = plan({ colors: ['red'] });
+    const toggles = shared.groups[7].text;
+    // All seven toggle rows count the set shared with every facet but colour.
+    expect(occurrences(toggles, 'JOIN facet_scope_0 s ON')).toBe(7);
+    // Only the sets scan the public catalogue.
+    expect(occurrences(toggles, 'market_facet_public')).toBe(0);
     // SKU stock is matched by the set and re-checked only by the in-stock and
     // ready-to-wear rows, which close the custom channel.
-    expect(occurrences(shared, 'FROM "ProductVariant" filter_variant')).toBe(3);
-    // A selected toggle is dropped only for its own rows.
-    expect(scopes(toggles({ colors: ['red'], audience: ['MEN'] }))).toBe(2);
+    expect(occurrences(toggles, 'FROM "ProductVariant" filter_variant')).toBe(
+      2,
+    );
+    expect(plan({}).scopes).toHaveLength(1);
+    // A selection is dropped only for its own facet.
+    expect(plan({ colors: ['red'], audience: ['MEN'] }).scopes).toHaveLength(3);
     expect(
-      scopes(
-        toggles({
-          onSale: true,
-          inStockOnly: true,
-          fulfilment: 'MADE_TO_ORDER',
-        }),
-      ),
-    ).toBe(4);
+      plan({ onSale: true, inStockOnly: true, fulfilment: 'MADE_TO_ORDER' })
+        .scopes,
+    ).toHaveLength(4);
   });
   it('reads worker vocabularies as bound arrays instead of rescanning the catalogue', () => {
     const publicRows = '"Product" p JOIN market_facet_public pub';
     const text = (vocabulary?: { sizes: string[]; colors: string[] }) =>
-      marketFacetQueries({ filters: { colors: ['red'] }, now, vocabulary })
-        .map((query) => query.text)
+      marketFacetQueries({
+        filters: { colors: ['red'] },
+        now,
+        vocabulary,
+      })
+        .groups.map((query) => query.text)
         .join('\n');
     const live = text();
     const cached = text({ sizes: ['m'], colors: ['red'] });

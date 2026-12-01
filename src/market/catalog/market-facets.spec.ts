@@ -193,7 +193,7 @@ describe('transaction-local market facets', () => {
       viewer: {},
       productIds: [id],
     });
-    const queries = marketFacetQueries({
+    const { scopes, groups: queries } = marketFacetQueries({
       filters: {
         colors: ["red'); SELECT 1; --"],
         dimensions: { style: ['classic'] },
@@ -203,10 +203,17 @@ describe('transaction-local market facets', () => {
       now,
     });
     expect(queries).toHaveLength(8);
-    for (const query of queries) {
+    // Each group counts through a matched set; every set keeps the scope.
+    expect(scopes.length).toBeGreaterThan(0);
+    for (const query of [...scopes, ...queries])
       expect(query.text).not.toContain("red'); SELECT 1; --");
-      expect(query.values).toContainEqual([id]);
-    }
+    for (const query of scopes) expect(query.values).toContainEqual([id]);
+    for (const query of queries)
+      expect(
+        query.text.includes('facet_scope_') ||
+          query.values.some((value) => Array.isArray(value) && value[0] === id),
+      ).toBe(true);
+    expect(queries[3].values).toContainEqual([id]);
     expect(queries[3].text).toContain('d.slug =');
     expect(queries[5].text).toContain('custom.count');
   });
