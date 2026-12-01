@@ -66,6 +66,8 @@ const colorVocabularyRows = (source: Prisma.Sql) =>
 
 /** `option_rows`, `tokens` and `counts` CTEs: distinct products per token.
  * Each distinct raw option is normalised once, not once per product row.
+ * Distinct (product, token) pairs are counted with hashing: a
+ * `count(DISTINCT ...)` per token forced a sort on the collated token text.
  * `token` must read `raw.value`. */
 const optionCounts = (token: Prisma.Sql, rows: Prisma.Sql) =>
   Prisma.sql`option_rows AS MATERIALIZED (
@@ -73,8 +75,9 @@ const optionCounts = (token: Prisma.Sql, rows: Prisma.Sql) =>
   ), tokens AS (
     SELECT raw.value AS raw,${token} AS value FROM (SELECT DISTINCT value FROM option_rows) raw
   ), counts AS (
-    SELECT t.value,count(DISTINCT o.id) AS count
-    FROM option_rows o JOIN tokens t ON t.raw=o.value GROUP BY 1
+    SELECT pairs.value,count(*) AS count FROM (
+      SELECT DISTINCT o.id,t.value FROM option_rows o JOIN tokens t ON t.raw=o.value
+    ) pairs GROUP BY 1
   )`;
 
 /** Bound the transferred rows, preserve selected approved options, and expose
@@ -149,8 +152,17 @@ export function marketFacetQueries(
   ) => Prisma.sql`${key}::text AS key,${value}::text AS value,
       ${label}::text AS label,${count}::bigint AS count,(${selected})::boolean AS selected,
       ${category} AS "categoryId",${name} AS name,${multi} AS "isMulti"`;
+  /**
+   * The facet's matching products, filtered once and kept as a small id set.
+   * Joining products with the predicate in the ON clause let the planner
+   * expect one row and re-run the whole public scan per outer row (a size
+   * filter made the tag group take 2.2 s on 9.4k products).
+   */
+  const scoped = (key: MarketFacetKey, columns: Prisma.Sql = Prisma.empty) =>
+    Prisma.sql`MATERIALIZED (SELECT p."_id"${columns} FROM ${products} p WHERE ${predicate(key)})`;
   const taxonomy = boundedOptions(
-    Prisma.sql`
+    Prisma.sql`WITH category_scope AS ${scoped('category', Prisma.sql`,p."categoryId"`)},
+    type_scope AS ${scoped('type', Prisma.sql`,p."categoryId",p."categoryTypeId"`)}
     SELECT ${row(
       'category',
       Prisma.sql`c."_id"`,
@@ -158,7 +170,7 @@ export function marketFacetQueries(
       Prisma.sql`count(p."_id")`,
       selectedSql(Prisma.sql`c."_id"::text`, filters.categoryIds),
     )}
-    FROM "CollectionCategory" c LEFT JOIN ${products} p ON p."categoryId"=c."_id" AND ${predicate('category')}
+    FROM "CollectionCategory" c LEFT JOIN category_scope p ON p."categoryId"=c."_id"
     WHERE c."isActive"=true GROUP BY c."_id",c.name
     UNION ALL
     SELECT ${row(
@@ -170,13 +182,13 @@ export function marketFacetQueries(
       Prisma.sql`t."categoryId"::text`,
     )}
     FROM "CollectionCategoryType" t JOIN "CollectionCategory" c ON c."_id"=t."categoryId" AND c."isActive"=true
-    LEFT JOIN ${products} p ON p."categoryTypeId"=t."_id" AND p."categoryId"=t."categoryId" AND ${predicate('type')}
+    LEFT JOIN type_scope p ON p."categoryTypeId"=t."_id" AND p."categoryId"=t."categoryId"
     WHERE t."isActive"=true GROUP BY t."_id",t.name,t."categoryId"`,
     MARKET_FACET_LIMITS.type,
     MARKET_FACET_LIMITS.category,
   );
   const brands = boundedOptions(
-    Prisma.sql`
+    Prisma.sql`WITH brand_scope AS ${scoped('brand', Prisma.sql`,p."brandId"`)}
     SELECT ${row(
       'brand',
       Prisma.sql`b."_id"`,
@@ -185,7 +197,7 @@ export function marketFacetQueries(
       selectedSql(Prisma.sql`b."_id"::text`, filters.brandIds),
     )}
     FROM "Brand" b JOIN "User" u ON u."_id"=b."ownerId" AND u.status='ACTIVE'
-    LEFT JOIN ${products} p ON p."brandId"=b."_id" AND ${predicate('brand')}
+    LEFT JOIN brand_scope p ON p."brandId"=b."_id"
     WHERE b."isStoreOpen"=true AND EXISTS(SELECT 1 FROM ${MARKET_FACET_PUBLIC} pub WHERE pub.brand_id=b."_id")
     GROUP BY b."_id",b.name`,
     MARKET_FACET_LIMITS.brand,
@@ -200,7 +212,7 @@ export function marketFacetQueries(
     SELECT t."_id",r.value,r.label,t."aliasOfTagId",r.path||t."_id",r.depth+1
     FROM roots r JOIN "Tag" t ON t."_id"=r."aliasOfTagId"
     WHERE r.depth<16 AND NOT t."_id"=ANY(r.path) AND t.status='APPROVED' AND t."isBanned"=false
-  ) SELECT ${row(
+  ), tag_scope AS ${scoped('tag')} SELECT ${row(
     'tag',
     Prisma.sql`r.value`,
     Prisma.sql`r.label`,
@@ -208,7 +220,7 @@ export function marketFacetQueries(
     selectedSql(Prisma.sql`r.value`, filters.tags),
   )}
     FROM roots r LEFT JOIN "TagBinding" binding ON binding."tagId"=r."_id" AND binding."entityType"='PRODUCT'
-    LEFT JOIN ${products} p ON p."_id"=binding."entityId" AND ${predicate('tag')}
+    LEFT JOIN tag_scope p ON p."_id"=binding."entityId"
     WHERE r."aliasOfTagId" IS NULL GROUP BY r.value,r.label
     HAVING count(DISTINCT p."_id")>=2 OR ${selectedSql(Prisma.sql`r.value`, filters.tags)}`,
     MARKET_FACET_LIMITS.tag,
@@ -228,7 +240,9 @@ export function marketFacetQueries(
     '',
     Prisma.sql`v.slug`,
     Prisma.sql`v.name`,
-    Prisma.sql`count(DISTINCT p."_id")`,
+    // EntityFilter is unique on (filterValueId, entityType, entityId), so a
+    // value counts each product at most once without DISTINCT.
+    Prisma.sql`count(p."_id")`,
     selectedDimension.length
       ? Prisma.sql`(${Prisma.join(selectedDimension, ' OR ')})`
       : Prisma.sql`false`,
@@ -240,7 +254,7 @@ export function marketFacetQueries(
     LEFT JOIN "EntityFilter" binding ON binding."filterValueId"=v."_id" AND binding."entityType"='PRODUCT'
     LEFT JOIN ${products} p ON p."_id"=binding."entityId" AND ${dimensionPredicate}
     WHERE d."isActive"=true AND 'PRODUCT'=ANY(d."appliesTo")
-    GROUP BY d.slug,d.name,d."isMulti",v.slug,v.name`;
+    GROUP BY d."_id",v."_id"`;
   const dimensions = Prisma.sql`WITH raw AS (${dimensionRows}), options AS (
     SELECT 'dim.'||dimension AS key,value,label,count,selected,"categoryId",name,"isMulti" FROM raw
   ), visible AS (SELECT * FROM options WHERE count>0 OR selected), ranked AS (
@@ -261,12 +275,14 @@ export function marketFacetQueries(
     SELECT DISTINCT lower(${normalizeTokenSql(Prisma.sql`option.value`)}) AS value
     FROM (SELECT DISTINCT value FROM (${colorVocabularyRows(products)}) raw) option
   ), color_base AS MATERIALIZED (
-    SELECT p.* FROM ${products} p WHERE ${predicate('color')}
+    SELECT p."_id" AS id FROM ${products} p WHERE ${predicate('color')}
+  ), color_rows AS NOT MATERIALIZED (
+    SELECT p.* FROM ${products} p JOIN color_base b ON b.id=p."_id"
   ), ${optionCounts(
     Prisma.sql`lower(${normalizeTokenSql(Prisma.sql`raw.value`)})`,
     marketStockOptionRowsSql(
       stockLayers('color'),
-      Prisma.sql`color_base`,
+      Prisma.sql`color_rows`,
       'color',
     ),
   )} SELECT ${row(
@@ -289,9 +305,9 @@ export function marketFacetQueries(
   });
   const sizes = boundedOptions(
     Prisma.sql`WITH base AS MATERIALIZED (
-    SELECT p.* FROM ${products} p WHERE ${predicate('size')}
-  ), custom AS (SELECT count(*) AS count FROM base p WHERE ${custom}), stock_base AS (
-    SELECT p.* FROM base p WHERE NOT (${custom})
+    SELECT p."_id" AS id,(${custom}) AS custom FROM ${products} p WHERE ${predicate('size')}
+  ), custom AS (SELECT count(*) FILTER (WHERE b.custom) AS count FROM base b), stock_base AS NOT MATERIALIZED (
+    SELECT p.* FROM ${products} p JOIN base b ON b.id=p."_id" WHERE NOT b.custom
   ), vocabulary AS (
     SELECT DISTINCT ${normalizeTokenSql(Prisma.sql`option.value`)} AS value
     FROM (SELECT DISTINCT value FROM (${sizeVocabularyRows(products)}) raw) option
