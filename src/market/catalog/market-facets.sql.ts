@@ -386,6 +386,30 @@ export function marketFacetQueries(
   FROM stats LEFT JOIN ranges ON true LEFT JOIN prices
     ON prices.amount>=coalesce(ranges.previous+0.01,stats.min::numeric) AND prices.amount<=ranges.upper
   GROUP BY stats.count,stats.min,stats.max,stats.percentiles,ranges.previous,ranges.upper ORDER BY ranges.upper`;
+  /*
+   * Adding a layer only narrows a match: more conditions, more colour/size
+   * lists, and the custom channel can only close (in stock / ready to wear).
+   * So every product matching `layers(key) + candidate` also matches
+   * `layers(key)`, and each toggle row is evaluated only inside that key's
+   * matched set, built once per distinct layer set (one set when no toggle is
+   * selected) instead of each row scanning the whole public catalogue.
+   * A candidate without colour, size, in-stock or ready-to-wear leaves the
+   * SKU stock selection unchanged, so inside the set only its own column
+   * conditions remain. The two that close the custom channel keep the full
+   * predicate.
+   */
+  const toggleScopeSql: Prisma.Sql[] = [];
+  const toggleScopes = new Map<string, Prisma.Sql>();
+  const toggleScope = (key: MarketFacetKey) => {
+    const id = JSON.stringify(filtersForMarketFacet(filters, key));
+    let name = toggleScopes.get(id);
+    if (!name) {
+      name = Prisma.raw(`toggle_scope_${toggleScopes.size}`);
+      toggleScopes.set(id, name);
+      toggleScopeSql.push(Prisma.sql`${name} AS ${scoped(key)}`);
+    }
+    return name;
+  };
   const booleanGroup = (
     key: MarketFacetKey,
     value: string,
@@ -407,26 +431,37 @@ export function marketFacetQueries(
               : Boolean(filters.inStockOnly)
       }`,
     )}
-      FROM ${products} p WHERE ${marketCatalogLayerFiltersSql([...layers(key), candidate], now, 'p', input.scope)}`;
+      FROM ${products} p JOIN ${toggleScope(key)} s ON s."_id"=p."_id"
+      WHERE ${
+        candidate.inStockOnly || candidate.fulfilment === 'READY_TO_WEAR'
+          ? marketCatalogLayerFiltersSql(
+              [...layers(key), candidate],
+              now,
+              'p',
+              input.scope,
+            )
+          : marketCatalogLayerFiltersSql([candidate], now, 'p')
+      }`;
+  const toggleRows = Prisma.join(
+    [
+      booleanGroup('audience', 'MEN', 'Menswear', { audience: ['MEN'] }),
+      booleanGroup('audience', 'WOMEN', 'Womenswear', {
+        audience: ['WOMEN'],
+      }),
+      booleanGroup('audience', 'UNISEX', 'Unisex', { audience: ['UNISEX'] }),
+      booleanGroup('fulfilment', 'READY_TO_WEAR', 'Ready to wear', {
+        fulfilment: 'READY_TO_WEAR',
+      }),
+      booleanGroup('fulfilment', 'MADE_TO_ORDER', 'Made to order', {
+        fulfilment: 'MADE_TO_ORDER',
+      }),
+      booleanGroup('onSale', 'true', 'On sale', { onSale: true }),
+      booleanGroup('inStockOnly', 'true', 'In stock', { inStockOnly: true }),
+    ],
+    ' UNION ALL ',
+  );
   const toggles = boundedOptions(
-    Prisma.join(
-      [
-        booleanGroup('audience', 'MEN', 'Menswear', { audience: ['MEN'] }),
-        booleanGroup('audience', 'WOMEN', 'Womenswear', {
-          audience: ['WOMEN'],
-        }),
-        booleanGroup('audience', 'UNISEX', 'Unisex', { audience: ['UNISEX'] }),
-        booleanGroup('fulfilment', 'READY_TO_WEAR', 'Ready to wear', {
-          fulfilment: 'READY_TO_WEAR',
-        }),
-        booleanGroup('fulfilment', 'MADE_TO_ORDER', 'Made to order', {
-          fulfilment: 'MADE_TO_ORDER',
-        }),
-        booleanGroup('onSale', 'true', 'On sale', { onSale: true }),
-        booleanGroup('inStockOnly', 'true', 'In stock', { inStockOnly: true }),
-      ],
-      ' UNION ALL ',
-    ),
+    Prisma.sql`WITH ${Prisma.join(toggleScopeSql, ',')} ${toggleRows}`,
     8,
   );
   return [taxonomy, brands, tags, dimensions, colors, sizes, price, toggles];
