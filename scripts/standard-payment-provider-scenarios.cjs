@@ -21,7 +21,7 @@ module.exports = async function verifyStandardPayments({ prisma, queries, simula
   try {
     const adminId = randomUUID();
     await prisma.user.create({ data: { id: adminId, username: adminId, email: `${adminId}@example.invalid`, role: 'SuperAdmin' } });
-    const notifications = new NotificationsService(prisma, {}, { del: async () => {} }, { getConfig: () => undefined }, { getAppName: () => 'WIEZ', send: async () => {} }, {}, { enqueue: async () => {} }, { publishOrEmit: async () => true });
+    const notifications = new NotificationsService(prisma, {}, { del: async () => {} }, { getConfig: () => undefined }, { getAppName: () => 'ARU', send: async () => {} }, {}, { enqueue: async () => {} }, { publishOrEmit: async () => true });
     notifications.logger = { warn: message => warnings.push(message), error: message => warnings.push(message), debug() {}, log() {} };
     const payments = new PaymentService(prisma, new FxRateService(prisma), sync, {}, notifications, {}, undefined, undefined, undefined, undefined, undefined, undefined, base.toString());
     payments.logger = { warn: message => warnings.push(message), error: message => warnings.push(message), log() {} };

@@ -169,7 +169,7 @@ describe('NotificationsService', () => {
     };
 
     const mockEmailService: Partial<EmailService> = {
-      getAppName: jest.fn().mockReturnValue('WIEZ'),
+      getAppName: jest.fn().mockReturnValue('ARU'),
       send: jest.fn().mockResolvedValue(undefined),
     };
 
@@ -178,7 +178,7 @@ describe('NotificationsService', () => {
     };
     mockPushNotifications = {
       buildPushPayload: jest.fn().mockReturnValue({
-        title: 'WIEZ',
+        title: 'ARU',
         body: 'Fixture',
         data: {},
         sound: true,

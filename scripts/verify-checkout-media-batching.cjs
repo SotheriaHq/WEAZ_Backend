@@ -403,11 +403,11 @@ async function main() {
       { del: async () => {} },
       { getConfig: () => undefined },
       {
-        getAppName: () => 'WIEZ',
+        getAppName: () => 'ARU',
         send: async (address) => sentEmails.push(address),
       },
       {},
-      { enqueue: async (args) => pushed.push(args), buildPushPayload: args => ({ title: 'WIEZ', body: 'Fixture', data: { notificationId: args.notification.id }, sound: true }) },
+      { enqueue: async (args) => pushed.push(args), buildPushPayload: args => ({ title: 'ARU', body: 'Fixture', data: { notificationId: args.notification.id }, sound: true }) },
       { publishOrEmit: async () => true },
     );
     notifications.logger = { debug: () => {}, warn: () => {}, error: () => {} };
@@ -823,7 +823,7 @@ async function main() {
     evidence.cases.push(...pushLeaseProof.cases);
     evidence.pushLeaseProof = { cases: pushLeaseProof.cases.length, livePushSent: false };
     const confirmationOptions = { dedupeMs: 0, suppressEmail: true, suppressPush: true,
-      payload: { customOrderId: outboxOrder.id, response: 'REJECTED', message: 'Your order is not cancelled; WIEZ is reviewing it.' },
+      payload: { customOrderId: outboxOrder.id, response: 'REJECTED', message: 'Your order is not cancelled; ARU is reviewing it.' },
       target: { type: 'SYSTEM', id: outboxOrder.id, preview: `/custom-orders/${outboxOrder.id}` } };
     assert.equal(await notifications.create(buyerId, 'CUSTOM_ORDER_EXTENSION_RESOLVED', { ...confirmationOptions, actorId: buyerId }), null);
     const confirmation = await notifications.create(buyerId, 'CUSTOM_ORDER_EXTENSION_RESOLVED', { ...confirmationOptions, actorId: null, notificationId: randomUUID() });

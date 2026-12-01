@@ -303,7 +303,7 @@ export function buildAppLinkBridgeHtml(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex" />
-<title>WIEZ — ${title}</title>
+<title>ARU — ${title}</title>
 <style>
   :root { color-scheme: dark; }
   body { margin:0; background:#0f0a14; color:#fff; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; display:flex; min-height:100vh; align-items:center; justify-content:center; padding:24px; }
@@ -317,11 +317,11 @@ export function buildAppLinkBridgeHtml(
 </head>
 <body>
   <div class="card">
-    <div class="logo">WIEZ</div>
+    <div class="logo">ARU</div>
     <h1>${title}</h1>
-    <p>We are opening the WIEZ app. If it does not open, use the button below — it works right here in your browser.</p>
+    <p>We are opening the ARU app. If it does not open, use the button below — it works right here in your browser.</p>
     <a class="btn" href="${webAttr}">${primaryLabel}</a>
-    <button class="alt" type="button" id="open-app">Open in the WIEZ app instead</button>
+    <button class="alt" type="button" id="open-app">Open in the ARU app instead</button>
   </div>
   <script>
     (function () {

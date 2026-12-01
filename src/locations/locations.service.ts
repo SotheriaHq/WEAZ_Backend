@@ -16,7 +16,7 @@ export type CountryOption = { iso2: string; name: string };
  * Country, state and city lists for address and profile forms.
  *
  * Browsers and the app used to fetch these from third-party services, which
- * showed every visitor's IP address to them. They now ask WIEZ: countries come
+ * showed every visitor's IP address to them. They now ask ARU: countries come
  * from the bundled CLDR list, and states and cities are fetched here, cached,
  * and never stored. An empty list means "type it in"; it is never an error.
  */

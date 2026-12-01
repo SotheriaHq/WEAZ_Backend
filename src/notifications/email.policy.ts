@@ -491,7 +491,7 @@ function getNotificationSubjectPrefix(
 }
 
 /**
- * What the button should say: the thing it opens, not "Open in WIEZ".
+ * What the button should say: the thing it opens, not "Open in ARU".
  *
  * Every notification email ended on the same generic button, so an email about
  * an order read the same as one about a message or a verification. Naming the

@@ -1,9 +1,9 @@
 /**
- * What a brand owes WIEZ, and how it gets paid back.
+ * What a brand owes ARU, and how it gets paid back.
  *
  * The platform refunds a shopper the moment a refund is due. It does not wait
  * for the brand to have the money, and it does not ask the shopper to chase
- * anyone. Where the brand had already been paid for that order, WIEZ is out of
+ * anyone. Where the brand had already been paid for that order, ARU is out of
  * pocket and the brand carries a debt.
  *
  * One number decides it: the brand's position in its settlement currency

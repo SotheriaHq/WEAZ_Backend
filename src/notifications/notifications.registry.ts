@@ -956,7 +956,7 @@ export class NotificationRegistry {
     /*
       BRAND_BALANCE_ADJUSTED
 
-      Raised when WIEZ refunds a shopper money the brand had already been paid,
+      Raised when ARU refunds a shopper money the brand had already been paid,
       and again when later earnings pay that debt down. Both directions are
       announced: a brand discovering either by noticing its balance is short is
       the failure this exists to prevent.

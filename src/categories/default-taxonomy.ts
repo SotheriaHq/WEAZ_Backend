@@ -1,5 +1,5 @@
 /**
- * Default taxonomy for WIEZ catalog metadata.
+ * Default taxonomy for ARU catalog metadata.
  *
  * Contract:
  * - Category = garment/item family.

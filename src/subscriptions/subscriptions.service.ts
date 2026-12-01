@@ -199,7 +199,7 @@ export class SubscriptionsService {
             title: showPreview ? heading : 'Plan update 💳',
             body: showPreview
               ? message
-              : 'Wiez 👋 There’s an update on your WIEZ plan. Open WIEZ to review it.',
+              : 'Aru 👋 There’s an update on your ARU plan. Open ARU to review it.',
             dataJson: {
               notificationId,
               type: NotificationType.ADMIN_ACTION,
@@ -218,7 +218,7 @@ export class SubscriptionsService {
       process.env.WEB_APP_URL ?? process.env.FRONTEND_URL ?? 'https://wiez.com',
     ).replace(/\/$/, '');
     const rendered = renderNotificationEmail({
-      appName: 'WIEZ',
+      appName: 'ARU',
       heading,
       message,
       targetUrl: `${base}${targetUrl}`,
@@ -812,7 +812,7 @@ export class SubscriptionsService {
       (process.env.NODE_ENV === 'production' && target.protocol !== 'https:')
     ) {
       throw new BadRequestException(
-        'The billing return address is not an allowed WIEZ address.',
+        'The billing return address is not an allowed ARU address.',
       );
     }
     return target.toString();

@@ -58,7 +58,7 @@ describe('AuthService', () => {
 
   const mockEmailService = {
     send: jest.fn().mockResolvedValue({ dispatchStatus: 'QUEUED' }),
-    getAppName: jest.fn(() => 'WIEZ'),
+    getAppName: jest.fn(() => 'ARU'),
   };
 
   const mockTrustedDeviceService = {

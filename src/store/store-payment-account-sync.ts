@@ -484,7 +484,7 @@ export class StorePaymentAccountSynchronizer {
             primary_contact_email: saved.primaryContactEmail ?? undefined,
             primary_contact_phone: saved.primaryContactPhone ?? undefined,
             settlement_schedule: 'manual',
-            description: `WIEZ brand settlement account for ${saved.businessName}`,
+            description: `ARU brand settlement account for ${saved.businessName}`,
             metadata: JSON.stringify({
               wiezBrandId: saved.brandId,
               wiezOwnerId: saved.actorId,

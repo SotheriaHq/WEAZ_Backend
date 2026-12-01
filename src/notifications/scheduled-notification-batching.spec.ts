@@ -368,7 +368,7 @@ describe('scheduled event notification batching', () => {
     const service = new BrandVerificationCronService(
       prisma as any,
       notify as any,
-      { getAppName: () => 'WIEZ' } as any,
+      { getAppName: () => 'ARU' } as any,
     );
     await expect(service.sendVerificationNudges()).rejects.toThrow(
       'policy unavailable',

@@ -128,7 +128,7 @@ describe('RefundProviderClient', () => {
               status: 'pending',
               amount: 4000,
               currency: 'USD',
-              merchant_note: 'WIEZ standard refund r1',
+              merchant_note: 'ARU standard refund r1',
               transaction: 501,
             },
           ],
@@ -138,7 +138,7 @@ describe('RefundProviderClient', () => {
     const since = new Date('2026-10-27T12:00:00Z');
     const found = await client.findByNote(
       capture(),
-      'WIEZ standard refund r1',
+      'ARU standard refund r1',
       since,
     );
 
@@ -153,6 +153,32 @@ describe('RefundProviderClient', () => {
     expect(Date.parse(urls[0].searchParams.get('from')!)).toBeLessThan(
       since.getTime(),
     );
+  });
+
+  it('finds a refund submitted under the legacy note when given both markers', async () => {
+    fetchMock.mockResolvedValueOnce(
+      json({
+        status: true,
+        data: [
+          {
+            id: 11,
+            status: 'pending',
+            amount: 4000,
+            currency: 'USD',
+            merchant_note: 'WIEZ standard refund r1',
+            transaction: 501,
+          },
+        ],
+      }),
+    );
+
+    const found = await client.findByNote(capture(), [
+      'ARU standard refund r1',
+      'WIEZ standard refund r1',
+    ]);
+
+    expect(found).toHaveLength(1);
+    expect(found?.[0]).toMatchObject({ id: '11' });
   });
 
   it('reports unknown, never "none", when a page fails or there are too many pages', async () => {

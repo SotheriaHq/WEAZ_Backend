@@ -31,8 +31,8 @@ export class MfaRecoveryService {
 
   private async notice(tx: Prisma.TransactionClient, userId: string, event: string, message: string) {
     const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
-    const content = `${message} No WIEZ support agent should ask for your password, authenticator setup key, or recovery codes. If you did not request this, change your password and revoke other sessions in Settings.`;
-    const queued = await this.email.send(user.email, 'Your WIEZ verification recovery', `<p>${content}</p>`, content,
+    const content = `${message} No ARU support agent should ask for your password, authenticator setup key, or recovery codes. If you did not request this, change your password and revoke other sessions in Settings.`;
+    const queued = await this.email.send(user.email, 'Your ARU verification recovery', `<p>${content}</p>`, content,
       { recipientUserId: userId, scenarioKey: 'auth.mfa.recovery', priority: 'P0_SECURITY', idempotencyKey: `mfa-recovery:${event}` }, tx);
     if (!['QUEUED', 'SENT'].includes(queued.dispatchStatus))
       throw new ServiceUnavailableException('The security notice could not be saved. No recovery change was committed.');
@@ -199,9 +199,9 @@ export class MfaRecoveryService {
       await tx.securityMfaRecoveryRequest.update({ where: { id }, data: { status, publicMessage: message,
         approvedUntil: status === 'APPROVED' ? new Date(Math.min(Date.now() + MFA_RECOVERY_APPROVAL_MS, request.expiresAt.getTime())) : null } });
       await this.notice(tx, request.userId, `${id}:${input.revision}:${actor.id}:${input.decision}`,
-        status === 'APPROVED' ? 'Two administrators approved your recovery. Your existing methods remain active until you verify a replacement. Open WIEZ security settings to continue.'
-          : status === 'NEEDS_INFORMATION' ? 'Support requested more information for your recovery. Open WIEZ security settings to view the request.'
-          : status === 'REJECTED' ? 'Your recovery request was not approved. Open WIEZ security settings to view the decision.'
+        status === 'APPROVED' ? 'Two administrators approved your recovery. Your existing methods remain active until you verify a replacement. Open ARU security settings to continue.'
+          : status === 'NEEDS_INFORMATION' ? 'Support requested more information for your recovery. Open ARU security settings to view the request.'
+          : status === 'REJECTED' ? 'Your recovery request was not approved. Open ARU security settings to view the decision.'
           : 'One administrator reviewed your recovery. A second independent approval is still required. Your verification methods have not changed.');
       return { status, approvals, requiredApprovals: 2 };
     });

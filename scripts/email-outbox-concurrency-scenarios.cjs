@@ -98,7 +98,7 @@ module.exports = async function verifyEmailClaims({ prisma, buyerId }) {
   cases.push('email claims skip a row held by another transaction so a later candidate progresses, then process the head after its lock releases');
 
   const immediate = send => {
-    const values = { APP_NAME: 'WIEZ', EMAIL_PROVIDER: 'resend', EMAIL_MODE: 'live', RESEND_API_KEY: 'fixture-only-not-a-real-key', RESEND_FROM: 'WIEZ <fixture@example.invalid>' };
+    const values = { APP_NAME: 'ARU', EMAIL_PROVIDER: 'resend', EMAIL_MODE: 'live', RESEND_API_KEY: 'fixture-only-not-a-real-key', RESEND_FROM: 'ARU <fixture@example.invalid>' };
     const service = new EmailService({ get: key => values[key] }, prisma);
     service.logger = { log() {}, debug() {}, warn() {}, error() {} };
     service.sendNow = send;

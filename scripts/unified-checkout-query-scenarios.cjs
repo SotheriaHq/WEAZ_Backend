@@ -24,7 +24,7 @@ module.exports = async function verifyUnifiedCheckout({ prisma, queries, buyer, 
   const calculator = new SettlementCalculatorService(new SettlementPolicyService(prisma, config), new CommissionService(prisma, config));
   const documents = new FinancialDocumentsService(prisma);
   const standard = new StandardOrderFinanceSyncService(prisma, new StandardOrderEscrowService(prisma, config, queue.ledger, calculator, new SettlementSnapshotService(prisma), new BrandBalanceService(prisma)), documents);
-  const notifications = new NotificationsService(prisma, {}, { del: async () => {} }, { getConfig: () => undefined }, { getAppName: () => 'WIEZ', send: async () => {} }, {}, { enqueue: async () => {} }, { publishOrEmit: async () => true });
+  const notifications = new NotificationsService(prisma, {}, { del: async () => {} }, { getConfig: () => undefined }, { getAppName: () => 'ARU', send: async () => {} }, {}, { enqueue: async () => {} }, { publishOrEmit: async () => true });
   notifications.logger = logger;
   const payments = new PaymentService(prisma, new FxRateService(prisma), standard, finance, notifications, {}, undefined, undefined, queue);
   payments.logger = logger;

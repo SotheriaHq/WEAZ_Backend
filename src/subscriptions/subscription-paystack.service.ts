@@ -155,7 +155,7 @@ export class SubscriptionPaystackService {
       amount: amountKobo,
       currency: 'NGN',
       merchant_note:
-        'WIEZ subscription duplicate or unapplied capture compensation',
+        'ARU subscription duplicate or unapplied capture compensation',
     });
   }
 

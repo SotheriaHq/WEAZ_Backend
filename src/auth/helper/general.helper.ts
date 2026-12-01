@@ -624,7 +624,7 @@ export class TokenService {
     if (session.riskState !== 'NORMAL') throw new UnauthorizedException('Verify this session before changing your password.');
     if (session.parentSessionId) throw new ConflictException({
       code: 'PASSWORD_CHANGE_ON_SOURCE_DEVICE_REQUIRED',
-      message: 'Change your password from Password & security in the WIEZ app. Your password has not changed.',
+      message: 'Change your password from Password & security in the ARU app. Your password has not changed.',
     });
     const absoluteExpiresAt = this.isAdminRole(before.role)
       ? session.createdAt.getTime() + ADMIN_ABSOLUTE_SESSION_TTL_MS : Infinity;

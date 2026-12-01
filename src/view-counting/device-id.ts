@@ -9,7 +9,7 @@ const MAX_DEVICE_ID_LENGTH = 128;
  * Read the caller's device id.
  *
  * Checks the primary ARU header first ('x-aru-device-id'), falling back to
- * the legacy WIEZ header ('x-wiez-device-id') for backward compatibility.
+ * the legacy header ('x-wiez-device-id') for backward compatibility.
  *
  * This is client-supplied and entirely untrusted. It is used for ONE thing —
  * suppressing a duplicate view — so the worst a forged value can do is stop a

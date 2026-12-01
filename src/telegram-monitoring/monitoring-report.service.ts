@@ -524,7 +524,7 @@ export class MonitoringReportService {
       value === null ? 'unavailable' : String(value);
 
     const header = [
-      `📊 [${env}] WIEZ ${title}`,
+      `📊 [${env}] ARU ${title}`,
       `Window: ${formatZoned(data.window.start, tz)} → ${formatZoned(data.window.end, tz)}`,
       `Generated: ${formatZoned(data.generatedAt, tz)} (${data.queryMs} ms)`,
     ].join('\n');

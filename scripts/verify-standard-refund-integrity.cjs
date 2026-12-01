@@ -507,7 +507,7 @@ async function main() {
     const refundB4 = (await request(b4.order.id)).id;
     simulator.state.refunds.set('6999', {
       id: 6999, reference: b4.reference, transactionId: Number(b4.capture.providerTransactionId),
-      amount: 10000, currency: 'NGN', note: `WIEZ standard refund ${refundB4}`, status: 'pending',
+      amount: 10000, currency: 'NGN', note: `ARU standard refund ${refundB4}`, status: 'pending',
     });
     await only([]);
     await prisma.standardOrderRefund.updateMany({

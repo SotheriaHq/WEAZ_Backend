@@ -602,7 +602,7 @@ async function main() {
     assert.equal(await loadBulkProductSlug(prisma, slugBase + '-absent'), slugBase + '-absent');
     evidence.cases.push('scalar bulk slug probe preserves earliest suffix gaps over 1,000 matches, leading-zero/text/large suffixes and the unused base without transferring matching rows');
     const registry = { getConfig: () => undefined };
-    const notifications = new NotificationsService(prisma, {}, { del: async () => {} }, registry, { getAppName: () => 'WIEZ', send: async () => {} }, {}, new PushNotificationsService(prisma, registry), { publishOrEmit: async () => true });
+    const notifications = new NotificationsService(prisma, {}, { del: async () => {} }, registry, { getAppName: () => 'ARU', send: async () => {} }, {}, new PushNotificationsService(prisma, registry), { publishOrEmit: async () => true });
     // This proof measures producers. Durable channel recovery has its own real PG/Redis scenarios.
     notifications.dispatchNotificationChannelsForIds = async () => {};
     notifications.logger = logger;

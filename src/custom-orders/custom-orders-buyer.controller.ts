@@ -316,7 +316,7 @@ export class CustomOrdersBuyerController {
   }
 
   /**
-   * The shopper's answer to a resolution WIEZ has proposed.
+   * The shopper's answer to a resolution ARU has proposed.
    *
    * This is the half of mediation that is not an admin's to press. The whole
    * reason a mediated extension is a proposal rather than a ruling is that the

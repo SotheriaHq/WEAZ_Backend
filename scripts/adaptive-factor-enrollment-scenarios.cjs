@@ -66,7 +66,7 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
     proof.enrollmentProof,
   );
   const totp = new TOTP({
-    issuer: 'WIEZ',
+    issuer: 'ARU',
     secret: Secret.fromBase32(begun.secret),
     algorithm: 'SHA1',
     digits: 6,
@@ -296,7 +296,7 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
     'authenticator replacement keeps the original method active until the new secret is verified',
   );
   const nextTotp = new TOTP({
-    issuer: 'WIEZ',
+    issuer: 'ARU',
     secret: Secret.fromBase32(replacement.secret),
     algorithm: 'SHA1',
     digits: 6,

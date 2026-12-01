@@ -56,9 +56,9 @@ export class StrongAuthenticationService {
   private passkeyConfig() {
     return passkeyConfiguration(this.config);
   }
-  private totp(secret: string, label = 'WIEZ') {
+  private totp(secret: string, label = 'ARU') {
     return new TOTP({
-      issuer: 'WIEZ',
+      issuer: 'ARU',
       label,
       algorithm: 'SHA1',
       digits: 6,
@@ -188,10 +188,10 @@ export class StrongAuthenticationService {
           expiresAt: new Date(Date.now() + 600_000),
         },
       });
-      const text = `Your WIEZ authentication setup code is ${code}. It expires in 10 minutes. Use it only if you are setting up an authenticator or passkey. If this was not you, change your password and revoke other sessions.`;
+      const text = `Your ARU authentication setup code is ${code}. It expires in 10 minutes. Use it only if you are setting up an authenticator or passkey. If this was not you, change your password and revoke other sessions.`;
       const queued = await this.email.send(
         user.email,
-        'Confirm your WIEZ authentication setup',
+        'Confirm your ARU authentication setup',
         `<p>${text}</p>`,
         text,
         {
@@ -442,10 +442,10 @@ export class StrongAuthenticationService {
       where: { id: actor.id },
       select: { email: true },
     });
-    const text = `${description} If this was not you, change your WIEZ password and revoke other sessions in Settings. Never share authentication codes or recovery codes.`;
+    const text = `${description} If this was not you, change your ARU password and revoke other sessions in Settings. Never share authentication codes or recovery codes.`;
     const queued = await this.email.send(
       user.email,
-      'Your WIEZ sign-in security changed',
+      'Your ARU sign-in security changed',
       `<p>${text}</p>`,
       text,
       {
@@ -519,7 +519,7 @@ export class StrongAuthenticationService {
         ? 'Your account recovery completed after two independent approvals and verification of your replacement authenticator. Earlier methods and other sessions were retired.'
         : replacing
         ? 'Your authenticator was replaced after the new authenticator was verified.'
-        : 'A verified sign-in method was added to your WIEZ account.',
+        : 'A verified sign-in method was added to your ARU account.',
     );
     return { recoveryCodes };
   }
@@ -871,7 +871,7 @@ export class StrongAuthenticationService {
       challengeId,
       expiresInSeconds: 300,
       options: await generateRegistrationOptions({
-        rpName: 'WIEZ',
+        rpName: 'ARU',
         rpID,
         userName: user.username,
         userDisplayName: user.username,
@@ -998,7 +998,7 @@ export class StrongAuthenticationService {
         tx,
         actor,
         `${factorId}:revoked`,
-        'A verified sign-in method was removed from your WIEZ account.',
+        'A verified sign-in method was removed from your ARU account.',
       );
     });
     return { success: true };
@@ -1028,7 +1028,7 @@ export class StrongAuthenticationService {
         tx,
         actor,
         operation.requestId,
-        'Your WIEZ recovery codes were replaced. Previous recovery codes no longer work.',
+        'Your ARU recovery codes were replaced. Previous recovery codes no longer work.',
       );
       return { recoveryCodes: codes };
     });

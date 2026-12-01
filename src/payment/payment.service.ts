@@ -3050,7 +3050,7 @@ export class PaymentService implements OnModuleInit {
       String(payload.data.access_code || '').trim() || undefined;
     if (!providerAccessCode) {
       throw new BadRequestException(
-        'Paystack did not return an inline access code. WIEZ only supports in-app secure checkout and will not route buyers out of the product.',
+        'Paystack did not return an inline access code. ARU only supports in-app secure checkout and will not route buyers out of the product.',
       );
     }
 
@@ -3072,16 +3072,16 @@ export class PaymentService implements OnModuleInit {
             : 'Open secure card checkout',
         description:
           channel === 'BANK_TRANSFER'
-            ? "Paystack will show the transfer account details inside WIEZ's secure checkout window."
-            : "Card details and any issuer verification steps stay inside WIEZ's secure checkout window.",
+            ? "Paystack will show the transfer account details inside ARU's secure checkout window."
+            : "Card details and any issuer verification steps stay inside ARU's secure checkout window.",
         ctaLabel:
           channel === 'BANK_TRANSFER'
             ? 'Open transfer instructions'
             : 'Open secure checkout',
         instructions: [
           `Use ${paymentData.email} as the payer email if prompted by Paystack.`,
-          'Complete the authorization inside the secure payment window that opens over WIEZ.',
-          'WIEZ verifies the transaction by reference before the order is treated as paid.',
+          'Complete the authorization inside the secure payment window that opens over ARU.',
+          'ARU verifies the transaction by reference before the order is treated as paid.',
           'The order is not treated as paid until provider verification confirms success.',
         ],
       },
@@ -3132,7 +3132,7 @@ export class PaymentService implements OnModuleInit {
     const buyerId = String(context?.buyerId ?? '').trim();
     if (!buyerId) {
       throw new BadRequestException(
-        'A buyer context is required before WIEZ can charge a saved Paystack card.',
+        'A buyer context is required before ARU can charge a saved Paystack card.',
       );
     }
 
@@ -3158,10 +3158,10 @@ export class PaymentService implements OnModuleInit {
    * the wrong endpoint and produced the whole failure: `/charge` is Paystack's
    * CUSTOM FLOW api. Handed a card it treats the charge as a fresh one and
    * answers `send_pin`, `send_otp` or `open_url`, each of which the merchant is
-   * expected to drive through `/charge/submit_*`. WIEZ drove none of them — it
+   * expected to drive through `/charge/submit_*`. ARU drove none of them — it
    * took the `open_url` 3-D Secure link and navigated the whole tab to it. That
    * link belongs to the issuer and honours no `callback_url` (the one in the
-   * `/charge` body is simply ignored), so the buyer was carried out of WIEZ,
+   * `/charge` body is simply ignored), so the buyer was carried out of ARU,
    * landed on Paystack's "Please close this web page to continue" dead end, and
    * nothing ever came back to confirm the payment.
    *
@@ -3262,9 +3262,9 @@ export class PaymentService implements OnModuleInit {
         type: 'PENDING_CONFIRMATION',
         title: 'Confirming payment',
         description:
-          'WIEZ charged your saved card and is waiting for Paystack to confirm it.',
+          'ARU charged your saved card and is waiting for Paystack to confirm it.',
         instructions: [
-          'Keep this window open while WIEZ verifies the payment reference.',
+          'Keep this window open while ARU verifies the payment reference.',
         ],
       },
       responseSnapshot: {
@@ -3342,11 +3342,11 @@ export class PaymentService implements OnModuleInit {
           type: 'INLINE_POPUP',
           title: 'Complete secure card verification',
           description:
-            'WIEZ validated the card details. Complete the remaining issuer verification in the secure payment window.',
+            'ARU validated the card details. Complete the remaining issuer verification in the secure payment window.',
           ctaLabel: 'Open secure verification',
           instructions: [
             `Use ${paymentData.email} as the payer email if prompted by Paystack.`,
-            'Complete the card challenge in the secure payment window and WIEZ will resume automatically.',
+            'Complete the card challenge in the secure payment window and ARU will resume automatically.',
             'The order is not treated as paid until provider verification confirms success.',
           ],
         },
@@ -3380,9 +3380,9 @@ export class PaymentService implements OnModuleInit {
               type: 'PENDING_CONFIRMATION',
               title: 'Confirming payment',
               description:
-                'WIEZ is waiting for Paystack to confirm the card charge.',
+                'ARU is waiting for Paystack to confirm the card charge.',
               instructions: [
-                'Keep this window open while WIEZ verifies the payment reference.',
+                'Keep this window open while ARU verifies the payment reference.',
               ],
             },
       responseSnapshot: {
@@ -3426,7 +3426,7 @@ export class PaymentService implements OnModuleInit {
           type: 'REDIRECT',
           title: 'Continue to Flutterwave checkout',
           description:
-            'The hosted checkout will simulate card authorization and then return to WIEZ.',
+            'The hosted checkout will simulate card authorization and then return to ARU.',
           ctaLabel: 'Continue to Flutterwave',
           instructions: [
             `Proceed with ${paymentData.email} as the payer email.`,
@@ -3571,7 +3571,7 @@ export class PaymentService implements OnModuleInit {
     const bankAccount = {
       bankName: gateway === 'FLUTTERWAVE' ? 'Wema Bank' : 'Providus Bank',
       accountNumber: gateway === 'FLUTTERWAVE' ? '7845123098' : '4012568897',
-      accountName: `${accountNameSeed || 'WIEZ'} - WIEZ Checkout`,
+      accountName: `${accountNameSeed || 'ARU'} - ARU Checkout`,
       expiresAt: expiresAt.toISOString(),
       amount,
       narration: reference,
@@ -5716,7 +5716,7 @@ export class PaymentService implements OnModuleInit {
       if (this.hasRawPaystackCardDetails(paymentData)) {
         if (!this.isPaystackCustomCardEntryEnabled()) {
           throw new BadRequestException(
-            'Do not send raw card details to WIEZ. Enter card number, CVV, PIN, and OTP on the hosted secure checkout screen.',
+            'Do not send raw card details to ARU. Enter card number, CVV, PIN, and OTP on the hosted secure checkout screen.',
           );
         }
 
@@ -7086,7 +7086,7 @@ export class PaymentService implements OnModuleInit {
     const meta = this.asObject(savedMethod.providerAuthorizationMeta);
     if (meta.reusable === false) {
       throw new BadRequestException(
-        'This saved card is not reusable. Pay with a new card and WIEZ will save it for next time.',
+        'This saved card is not reusable. Pay with a new card and ARU will save it for next time.',
       );
     }
 

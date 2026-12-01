@@ -1177,7 +1177,7 @@ export class CustomOrderOpsCronService {
           payload: {
             customOrderId: order.id,
             message: budget.exhausted
-              ? `Production is due in about ${threshold} hours and this order has no extension allowance left. Deliver on time or contact WIEZ.`
+              ? `Production is due in about ${threshold} hours and this order has no extension allowance left. Deliver on time or contact ARU.`
               : `Production is due in about ${threshold} hours. If you need longer, ask the shopper now — you can request up to ${budget.maxRequestableDays} day${budget.maxRequestableDays === 1 ? '' : 's'}.`,
           },
           target: this.studioCustomOrderTarget(order.id),
@@ -1304,7 +1304,7 @@ export class CustomOrderOpsCronService {
                 requestId: request.id,
                 response: 'EXPIRED',
                 message:
-                  'The shopper did not answer your extension request in time. WIEZ is reviewing the order — keep producing unless told otherwise.',
+                  'The shopper did not answer your extension request in time. ARU is reviewing the order — keep producing unless told otherwise.',
               },
               target: this.studioCustomOrderTarget(request.customOrderId),
               dedupeMs: 60 * 60 * 1000,
@@ -1323,7 +1323,7 @@ export class CustomOrderOpsCronService {
                 requestId: request.id,
                 response: 'EXPIRED',
                 message:
-                  'The request for extra time on your order expired without an answer. Nothing was granted and WIEZ is looking into it.',
+                  'The request for extra time on your order expired without an answer. Nothing was granted and ARU is looking into it.',
               },
               target: this.customOrderTarget(request.customOrderId),
               dedupeMs: 60 * 60 * 1000,

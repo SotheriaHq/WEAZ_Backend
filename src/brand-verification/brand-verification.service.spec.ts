@@ -63,7 +63,7 @@ describe('BrandVerificationService', () => {
   };
 
   const emailService = {
-    getAppName: jest.fn(() => 'WIEZ'),
+    getAppName: jest.fn(() => 'ARU'),
     send: jest.fn(),
   };
 

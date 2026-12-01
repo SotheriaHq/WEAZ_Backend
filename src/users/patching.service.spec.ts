@@ -41,7 +41,7 @@ describe('PatchingService brand id resolution', () => {
   const wireBrandLookups = () => {
     prisma.user.findUnique.mockImplementation(async ({ where }: any) => {
       if (where.id === BRAND_USER_ID) {
-        return { id: BRAND_USER_ID, type: 'BRAND', username: 'wiez-brand', brand: { name: 'WIEZ Brand' } };
+        return { id: BRAND_USER_ID, type: 'BRAND', username: 'wiez-brand', brand: { name: 'ARU Brand' } };
       }
       if (where.id === SHOPPER_ID) {
         return { id: SHOPPER_ID, type: 'REGULAR', username: 'shopper', brand: null };

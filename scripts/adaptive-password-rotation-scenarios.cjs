@@ -21,8 +21,8 @@ module.exports = async function verifyPasswordRotation({ prisma, makeUser, acces
   const passwords = { hashPassword: async value => `fixture-hash:${value}`,
     verifyPassword: async (hash, value) => hash === 'fixture-password-hash' ? value === password : hash === `fixture-hash:${value}` };
   let emailCode, rejectNotice = false, beforeDelivery, beforeRevocation;
-  const sender = Object.create(EmailService.prototype); sender.emailConfig = { mode: 'live' }; sender.appName = 'WIEZ';
-  const email = { getAppName: () => 'WIEZ', send: async (...args) => {
+  const sender = Object.create(EmailService.prototype); sender.emailConfig = { mode: 'live' }; sender.appName = 'ARU';
+  const email = { getAppName: () => 'ARU', send: async (...args) => {
     assert(args[0].endsWith('@example.invalid')); assert(args[5], 'No external email transport');
     if (rejectNotice && args[4]?.scenarioKey === 'auth.password.changed') throw new Error('Fixture outbox failure');
     const match = args[3].match(/code is (\d{8})/); if (match) emailCode = match[1];

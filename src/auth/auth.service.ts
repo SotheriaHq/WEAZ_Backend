@@ -553,7 +553,7 @@ export class AuthService {
         throw new ConflictException({
           code: 'EMAIL_ALREADY_EXISTS',
           message:
-            'Email already exists. Log in with the same email to access your WIEZ.',
+            'Email already exists. Log in with the same email to access your ARU.',
         });
       }
 
@@ -871,7 +871,7 @@ export class AuthService {
         throw new ConflictException({
           code: 'EMAIL_ALREADY_EXISTS',
           message:
-            'Email already exists. Log in with the same email to access your WIEZ.',
+            'Email already exists. Log in with the same email to access your ARU.',
         });
       }
       // Preserve any intentional HTTP error (Conflict/BadRequest/…) as-is.
@@ -1015,7 +1015,7 @@ export class AuthService {
         });
 
         if (existingIdentity) {
-          // A signup attempt against an email/identity that already has a WIEZ
+          // A signup attempt against an email/identity that already has an ARU
           // account must never silently link + log into it. Block it with the
           // standard "already exists" error so the user is sent to log in
           // instead (this also stops a suspended account re-registering).
@@ -1023,7 +1023,7 @@ export class AuthService {
             throw new ConflictException({
               code: 'EMAIL_ALREADY_EXISTS',
               message:
-                'Email already exists. Log in with the same email to access your WIEZ.',
+                'Email already exists. Log in with the same email to access your ARU.',
             });
           }
 
@@ -1066,7 +1066,7 @@ export class AuthService {
             throw new ConflictException({
               code: 'EMAIL_ALREADY_EXISTS',
               message:
-                'Email already exists. Log in with the same email to access your WIEZ.',
+                'Email already exists. Log in with the same email to access your ARU.',
             });
           }
 
@@ -2466,7 +2466,7 @@ export class AuthService {
     }
     if (emailTokenExpired(verificationToken)) {
       throw new BadRequestException(
-        'This verification link has expired. Open WIEZ and request a new one.',
+        'This verification link has expired. Open ARU and request a new one.',
       );
     }
 

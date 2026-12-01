@@ -615,7 +615,7 @@ export class AdminPayoutsService {
               ),
               recipient: intent.recipient,
               reference: intent.payout.providerTransferReference,
-              reason: `WIEZ payout ${intent.payout.id.slice(0, 8).toUpperCase()}`,
+              reason: `ARU payout ${intent.payout.id.slice(0, 8).toUpperCase()}`,
               currency: 'NGN',
             },
           },

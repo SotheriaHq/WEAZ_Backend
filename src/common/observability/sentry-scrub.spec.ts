@@ -110,7 +110,7 @@ describe('sentry scrubbing', () => {
           Authorization:
             'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.c2lnbmF0dXJlLXZhbHVl',
           Cookie: 'refresh_token=tok_reset_abc123',
-          'User-Agent': 'WIEZ/1.0',
+          'User-Agent': 'ARU/1.0',
         },
       },
       exception: {
@@ -156,7 +156,7 @@ describe('sentry scrubbing', () => {
     expect(event.request?.url).toBe(
       'https://api.weaz.me/auth/app-link/verify-email',
     );
-    expect(event.request?.headers).toEqual({ 'User-Agent': 'WIEZ/1.0' });
+    expect(event.request?.headers).toEqual({ 'User-Agent': 'ARU/1.0' });
     expect(event.user).toEqual({ id: 'user-1' });
     expect(event.breadcrumbs?.[0].data?.url).toBe('https://cdn.example/x.jpg');
     expect(event.breadcrumbs?.[0].data?.method).toBe('GET');

@@ -576,7 +576,7 @@ describe('PaymentService', () => {
         service['resolveCallbackBaseUrl'](),
       ),
     ).rejects.toThrow(
-      'Paystack did not return an inline access code. WIEZ only supports in-app secure checkout and will not route buyers out of the product.',
+      'Paystack did not return an inline access code. ARU only supports in-app secure checkout and will not route buyers out of the product.',
     );
   });
 
@@ -590,7 +590,7 @@ describe('PaymentService', () => {
         findFirst: jest.fn().mockResolvedValue({
           id: 'checkout-session-1',
           summaryJson: {
-            items: [{ name: 'WIEZ Tee', quantity: 1, price: 12000 }],
+            items: [{ name: 'ARU Tee', quantity: 1, price: 12000 }],
             subtotal: 12000,
             shippingCost: 2500,
             discount: 0,
@@ -686,7 +686,7 @@ describe('PaymentService', () => {
     const checkoutSession = {
       id: 'checkout-session-pending-1',
       summaryJson: {
-        items: [{ name: 'WIEZ Tee', quantity: 1, price: 12000 }],
+        items: [{ name: 'ARU Tee', quantity: 1, price: 12000 }],
         subtotal: 12000,
         shippingCost: 2500,
         discount: 0,
@@ -786,7 +786,7 @@ describe('PaymentService', () => {
           cartItemId: 'cart-line-1',
           brandId: 'brand-1',
           productId: 'product-1',
-          productName: 'WIEZ Tee',
+          productName: 'ARU Tee',
           thumbnail: null,
           quantity: 1,
           selectedSize: null,
@@ -926,7 +926,7 @@ describe('PaymentService', () => {
         'buyer_1',
         'corr-product-removed',
       ),
-    ).rejects.toThrow('Product is no longer available: WIEZ Tee');
+    ).rejects.toThrow('Product is no longer available: ARU Tee');
     expect(tx.paymentAttempt.create).not.toHaveBeenCalled();
     expect(initializeGatewaySpy).not.toHaveBeenCalled();
   });
@@ -1094,7 +1094,7 @@ describe('PaymentService', () => {
         customOrderIds: ['custom-order-1'],
         summary: {
           currency: 'NGN',
-          items: [{ name: 'WIEZ Tee', quantity: 1, price: 12000 }],
+          items: [{ name: 'ARU Tee', quantity: 1, price: 12000 }],
           subtotal: 12000,
           shippingCost: 2500,
           discount: 0,
@@ -1656,7 +1656,7 @@ describe('PaymentService', () => {
       product: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'product-1',
-          name: 'WIEZ Tee',
+          name: 'ARU Tee',
           totalStock: 5,
           sizeStock: null,
           trackInventory: true,
@@ -1689,7 +1689,7 @@ describe('PaymentService', () => {
           cartItemId: 'cart-line-1',
           brandId: 'brand-1',
           productId: 'product-1',
-          productName: 'WIEZ Tee',
+          productName: 'ARU Tee',
           thumbnail: null,
           quantity: 1,
           selectedSize: 'M',

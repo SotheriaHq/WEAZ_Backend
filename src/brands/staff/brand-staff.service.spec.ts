@@ -85,7 +85,7 @@ describe('BrandStaffService', () => {
       explicitPermissions: ['catalog.write'],
       effectivePermissions: ['catalog.read', 'catalog.write'],
     });
-    emailService.getAppName.mockReturnValue('WIEZ');
+    emailService.getAppName.mockReturnValue('ARU');
     emailService.send.mockResolvedValue({
       outboxId: 'email-outbox-1',
       dispatchStatus: 'QUEUED',

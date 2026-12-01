@@ -123,7 +123,7 @@ describe('AuthService Google auth foundation', () => {
     };
     mockEmailService = {
       send: jest.fn().mockResolvedValue({ dispatchStatus: 'SENT' }),
-      getAppName: jest.fn(() => 'WIEZ'),
+      getAppName: jest.fn(() => 'ARU'),
     };
     mockNotifications = {
       create: jest.fn().mockResolvedValue({}),

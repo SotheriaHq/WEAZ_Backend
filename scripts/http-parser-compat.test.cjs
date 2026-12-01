@@ -54,11 +54,11 @@ test('multipart memory uploads retain asynchronous filtering and exact field-siz
     fileFilter: (_req, _file, callback) => setImmediate(() => callback(null, true)) });
   app.post('/upload', upload.single('image'), (req, res) => res.json({ caption: req.body.caption,
     file: req.file.buffer.toString('utf8'), type: req.file.mimetype }));
-  const form = new FormData(); form.set('caption', 'WIEZ');
+  const form = new FormData(); form.set('caption', 'ARU');
   form.set('image', new Blob(['image bytes'], { type: 'image/jpeg' }), 'sample.jpg');
   await withServer(app, async base => {
     const response = await fetch(`${base}/upload`, { method: 'POST', body: form, signal: AbortSignal.timeout(5000) });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { caption: 'WIEZ', file: 'image bytes', type: 'image/jpeg' });
+    assert.deepEqual(await response.json(), { caption: 'ARU', file: 'image bytes', type: 'image/jpeg' });
   });
 });

@@ -6,7 +6,7 @@ import { wiezGreeting, quotedTitle } from 'src/notifications/wiez-voice';
  *
  * The owner's rules (Nov 2026):
  *  - submitted: "<title> sent for review" — no mention of admins;
- *  - changes requested: greet with "Wiez <brand> 👋", say what happened, point
+ *  - changes requested: greet with "Aru <brand> 👋", say what happened, point
  *    at the fix — the notes live in the inbox and on the edit screen;
  *  - approved: "<title> has been approved and published on the Runway"
  *    (designs) or "…on the Market" (products).
