@@ -7,6 +7,7 @@ import { AdminPermissionGuard } from '../guards/admin-permission.guard';
 import { RequirePermissions } from '../decorators/require-permissions.decorator';
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { AdminLedgerService } from './admin-ledger.service';
+import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 
 @Controller('admin/ledger')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -17,7 +18,7 @@ export class AdminLedgerController {
   @Get()
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   list(
-    @Query('type') type?: LedgerTransactionType,
+    @Query('type', new OptionalEnumPipe(LedgerTransactionType)) type?: LedgerTransactionType,
     @Query('referenceType') referenceType?: string,
     @Query('referenceId') referenceId?: string,
     @Query('limit') limit?: string,

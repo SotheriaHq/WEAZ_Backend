@@ -18,6 +18,10 @@ import { RequirePermissions } from '../decorators/require-permissions.decorator'
 import { AdminSlaService } from './admin-sla.service';
 import { Request } from 'express';
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
+import {
+  SlaCreateDto,
+  SlaUpdateDto,
+} from '../admin-request-input.dto';
 
 @Controller('admin/sla-config')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -34,13 +38,7 @@ export class AdminSlaController {
   @Post()
   @RequirePermissions(ADMIN_PERMISSIONS.SYSTEM_SLA_WRITE)
   create(
-    @Body()
-    dto: {
-      area: string;
-      targetHours: number;
-      startDate?: string;
-      endDate?: string;
-    },
+    @Body() dto: SlaCreateDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.sub;
@@ -51,7 +49,7 @@ export class AdminSlaController {
   @RequirePermissions(ADMIN_PERMISSIONS.SYSTEM_SLA_WRITE)
   update(
     @Param('id') id: string,
-    @Body() dto: { targetHours?: number; isActive?: boolean; endDate?: string },
+    @Body() dto: SlaUpdateDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.sub;

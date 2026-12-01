@@ -39,6 +39,12 @@ import {
   VerificationNudgePreferenceDto,
   VerificationVersionDto,
 } from '../brand-verification/dto/verification.dto';
+import {
+  AccessStateDto,
+  ApproveUsersDto,
+  RespondStatusDto,
+} from '../collections/dto/collection-request-input.dto';
+import { queryLimit, queryPage } from '../common/utils/query-pagination';
 
 @Controller()
 export class BrandsController {
@@ -88,7 +94,7 @@ export class BrandsController {
   @Patch('brands/patches/:patchId/respond')
   async respondToBrandPatch(
     @Param('patchId') patchId: string,
-    @Body() body: { status: 'ACCEPTED' | 'REJECTED' },
+    @Body() body: RespondStatusDto,
     @Req() req: any,
   ) {
     const status =
@@ -235,7 +241,7 @@ export class BrandsController {
     @Param('id') brandId: string,
     @Param('collectionId') collectionId: string,
     @Param('userId') userId: string,
-    @Body() body: { state: 'APPROVED' | 'REVOKED' },
+    @Body() body: AccessStateDto,
     @Req() req: any,
   ) {
     const { ownerId } =
@@ -276,7 +282,7 @@ export class BrandsController {
   async brandApproveBulk(
     @Param('id') brandId: string,
     @Param('collectionId') collectionId: string,
-    @Body() body: { userIds: string[] },
+    @Body() body: ApproveUsersDto,
     @Req() req: any,
   ) {
     const { ownerId } =
@@ -302,8 +308,8 @@ export class BrandsController {
     @Query('pageSize') pageSize?: string,
   ) {
     const userId = req.user?.id;
-    const take = pageSize ? parseInt(pageSize, 10) : 20;
-    const pageNum = page ? parseInt(page, 10) : 1;
+    const take = queryLimit(pageSize, { name: 'pageSize' });
+    const pageNum = queryPage(page);
     return this.collectionsService.listUserAccessRequests(
       userId,
       status,
@@ -320,8 +326,8 @@ export class BrandsController {
     @Query('pageSize') pageSize?: string,
   ) {
     const userId = req.user?.id;
-    const take = pageSize ? parseInt(pageSize, 10) : 20;
-    const pageNum = page ? parseInt(page, 10) : 1;
+    const take = queryLimit(pageSize, { name: 'pageSize' });
+    const pageNum = queryPage(page);
     return this.collectionsService.listUserGrantedAccesses(
       userId,
       take,

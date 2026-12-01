@@ -105,6 +105,7 @@ import {
 import { UploadService } from 'src/upload/upload.service';
 import { StoreService } from 'src/store/store.service';
 import { CreateProductDto } from 'src/store/dto/create-product.dto';
+import { validateProductCommercialInput } from 'src/store/product-commercial-input';
 import * as crypto from 'crypto';
 import { sanitizeTags } from 'src/common/utils/tag-validator';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
@@ -5260,8 +5261,8 @@ export class CollectionsService {
     if (orderIndexSet.size !== items.length) {
       throw new BadRequestException('Duplicate orderIndex in reorder request');
     }
-    if (items.some((item) => item.orderIndex < 0)) {
-      throw new BadRequestException('orderIndex must be non-negative');
+    if (items.some((item) => !Number.isInteger(item.orderIndex) || item.orderIndex < 0 || item.orderIndex > 2_147_483_647)) {
+      throw new BadRequestException('orderIndex must be a nonnegative whole number within the supported range');
     }
 
     const existing = await this.prisma.storeCollectionProduct.findMany({
@@ -5862,9 +5863,10 @@ export class CollectionsService {
       sizeOptions?: string[];
     },
   ) {
-    await this.assertOwner(collectionId, ownerId, 'STORE');
+    const collection = await this.assertOwner(collectionId, ownerId, 'STORE');
+    if (template.basePrice !== undefined) validateProductCommercialInput({ price: template.basePrice });
     const links = await this.prisma.storeCollectionProduct.findMany({
-      where: { collectionId },
+      where: { collectionId, product: { brand: { ownerId: collection.ownerId } } },
       select: { productId: true },
     });
     const productIds = links.map((l) => l.productId);
@@ -5901,9 +5903,27 @@ export class CollectionsService {
       data.sizes = template.sizeOptions;
     }
 
-    await this.prisma.product.updateMany({
-      where: { id: { in: productIds } },
-      data,
+    await this.prisma.$transaction(async (tx) => {
+      const price = template.basePrice;
+      const updated = await tx.product.updateMany({
+        where: {
+          id: { in: productIds },
+          brand: { ownerId: collection.ownerId },
+          collections: { some: { collectionId } },
+          ...(price === undefined ? {} : {
+            AND: [
+              { OR: [{ salePrice: null }, { salePrice: { lte: price } }] },
+              { OR: [{ costPerItem: null }, { costPerItem: { lte: price } }] },
+            ],
+          }),
+        },
+        data,
+      });
+      if (Object.keys(data).length && updated.count !== productIds.length) {
+        throw new BadRequestException(
+          'Some products no longer belong to this collection or have a sale price or cost above the proposed base price.',
+        );
+      }
     });
 
     if (this.systemTags && nextTags !== undefined) {

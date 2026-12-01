@@ -88,6 +88,8 @@ import type {
 } from './dto/bag-status.dto';
 import { AddToWishlistDto } from './dto/wishlist.dto';
 import { CheckoutDto } from './dto/checkout.dto';
+import { validateProductCommercialInput } from './product-commercial-input';
+import { requireCartQuantity } from '../bagging/cart-quantity';
 import {
   BulkArchiveProductsDto,
   BulkDeleteProductsDto,
@@ -2330,6 +2332,7 @@ export class StoreService {
     reviewEvents?: NotificationEvent[],
     publicationIds?: string[],
   ) {
+    validateProductCommercialInput(dto);
     const brandOwnerUserId = brand.ownerId;
 
     if ((dto as any).sizingModeDeprecatedAliasUsed) {
@@ -2394,7 +2397,7 @@ export class StoreService {
       );
     }
 
-    const currency = assertCatalogueCurrency(dto.currency || brand.currency);
+    const currency = assertCatalogueCurrency(dto.currency ?? brand.currency);
 
     const structuredProductMedia =
       this.contentIntegrity &&
@@ -2655,7 +2658,7 @@ export class StoreService {
               thumbnail: resolvedThumbnail,
               // Inventory
               totalStock: initialTotalStock,
-              lowStockThreshold: dto.lowStockThreshold || 5,
+              lowStockThreshold: dto.lowStockThreshold ?? 5,
               trackInventory: dto.trackInventory ?? true,
               allowBackorders: dto.allowBackorders ?? false,
               customOrderOutOfStockTriggeredAt: initialOutOfStockTriggeredAt,
@@ -2999,6 +3002,7 @@ export class StoreService {
     requireUnarchived = false,
     includeResponseMedia = true,
   ) {
+    validateProductCommercialInput(dto);
     const productId = product.id;
     if ((dto as any).sizingModeDeprecatedAliasUsed) {
       this.logger.warn(
@@ -3046,26 +3050,14 @@ export class StoreService {
       resolvedCategoryId = requestedCategoryId || null;
     }
 
-    if (
-      dto.salePrice !== undefined &&
-      dto.salePrice !== null &&
-      dto.price !== undefined
-    ) {
-      if (dto.salePrice > dto.price) {
-        throw new BadRequestException('salePrice cannot be greater than price');
-      }
+    const price = dto.price === undefined ? Number(product.price) : dto.price;
+    const salePrice = dto.salePrice === undefined ? Number(product.salePrice) : dto.salePrice;
+    const costPerItem = dto.costPerItem === undefined ? Number(product.costPerItem) : dto.costPerItem;
+    if ((dto.price !== undefined || dto.salePrice !== undefined) && salePrice != null && salePrice > price) {
+      throw new BadRequestException('salePrice cannot be greater than price');
     }
-
-    if (
-      dto.costPerItem !== undefined &&
-      dto.costPerItem !== null &&
-      dto.price !== undefined
-    ) {
-      if (dto.costPerItem > dto.price) {
-        throw new BadRequestException(
-          'costPerItem cannot be greater than price (negative margin)',
-        );
-      }
+    if ((dto.price !== undefined || dto.costPerItem !== undefined) && costPerItem != null && costPerItem > price) {
+      throw new BadRequestException('costPerItem cannot be greater than price (negative margin)');
     }
 
     const finalIsActive =
@@ -3173,7 +3165,7 @@ export class StoreService {
     if (dto.description !== undefined) updateData.description = dto.description;
     if (dto.currency !== undefined) {
       updateData.currency = assertCatalogueCurrency(
-        dto.currency || product.currency,
+        dto.currency ?? product.currency,
       );
     }
     if (dto.standardCheckoutEnabled !== undefined) {
@@ -6175,6 +6167,7 @@ export class StoreService {
   }
 
   async addToCart(userId: string, dto: AddToCartDto) {
+    const quantityToAdd = requireCartQuantity(dto.quantity === undefined ? 1 : dto.quantity);
     const actingUser = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { type: true },
@@ -6361,7 +6354,6 @@ export class StoreService {
           },
         });
 
-        const quantityToAdd = dto.quantity || 1;
         const resultingQuantity = existingItem
           ? existingItem.quantity + quantityToAdd
           : quantityToAdd;
@@ -6374,11 +6366,7 @@ export class StoreService {
               )
             : null;
 
-        if (resultingQuantity > 99) {
-          throw new BadRequestException(
-            'Cart quantity limit exceeded for this item (max 99)',
-          );
-        }
+        requireCartQuantity(resultingQuantity);
 
         if (variants.length > 0 && !selectedVariant) {
           throw new BadRequestException('Selected variant is not available');
@@ -6645,6 +6633,7 @@ export class StoreService {
     cartItemId: string,
     dto: UpdateCartItemDto,
   ) {
+    requireCartQuantity(dto.quantity);
     await withCartTransaction(this.prisma, userId, async (tx) => {
       const item = await tx.cartItem.findFirst({
         where: { id: cartItemId, userId },

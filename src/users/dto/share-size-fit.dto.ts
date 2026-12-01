@@ -1,4 +1,5 @@
 import { IsBoolean, IsOptional, IsString, IsUUID } from 'class-validator';
+import { RequestBoolean } from '../../common/decorators/request-scalar';
 
 export class ShareSizeFitDto {
   @IsOptional()
@@ -15,6 +16,7 @@ export class ShareSizeFitDto {
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   canReshare?: boolean;
 
   @IsOptional()

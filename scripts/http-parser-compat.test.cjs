@@ -62,3 +62,25 @@ test('multipart memory uploads retain asynchronous filtering and exact field-siz
     assert.deepEqual(await response.json(), { caption: 'ARU', file: 'image bytes', type: 'image/jpeg' });
   });
 });
+
+test('JSON body byte ceiling includes the boundary and applies after decompression', async () => {
+  const app = express();
+  const limit = 256;
+  let handled = 0;
+  app.use(bodyParser.json({ limit }));
+  app.post('/json', (_req, res) => { handled++; res.sendStatus(204); });
+  app.use((error, _req, res, _next) => res.sendStatus(error.status || 500));
+  await withServer(app, async base => {
+    for (const compressed of [false, true]) {
+      for (const bytes of [limit, limit + 1]) {
+        const payload = JSON.stringify({ value: 'x'.repeat(bytes - Buffer.byteLength('{"value":""}')) });
+        const response = await fetch(base + '/json', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', ...(compressed ? { 'Content-Encoding': 'gzip' } : {}) },
+          body: compressed ? gzipSync(payload) : payload, signal: AbortSignal.timeout(5000),
+        });
+        assert.equal(response.status, bytes === limit ? 204 : 413);
+      }
+    }
+    assert.equal(handled, 2);
+  });
+});

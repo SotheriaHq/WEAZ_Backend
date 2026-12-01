@@ -18,6 +18,7 @@ import { RequirePermissions } from '../admin/decorators/require-permissions.deco
 import { ADMIN_PERMISSIONS } from '../admin/constants/permissions';
 import { ReviewsService } from './reviews.service';
 import { AdminModerationDto, AdminReviewStatusDto } from './dto';
+import { queryLimit } from '../common/utils/query-pagination';
 
 @Controller('admin/reviews')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -38,7 +39,7 @@ export class AdminReviewsController {
   ) {
     return this.reviewsService.adminGetReviews({
       cursor,
-      limit: limit ? parseInt(limit, 10) : undefined,
+      limit: queryLimit(limit),
       status,
     });
   }
@@ -103,7 +104,7 @@ export class AdminReviewsController {
   ) {
     return this.reviewsService.adminGetReports({
       cursor,
-      limit: limit ? parseInt(limit, 10) : undefined,
+      limit: queryLimit(limit),
     });
   }
 

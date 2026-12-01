@@ -18,6 +18,10 @@ import { AdminDesignsService } from 'src/admin/designs/admin-designs.service';
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { RequirePermissions } from '../decorators/require-permissions.decorator';
 import { AdminPermissionGuard } from '../guards/admin-permission.guard';
+import {
+  ContentModerationDto,
+} from '../admin-request-input.dto';
+import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 
 @Controller('admin/designs')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -33,7 +37,7 @@ export class AdminDesignsController {
     @Query('q') q?: string,
     @Query('search') search?: string,
     @Query('ownerId') ownerId?: string,
-    @Query('status') status?: CollectionStatus,
+    @Query('status', new OptionalEnumPipe(CollectionStatus)) status?: CollectionStatus,
     @Query('visibility') visibility?: string,
     @Query('sortBy') sortBy?: string,
   ) {
@@ -52,12 +56,7 @@ export class AdminDesignsController {
   @RequirePermissions(ADMIN_PERMISSIONS.COLLECTIONS_MODERATE)
   moderate(
     @Param('id') id: string,
-    @Body()
-    dto: {
-      status?: CollectionStatus;
-      action?: 'UNPUBLISH' | 'REPUBLISH' | 'HARD_DELETE';
-      reason?: string;
-    },
+    @Body() dto: ContentModerationDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;

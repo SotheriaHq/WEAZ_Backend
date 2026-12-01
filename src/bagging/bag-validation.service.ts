@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
+import { requireCartQuantity } from './cart-quantity';
 import {
   CustomOrderCheckoutStatus,
   CustomOrderStatus,
@@ -55,11 +56,7 @@ export class BagValidationService {
       throw new BadRequestException('Selected variant is not available');
     }
 
-    if (input.resultingQuantity > 99) {
-      throw new BadRequestException(
-        'Cart quantity limit exceeded for this item (max 99)',
-      );
-    }
+    requireCartQuantity(input.resultingQuantity);
 
     if (input.product.trackInventory && !input.product.allowBackorders) {
       if (selectedVariant) {

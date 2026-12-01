@@ -208,6 +208,16 @@ describe('SettlementPolicyService', () => {
     service = module.get<SettlementPolicyService>(SettlementPolicyService);
   });
 
+  it.each([
+    { settlementDelayHours: -1 }, { autoReleaseDays: 1.5 },
+    { settlementDelayHours: 2147483648 }, { upfrontReleasePercent: 100.001 },
+    { upfrontReleasePercent: NaN },
+  ])('rejects invalid policy numbers before a transaction: %p', async fields => {
+    await expect(service.createPolicy('admin', { orderType: SettlementOrderType.CUSTOM_ORDER, ...fields }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('resolves the custom default policy', async () => {
     prisma.settlementPolicy.findFirst.mockImplementation(
       async ({ where }: any) => {

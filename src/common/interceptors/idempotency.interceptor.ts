@@ -15,16 +15,20 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { createHash } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 
+import { MAX_REQUEST_NESTING } from '../utils/input-sanitizer';
+
 const MAX_KEY_LEN = 200;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 
-function stableStringify(value: unknown): string {
+function stableStringify(value: unknown, depth = -1): string {
+  // The outer hash envelope adds one level around the request body.
+  if (depth > MAX_REQUEST_NESTING) throw new BadRequestException('Request contains too many nested levels');
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (Array.isArray(value)) return `[${value.map((entry) => stableStringify(entry, depth + 1)).join(',')}]`;
   const obj = value as Record<string, unknown>;
   const keys = Object.keys(obj).sort();
   return `{${keys
-    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k], depth + 1)}`)
     .join(',')}}`;
 }
 

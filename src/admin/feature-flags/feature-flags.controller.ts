@@ -18,6 +18,9 @@ import { RequirePermissions } from '../decorators/require-permissions.decorator'
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { FeatureFlagsService } from './feature-flags.service';
 import { Request } from 'express';
+import {
+  FeatureFlagCreateDto,
+} from '../admin-request-input.dto';
 
 @ApiTags('admin/feature-flags')
 @ApiBearerAuth()
@@ -38,7 +41,7 @@ export class FeatureFlagsController {
   @ApiOperation({ summary: 'Create a feature flag' })
   @RequirePermissions(ADMIN_PERMISSIONS.SYSTEM_FEATURE_FLAGS_WRITE)
   async create(
-    @Body() dto: { key: string; description?: string; isEnabled?: boolean },
+    @Body() dto: FeatureFlagCreateDto,
     @Req() req: Request & { user: { id: string } },
   ) {
     return this.service.create(dto, req.user.id, req);

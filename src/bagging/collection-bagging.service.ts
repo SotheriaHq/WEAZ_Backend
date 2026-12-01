@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { normalizeCartQuantity, requireCartQuantity } from './cart-quantity';
 import { withCartTransaction } from './cart-transaction.util';
 import {
   BadRequestException,
@@ -52,6 +53,24 @@ export class CollectionBaggingService {
     private readonly notifications?: NotificationsService,
   ) {}
 
+  private validateSelections(selections: BagCollectionAllDto['selections']) {
+    if (selections === undefined) return;
+    if (!selections || typeof selections !== 'object' || Array.isArray(selections)) {
+      throw new BadRequestException('Invalid collection selections');
+    }
+    for (const item of Object.values(selections)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item) ||
+          Object.keys(item).some((key) => !['selectedSize', 'selectedColor', 'quantity'].includes(key))) {
+        throw new BadRequestException('Invalid collection selection');
+      }
+      if ((item.selectedSize != null && typeof item.selectedSize !== 'string') ||
+          (item.selectedColor != null && typeof item.selectedColor !== 'string')) {
+        throw new BadRequestException('Invalid size or color selection');
+      }
+      if (item.quantity !== undefined) requireCartQuantity(normalizeCartQuantity(item.quantity));
+    }
+  }
+
   private async assertBuyerAccount(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -71,6 +90,7 @@ export class CollectionBaggingService {
   ): Promise<CollectionBagMutationResult> {
     const startedAt = Date.now();
     try {
+      this.validateSelections(dto.selections);
       await this.assertBuyerAccount(userId);
       const status = await this.eligibilityService.getCollectionBagStatus(
         collectionId,
@@ -97,6 +117,7 @@ export class CollectionBaggingService {
   ): Promise<CollectionBagMutationResult> {
     const startedAt = Date.now();
     try {
+      this.validateSelections(dto?.selections);
       await this.assertBuyerAccount(userId);
       const productIds = this.uniqueIds(dto?.productIds);
       if (productIds.length === 0) {
@@ -182,13 +203,11 @@ export class CollectionBaggingService {
       }
 
       const selection = this.selectionFor(dto, item.productId);
-      const quantity = this.normalizeQuantity(selection?.quantity);
+      const quantity = requireCartQuantity(selection?.quantity === undefined ? 1 : normalizeCartQuantity(selection.quantity));
       const selectedSize = this.normalizeString(selection?.selectedSize);
       const selectedColor = this.normalizeString(selection?.selectedColor);
       const standardFittingRequired = this.isStandardFittingRequired(product);
-      const staleAcknowledged = Boolean(
-        dto.acknowledgements?.staleFittingsAccepted,
-      );
+      const staleAcknowledged = dto.acknowledgements?.staleFittingsAccepted === true;
 
       if (!item.sourceStatus.modes.standard) {
         blocked.push(this.blockedItem(item, item.reason ?? item.defaultAction));
@@ -489,12 +508,6 @@ export class CollectionBaggingService {
 
   private normalizeString(value: unknown): string | null {
     return typeof value === 'string' && value.trim() ? value.trim() : null;
-  }
-
-  private normalizeQuantity(value: unknown): number {
-    const parsed = Number(value ?? 1);
-    if (!Number.isFinite(parsed)) return 1;
-    return Math.min(99, Math.max(1, Math.trunc(parsed)));
   }
 
   private isStandardFittingRequired(product: any): boolean {

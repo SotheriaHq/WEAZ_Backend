@@ -19,6 +19,11 @@ import { Role } from '@prisma/client';
 import { AdminPermissionGuard } from 'src/admin/guards/admin-permission.guard';
 import { RequirePermissions } from 'src/admin/decorators/require-permissions.decorator';
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
+import {
+  TagMergeDto,
+  TagMetadataDto,
+  TagStatusDto,
+} from '../admin/admin-request-input.dto';
 
 @ApiTags('tags')
 @Controller('tags')
@@ -236,7 +241,7 @@ export class TagsController {
   })
   async setStatus(
     @Param('normalizedName') normalizedName: string,
-    @Body() body: { status?: 'PENDING' | 'APPROVED' | 'REJECTED' },
+    @Body() body: TagStatusDto,
     @Req() req?: any,
   ) {
     const nextStatus = body?.status ?? 'APPROVED';
@@ -287,7 +292,7 @@ export class TagsController {
     summary: 'Merge source tag into target tag',
   })
   async merge(
-    @Body() body: { sourceTag: string; targetTag: string },
+    @Body() body: TagMergeDto,
     @Req() req?: any,
   ) {
     await this.tags.mergeTags(
@@ -320,7 +325,7 @@ export class TagsController {
   })
   async updateMetadata(
     @Param('normalizedName') normalizedName: string,
-    @Body() body: { displayName?: string },
+    @Body() body: TagMetadataDto,
     @Req() req?: any,
   ) {
     return this.tags.updateTagMetadata(

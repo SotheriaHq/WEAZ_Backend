@@ -29,6 +29,7 @@ import {
   RequestVideoCallDto,
   RescheduleResponseDto,
 } from './dto/physical-verification.dto';
+import { OptionalEnumPipe } from '../common/pipes/optional-enum.pipe';
 
 type AuthedRequest = Request & { user?: { id?: string } };
 
@@ -56,7 +57,7 @@ export class PhysicalVerificationAdminController {
   @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_READ)
   @ApiOperation({ summary: 'The visit queue, and an agent’s own workload' })
   async list(
-    @Query('status') status?: PhysicalVerificationStatus,
+    @Query('status', new OptionalEnumPipe(PhysicalVerificationStatus)) status?: PhysicalVerificationStatus,
     @Query('assignedAgentId') assignedAgentId?: string,
     @Query('mine') mine?: string,
     @Req() req?: AuthedRequest,

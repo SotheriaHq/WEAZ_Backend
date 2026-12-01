@@ -521,6 +521,9 @@ export class SettlementPolicyService {
     const upfrontReleasePercentRaw =
       input.upfrontReleasePercent ??
       Number(existing?.upfrontReleasePercent ?? 0);
+    if (!Number.isFinite(upfrontReleasePercentRaw) || upfrontReleasePercentRaw < 0 || upfrontReleasePercentRaw > 100 || new Prisma.Decimal(upfrontReleasePercentRaw).dp() > 2) {
+      throw new BadRequestException('upfrontReleasePercent must be between 0 and 100 with up to two decimal places');
+    }
     const settlementDelayHours =
       input.settlementDelayHours ??
       existing?.settlementDelayHours ??
@@ -566,10 +569,10 @@ export class SettlementPolicyService {
       throw new BadRequestException('effectiveTo must be after effectiveFrom');
     }
 
-    if (input.upfrontReleasePercent < 0 || input.upfrontReleasePercent > 100) {
-      throw new BadRequestException(
-        'upfrontReleasePercent must be between 0 and 100',
-      );
+    for (const duration of [input.settlementDelayHours, input.autoReleaseDays]) {
+      if (!Number.isInteger(duration) || duration < 0 || duration > 2_147_483_647) {
+        throw new BadRequestException('Settlement delays must be nonnegative whole numbers within the supported range');
+      }
     }
 
     if (input.releaseMode === SettlementReleaseMode.HOLD_UNTIL_DELIVERY) {

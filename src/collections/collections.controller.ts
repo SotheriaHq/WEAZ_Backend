@@ -48,6 +48,21 @@ import { CreateProductDto } from 'src/store/dto/create-product.dto';
 import { IdempotencyInterceptor } from 'src/common/interceptors/idempotency.interceptor';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { collectionBulkUploadMulterOptions } from 'src/upload/upload-policy';
+import {
+  AcceptInviteDto,
+  AccessStateDto,
+  ApproveUsersDto,
+  BulkUploadInitDto,
+  CollectionCollabDto,
+  CollectionInviteLinkDto,
+  ContributionRequestDto,
+  CustomFitInquiryDto,
+  DraftSessionDto,
+  OptionalReasonDto,
+  RespondStatusDto,
+  RetryBulkUploadRowsDto,
+} from './dto/collection-request-input.dto';
+import { queryLimit } from '../common/utils/query-pagination';
 
 @ApiTags('collections')
 @ApiBearerAuth()
@@ -325,7 +340,7 @@ export class CollectionsController {
   async requestCollectionRepublish(
     @Param('collectionId') collectionId: string,
     @Req() req: any,
-    @Body() body: { reason?: string },
+    @Body() body: OptionalReasonDto,
     @Query('scope') scope?: 'design' | 'store' | 'all',
   ) {
     return this.collectionsService.requestCollectionRepublishApproval(
@@ -352,7 +367,7 @@ export class CollectionsController {
   ) {
     return this.collectionsService.listCollections({
       cursor,
-      limit: limit ? parseInt(limit, 10) : 20,
+      limit: queryLimit(limit),
       requesterId: req?.user?.id,
     });
   }
@@ -480,7 +495,7 @@ export class CollectionsController {
   ) {
     return this.collectionsService.getBrandCollectionCollabs(req.user.id, {
       cursor,
-      limit: limit ? parseInt(limit, 10) : 20,
+      limit: queryLimit(limit),
     });
   }
 
@@ -515,7 +530,7 @@ export class CollectionsController {
     } catch {}
     return this.collectionsService.getUserCollections(userId, requesterId, {
       cursor,
-      limit: limit ? parseInt(limit, 10) : 20,
+      limit: queryLimit(limit),
       visibility,
       scope,
       includeDeleted: includeDeleted === 'true' || includeDeleted === '1',
@@ -659,7 +674,7 @@ export class CollectionsController {
   async createCollectionCollab(
     @Param('id') collectionId: string,
     @Req() req: any,
-    @Body() body: { weight?: number },
+    @Body() body: CollectionCollabDto,
   ) {
     return this.collectionsService.createCollectionCollab(
       collectionId,
@@ -702,7 +717,7 @@ export class CollectionsController {
       collectionId,
       {
         cursor,
-        limit: limit ? parseInt(limit, 10) : 20,
+        limit: queryLimit(limit),
       },
       req?.user?.id,
     );
@@ -845,7 +860,7 @@ export class CollectionsController {
   ) {
     return this.collectionsService.getMediaReactions(
       mediaId,
-      limit ? parseInt(limit, 10) : 20,
+      queryLimit(limit),
     );
   }
 
@@ -905,7 +920,7 @@ export class CollectionsController {
     return this.collectionsService.listAccessRequests(
       collectionId,
       req.user.id,
-      limit ? parseInt(limit, 10) : 20,
+      queryLimit(limit),
       cursor,
     );
   }
@@ -922,7 +937,7 @@ export class CollectionsController {
     return this.collectionsService.listApprovedViewers(
       collectionId,
       req.user.id,
-      limit ? parseInt(limit, 10) : 20,
+      queryLimit(limit),
       cursor,
     );
   }
@@ -932,7 +947,7 @@ export class CollectionsController {
   @ApiOperation({ summary: 'Approve access for multiple users (owner only)' })
   async approveBulk(
     @Param('id') collectionId: string,
-    @Body() body: { userIds: string[] },
+    @Body() body: ApproveUsersDto,
     @Req() req: any,
   ) {
     return this.collectionsService.approveAccessBulk(
@@ -948,7 +963,7 @@ export class CollectionsController {
   async updateAccess(
     @Param('id') collectionId: string,
     @Param('userId') userId: string,
-    @Body() body: { state: 'APPROVED' | 'REVOKED' },
+    @Body() body: AccessStateDto,
     @Req() req: any,
   ) {
     const state = body?.state === 'APPROVED' ? 'APPROVED' : 'REVOKED';
@@ -997,7 +1012,7 @@ export class CollectionsController {
   @ApiOperation({ summary: 'Create invite link token (owner only)' })
   async createInvite(
     @Param('id') collectionId: string,
-    @Body() body: { ttlSeconds?: number },
+    @Body() body: CollectionInviteLinkDto,
     @Req() req: any,
   ) {
     return this.collectionsService.createInviteLink(
@@ -1010,7 +1025,7 @@ export class CollectionsController {
   @UseGuards(JwtAuthGuard)
   @Post('access/invite/accept')
   @ApiOperation({ summary: 'Accept invite to a collection' })
-  async acceptInvite(@Body() body: { token: string }, @Req() req: any) {
+  async acceptInvite(@Body() body: AcceptInviteDto, @Req() req: any) {
     return this.collectionsService.acceptInvite(body?.token, req.user.id);
   }
 
@@ -1097,7 +1112,7 @@ export class CollectionsController {
   })
   async initiateBulkUpload(
     @Param('id', new ParseUUIDPipe()) collectionId: string,
-    @Body() body: { mode?: 'csv' | 'images' | 'mixed' },
+    @Body() body: BulkUploadInitDto,
     @Req() req: any,
     @UploadedFile() file?: Express.Multer.File,
   ) {
@@ -1121,7 +1136,7 @@ export class CollectionsController {
   @ApiOperation({ summary: 'Retry failed bulk upload rows' })
   async retryBulkUploadRows(
     @Param('jobId', new ParseUUIDPipe()) jobId: string,
-    @Body() body: { rowIndices?: number[]; rows?: number[] },
+    @Body() body: RetryBulkUploadRowsDto,
     @Req() req: any,
   ) {
     const rowIndices = Array.isArray(body?.rowIndices)
@@ -1145,13 +1160,7 @@ export class CollectionsController {
   })
   async submitCustomFitInquiry(
     @Param('id') collectionId: string,
-    @Body()
-    body: {
-      productId?: string;
-      message: string;
-      measurements?: string;
-      preferredSize?: string;
-    },
+    @Body() body: CustomFitInquiryDto,
     @Req() req: any,
   ) {
     return this.collectionsService.submitCustomFitInquiry(
@@ -1170,8 +1179,7 @@ export class CollectionsController {
   })
   async startDraftSession(
     @Param('id') draftId: string,
-    @Body()
-    body: { deviceName?: string; forceNew?: boolean; existingToken?: string },
+    @Body() body: DraftSessionDto,
     @Req() req: any,
   ) {
     return this.collectionsService.checkDraftConflict(
@@ -1238,7 +1246,7 @@ export class CollectionsController {
   @ApiOperation({ summary: 'Request to contribute to a collection' })
   async requestContribution(
     @Param('id') collectionId: string,
-    @Body() body: { message?: string },
+    @Body() body: ContributionRequestDto,
     @Req() req: any,
   ) {
     return this.collectionsService.requestContribution(
@@ -1266,7 +1274,7 @@ export class CollectionsController {
   @ApiOperation({ summary: 'Respond to contribution request' })
   async respondToContribution(
     @Param('requestId') requestId: string,
-    @Body() body: { status: 'ACCEPTED' | 'REJECTED' },
+    @Body() body: RespondStatusDto,
     @Req() req: any,
   ) {
     const status =

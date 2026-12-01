@@ -24,6 +24,11 @@ import {
 } from './dto/initialize-design-upload.dto';
 import { ReportDesignPublishFailureDto } from './dto/report-design-publish-failure.dto';
 import { UpdateDesignDto } from './dto/update-design.dto';
+import {
+  CustomFitInquiryDto,
+  DraftSessionDto,
+} from '../collections/dto/collection-request-input.dto';
+import { queryLimit } from '../common/utils/query-pagination';
 
 @ApiTags('designs')
 @ApiBearerAuth()
@@ -137,7 +142,7 @@ export class DesignsController {
   ) {
     return this.designsService.getUserDesigns(userId, req?.user?.id, {
       cursor,
-      limit: limit ? parseInt(limit, 10) : 20,
+      limit: queryLimit(limit),
       visibility,
       includeDeleted: includeDeleted === 'true' || includeDeleted === '1',
       onlyDeleted: onlyDeleted === 'true' || onlyDeleted === '1',
@@ -213,8 +218,7 @@ export class DesignsController {
   @Post(':id/draft-session')
   async startDesignDraftSession(
     @Param('id') designId: string,
-    @Body()
-    body: { deviceName?: string; forceNew?: boolean; existingToken?: string },
+    @Body() body: DraftSessionDto,
     @Req() req: any,
   ) {
     return this.designsService.startDesignDraftSession(
@@ -228,13 +232,7 @@ export class DesignsController {
   @Post(':id/custom-fit-inquiry')
   async submitDesignCustomFitInquiry(
     @Param('id') designId: string,
-    @Body()
-    body: {
-      productId?: string;
-      message: string;
-      measurements?: string;
-      preferredSize?: string;
-    },
+    @Body() body: CustomFitInquiryDto,
     @Req() req: any,
   ) {
     return this.designsService.submitDesignCustomFitInquiry(

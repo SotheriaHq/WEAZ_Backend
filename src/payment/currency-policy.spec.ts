@@ -24,6 +24,11 @@ describe('currency policy', () => {
     );
   });
 
+  it.each([false, 0, ['NGN'], {}, ''].map(value => ({ value })))('rejects malformed catalogue currencies $value', ({ value }) => {
+    expect(() => assertCatalogueCurrency(value)).toThrow();
+    expect(() => assertChargeCurrency(value)).toThrow();
+  });
+
   it('refuses to charge a basket in a currency the gateway cannot collect', () => {
     expect(assertChargeCurrency('NGN')).toBe('NGN');
     expect(() => assertChargeCurrency('GBP')).toThrow(

@@ -1,3 +1,8 @@
+import { BadRequestException } from '@nestjs/common';
+
+// Match the extended form parser's maximum nesting depth for JSON requests.
+export const MAX_REQUEST_NESTING = 32;
+
 const SENSITIVE_KEY_PATTERN =
   /password|passcode|token|secret|otp|pin|signature|api[-_]?key|authorization|cookie/i;
 
@@ -25,6 +30,9 @@ const sanitizeInternal = (
   path: string[],
   seen: WeakSet<object>,
 ): unknown => {
+  if (path.length > MAX_REQUEST_NESTING) {
+    throw new BadRequestException('Request contains too many nested levels');
+  }
   if (typeof value === 'string') {
     if (isSensitivePath(path)) return value;
     return sanitizeString(value);
@@ -51,6 +59,7 @@ const sanitizeInternal = (
 
   const result: Record<string, unknown> = {};
   for (const [key, nestedValue] of Object.entries(value)) {
+    if (key === '__proto__') throw new BadRequestException('Invalid request property');
     result[key] = sanitizeInternal(nestedValue, [...path, key], seen);
   }
   return result;

@@ -25,6 +25,7 @@ import {
   ReorderCollectionProductsDto,
 } from './dto/collection-products.dto';
 import { CreateProductDto } from 'src/store/dto/create-product.dto';
+import { queryLimit } from '../common/utils/query-pagination';
 
 @ApiTags('store-collections')
 @ApiBearerAuth()
@@ -70,7 +71,7 @@ export class StoreCollectionsController {
   ) {
     return this.collectionsService.listPublicStoreCollections({
       cursor,
-      limit: limit ? parseInt(limit, 10) : 20,
+      limit: queryLimit(limit),
       requesterId: req?.user?.id,
     });
   }
@@ -88,7 +89,7 @@ export class StoreCollectionsController {
   ) {
     return this.collectionsService.getUserCollections(userId, req?.user?.id, {
       cursor,
-      limit: limit ? parseInt(limit, 10) : 20,
+      limit: queryLimit(limit),
       visibility,
       scope: 'store',
       includeDeleted: includeDeleted === 'true' || includeDeleted === '1',
