@@ -1,12 +1,4 @@
-import {
-  Body,
-  Controller,
-  Get,
-  INestApplication,
-  Param,
-  Post,
-  Query,
-} from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
@@ -103,7 +95,7 @@ class ProbeController {
 jest.setTimeout(30_000);
 
 describe('request bodies that previously skipped validation', () => {
-  let app: INestApplication;
+  let app: NestExpressApplication;
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -233,6 +225,9 @@ describe('request bodies that previously skipped validation', () => {
     await post('collab', { weight: 2_147_483_648 }).expect(400);
     await post('invite', { ttlSeconds: 3600 }).expect(201);
     await post('invite', { ttlSeconds: 59 }).expect(400);
+    // Owner decision: at most 14 days.
+    await post('invite', { ttlSeconds: 1_209_600 }).expect(201);
+    await post('invite', { ttlSeconds: 1_209_601 }).expect(400);
     await post('invite', { ttlSeconds: 'soon' }).expect(400);
   });
 

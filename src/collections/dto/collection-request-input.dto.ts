@@ -23,11 +23,15 @@ export class CollectionCollabDto {
   weight?: number;
 }
 
-/** The service never issues a link shorter than a minute. */
+/** Owner decision (1 December): an invite link stays valid for at most 14 days. */
+export const COLLECTION_INVITE_MAX_TTL_SECONDS = 14 * 24 * 60 * 60;
+
+/** The service never issues a link shorter than a minute or longer than 14 days. */
 export class CollectionInviteLinkDto {
   @IsOptional()
   @IsInt()
   @Min(60)
+  @Max(COLLECTION_INVITE_MAX_TTL_SECONDS)
   ttlSeconds?: number;
 }
 
