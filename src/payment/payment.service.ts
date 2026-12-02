@@ -123,6 +123,9 @@ import {
 } from 'src/common/utils/phone-number';
 import { LegalService } from 'src/legal/legal.service';
 import { isSellableAfterLock, lockCheckoutProducts, lockCheckoutVariants, LockedCheckoutProduct, releaseCheckoutReservations } from './checkout-inventory-query';
+import { CHECKOUT_OFFER_SELECT, isOfferedForCheckout } from './checkout-offer-rule';
+import { findStrandedCheckoutReservations, planStrandedReservationRecovery } from './checkout-reservation-recovery';
+import { OWNER_STANDING_SELECT, ownerRestrictsDelegates } from 'src/brands/permissions/owner-standing';
 
 type PaymentAttemptRecord = Awaited<
   ReturnType<PrismaService['paymentAttempt']['findUnique']>
@@ -1893,6 +1896,55 @@ export class PaymentService implements OnModuleInit {
       finalized,
       failed,
     };
+  }
+
+  /**
+   * Returns stock held by checkouts that can no longer be paid: the release
+   * that should have followed a terminal attempt never ran, or the attempt
+   * belongs to a gateway nothing verifies and is past its expiry. Both paths
+   * reuse the normal release under the attempt and session locks, so a run
+   * that races a live release, or repeats, changes nothing twice.
+   */
+  async recoverStrandedCheckoutReservations(
+    limit?: number,
+    now = new Date(),
+  ): Promise<{
+    scanned: number;
+    released: number;
+    expired: number;
+    failed: Array<{ reference: string; reason: string }>;
+  }> {
+    const rows = await findStrandedCheckoutReservations(this.prisma, now, limit);
+    const failed: Array<{ reference: string; reason: string }> = [];
+    let released = 0;
+    let expired = 0;
+    for (const row of rows) {
+      const action = planStrandedReservationRecovery(row, now);
+      if (action.kind === 'skip') continue;
+      try {
+        if (action.kind === 'release') {
+          await this.releaseUnifiedCheckoutAttempt(row.reference, '', {
+            reason: action.reason,
+          });
+          released += 1;
+        } else {
+          await this.applyAttemptStatus(row.reference, '', 'EXPIRED', 'reconcile', {
+            eventPayload: { reason: 'STRANDED_RESERVATION_RECOVERY' },
+            responseSnapshotPatch: {
+              staleReconciledAt: now.toISOString(),
+              staleReconcileReason: 'EXPIRED_WITHOUT_PROVIDER_VERIFICATION',
+            },
+          });
+          expired += 1;
+        }
+      } catch (error) {
+        failed.push({
+          reference: row.reference,
+          reason: this.extractErrorMessage(error),
+        });
+      }
+    }
+    return { scanned: rows.length, released, expired, failed };
   }
 
   async purgeOldPaymentTelemetry(): Promise<{
@@ -7456,11 +7508,13 @@ export class PaymentService implements OnModuleInit {
             allowBackorders: true,
             sizingMode: true,
             customMeasurementKeys: true,
+            ...CHECKOUT_OFFER_SELECT,
             brand: {
               select: {
                 ownerId: true,
                 isStoreOpen: true,
                 verificationStatus: true,
+                owner: { select: OWNER_STANDING_SELECT },
               },
             },
             variants: {
@@ -7506,6 +7560,19 @@ export class PaymentService implements OnModuleInit {
       if (!product.brand?.isStoreOpen) {
         throw new BadRequestException(
           `Store is closed for product: ${product.name}`,
+        );
+      }
+      // Same standing rule as brand delegates (DD-1): a suspended or
+      // deactivated owner's store takes no new orders; a login lockout does
+      // not stop it.
+      if (ownerRestrictsDelegates(product.brand?.owner)) {
+        throw new BadRequestException(
+          `Store is closed for product: ${product.name}`,
+        );
+      }
+      if (!isOfferedForCheckout(product)) {
+        throw new BadRequestException(
+          `Product is no longer available: ${product.name}`,
         );
       }
       if (!isBrandStoreVerified(product.brand?.verificationStatus)) {

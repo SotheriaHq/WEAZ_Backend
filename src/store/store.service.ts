@@ -161,6 +161,7 @@ import {
 } from 'src/common/utils/paystack-secret';
 import { BrandAccessService } from 'src/brands/brand-access.service';
 import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
+import { ownerInGoodStandingWhere } from 'src/brands/permissions/owner-standing';
 import {
   BRAND_PERMISSIONS,
   BrandPermissionCode,
@@ -6184,7 +6185,9 @@ export class StoreService {
         deletedAt: null,
         isActive: true,
         publicationStatus: CollectionStatus.PUBLISHED,
-        brand: { isStoreOpen: true },
+        // A suspended or deactivated owner's store takes no new orders (DD-1
+        // standing rule; a login lockout does not count).
+        brand: { isStoreOpen: true, owner: ownerInGoodStandingWhere() },
         OR: [
           { collections: { none: {} } },
           {
@@ -7980,8 +7983,16 @@ export class StoreService {
 
     const previousStatus = order.status;
     await withSecurityTransaction(this.prisma, async (tx) => {
-      await tx.order.update({
-        where: { id: orderId },
+      // Conditional on what was validated above: a brand return (or a second
+      // confirmation) that landed in between must not be overwritten.
+      const moved = await tx.order.updateMany({
+        where: {
+          id: orderId,
+          buyerId: userId,
+          status: previousStatus,
+          paymentStatus: PaymentStatus.PAID,
+          buyerConfirmedDeliveryAt: null,
+        },
         data: {
           // Move to DELIVERED + set buyer confirmation in one step
           status: OrderStatus.DELIVERED,
@@ -7989,6 +8000,9 @@ export class StoreService {
           buyerConfirmedDeliveryAt: new Date(),
         },
       });
+      if (moved.count !== 1) {
+        throw new ConflictException('ORDER_STATUS_CHANGED');
+      }
 
       if (this.standardOrderEscrowService) {
         await this.standardOrderEscrowService.markBuyerDeliveryConfirmed(

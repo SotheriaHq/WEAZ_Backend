@@ -52,7 +52,10 @@ describe('checkout discovery attribution', () => {
           ownerId: 'owner-1',
           isStoreOpen: true,
           verificationStatus: 'APPROVED',
+          owner: { status: 'ACTIVE', adminSuspendedReason: null },
         },
+        publicationStatus: 'PUBLISHED',
+        collections: [],
         variants: [],
       },
     });
