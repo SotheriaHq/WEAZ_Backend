@@ -39,6 +39,7 @@ import {
 } from './refund-provider.client';
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { assertSharedCaptureRefundCeiling } from './capture-refund-ceiling';
 
 type Tx = Prisma.TransactionClient;
 export type StandardRefundTrigger =
@@ -104,10 +105,13 @@ export class StandardOrderRefundsService {
         reference: string;
         provider: string;
         status: string;
+        amount: Prisma.Decimal;
         currency: string;
+        settlementAmount: Prisma.Decimal | null;
         settlementCurrency: string | null;
+        responseSnapshot: unknown;
       }>
-    >`SELECT id, reference, provider, status, currency, "settlementCurrency"
+    >`SELECT id, reference, provider, status, amount, currency, "settlementAmount", "settlementCurrency", "responseSnapshot"
       FROM "PaymentAttempt" WHERE reference = ${head.paymentReference} FOR UPDATE`;
     await tx.$queryRaw`SELECT "_id" FROM "Order" WHERE "_id" = ${params.orderId}::uuid FOR UPDATE`;
 
@@ -144,6 +148,18 @@ export class StandardOrderRefundsService {
     ).toUpperCase();
     if (hold.currency !== chargedCurrency)
       throw new ConflictException('ORDER_REFUND_CURRENCY_REQUIRES_REVIEW');
+
+    await assertSharedCaptureRefundCeiling(tx, {
+      paymentAttemptId: capture.id,
+      captureAmount: capture.amount,
+      captureCurrency: capture.currency,
+      captureSettlementAmount: capture.settlementAmount,
+      captureSettlementCurrency: capture.settlementCurrency,
+      captureSnapshot: capture.responseSnapshot,
+      newRefundAmount: order.totalAmount,
+      newRefundCurrency: order.currency,
+      errorCode: 'ORDER_REFUND_EXCEEDS_CAPTURE',
+    });
 
     const refundId = randomUUID();
     const reason = params.reason.trim().slice(0, 500) || params.trigger;

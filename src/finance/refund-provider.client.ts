@@ -101,6 +101,9 @@ export class RefundProviderClient {
 
   /** Mode `mock` is never sent to a provider; callers handle simulation. */
   secret(gateway: RefundGateway, mode: string, capture?: RefundCapture): string {
+    const normalized = String(mode || '').toLowerCase();
+    if (normalized !== 'live' && normalized !== 'test')
+      throw new RefundProviderError('REFUND_UNKNOWN_PROVIDER_MODE', true);
     if (gateway === 'PAYSTACK') {
       try {
         return originatingPaystackSecret(capture?.paystackMerchantId, capture?.paystackEnvironment);
@@ -108,9 +111,6 @@ export class RefundProviderClient {
         throw new RefundProviderError('REFUND_PROVIDER_ORIGIN_UNAVAILABLE', true);
       }
     }
-    const normalized = String(mode || '').toLowerCase();
-    if (normalized !== 'live' && normalized !== 'test')
-      throw new RefundProviderError('REFUND_UNKNOWN_PROVIDER_MODE', true);
     const secret = process.env.FLUTTERWAVE_SECRET_KEY;
     if (!secret)
       throw new RefundProviderError(

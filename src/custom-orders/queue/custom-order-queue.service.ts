@@ -43,6 +43,7 @@ import { reserveFullOrderRefund } from './queue-refund-reservation';
 import { refundSettlement } from './queue-refund-settlement';
 import { allocatePartialRefund } from './partial-refund-allocation';
 import { loadQueueCapacityContext } from './queue-capacity-query';
+import { assertSharedCaptureRefundCeiling } from 'src/finance/capture-refund-ceiling';
 import {
   loadQueueCancellationOrder,
   QueueCancellationOrder,
@@ -1069,12 +1070,17 @@ export class CustomOrderQueueService {
       throw new ConflictException(
         'CUSTOM_ORDER_REFUND_SNAPSHOT_REQUIRES_REVIEW',
       );
-    const reserved = await tx.customOrderQueueRefund.aggregate({
-      where: { paymentAttemptId: attempt.id },
-      _sum: { amount: true },
+    await assertSharedCaptureRefundCeiling(tx, {
+      paymentAttemptId: attempt.id,
+      captureAmount: attempt.amount,
+      captureCurrency: attempt.currency,
+      captureSettlementAmount: (attempt as any).settlementAmount,
+      captureSettlementCurrency: (attempt as any).settlementCurrency,
+      captureSnapshot: (attempt as any).responseSnapshot,
+      newRefundAmount: captureKobo / 100,
+      newRefundCurrency: order.currency,
+      errorCode: 'CUSTOM_ORDER_REFUND_EXCEEDS_CAPTURE',
     });
-    if (money(reserved._sum.amount) + captureKobo > money(attempt.amount))
-      throw new ConflictException('CUSTOM_ORDER_REFUND_EXCEEDS_CAPTURE');
     const allocations = await tx.customOrderLedgerAllocation.findMany({
       where: {
         customOrderId: id,
@@ -1223,12 +1229,17 @@ export class CustomOrderQueueService {
       throw new BadRequestException(
         'Partial refund must be positive and less than the order remaining refundable amount',
       );
-    const parentReserved = await tx.customOrderQueueRefund.aggregate({
-      where: { paymentAttemptId: attempt.id },
-      _sum: { amount: true },
+    await assertSharedCaptureRefundCeiling(tx, {
+      paymentAttemptId: attempt.id,
+      captureAmount: attempt.amount,
+      captureCurrency: attempt.currency,
+      captureSettlementAmount: (attempt as any).settlementAmount,
+      captureSettlementCurrency: (attempt as any).settlementCurrency,
+      captureSnapshot: (attempt as any).responseSnapshot,
+      newRefundAmount: amount,
+      newRefundCurrency: order.currency,
+      errorCode: 'CUSTOM_ORDER_REFUND_EXCEEDS_CAPTURE',
     });
-    if (money(parentReserved._sum.amount) + refundCents > money(attempt.amount))
-      throw new ConflictException('CUSTOM_ORDER_REFUND_EXCEEDS_CAPTURE');
     const allocations = await tx.customOrderLedgerAllocation.findMany({
       where: {
         customOrderId: id,
@@ -1376,15 +1387,17 @@ export class CustomOrderQueueService {
     )
       throw new ConflictException('CUSTOM_ORDER_CAPTURE_REQUIRES_REVIEW');
     await tx.$queryRaw`SELECT "id" FROM "PaymentAttempt" WHERE "id" = ${attempt.id}::uuid FOR UPDATE`;
-    const existing = await tx.customOrderQueueRefund.aggregate({
-      where: { paymentAttemptId: attempt.id },
-      _sum: { amount: true },
+    await assertSharedCaptureRefundCeiling(tx, {
+      paymentAttemptId: attempt.id,
+      captureAmount: attempt.amount,
+      captureCurrency: attempt.currency,
+      captureSettlementAmount: (attempt as any).settlementAmount,
+      captureSettlementCurrency: (attempt as any).settlementCurrency,
+      captureSnapshot: (attempt as any).responseSnapshot,
+      newRefundAmount: quote.refundAmount,
+      newRefundCurrency: order.currency,
+      errorCode: 'CUSTOM_ORDER_REFUND_EXCEEDS_CAPTURE',
     });
-    if (
-      money(existing._sum.amount) + money(quote.refundAmount) >
-      money(attempt.amount)
-    )
-      throw new ConflictException('CUSTOM_ORDER_REFUND_EXCEEDS_CAPTURE');
     await tx.customOrderQueueRefund.create({
       data: {
         requestKey: `custom-order:${order.id}:cancellation`,

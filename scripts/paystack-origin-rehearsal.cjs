@@ -31,6 +31,8 @@ async function main() {
     const registryTriggers = refundBaseline.slice(refundBaseline.indexOf('CREATE FUNCTION wiez_register_provider_refund_identity'), refundBaseline.indexOf('CREATE FUNCTION wiez_refund_settlement_requires_owner'));
     assert.ok(registryTriggers.includes('ProviderRefundIdentity_immutable'));
     await client.query(registryTriggers);
+    const lateMigration = fs.readFileSync('prisma/migrations/20261201160000_late_capture_recovery/migration.sql','utf8');
+    await client.query(lateMigration);
     const insert = 'INSERT INTO "StorePayoutRecipientRetirement" ("recipientCode","brandId","replacementCode","updatedAt") VALUES ($1,$2,$3,now())';
     const brand = randomUUID();
     await client.query(insert,['legacy-recipient',brand,'legacy-replacement']);
@@ -82,6 +84,17 @@ async function main() {
     await client.query('SAVEPOINT reassign_refund');
     await assert.rejects(client.query(`UPDATE "ProviderRefundIdentity" SET origin='legacy'`), error => error.code==='23514');
     await client.query('ROLLBACK TO SAVEPOINT reassign_refund');
+    const lateRefund = async (attempt, reference, refund) => client.query(
+      `INSERT INTO "LateCaptureRecovery"(id,"paymentAttemptId","paymentReference",provider,"providerMode","captureAmount","captureCurrency",disposition,"discoverySource","providerRefundId")
+      VALUES(gen_random_uuid(),$1,$2,'PAYSTACK','test',1,'NGN','fixture','fixture',$3)`, [attempt, reference, refund]);
+    await client.query('SAVEPOINT overlapping_writer');
+    await assert.rejects(lateRefund(id,'late-personal','same-refund'), error => error.code === '23505');
+    await client.query('ROLLBACK TO SAVEPOINT overlapping_writer');
+    await lateRefund(id,'late-personal','late-shared');
+    await lateRefund(secondAttempt,'late-business','late-shared');
+    await client.query(`UPDATE "LateCaptureRecovery" SET "providerRefundId"="providerRefundId"`);
+    const lateOwners = await client.query(`SELECT origin FROM "ProviderRefundIdentity" WHERE "providerRefundId"='late-shared' AND "lateCaptureRecoveryId" IS NOT NULL ORDER BY origin`);
+    assert.deepEqual(lateOwners.rows, [{origin:'test:business'},{origin:'test:personal'}]);
     const queries = inventory.slice(inventory.indexOf("SELECT 'attempt'"),inventory.lastIndexOf('COMMIT;'));
     const snapshot = async () => (await client.query(queries)).map(result => result.rows);
     assert.deepEqual(await snapshot(),await snapshot());

@@ -39,6 +39,11 @@ describe('RefundProviderClient', () => {
     global.fetch = originalFetch;
   });
 
+  it.each(['mock', '', 'unknown'])('rejects non-provider mode %s before contacting Paystack', async providerMode => {
+    await expect(client.verifyCapture(capture({ providerMode }))).rejects.toThrow('REFUND_UNKNOWN_PROVIDER_MODE');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('treats what was charged, not the NGN settlement, as the refundable amount', () => {
     expect(client.chargedAmount(capture())).toEqual({
       currency: 'USD',
