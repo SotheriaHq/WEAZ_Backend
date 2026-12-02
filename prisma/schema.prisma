@@ -3230,6 +3230,8 @@ model SubscriptionNoticeReceipt {
 }
 
 model BrandSubscriptionInvoice {
+  paystackMerchantId String?
+  paystackEnvironment String?
   id String @id @default(uuid()) @db.Uuid
   subscriptionId String @db.Uuid
   subscription BrandSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
@@ -3311,6 +3313,8 @@ model BrandSubscriptionQuote {
 /// Every provider capture is retained separately, including duplicate and late
 /// captures that must be refunded without minting another entitlement period.
 model BrandSubscriptionPaymentCapture {
+  paystackMerchantId String?
+  paystackEnvironment String?
   id String @id @default(uuid()) @db.Uuid
   invoiceId String @db.Uuid
   invoice BrandSubscriptionInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
@@ -3596,6 +3600,8 @@ model StorePolicy {
 }
 
 model StorePaymentAccount {
+  paystackMerchantId String?
+  paystackEnvironment String?
   id                          String                    @id @default(uuid()) @map("_id") @db.Uuid
   brandId                     String                    @unique @db.Uuid
   brand                       Brand                     @relation(fields: [brandId], references: [id], onDelete: Cascade)
@@ -3657,6 +3663,8 @@ model StorePayoutIdentityState {
 
 // Provider commands are admitted with approval, then executed outside DB transactions.
 model StorePaymentAccountSync {
+  paystackMerchantId String?
+  paystackEnvironment String?
   id String @id @default(uuid()) @db.Uuid
   brandId String @db.Uuid
   brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
@@ -3681,6 +3689,8 @@ model StorePaymentAccountSync {
 
 // Deactivation is deferred until no pending payout still depends on the old recipient.
 model StorePayoutRecipientRetirement {
+  paystackMerchantId String?
+  paystackEnvironment String?
   recipientCode String @id
   brandId String @db.Uuid
   brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
@@ -4779,6 +4789,8 @@ model CustomOrderLedgerAllocation {
 }
 
 model PaymentAttempt {
+  paystackMerchantId String?
+  paystackEnvironment String?
   refundProviderIdentities ProviderRefundIdentity[]
   id                             String                             @id @default(uuid()) @db.Uuid
   buyerId                        String?                            @db.Uuid
@@ -4942,6 +4954,8 @@ model WebhookIngressAudit {
 }
 
 model SavedPaymentMethod {
+  paystackMerchantId String?
+  paystackEnvironment String?
   id                                 String                  @id @default(uuid()) @db.Uuid
   buyerId                            String                  @db.Uuid
   buyer                              User                    @relation(fields: [buyerId], references: [id], onDelete: Cascade)
@@ -5066,6 +5080,8 @@ model SizingDispute {
 }
 
 model Payout {
+  paystackMerchantId String?
+  paystackEnvironment String?
   id                      String                         @id @map("_id") @db.Uuid
   brandId                 String                         @db.Uuid
   brand                   Brand                          @relation(fields: [brandId], references: [id])

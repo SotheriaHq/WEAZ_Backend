@@ -1,3 +1,5 @@
+import { authenticatedPaystackMerchant } from '../../common/utils/paystack-webhook';
+import { UnauthorizedException } from '@nestjs/common';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { securityRequestContext } from 'src/auth/access/security-request-context';
 import {
@@ -18,7 +20,7 @@ import {
   Prisma,
   Role,
 } from '@prisma/client';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
 import { LedgerService } from 'src/finance/ledger.service';
@@ -36,7 +38,7 @@ import {
 import { buildPayoutSourceBreakdown } from 'src/payout/payout-detail.presenter';
 import {
   describePaystackSecretEnvKeys,
-  resolvePaystackSecret,
+  resolvePaystackSecret, paystackMerchant, originatingPaystackSecret, paystackExecutionEnabled, requirePaystackExecution,
 } from 'src/common/utils/paystack-secret';
 import {
   adminUserDisplaySelect,
@@ -533,6 +535,8 @@ export class AdminPayoutsService {
       });
       if (
         !account ||
+        account.paystackMerchantId !== paystackMerchant() || account.paystackEnvironment !== 'test' ||
+        account.bankCode === '001' ||
         account.status !== 'ACTIVE' ||
         !account.transferRecipientCode ||
         !account.transferRecipientActive
@@ -544,6 +548,10 @@ export class AdminPayoutsService {
       await this.assertTransferFunds(tx, current);
       // An earlier ambiguous send is verified, never blindly repeated. A provider-
       // confirmed failure retains Paystack's original reference when retried.
+      if ((current.providerTransferReference || current.providerTransferCode || current.providerRecipientCode) &&
+        (current.paystackMerchantId !== paystackMerchant() || current.paystackEnvironment !== 'test')) {
+        throw new ConflictException('Existing transfer requires origin reconciliation.');
+      }
       const previousStatus = this.normalizeProviderStatus(
         current.providerTransferStatus,
       );
@@ -570,6 +578,7 @@ export class AdminPayoutsService {
         where: { id: payoutId },
         data: {
           status: PayoutStatus.PROCESSING,
+          paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
           providerTransferReference: reference,
           providerRecipientCode:
             current.providerRecipientCode ?? account.transferRecipientCode,
@@ -631,6 +640,7 @@ export class AdminPayoutsService {
     req: Request,
   ) {
     this.assertTransferExecutionEnabled();
+    requirePaystackExecution('PAYOUT_FINALIZE');
     const cleanOtp = String(otp || '').trim();
     if (!cleanOtp)
       throw new BadRequestException(
@@ -819,7 +829,15 @@ export class AdminPayoutsService {
     await this.assertCommittedTransferCommand(payoutId, token, path, init, source);
     try {
       // No database transaction, source lock or connection is held over HTTP.
-      const payload = await this.callPaystack(path, init);
+      const origin = await this.prisma.payout.findUniqueOrThrow({
+        where: { id: payoutId }, select: { paystackMerchantId: true, paystackEnvironment: true, brandId: true },
+      });
+      if (init.method === 'POST') {
+        const account = await this.prisma.storePaymentAccount.findUnique({ where: { brandId: origin.brandId } });
+        if (!account?.bankCode || account.bankCode === '001' || account.paystackMerchantId !== origin.paystackMerchantId ||
+          origin.paystackMerchantId !== paystackMerchant()) throw new ConflictException('Payout destination requires review.');
+      }
+      const payload = await this.callPaystack(path, init, originatingPaystackSecret(origin.paystackMerchantId, origin.paystackEnvironment));
       // Admission already committed the approved payout and transfer lease.
       // Recording its provider result is service recovery, not a new human
       // mutation. A signed-out/expired initiating session must not lose that
@@ -999,7 +1017,9 @@ export class AdminPayoutsService {
   ) {
     const correlationId = this.resolveWebhookCorrelationId(context);
 
-    if (!this.verifyPaystackWebhookOrigin(context)) {
+    const merchant = this.isAllowedPaystackWebhookIp(context)
+      ? authenticatedPaystackMerchant(context.headers, context.rawBody) : null;
+    if (!merchant) {
       await this.recordWebhookIngressRejection({
         rejectionReason: 'INVALID_SIGNATURE',
         correlationId,
@@ -1010,7 +1030,7 @@ export class AdminPayoutsService {
       this.logger.warn(
         'Rejected payout webhook due to origin verification failure',
       );
-      return null;
+      throw new UnauthorizedException('Invalid provider webhook.');
     }
 
     const eventType = String(payload?.event || '').trim();
@@ -1045,6 +1065,7 @@ export class AdminPayoutsService {
 
     const payout = await this.prisma.payout.findFirst({
       where: {
+        paystackMerchantId: merchant, paystackEnvironment: 'test',
         OR: [
           ...(transferCode ? [{ providerTransferCode: transferCode }] : []),
           ...(transferReference
@@ -1073,12 +1094,13 @@ export class AdminPayoutsService {
       return null;
     }
 
-    const providerEventKey = this.computeProviderEventKey(
+    const unscopedKey = this.computeProviderEventKey(
       eventType,
       providerPayload,
       payout.id,
     );
 
+    const providerEventKey = unscopedKey ? `test:${merchant}:${unscopedKey}` : null;
     if (!providerEventKey) {
       await this.recordWebhookIngressRejection({
         rejectionReason: 'MALFORMED_PAYLOAD',
@@ -1509,14 +1531,7 @@ export class AdminPayoutsService {
   }
 
   private isPayoutTransferExecutionEnabled() {
-    // Default is false (disabled). Must be explicitly set to 'true' only after
-    // test-mode UAT passes. Prevents accidental live payout execution.
-    const value = String(
-      process.env.PAYSTACK_PAYOUT_TRANSFERS_ENABLED ?? 'false',
-    )
-      .trim()
-      .toLowerCase();
-    return !['0', 'false', 'no', 'off'].includes(value);
+    return paystackExecutionEnabled('PAYOUT_TRANSFERS');
   }
 
   private getTransferOtpMode(): 'DISABLED' | 'REQUIRED' {
@@ -1583,8 +1598,13 @@ export class AdminPayoutsService {
   private async callPaystack(
     path: string,
     init?: RequestInit & { bodyJson?: Record<string, unknown> },
+    secret?: string,
   ) {
-    const secret = this.getRequiredPaystackSecret();
+    if ((init?.method ?? 'GET').toUpperCase() !== 'GET') {
+      requirePaystackExecution('PAYOUT_TRANSFERS');
+      if (path === '/transfer/finalize_transfer') requirePaystackExecution('PAYOUT_FINALIZE');
+    }
+    if (!secret) throw new ConflictException('Payout origin is missing.');
     const { bodyJson, headers, ...rest } = init ?? {};
     const requestHeaders: Record<string, string> = {
       Authorization: `Bearer ${secret}`,
@@ -1617,13 +1637,6 @@ export class AdminPayoutsService {
     }
 
     return (payload.data ?? payload) as Record<string, any>;
-  }
-
-  private verifyPaystackWebhookOrigin(context: WebhookContext) {
-    if (!this.isAllowedPaystackWebhookIp(context)) {
-      return false;
-    }
-    return this.verifyPaystackWebhookSignature(context);
   }
 
   private resolveWebhookCorrelationId(context: WebhookContext): string {
@@ -1728,20 +1741,6 @@ export class AdminPayoutsService {
     return snapshot;
   }
 
-  private verifyPaystackWebhookSignature(context: WebhookContext) {
-    const secret = this.getRequiredPaystackSecret();
-    const signature = this.getHeader(context.headers, 'x-paystack-signature');
-    if (!signature || !context.rawBody) {
-      return false;
-    }
-
-    const expected = createHmac('sha512', secret)
-      .update(context.rawBody)
-      .digest('hex');
-
-    return this.safeCompare(signature, expected);
-  }
-
   private isAllowedPaystackWebhookIp(context: WebhookContext) {
     const disabled = String(
       process.env.PAYSTACK_WEBHOOK_IP_ALLOWLIST_DISABLED ?? '',
@@ -1749,7 +1748,7 @@ export class AdminPayoutsService {
       .trim()
       .toLowerCase();
     if (['1', 'true', 'yes'].includes(disabled)) {
-      return true;
+      return false;
     }
 
     const configuredIps = String(

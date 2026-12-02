@@ -1,3 +1,4 @@
+import { originatingPaystackSecret, requirePaystackExecution } from '../common/utils/paystack-secret';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
@@ -37,6 +38,8 @@ export type RefundCapture = {
   reference: string;
   provider: string;
   providerMode: string;
+  paystackMerchantId?: string | null;
+  paystackEnvironment?: string | null;
   providerTransactionId: string | null;
   amount: Prisma.Decimal;
   currency: string;
@@ -97,25 +100,24 @@ export class RefundProviderClient {
   }
 
   /** Mode `mock` is never sent to a provider; callers handle simulation. */
-  secret(gateway: RefundGateway, mode: string): string {
+  secret(gateway: RefundGateway, mode: string, capture?: RefundCapture): string {
+    if (gateway === 'PAYSTACK') {
+      try {
+        return originatingPaystackSecret(capture?.paystackMerchantId, capture?.paystackEnvironment);
+      } catch {
+        throw new RefundProviderError('REFUND_PROVIDER_ORIGIN_UNAVAILABLE', true);
+      }
+    }
     const normalized = String(mode || '').toLowerCase();
     if (normalized !== 'live' && normalized !== 'test')
       throw new RefundProviderError('REFUND_UNKNOWN_PROVIDER_MODE', true);
-    const secret =
-      process.env[
-        gateway === 'PAYSTACK'
-          ? 'PAYSTACK_SECRET_KEY'
-          : 'FLUTTERWAVE_SECRET_KEY'
-      ];
+    const secret = process.env.FLUTTERWAVE_SECRET_KEY;
     if (!secret)
       throw new RefundProviderError(
         'REFUND_PROVIDER_CREDENTIALS_UNAVAILABLE',
         true,
       );
-    const isTestKey =
-      gateway === 'PAYSTACK'
-        ? secret.startsWith('sk_test_')
-        : secret.includes('_TEST');
+    const isTestKey = secret.includes('_TEST');
     if (normalized === 'test' && !isTestKey)
       throw new RefundProviderError(
         'REFUND_PROVIDER_MODE_CREDENTIAL_MISMATCH',
@@ -140,7 +142,7 @@ export class RefundProviderClient {
   /** Confirms the original capture really succeeded for the expected amount. */
   async verifyCapture(capture: RefundCapture): Promise<void> {
     const gateway = this.gateway(capture.provider);
-    const secret = this.secret(gateway, capture.providerMode);
+    const secret = this.secret(gateway, capture.providerMode, capture);
     const url =
       gateway === 'PAYSTACK'
         ? `${this.baseUrls.PAYSTACK}/transaction/verify/${encodeURIComponent(capture.reference)}`
@@ -186,11 +188,15 @@ export class RefundProviderClient {
     note: string,
   ): Promise<ProviderRefund> {
     const gateway = this.gateway(capture.provider);
-    const secret = this.secret(gateway, capture.providerMode);
+    const secret = this.secret(gateway, capture.providerMode, capture);
     const url =
       gateway === 'PAYSTACK'
         ? `${this.baseUrls.PAYSTACK}/refund`
         : `${this.baseUrls.FLUTTERWAVE}/v3/transactions/${encodeURIComponent(this.flutterwaveTransaction(capture))}/refund`;
+    if (gateway === 'PAYSTACK') {
+      try { requirePaystackExecution('REFUND'); }
+      catch { throw new RefundProviderError('REFUND_EXECUTION_SUSPENDED', true); }
+    }
     const body =
       gateway === 'PAYSTACK'
         ? {
@@ -232,7 +238,7 @@ export class RefundProviderClient {
     providerRefundId: string,
   ): Promise<ProviderRefund> {
     const gateway = this.gateway(capture.provider);
-    const secret = this.secret(gateway, capture.providerMode);
+    const secret = this.secret(gateway, capture.providerMode, capture);
     const url =
       gateway === 'PAYSTACK'
         ? `${this.baseUrls.PAYSTACK}/refund/${encodeURIComponent(providerRefundId)}`
@@ -267,7 +273,7 @@ export class RefundProviderClient {
     if (gateway !== 'PAYSTACK') return null;
     const transaction = capture.providerTransactionId;
     if (!transaction || !/^\d+$/.test(transaction)) return null;
-    const secret = this.secret(gateway, capture.providerMode);
+    const secret = this.secret(gateway, capture.providerMode, capture);
     const matches: ProviderRefund[] = [];
     const ids = new Set<string>();
     for (let page = 1; page <= 10; page++) {
@@ -397,7 +403,7 @@ export class RefundProviderClient {
           'REFUND_PROVIDER_TRANSACTION_MISMATCH',
           false,
         );
-      const secret = this.secret(gateway, capture.providerMode);
+      const secret = this.secret(gateway, capture.providerMode, capture);
       const { ok, payload } = await this.request(
         `${this.baseUrls.FLUTTERWAVE}/v3/transactions/${encodeURIComponent(transactionId)}/verify`,
         secret,

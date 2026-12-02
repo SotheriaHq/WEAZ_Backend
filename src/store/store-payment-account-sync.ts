@@ -1,3 +1,4 @@
+import { paystackMerchant, requirePaystackExecution } from '../common/utils/paystack-secret';
 import {
   BadRequestException,
   ConflictException,
@@ -265,6 +266,11 @@ export class StorePaymentAccountSynchronizer {
       const current = await tx.storePaymentAccount.findUnique({
         where: { brandId: command.brandId },
       });
+      requirePaystackExecution('DESTINATION');
+      const merchant = paystackMerchant();
+      if (current && (current.paystackMerchantId !== merchant || current.paystackEnvironment !== 'test')) {
+        throw new ConflictException('Previous payout account requires migration review.');
+      }
       if (
         (current?.updatedAt.toISOString() ?? null) !==
         (command.previous?.updatedAt ?? null)
@@ -278,7 +284,7 @@ export class StorePaymentAccountSynchronizer {
         leaseExpiresAt = new Date(now.getTime() + LEASE_MS);
       if (
         active &&
-        (active.commandDigest !== digest ||
+        (active.paystackMerchantId !== merchant || active.paystackEnvironment !== 'test' || active.commandDigest !== digest ||
           (active.leaseExpiresAt && active.leaseExpiresAt > now))
       )
         throw pending();
@@ -311,6 +317,7 @@ export class StorePaymentAccountSynchronizer {
           brandId: command.brandId,
           actorId: command.actorId,
           bankFingerprint: fingerprint,
+          paystackMerchantId: merchant, paystackEnvironment: 'test',
           commandDigest: digest,
           commandEncrypted: this.seal(command.brandId, id, 'command', command),
           operationDigest: context.operation.operationDigest,
@@ -343,6 +350,7 @@ export class StorePaymentAccountSynchronizer {
           current.brandId !== row.brandId ||
           current.commandDigest !== row.commandDigest ||
           current.leaseToken !== row.leaseToken ||
+          current.paystackMerchantId !== paystackMerchant() || current.paystackEnvironment !== 'test' ||
           current.finishedAt ||
           !current.leaseExpiresAt ||
           current.leaseExpiresAt <= now
@@ -606,6 +614,7 @@ export class StorePaymentAccountSynchronizer {
         )
           throw pending();
         const data = {
+          paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
           status: 'ACTIVE' as const,
           provider: 'PAYSTACK',
           countryCode: 'NG',
@@ -680,6 +689,7 @@ export class StorePaymentAccountSynchronizer {
           await tx.storePayoutRecipientRetirement.upsert({
             where: { recipientCode: saved.previous.recipientCode },
             create: {
+              paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
               recipientCode: saved.previous.recipientCode,
               brandId: saved.brandId,
               bankFingerprint: saved.previous.bankFingerprint,
@@ -763,7 +773,7 @@ export class StorePaymentAccountSynchronizer {
       }>
     >`
       SELECT r."recipientCode",r."brandId",r."bankFingerprint" FROM "StorePayoutRecipientRetirement" r
-      WHERE r."retiredAt" IS NULL AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt" <= clock_timestamp())
+      WHERE r."paystackMerchantId"=${paystackMerchant()} AND r."paystackEnvironment"='test' AND r."retiredAt" IS NULL AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt" <= clock_timestamp())
         AND NOT EXISTS (SELECT 1 FROM "StorePaymentAccount" a WHERE a."transferRecipientCode"=r."recipientCode")
         AND NOT EXISTS (SELECT 1 FROM "StorePaymentAccountSync" s WHERE s."brandId"=r."brandId" AND s."finishedAt" IS NULL)
         AND NOT EXISTS (SELECT 1 FROM "Payout" p WHERE p."providerRecipientCode"=r."recipientCode" AND

@@ -1,3 +1,5 @@
+import { UnauthorizedException } from '@nestjs/common';
+import { authenticatedPaystackMerchant } from '../common/utils/paystack-webhook';
 import {
   resolveProductPrice,
   type ProductPriceInput,
@@ -28,7 +30,6 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
-  createHmac,
   randomBytes,
   timingSafeEqual,
 } from 'crypto';
@@ -103,6 +104,7 @@ import {
 import {
   describePaystackSecretEnvKeys,
   resolvePaystackSecret as resolvePaystackSecretFromEnv,
+  assertActivePaystackOrigin, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
 } from 'src/common/utils/paystack-secret';
 import { resolveWebAppBaseUrl } from 'src/common/utils/web-app-url';
 import {
@@ -821,6 +823,8 @@ export class PaymentService implements OnModuleInit {
               cardValidationSessionId:
                 validatedCardSession?.canonicalSessionId ?? null,
               provider: requestedGateway,
+              ...(requestedGateway === 'PAYSTACK' && providerMode !== 'mock'
+                ? { paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test' } : {}),
               providerMode,
               providerReference: null,
               providerTransactionId: null,
@@ -1115,6 +1119,7 @@ export class PaymentService implements OnModuleInit {
       where: { id, buyerId: userId, status: 'ACTIVE', provider: 'PAYSTACK', paymentMethod: PaymentMethod.PAYSTACK },
     }) : null;
     if (!card) throw new BadRequestException('The selected saved card is no longer available.');
+    assertActivePaystackOrigin(card);
     const metadata = this.asObject(card.providerAuthorizationMeta);
     const authorizationCode = this.decryptSavedPaymentMethodAuthorizationCode(card.providerAuthorizationCodeEncrypted);
     const authorizationEmail = this.normalizeCardText(metadata.authorizationEmail);
@@ -1144,11 +1149,12 @@ export class PaymentService implements OnModuleInit {
     userId: string,
     authorization: Record<string, any>,
     email: string,
+    merchant?: string | null,
   ) {
     const card = this.extractPaystackAuthorizationSnapshot(authorization);
     return card
       ? this.upsertVerifiedPaystackCard(tx, userId, card, {
-          authorizationEmail: email,
+          merchant, authorizationEmail: email,
         })
       : null;
   }
@@ -1167,6 +1173,8 @@ export class PaymentService implements OnModuleInit {
       provider: string;
       channel?: string | null;
       providerChannel?: string | null;
+      paystackMerchantId?: string | null;
+      paystackEnvironment?: string | null;
       requestSnapshot?: Prisma.JsonValue | null;
     },
     authorization: PaystackAuthorizationSnapshot | null | undefined,
@@ -1198,6 +1206,7 @@ export class PaymentService implements OnModuleInit {
           // The attempt's payer email is the one Paystack bound the
           // authorization to, and the only email it can be charged under.
           authorizationEmail: this.normalizeCardText(requestSnapshot?.email),
+          merchant: attempt.paystackEnvironment === 'test' ? attempt.paystackMerchantId : null,
           sourcePaymentAttemptId: attempt.id,
         }),
       );
@@ -1216,25 +1225,28 @@ export class PaymentService implements OnModuleInit {
     card: PaystackAuthorizationSnapshot,
     source: {
       authorizationEmail: string | null;
+      merchant?: string | null;
       sourcePaymentAttemptId?: string;
     },
   ) {
     const code = card.authorizationCode;
-    if (!card.reusable || !code) return null;
+    if (!source.merchant || !card.reusable || !code) return null;
     const encrypted = this.encryptSavedPaymentMethodAuthorizationCode(code);
     if (!encrypted)
       throw new InternalServerErrorException(
         'Secure payment-method storage is unavailable.',
       );
-    const signature = card.signature
+    const fingerprint = card.signature
       ? `sig:${card.signature}`
       : `auth-sha256:${createHash('sha256').update(code).digest('hex')}`;
+    const signature = `test:${source.merchant}:${fingerprint}`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'wiez-payment-methods-' + userId}))`;
     const existingDefault = await tx.savedPaymentMethod.findFirst({
       where: { buyerId: userId, status: 'ACTIVE', isDefault: true },
       select: { id: true },
     });
     const fields = {
+      paystackMerchantId: source.merchant, paystackEnvironment: 'test',
       status: 'ACTIVE',
       last4: card.last4,
       brand: card.brand?.slice(0, 32) || null,
@@ -2518,7 +2530,9 @@ export class PaymentService implements OnModuleInit {
       return null;
     }
 
-    if (!this.verifyWebhookSignature(normalizedGateway, payload, context)) {
+    const merchant = normalizedGateway === 'PAYSTACK' && this.isAllowedPaystackWebhookIp(context)
+      ? authenticatedPaystackMerchant(context.headers, context.rawBody) : null;
+    if (normalizedGateway === 'PAYSTACK' ? !merchant : !this.verifyWebhookSignature(normalizedGateway, payload, context)) {
       await this.recordWebhookIngressRejection({
         provider: normalizedGateway,
         rejectionReason: 'INVALID_SIGNATURE',
@@ -2530,7 +2544,7 @@ export class PaymentService implements OnModuleInit {
       this.logger.warn(
         `Rejected ${normalizedGateway} webhook due to signature verification failure`,
       );
-      return null;
+      throw new UnauthorizedException('Invalid provider webhook.');
     }
 
     // These handlers run only after signature verification. Their references
@@ -2538,13 +2552,14 @@ export class PaymentService implements OnModuleInit {
     // unified capture can carry both kinds, so both stores are consulted; each
     // re-reads its own refunds from the provider before acting.
     const eventType = this.extractWebhookEvent(normalizedGateway, payload);
+    if (merchant && eventType?.toLowerCase().startsWith('customeridentification.')) return null;
     if (
       normalizedGateway === 'PAYSTACK' ||
       normalizedGateway === 'FLUTTERWAVE'
     ) {
       const [custom, standard] = await Promise.all([
-        this.queueRefunds?.handleWebhook(normalizedGateway, payload) ?? false,
-        this.standardRefunds?.handleWebhook(normalizedGateway, payload) ?? false,
+        this.queueRefunds?.handleWebhook(normalizedGateway, payload, merchant) ?? false,
+        this.standardRefunds?.handleWebhook(normalizedGateway, payload, merchant) ?? false,
       ]);
       if (custom || standard) return null;
     }
@@ -2555,7 +2570,7 @@ export class PaymentService implements OnModuleInit {
       eventType === 'charge.success' &&
       this.subscriptions
     ) {
-      await this.subscriptions.handleProviderCharge(reference);
+      await this.subscriptions.handleProviderCharge(reference, merchant);
       return null;
     }
     if (!reference) {
@@ -2575,6 +2590,9 @@ export class PaymentService implements OnModuleInit {
       where: { reference },
     });
 
+    if (merchant && attempt && (attempt.paystackMerchantId !== merchant || attempt.paystackEnvironment !== 'test')) {
+      throw new UnauthorizedException('Payment origin does not match the signed event.');
+    }
     if (attempt && String(eventType).toLowerCase().includes('refund')) {
       const queuedCapture = await this.prisma.customOrder.findFirst({
         where: {
@@ -2628,11 +2646,12 @@ export class PaymentService implements OnModuleInit {
       return null;
     }
 
-    const providerEventKey = this.computeWebhookEventKey(
+    const unscopedKey = this.computeWebhookEventKey(
       normalizedGateway,
       payload,
       reference,
     );
+    const providerEventKey = merchant && unscopedKey ? `test:${merchant}:${unscopedKey}` : unscopedKey;
     if (!providerEventKey) {
       await this.recordWebhookIngressRejection({
         provider: normalizedGateway,
@@ -3010,6 +3029,7 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
+    requirePaystackExecution('INITIALIZE');
     const secret = this.getRequiredPaystackSecret('live payment processing');
     const response = await fetch(
       'https://api.paystack.co/transaction/initialize',
@@ -3181,6 +3201,8 @@ export class PaymentService implements OnModuleInit {
     authorizationCode: string,
     authorizationEmail: string | null,
   ): Promise<GatewayInitializationResult> {
+    requirePaystackExecution('INITIALIZE');
+    requirePaystackExecution('SAVED_CHARGE');
     const secret = this.getRequiredPaystackSecret('live payment processing');
     /*
       The authorizing email, NOT the payer email on the form. Paystack binds an
@@ -3285,6 +3307,7 @@ export class PaymentService implements OnModuleInit {
     callbackBaseUrl: string,
     extraPayload: Record<string, any>,
   ): Promise<GatewayInitializationResult> {
+    requirePaystackExecution('INITIALIZE');
     const secret = this.getRequiredPaystackSecret('live payment processing');
     const response = await fetch('https://api.paystack.co/charge', {
       method: 'POST',
@@ -6055,8 +6078,7 @@ export class PaymentService implements OnModuleInit {
   private allowPaymentSimulation(): boolean {
     // Default is false. Simulation must be explicitly enabled for dev/staging only.
     return (
-      (process.env.ALLOW_PAYMENT_SIMULATION ?? 'false').trim().toLowerCase() ===
-      'true'
+      isPaystackSandbox() && process.env.ALLOW_PAYMENT_SIMULATION === 'true'
     );
   }
 
@@ -6184,23 +6206,6 @@ export class PaymentService implements OnModuleInit {
       return true;
     }
 
-    if (gateway === 'PAYSTACK') {
-      if (!this.isAllowedPaystackWebhookIp(context)) {
-        return false;
-      }
-      const secret = this.resolvePaystackSecret();
-      const signature = this.getHeader(context.headers, 'x-paystack-signature');
-      if (!secret || !signature || !context.rawBody) {
-        return false;
-      }
-
-      const expected = createHmac('sha512', secret)
-        .update(context.rawBody)
-        .digest('hex');
-
-      return this.safeCompare(signature, expected);
-    }
-
     if (gateway === 'FLUTTERWAVE') {
       const secret = String(
         process.env.FLUTTERWAVE_WEBHOOK_SECRET_HASH ??
@@ -6230,7 +6235,7 @@ export class PaymentService implements OnModuleInit {
       .trim()
       .toLowerCase();
     if (['1', 'true', 'yes'].includes(disabled)) {
-      return true;
+      return false;
     }
 
     const configuredIps = String(
@@ -7053,6 +7058,7 @@ export class PaymentService implements OnModuleInit {
           },
           select: {
             id: true,
+            paystackMerchantId: true, paystackEnvironment: true,
             providerAuthorizationCodeEncrypted: true,
             providerAuthorizationMeta: true,
             sourcePaymentAttemptId: true,
@@ -7065,6 +7071,7 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
+    assertActivePaystackOrigin(savedMethod);
     const authorizationCode = this.decryptSavedPaymentMethodAuthorizationCode(
       savedMethod.providerAuthorizationCodeEncrypted,
     );
@@ -7244,9 +7251,7 @@ export class PaymentService implements OnModuleInit {
     message: string | null;
     authorization: PaystackAuthorizationSnapshot | null;
   }> {
-    const secret = this.getRequiredPaystackSecret(
-      'Paystack payment verification',
-    );
+    const secret = originatingPaystackSecret(attempt.paystackMerchantId, attempt.paystackEnvironment);
     const response = await fetch(
       `${this.paystackVerificationBaseUrl.replace(/\/$/, '')}/transaction/verify/${encodeURIComponent(attempt.reference)}`,
       {
