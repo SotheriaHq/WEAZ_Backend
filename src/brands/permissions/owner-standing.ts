@@ -62,3 +62,21 @@ export function ownerAllowsDelegatesSql(ownerId: Prisma.Sql): Prisma.Sql {
         OR (standing_owner.status = 'SUSPENDED'::"UserStatus"
           AND standing_owner."adminSuspendedReason" LIKE ${`${AUTO_LOCKOUT_REASON_MARKER}%`})))`;
 }
+
+/**
+ * Prisma counterpart of !ownerRestrictsDelegates, for filtering a brand's
+ * `owner` relation. New purchases use the same standing rule as delegates: a
+ * suspended or deactivated owner's brand takes no new orders, a login lockout
+ * does not stop it.
+ */
+export function ownerInGoodStandingWhere(): Prisma.UserWhereInput {
+  return {
+    OR: [
+      { status: UserStatus.ACTIVE },
+      {
+        status: UserStatus.SUSPENDED,
+        adminSuspendedReason: { startsWith: AUTO_LOCKOUT_REASON_MARKER },
+      },
+    ],
+  };
+}
