@@ -22,6 +22,11 @@ import {
   BrandMemberStatus,
 } from '@prisma/client';
 import type { Request } from 'express';
+import { effectiveBrandPermissions } from 'src/brands/permissions/effective-brand-permissions';
+import {
+  BRAND_PERMISSIONS,
+  type BrandPermissionCode,
+} from 'src/brands/permissions/brand-permissions';
 import {
   CreateProductReviewDto,
   CreateReviewDto,
@@ -1578,7 +1583,11 @@ export class ReviewsService {
     },
   ) {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.CAPTURE);
-    const brandId = await this.resolveBrandIdForUser(userId);
+    // Reviews come from orders: every role that may read orders sees them.
+    const brandId = await this.resolveBrandIdForUser(
+      userId,
+      BRAND_PERMISSIONS.ORDERS_READ,
+    );
     const limit = Math.min(Math.max(query.limit ?? 30, 1), 100);
     const where = this.buildBrandLifecycleReviewWhere(brandId, query);
     const cursorWhere = buildCreatedAtCursorWhere(query.cursor);
@@ -1618,7 +1627,11 @@ export class ReviewsService {
     dto: ReportReviewDto,
   ) {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.CAPTURE);
-    const brandId = await this.resolveBrandIdForUser(userId);
+    // Reporting speaks for the brand to customers: the reply permission.
+    const brandId = await this.resolveBrandIdForUser(
+      userId,
+      BRAND_PERMISSIONS.MESSAGES_REPLY,
+    );
     const review = await this.prisma.review.findUnique({
       where: { id: reviewId },
       include: LIFECYCLE_REVIEW_CONTEXT_INCLUDE,
@@ -2002,29 +2015,53 @@ export class ReviewsService {
   // PRIVATE HELPERS
   // ──────────────────────────────────────────────
 
-  private async resolveBrandIdForUser(userId: string): Promise<string> {
-    const brand = await this.prisma.brand.findFirst({
-      where: {
-        OR: [
-          { ownerId: userId },
-          {
-            members: {
-              some: {
-                userId,
-                status: BrandMemberStatus.ACTIVE,
-              },
-            },
-          },
-        ],
-      },
-      select: { id: true },
-    });
+  /**
+   * The brand whose reviews the actor works on: their own brand, otherwise the
+   * one membership that carries `permission` under the canonical brand rule
+   * (role defaults, grants, suspended-owner restriction). Several qualifying
+   * memberships are refused rather than guessed.
+   */
+  private async resolveBrandIdForUser(
+    userId: string,
+    permission: BrandPermissionCode,
+  ): Promise<string> {
+    const [owned, memberships] = await Promise.all([
+      this.prisma.brand.findUnique({
+        where: { ownerId: userId },
+        select: { id: true },
+      }),
+      this.prisma.brandMember.findMany({
+        where: { userId, status: BrandMemberStatus.ACTIVE },
+        select: { brandId: true },
+      }),
+    ]);
 
-    if (!brand) {
+    if (owned) return owned.id;
+    if (!memberships.length) {
       throw new NotFoundException('Brand not found');
     }
 
-    return brand.id;
+    const permitted: string[] = [];
+    for (const { brandId } of memberships) {
+      const permissions = await effectiveBrandPermissions(
+        this.prisma,
+        userId,
+        brandId,
+      );
+      if (permissions.includes(permission)) permitted.push(brandId);
+    }
+
+    if (!permitted.length) {
+      throw new ForbiddenException(
+        'You do not have permission for this brand action',
+      );
+    }
+    if (permitted.length > 1) {
+      throw new BadRequestException(
+        'Multiple brands found for this account. Use a brand-scoped endpoint.',
+      );
+    }
+    return permitted[0];
   }
 
   private buildBrandLifecycleReviewWhere(

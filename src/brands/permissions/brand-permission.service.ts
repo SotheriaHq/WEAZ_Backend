@@ -15,6 +15,13 @@ import {
   KNOWN_BRAND_PERMISSION_CODES,
   ROLE_DEFAULT_PERMISSIONS,
 } from './brand-permissions';
+import { hasBrandOwnership } from '../brand-ownership';
+import {
+  delegatePermissionsUnderOwner,
+  OWNER_STANDING_SELECT,
+  ownerAllowsDelegatesSql,
+  SUSPENDED_OWNER_STAFF_PERMISSIONS,
+} from './owner-standing';
 
 type PermissionSummaryMember = {
   id: string;
@@ -133,24 +140,8 @@ export class BrandPermissionService {
     brandId: string,
   ): Promise<void> {
     const brand = await this.resolveBrand(brandId);
-    if (brand.ownerId === actorUserId) {
-      return;
-    }
-
-    const actorMembership = await this.prisma.brandMember.findUnique({
-      where: {
-        brandId_userId: {
-          brandId: brand.id,
-          userId: actorUserId,
-        },
-      },
-      select: { role: true, status: true },
-    });
-
-    if (
-      actorMembership?.role === BrandMemberRole.OWNER &&
-      actorMembership.status === BrandMemberStatus.ACTIVE
-    ) {
+    // Legal owner, or an active co-owner while the legal owner is in good standing.
+    if (await hasBrandOwnership(this.prisma, actorUserId, brand)) {
       return;
     }
 
@@ -169,20 +160,28 @@ export class BrandPermissionService {
   /** SQL counterpart of getEffectivePermissions for bounded, joined resource reads. */
   buildPermissionPredicate(userId: string, permission: BrandPermissionCode, brandId: Prisma.Sql, ownerId: Prisma.Sql): Prisma.Sql {
     const validated = this.validatePermissionCode(permission);
-    const roles = [...new Set<BrandMemberRole>([
-      BrandMemberRole.OWNER,
-      ...Object.entries(ROLE_DEFAULT_PERMISSIONS)
-        .filter(([, permissions]) => permissions.some((permission) => permission === validated))
-        .map(([role]) => role as BrandMemberRole),
-    ])];
-    return Prisma.sql`(${ownerId} = ${userId}::uuid OR EXISTS (
+    const roles = [
+      ...new Set<BrandMemberRole>([
+        BrandMemberRole.OWNER,
+        ...Object.entries(ROLE_DEFAULT_PERMISSIONS)
+          .filter(([, permissions]) =>
+            permissions.some((permission) => permission === validated),
+          )
+          .map(([role]) => role as BrandMemberRole),
+      ]),
+    ];
+    // Delegates keep only order and message work while the legal owner is suspended.
+    const ownerGate = SUSPENDED_OWNER_STAFF_PERMISSIONS.has(validated)
+      ? Prisma.sql`TRUE`
+      : ownerAllowsDelegatesSql(ownerId);
+    return Prisma.sql`(${ownerId} = ${userId}::uuid OR (${ownerGate} AND EXISTS (
       SELECT 1 FROM "BrandMember" permission_member
       WHERE permission_member."brandId" = ${brandId} AND permission_member."userId" = ${userId}::uuid
         AND permission_member.status = 'ACTIVE'
         AND (permission_member.role IN (${Prisma.join(roles.map((role) => Prisma.sql`${role}::"BrandMemberRole"`))})
           OR EXISTS (SELECT 1 FROM "BrandPermissionGrant" permission_grant
             WHERE permission_grant."brandMemberId" = permission_member.id AND permission_grant."permissionCode" = ${validated}))
-    ))`;
+    )))`;
   }
 
   async getBrandIdsWithPermission(userId: string, permission: BrandPermissionCode): Promise<string[]> {
@@ -194,13 +193,23 @@ export class BrandPermissionService {
         select: {
           id: true, brandId: true, userId: true, role: true, status: true,
           permissionGrants: { select: { permissionCode: true } },
+          brand: { select: { owner: { select: OWNER_STANDING_SELECT } } },
         },
       }),
     ]);
-    return [...new Set([
-      ...owned.map((brand) => brand.id),
-      ...members.filter((member) => this.summarizeMember(member).effectivePermissions.includes(validated)).map((member) => member.brandId),
-    ])];
+    return [
+      ...new Set([
+        ...owned.map((brand) => brand.id),
+        ...members
+          .filter((member) =>
+            delegatePermissionsUnderOwner(
+              this.summarizeMember(member).effectivePermissions,
+              member.brand.owner,
+            ).includes(validated),
+          )
+          .map((member) => member.brandId),
+      ]),
+    ];
   }
 
   async hasPermission(

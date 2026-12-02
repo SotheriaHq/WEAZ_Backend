@@ -9776,7 +9776,50 @@ export class StoreService {
       throw new NotFoundException('Brand not found');
     }
 
+    // Membership only proves the actor belongs to the brand. Editing the
+    // public profile (contact address, links, tags) needs the profile grant.
+    await this.assertDelegatedBrandPermission(
+      actorUserId,
+      brand,
+      BRAND_PERMISSIONS.BRAND_PROFILE_UPDATE,
+    );
+
     return brand;
+  }
+
+  /**
+   * The legal owner passes; anyone else needs the named brand permission.
+   * Fails closed when the permission service is not wired.
+   */
+  private async assertDelegatedBrandPermission(
+    actorUserId: string,
+    brand: { id: string; ownerId: string },
+    permission: BrandPermissionCode,
+  ): Promise<void> {
+    if (brand.ownerId === actorUserId) return;
+    if (!this.brandPermissionService) {
+      throw new ForbiddenException(
+        'You do not have permission for this brand action',
+      );
+    }
+    await this.brandPermissionService.assertPermission(
+      actorUserId,
+      brand.id,
+      permission,
+    );
+  }
+
+  private async canReadBrandPayouts(
+    actorUserId: string,
+    brand: { id: string; ownerId: string },
+  ): Promise<boolean> {
+    if (brand.ownerId === actorUserId) return true;
+    if (!this.brandPermissionService) return false;
+    return this.brandPermissionService.hasPermission(
+      actorUserId,
+      brand.id,
+      BRAND_PERMISSIONS.PAYOUTS_READ,
+    );
   }
 
   async getStoreStatus(ownerId: string) {
@@ -9867,6 +9910,15 @@ export class StoreService {
       brand,
       paymentAccount,
     );
+    // Staff reach this through a membership. Payout destination details stay
+    // behind `payouts.read`; setup state (status/isReady) stays visible.
+    const paymentAccountSummary = this.summarizePaymentAccount(paymentAccount);
+    const visiblePaymentAccount = (await this.canReadBrandPayouts(
+      ownerId,
+      brand,
+    ))
+      ? paymentAccountSummary
+      : this.redactPaymentAccountSummary(paymentAccountSummary);
 
     return {
       brandId: brand.id,
@@ -9902,7 +9954,25 @@ export class StoreService {
         workingHours: brand.workingHours ?? null,
         timezone: brand.timezone ?? null,
       },
-      paymentAccount: this.summarizePaymentAccount(paymentAccount),
+      paymentAccount: visiblePaymentAccount,
+    };
+  }
+
+  /** Same keys, so clients keep working; only setup state survives. */
+  private redactPaymentAccountSummary(
+    summary: ReturnType<StoreService['summarizePaymentAccount']>,
+  ): ReturnType<StoreService['summarizePaymentAccount']> {
+    const redacted = Object.fromEntries(
+      Object.entries(summary).map(([key, value]): [string, boolean | null] => [
+        key,
+        typeof value === 'boolean' ? false : null,
+      ]),
+    ) as unknown as ReturnType<StoreService['summarizePaymentAccount']>;
+    return {
+      ...redacted,
+      provider: summary.provider,
+      status: summary.status,
+      isReady: summary.isReady,
     };
   }
 
@@ -10272,6 +10342,13 @@ export class StoreService {
     if (!brand) {
       const resolved = await this.resolveBrandByIdOrOwner(ownerId);
       if (resolved) {
+        // Reached through a membership, not ownership: shipping, returns and
+        // refund terms are store settings.
+        await this.assertDelegatedBrandPermission(
+          ownerId,
+          resolved,
+          BRAND_PERMISSIONS.SETTINGS_UPDATE,
+        );
         brand = await this.prisma.brand.findUnique({
           where: { id: resolved.id },
           select: { id: true, responseTimeSla: true },

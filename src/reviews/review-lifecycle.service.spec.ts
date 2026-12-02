@@ -111,6 +111,10 @@ describe('completed-order review lifecycle', () => {
         findFirst: jest.fn(),
         findMany: jest.fn(),
       },
+      brandMember: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn(),
+      },
       reviewPrompt: {
         upsert: jest.fn(async ({ create }: any) => ({
           id: `prompt_${create.targetType}`,
@@ -755,7 +759,7 @@ describe('completed-order review lifecycle', () => {
   });
 
   it('lists brand-owned lifecycle reviews with summary and target breakdown', async () => {
-    prisma.brand.findFirst.mockResolvedValue({ id: 'brand_1' });
+    prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
     prisma.review.findMany
       .mockResolvedValueOnce([buildContextReview()])
       .mockResolvedValueOnce([
@@ -795,12 +799,8 @@ describe('completed-order review lifecycle', () => {
       targetType: ReviewTargetType.PRODUCT,
     });
 
-    expect(prisma.brand.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          OR: expect.arrayContaining([{ ownerId: 'brand_owner_1' }]),
-        }),
-      }),
+    expect(prisma.brand.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { ownerId: 'brand_owner_1' } }),
     );
     expect(prisma.review.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -850,7 +850,7 @@ describe('completed-order review lifecycle', () => {
   });
 
   it('lets a brand report only its own lifecycle reviews without delete power', async () => {
-    prisma.brand.findFirst.mockResolvedValue({ id: 'brand_1' });
+    prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
     prisma.review.findUnique.mockResolvedValue(buildContextReview());
     prisma.review.update.mockResolvedValue(
       buildContextReview({

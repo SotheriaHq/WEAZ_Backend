@@ -11,6 +11,9 @@ describe('BrandPermissionService', () => {
     brandMember: {
       findUnique: jest.fn(),
     },
+    user: {
+      findUnique: jest.fn(),
+    },
     brandPermissionGrant: {
       deleteMany: jest.fn(),
       createMany: jest.fn(),
@@ -22,10 +25,13 @@ describe('BrandPermissionService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    const activeOwner = { status: 'ACTIVE', adminSuspendedReason: null };
     prisma.brand.findFirst.mockResolvedValue({
       id: 'brand-1',
       ownerId: 'owner-1',
+      owner: activeOwner,
     });
+    prisma.user.findUnique.mockResolvedValue(activeOwner);
   });
 
   const mockMember = (

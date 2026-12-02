@@ -582,22 +582,11 @@ export class CommentsV2Service {
       select: { id: true, targetType: true, targetId: true },
     });
     if (!parent) throw new NotFoundException('Comment not found');
-    if (parent.targetType === 'COLLECTION') {
-      const ok = await this.canViewCollection(parent.targetId, requesterId);
-      if (!ok) throw new NotFoundException('Collection not found');
-    }
-    if (parent.targetType === 'COLLECTION_MEDIA') {
-      const ok = await this.canViewMedia(parent.targetId, requesterId);
-      if (!ok) throw new NotFoundException('Media not found');
-    }
-    if (parent.targetType === 'DESIGN') {
-      const ok = await this.canViewDesign(parent.targetId, requesterId);
-      if (!ok) throw new NotFoundException('Design not found');
-    }
-    if (parent.targetType === 'PRODUCT') {
-      const ok = await this.canViewProduct(parent.targetId, requesterId);
-      if (!ok) throw new NotFoundException('Product not found');
-    }
+    await this.assertCanViewCommentTarget(
+      parent.targetType,
+      parent.targetId,
+      requesterId,
+    );
     const limit = Math.min(Math.max(q.limit ?? 20, 1), 50);
     const cursorDate = q.cursor ? new Date(q.cursor) : undefined;
     const items = await this.prisma.commentV2.findMany({
@@ -651,6 +640,12 @@ export class CommentsV2Service {
       where: { id: commentId },
     });
     if (!comment) throw new NotFoundException('Comment not found');
+    // Engaging with a comment needs the same right as reading it.
+    await this.assertCanViewCommentTarget(
+      comment.targetType,
+      comment.targetId,
+      userId,
+    );
 
     const threaded = await retryDatabaseTransaction(() => this.prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<Array<{ id: string; threadsCount: number }>>`
@@ -767,12 +762,41 @@ export class CommentsV2Service {
     return { success: true };
   }
 
-  async getStats(commentId: string) {
+  async getStats(commentId: string, requesterId?: string) {
     const c = await this.prisma.commentV2.findUnique({
       where: { id: commentId },
     });
     if (!c) throw new NotFoundException('Comment not found');
+    await this.assertCanViewCommentTarget(
+      c.targetType,
+      c.targetId,
+      requesterId,
+    );
     return { threadCount: c.threadsCount, replyCount: c.replyCount };
+  }
+
+  /** Comments on hidden content are as hidden as the content (404, not 403). */
+  private async assertCanViewCommentTarget(
+    targetType: CommentTarget | string,
+    targetId: string,
+    requesterId: string | undefined,
+  ) {
+    if (targetType === 'COLLECTION') {
+      const ok = await this.canViewCollection(targetId, requesterId);
+      if (!ok) throw new NotFoundException('Collection not found');
+    }
+    if (targetType === 'COLLECTION_MEDIA') {
+      const ok = await this.canViewMedia(targetId, requesterId);
+      if (!ok) throw new NotFoundException('Media not found');
+    }
+    if (targetType === 'DESIGN') {
+      const ok = await this.canViewDesign(targetId, requesterId);
+      if (!ok) throw new NotFoundException('Design not found');
+    }
+    if (targetType === 'PRODUCT') {
+      const ok = await this.canViewProduct(targetId, requesterId);
+      if (!ok) throw new NotFoundException('Product not found');
+    }
   }
 
   // Unified comment list for a collection: includes comments made on the collection
