@@ -278,15 +278,20 @@ export class TokenService {
     );
   }
 
+  // The tag also binds the session's issued account revision. A credential
+  // change (password change) re-issues the session under a new revision, so
+  // secrets from before it stop verifying: they are refused as invalid, and
+  // never mistaken for reuse that would end the newly secured session.
   private refreshLineageTag(
     key: string,
     sessionId: string,
     generation: number,
     nonceHex: string,
+    authVersion: number,
   ): Buffer {
     return createHmac('sha256', key)
       .update(
-        `${REFRESH_LINEAGE_CONTEXT}|${sessionId.toLowerCase()}|${generation}|${nonceHex}`,
+        `${REFRESH_LINEAGE_CONTEXT}|${sessionId.toLowerCase()}|${authVersion}|${generation}|${nonceHex}`,
       )
       .digest()
       .subarray(0, 16);
@@ -299,7 +304,11 @@ export class TokenService {
    * an authentic secret from an earlier generation of this one session —
    * proof of reuse — without keeping any history of consumed secrets.
    */
-  private mintRefreshSecret(sessionId: string, generation: number): string {
+  private mintRefreshSecret(
+    sessionId: string,
+    generation: number,
+    authVersion: number,
+  ): string {
     if (
       !Number.isSafeInteger(generation) ||
       generation < 0 ||
@@ -315,6 +324,7 @@ export class TokenService {
       sessionId,
       generation,
       nonce.toString('hex'),
+      authVersion,
     );
     return Buffer.concat([prefix, nonce, tag]).toString('hex');
   }
@@ -327,6 +337,7 @@ export class TokenService {
   private authenticRefreshGeneration(
     sessionId: string,
     secret: string,
+    authVersion: number,
   ): number | null {
     const bytes = Buffer.from(secret, 'hex');
     if (bytes.length !== 32) return null;
@@ -338,7 +349,13 @@ export class TokenService {
       if (
         timingSafeEqual(
           tag,
-          this.refreshLineageTag(key, sessionId, generation, nonceHex),
+          this.refreshLineageTag(
+            key,
+            sessionId,
+            generation,
+            nonceHex,
+            authVersion,
+          ),
         )
       ) {
         matched = true;
@@ -358,7 +375,11 @@ export class TokenService {
   ): Promise<PresentedRefresh> {
     if (await this.verifyRefreshSecret(secret, stored.tokenHash))
       return { kind: 'current' };
-    const generation = this.authenticRefreshGeneration(stored.id, secret);
+    const generation = this.authenticRefreshGeneration(
+      stored.id,
+      secret,
+      stored.issuedAuthVersion,
+    );
     if (generation !== null && generation < stored.refreshGeneration) {
       return { kind: 'replayed', generation };
     }
@@ -481,7 +502,7 @@ export class TokenService {
     tx: Prisma.TransactionClient, parent?: RefreshToken | null,
   ) {
     const sessionId = uuidv4();
-    const secret = this.mintRefreshSecret(sessionId, 0);
+    const secret = this.mintRefreshSecret(sessionId, 0, issuedAuthVersion);
     const expiresAt = new Date(
       Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity),
     );
@@ -512,7 +533,11 @@ export class TokenService {
     parent?: RefreshToken | null,
   ) {
     const nextGeneration = currentToken.refreshGeneration + 1;
-    const secret = this.mintRefreshSecret(currentToken.id, nextGeneration);
+    const secret = this.mintRefreshSecret(
+      currentToken.id,
+      nextGeneration,
+      currentToken.issuedAuthVersion,
+    );
     const expiresAt = new Date(
       Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity),
     );
@@ -899,7 +924,11 @@ export class TokenService {
     if (ttl <= 0)
       throw new UnauthorizedException('Admin session expired. Sign in again.');
     const nextGeneration = session.refreshGeneration + 1;
-    const secret = this.mintRefreshSecret(sessionId, nextGeneration);
+    const secret = this.mintRefreshSecret(
+      sessionId,
+      nextGeneration,
+      after.authVersion,
+    );
     const updated = await tx.refreshToken.updateMany({
       where: {
         id: sessionId,

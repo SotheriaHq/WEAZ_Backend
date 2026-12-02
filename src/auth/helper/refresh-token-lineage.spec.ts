@@ -338,6 +338,51 @@ describe('refresh-token lineage and reuse detection', () => {
     });
   });
 
+  it('refuses a secret from before a password change as invalid, never as reuse', async () => {
+    // A password change re-issues the session under the next account revision
+    // (rotatePasswordSessionInTransaction). Emulated here on the row itself.
+    const changer = {
+      ...user,
+      id: '33333333-3333-4333-8333-333333333333',
+    };
+    users.set(changer.id, changer);
+    try {
+      const before = await signIn(changer);
+      const row = rows.get(sessionOf(before));
+      const after = (service as any).mintRefreshSecret(
+        row.id,
+        row.refreshGeneration + 1,
+        changer.authVersion + 1,
+      );
+      Object.assign(row, {
+        tokenHash: (service as any).hashRefreshSecret(after),
+        issuedAuthVersion: changer.authVersion + 1,
+        refreshGeneration: row.refreshGeneration + 1,
+        refreshRotatedAt: new Date(),
+      });
+      users.set(changer.id, {
+        ...changer,
+        authVersion: changer.authVersion + 1,
+      });
+
+      // Inside the crossing window: 401, not 409.
+      const early = await caught(refresh(before));
+      expect(early).toBeInstanceOf(UnauthorizedException);
+      // After it: still 401, and the newly secured session survives.
+      ageRotation(before);
+      await expect(caught(refresh(before))).resolves.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      expect(rows.has(sessionOf(before))).toBe(true);
+      expect(history).toEqual([]);
+      await expect(refresh(`${row.id}.${after}`)).resolves.toMatchObject({
+        accessToken: 'access-token',
+      });
+    } finally {
+      users.delete(changer.id);
+    }
+  });
+
   it('never writes a secret or hash to the logs or the error', async () => {
     const t0 = await signIn();
     await refresh(t0);
