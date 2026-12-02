@@ -8,6 +8,10 @@ import {
 import { UserStatus } from '@prisma/client';
 import { createHmac } from 'crypto';
 import { PrismaService } from 'src/prisma/prisma.service';
+import {
+  AUTO_LOCKOUT_REASON_MARKER,
+  LOGIN_LOCKOUT_SUSPENSION_REASON,
+} from './login-lockout.constants';
 
 /**
  * Progressive login lockout policy (OWASP-aligned):
@@ -24,10 +28,7 @@ import { PrismaService } from 'src/prisma/prisma.service';
  * login codes carry their own proofs and rate limits.
  */
 
-export const LOGIN_LOCKOUT_SUSPENSION_REASON =
-  'Automatic security suspension: too many failed login attempts';
-
-const AUTO_LOCKOUT_REASON_MARKER = 'Automatic security suspension';
+export { LOGIN_LOCKOUT_SUSPENSION_REASON };
 
 const DEFAULT_MAX_ATTEMPTS = 7;
 const DEFAULT_ATTEMPT_WINDOW_HOURS = 24;

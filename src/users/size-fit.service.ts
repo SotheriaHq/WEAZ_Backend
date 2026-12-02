@@ -1026,6 +1026,23 @@ export class SizeFitService {
       };
     }
 
+    // A re-share must never override the owner's own decision to revoke or
+    // reject this viewer; only the owner can grant that person access again.
+    const existingShare = await (
+      this.prisma as any
+    ).userSizeFitShare.findUnique({
+      where: shareKey,
+      select: { status: true },
+    });
+    if (
+      existingShare?.status === SIZE_FIT_SHARE_STATUS.REVOKED ||
+      existingShare?.status === SIZE_FIT_SHARE_STATUS.REJECTED
+    ) {
+      throw new ForbiddenException(
+        'You cannot share this size fitting profile with that person',
+      );
+    }
+
     const shared = await (this.prisma as any).userSizeFitShare.upsert({
       where: shareKey,
       update: {

@@ -18,6 +18,9 @@ import { NotificationsService } from './notifications.service';
 import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
 import { RolesGuard } from 'src/auth/guard/role.guard';
 import { Roles } from 'src/auth/decorator/roles.decorator';
+import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
+import { RequirePermissions } from 'src/admin/decorators/require-permissions.decorator';
+import { AdminPermissionGuard } from 'src/admin/guards/admin-permission.guard';
 import { ListNotificationsQueryDto } from './dto';
 import {
   DeactivateCurrentPushTokenDto,
@@ -41,8 +44,9 @@ export class NotificationsController {
    * receipt-error histogram for the window. Powers Phase 3 observability.
    */
   @Get('push/metrics')
-  @UseGuards(RolesGuard)
+  @UseGuards(RolesGuard, AdminPermissionGuard)
   @Roles(Role.SuperAdmin, Role.Admin)
+  @RequirePermissions(ADMIN_PERMISSIONS.ALERTS_READ)
   async pushMetrics(@Query('windowHours') windowHours?: string) {
     const parsed = Number(windowHours);
     const hours =

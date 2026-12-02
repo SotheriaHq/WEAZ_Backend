@@ -9,7 +9,6 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { IsPublic } from 'src/auth/decorator/is-public.decorator';
 import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from 'src/auth/guard/optional-jwt-auth.guard';
 import { CommentsV2Service } from './commentsv2.service';
@@ -182,10 +181,10 @@ export class CommentsV2Controller {
     return this.service.softDelete(id, req.user.id);
   }
 
-  // Stats — aggregate counts only, no viewer-specific data.
-  @IsPublic()
+  // Stats — aggregate counts only; hidden when the commented content is hidden.
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('comments/:id/stats')
-  stats(@Param('id') id: string) {
-    return this.service.getStats(id);
+  stats(@Param('id') id: string, @Req() req: any) {
+    return this.service.getStats(id, req.user?.id);
   }
 }

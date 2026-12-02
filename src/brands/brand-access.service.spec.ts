@@ -13,12 +13,20 @@ describe('BrandAccessService', () => {
       findMany: jest.fn(),
       findUnique: jest.fn(),
     },
+    user: {
+      findUnique: jest.fn(),
+    },
   };
 
   const service = new BrandAccessService(prisma);
 
   beforeEach(() => {
     jest.clearAllMocks();
+    // The legal owner is in good standing unless a test says otherwise.
+    prisma.user.findUnique.mockResolvedValue({
+      status: 'ACTIVE',
+      adminSuspendedReason: null,
+    });
   });
 
   it('owner can access own brand', async () => {
