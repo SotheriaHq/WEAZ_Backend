@@ -64,6 +64,10 @@ import { createHash, randomBytes, randomInt } from 'crypto';
 import { TrustedDeviceService } from './helper/trusted-device.service';
 import { LoginLockoutService } from './helper/login-lockout.service';
 import {
+  burnSpentEmailCode,
+  reserveEmailCodeAttempt,
+} from './helper/email-code-attempts';
+import {
   PasswordPolicyContext,
   validatePasswordPolicy,
 } from './helper/password-policy.helper';
@@ -99,6 +103,11 @@ const RESET_REQUEST_SUPPRESSION_MS = 2 * 60 * 1000;
 const EMAIL_LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
 const PASSWORD_SETUP_TOKEN_TTL_MS = 15 * 60 * 1000;
 const EMAIL_LOGIN_CODE_MAX_ATTEMPTS = 5;
+/** Per-account issuance budget for public email login codes (mirrors the route's per-IP 3/15 min). */
+const EMAIL_LOGIN_CODE_ISSUE_LIMIT = 3;
+const EMAIL_LOGIN_CODE_ISSUE_WINDOW_MS = 15 * 60 * 1000;
+/** Email-change confirmation token: 64 hex characters, a dot, the bound authVersion. */
+const EMAIL_CHANGE_TOKEN_PATTERN = /^[a-f0-9]{64}\.(\d{1,10})$/;
 const INVISIBLE_AUTH_SPACING_REGEX =
   /[\u00A0\u1680\u180E\u2000-\u200D\u202F\u205F\u2060\u3000\uFEFF]/g;
 
@@ -890,7 +899,8 @@ export class AuthService {
       );
       const user = await this.validateUser(identifier, dto.password);
       if (!user) {
-        throw new UnauthorizedException('Invalid email or password');
+        // Same body as a wrong password for a real account (C04-03).
+        throw this.loginLockout.buildInvalidCredentialsException();
       }
 
       let accessToken: string;
@@ -1365,53 +1375,29 @@ export class AuthService {
     };
   }
 
+  /**
+   * One answer for every address (C04-03). The real methods of an account used
+   * to be returned here, and an unknown address got none, so one request told
+   * anyone whether an address has an account. Every sign-in method is offered;
+   * each one then decides eligibility itself with its own uniform response
+   * (password: generic 401 and lockout; Google: proof of the Google account;
+   * email code: "if this account exists"). No account is read, so the timing
+   * carries nothing either.
+   */
   async getLoginOptions(email: string) {
-    const genericResponse = {
-      requestId: uuidv4(),
-      methods: {
-        password: false,
-        google: false,
-        passwordSetupAvailable: false,
-      },
-      message: 'Continue with an available sign-in method.',
-    };
-
     const normalizedEmail = email?.trim().toLowerCase();
     if (!normalizedEmail) {
       throw new BadRequestException('Email is required');
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { email: normalizedEmail },
-      select: {
-        id: true,
-        status: true,
-        password: true,
-        passwordCredentialStatus: true,
-        authIdentities: {
-          select: { provider: true },
-        },
-      },
-    });
-
-    if (!user || user.status !== UserStatus.ACTIVE) {
-      return genericResponse;
-    }
-
-    const hasGoogle = user.authIdentities.some(
-      (identity) => identity.provider === AuthProvider.GOOGLE,
-    );
     return {
-      requestId: genericResponse.requestId,
+      requestId: uuidv4(),
       methods: {
-        password: this.hasLocalPassword(user),
-        google: hasGoogle,
-        passwordSetupAvailable:
-          hasGoogle &&
-          user.passwordCredentialStatus === PasswordCredentialStatus.NOT_SET &&
-          !user.password,
+        password: true,
+        google: true,
+        passwordSetupAvailable: false,
       },
-      message: genericResponse.message,
+      message: 'Continue with an available sign-in method.',
     };
   }
 
@@ -1475,7 +1461,25 @@ export class AuthService {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + EMAIL_LOGIN_CODE_TTL_MS);
 
-    await withSecurityTransaction(this.prisma, async (tx) => {
+    const issued = await withSecurityTransaction(this.prisma, async (tx) => {
+      // The route throttle counts per network address only. The account row
+      // lock serialises issuers so the per-account budget below is exact:
+      // distributed callers can neither flood the mailbox nor mint a fresh
+      // attempt budget with every request.
+      await lockSecurityAccount(tx, user.id);
+      const recentlyIssued = await tx.emailLoginCode.count({
+        where: {
+          userId: user.id,
+          purpose,
+          createdAt: {
+            gt: new Date(now.getTime() - EMAIL_LOGIN_CODE_ISSUE_WINDOW_MS),
+          },
+        },
+      });
+      if (recentlyIssued >= EMAIL_LOGIN_CODE_ISSUE_LIMIT) {
+        return false;
+      }
+
       await tx.emailLoginCode.updateMany({
         where: {
           userId: user.id,
@@ -1495,7 +1499,16 @@ export class AuthService {
           expiresAt,
         },
       });
+      return true;
     });
+
+    if (!issued) {
+      // Same response as a sent code: the caller learns nothing new.
+      this.logger.log(
+        `Email login code suppressed for user ${user.id}: per-account issue budget reached`,
+      );
+      return genericResponse;
+    }
 
     const emailContent = emailTemplates.emailLoginCodeEmail(
       code,
@@ -1580,7 +1593,15 @@ export class AuthService {
       orderBy: { createdAt: 'desc' },
     });
 
-    if (!activeCode || activeCode.attempts >= EMAIL_LOGIN_CODE_MAX_ATTEMPTS) {
+    if (
+      !activeCode ||
+      !(await reserveEmailCodeAttempt(
+        this.prisma,
+        activeCode.id,
+        EMAIL_LOGIN_CODE_MAX_ATTEMPTS,
+        now,
+      ))
+    ) {
       throw new BadRequestException('Invalid or expired verification code');
     }
 
@@ -1589,15 +1610,12 @@ export class AuthService {
       submittedCode,
     ).catch(() => false);
     if (!valid) {
-      await withSecurityWrite(this.prisma, async (tx) => tx.emailLoginCode.update({
-        where: { id: activeCode.id },
-        data: {
-          attempts: { increment: 1 },
-          ...(activeCode.attempts + 1 >= EMAIL_LOGIN_CODE_MAX_ATTEMPTS
-            ? { usedAt: now }
-            : {}),
-        },
-      }));
+      await burnSpentEmailCode(
+        this.prisma,
+        activeCode.id,
+        EMAIL_LOGIN_CODE_MAX_ATTEMPTS,
+        now,
+      );
       throw new BadRequestException('Invalid or expired verification code');
     }
 
@@ -2027,6 +2045,10 @@ export class AuthService {
         });
 
       if (!user) {
+        await this.loginLockout.registerUnmatchedIdentifierFailure(
+          normalizedLower,
+          () => this.runPasswordDecoy(password),
+        );
         return null;
       }
 
@@ -2046,6 +2068,12 @@ export class AuthService {
           passwordCredentialStatus,
         })
       ) {
+        // An account without a password (Google-only) answers exactly like an
+        // identifier with no account at all.
+        await this.loginLockout.registerUnmatchedIdentifierFailure(
+          normalizedLower,
+          () => this.runPasswordDecoy(password),
+        );
         return null;
       }
 
@@ -2060,62 +2088,106 @@ export class AuthService {
 
       // Lockout gates run BEFORE password verification: while locked (or
       // suspended by the lockout policy) the password is never evaluated.
+      // The snapshot check is the cheap fast path; the claim below is the
+      // authoritative one.
       this.loginLockout.assertLoginAllowed(lockoutState);
 
-      const isPasswordValid = await this.passwordService
-        .verifyPassword(hashedPassword!, password)
-        .catch((verifyError) => {
-          this.logger.error('Password verification failed:', verifyError);
-          return false;
+      // One evaluation per account at a time (see claimPasswordEvaluation).
+      // Everything the decision depends on is re-read under the lease, so a
+      // failure, suspension or password reset that committed while this
+      // request was in flight is honoured.
+      const lease = await this.loginLockout.claimPasswordEvaluation(user.id);
+      try {
+        let currentState = lockoutState;
+        let currentHash = hashedPassword;
+        let currentStatus = user.status;
+        if (lease) {
+          const fresh = await this.prisma.user.findUnique({
+            where: { id: user.id },
+            select: {
+              status: true,
+              adminSuspendedReason: true,
+              failedLoginAttempts: true,
+              lastFailedLoginAt: true,
+              password: true,
+              passwordCredentialStatus: true,
+            },
+          });
+          if (!fresh || !this.hasLocalPassword(fresh)) {
+            return null;
+          }
+          currentState = {
+            id: user.id,
+            status: fresh.status,
+            adminSuspendedReason: fresh.adminSuspendedReason,
+            failedLoginAttempts: fresh.failedLoginAttempts,
+            lastFailedLoginAt: fresh.lastFailedLoginAt,
+            // The lease is ours; it is not a lock against this request.
+            loginLockedUntil: null,
+          };
+          currentHash = fresh.password;
+          currentStatus = fresh.status;
+          this.loginLockout.assertLoginAllowed(currentState);
+        }
+
+        const isPasswordValid = await this.passwordService
+          .verifyPassword(currentHash!, password)
+          .catch((verifyError) => {
+            this.logger.error('Password verification failed:', verifyError);
+            return false;
+          });
+
+        if (!isPasswordValid) {
+          if (!this.loginLockout.isEnabled()) {
+            return null;
+          }
+
+          const attemptResult =
+            await this.loginLockout.registerFailedPasswordAttempt(currentState);
+
+          if (attemptResult.suspended) {
+            this.notifyLoginLockoutSuspension(user.id);
+            throw this.loginLockout.buildSuspendedException();
+          }
+
+          if (attemptResult.lockSeconds) {
+            throw this.loginLockout.buildJustLockedException(attemptResult);
+          }
+
+          throw this.loginLockout.buildInvalidCredentialsException();
+        }
+
+        if (currentStatus !== UserStatus.ACTIVE) {
+          throw new UnauthorizedException(
+            'User account is suspended or deactivated. Submit a reactivation request.',
+          );
+        }
+
+        if (
+          user.mustResetPassword &&
+          (user.role === Role.Admin || user.role === Role.SuperAdmin)
+        ) {
+          throw new UnauthorizedException(
+            'Password reset required for this admin account before login',
+          );
+        }
+
+        await this.loginLockout.registerSuccessfulLogin({
+          id: user.id,
+          failedLoginAttempts: currentState.failedLoginAttempts,
+          loginLockedUntil,
         });
 
-      if (!isPasswordValid) {
-        if (!this.loginLockout.isEnabled()) {
-          return null;
-        }
+        // Migrate hashes still carrying the old (64 MiB, p=8) parameters. This
+        // is the only moment the plaintext is available, and it runs off the
+        // response path so the user never waits for it.
+        this.rehashPasswordIfStale(user.id, currentHash!, password);
 
-        const attemptResult =
-          await this.loginLockout.registerFailedPasswordAttempt(lockoutState);
-
-        if (attemptResult.suspended) {
-          this.notifyLoginLockoutSuspension(user.id);
-          throw this.loginLockout.buildSuspendedException();
-        }
-
-        if (attemptResult.lockSeconds) {
-          throw this.loginLockout.buildJustLockedException(attemptResult);
-        }
-
-        throw this.loginLockout.buildInvalidCredentialsException(attemptResult);
+        return publicUser as AuthUser;
+      } finally {
+        // Conditional on the lease value: never clears a lock written above.
+        await this.loginLockout.releasePasswordEvaluation(user.id, lease);
       }
-
-      if (user.status !== UserStatus.ACTIVE) {
-        throw new UnauthorizedException(
-          'User account is suspended or deactivated. Submit a reactivation request.',
-        );
-      }
-
-      if (
-        user.mustResetPassword &&
-        (user.role === Role.Admin || user.role === Role.SuperAdmin)
-      ) {
-        throw new UnauthorizedException(
-          'Password reset required for this admin account before login',
-        );
-      }
-
-      await this.loginLockout.registerSuccessfulLogin({
-        id: user.id,
-        failedLoginAttempts,
-        loginLockedUntil,
-      });
-
-      // Migrate hashes still carrying the old (64 MiB, p=8) parameters. This is
-      // the only moment the plaintext is available, and it runs off the response
-      // path so the user never waits for it.
-      this.rehashPasswordIfStale(user.id, hashedPassword!, password);
-
-      return publicUser as AuthUser;
     } catch (error) {
       if (error instanceof HttpException) {
         throw error;
@@ -2123,6 +2195,25 @@ export class AuthService {
       this.logger.error('User validation error:', error);
       return null;
     }
+  }
+
+  private decoyPasswordHash?: Promise<string>;
+
+  /**
+   * The password-hash work a real account costs, spent on a throwaway hash so
+   * an unknown or passwordless identifier does not answer measurably faster.
+   * The decoy is made with the current parameters, like every fresh hash.
+   */
+  private runPasswordDecoy(password: string): Promise<boolean> {
+    this.decoyPasswordHash ??= this.passwordService.hashPassword(
+      randomBytes(24).toString('hex'),
+    );
+    return this.decoyPasswordHash
+      .then((hash) => this.passwordService.verifyPassword(hash, password))
+      .catch(() => {
+        this.decoyPasswordHash = undefined;
+        return false;
+      });
   }
 
   /**
@@ -2607,14 +2698,27 @@ export class AuthService {
     if (typeof email !== 'string' || !email.trim()) {
       throw new BadRequestException('Invalid verification code');
     }
-    const user = await this.prisma.user.findUnique({ where: { email } });
-    if (!user) throw new BadRequestException('User not found');
-    if (user.isEmailVerified) return { message: 'Email already verified' };
+    // Public endpoint: an unknown address, a verified address and a wrong code
+    // must look the same, or it becomes an account and verification-status
+    // lookup. Only the holder of the live code learns anything.
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+    });
+    if (!user) throw new BadRequestException('Invalid verification code');
+    if (user.isEmailVerified) {
+      if (storedEmailTokenMatches(user.emailVerificationCode, code)) {
+        return { message: 'Email already verified' };
+      }
+      throw new BadRequestException('Invalid verification code');
+    }
     this.assertLiveVerificationCode(user.emailVerificationCode, code);
-    await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
-      where: { email },
-      data: { isEmailVerified: true, emailVerificationCode: null },
-    }));
+    await withSecurityWrite(this.prisma, async (tx) =>
+      tx.user.update({
+        where: { id: user.id },
+        data: { isEmailVerified: true, emailVerificationCode: null },
+      }),
+    );
     try {
       await this.notifications.create(user.id, NotificationType.SIGNUP, {
         payload: { action: 'EMAIL_VERIFIED', targetUrl: '/' },
@@ -2788,7 +2892,12 @@ export class AuthService {
     if (
       !activeCode ||
       !activeCode.pendingValue ||
-      activeCode.attempts >= EMAIL_LOGIN_CODE_MAX_ATTEMPTS
+      !(await reserveEmailCodeAttempt(
+        this.prisma,
+        activeCode.id,
+        EMAIL_LOGIN_CODE_MAX_ATTEMPTS,
+        now,
+      ))
     ) {
       throw new BadRequestException('Invalid or expired verification code');
     }
@@ -2799,17 +2908,14 @@ export class AuthService {
     ).catch(() => false);
 
     if (!valid) {
-      await withSecurityWrite(this.prisma, async (tx) => tx.emailLoginCode.update({
-        where: { id: activeCode.id },
-        data: {
-          attempts: { increment: 1 },
-          // Burn the code once the attempt budget is spent, so a wrong guess
-          // cannot be retried indefinitely against a live code.
-          ...(activeCode.attempts + 1 >= EMAIL_LOGIN_CODE_MAX_ATTEMPTS
-            ? { usedAt: now }
-            : {}),
-        },
-      }));
+      // Burn the code once the attempt budget is spent, so a wrong guess
+      // cannot be retried indefinitely against a live code.
+      await burnSpentEmailCode(
+        this.prisma,
+        activeCode.id,
+        EMAIL_LOGIN_CODE_MAX_ATTEMPTS,
+        now,
+      );
       throw new BadRequestException('Invalid or expired verification code');
     }
 
@@ -2852,9 +2958,11 @@ export class AuthService {
         email: true,
         password: true,
         passwordCredentialStatus: true,
+        authVersion: true,
+        status: true,
       },
     });
-    if (!user) {
+    if (!user || user.status !== UserStatus.ACTIVE) {
       throw new UnauthorizedException('User not found');
     }
 
@@ -2889,18 +2997,73 @@ export class AuthService {
       throw new BadRequestException('That email address is already in use');
     }
 
-    const rawToken = randomBytes(32).toString('hex');
+    // The link is bound to the account's current authority revision. Any
+    // credential transition (password reset, change or setup, logout-all,
+    // admin reset) increments `authVersion` and so retires a pending change
+    // that an earlier, possibly hostile, session requested. The revision is
+    // inside the hashed token, so it cannot be edited without the lookup
+    // failing.
+    const rawToken = `${randomBytes(32).toString('hex')}.${user.authVersion}`;
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
     const expiresAt = new Date(Date.now() + EMAIL_LINK_TTL_MS);
 
-    await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
-      where: { id: userId },
-      data: {
-        pendingEmail: normalizedEmail,
-        pendingEmailTokenHash: tokenHash,
-        pendingEmailExpiresAt: expiresAt,
+    // D-3: the pending change and the security notice to the CURRENT address
+    // commit together. The notice goes through the durable email outbox in
+    // this transaction, so a pending change can never exist without its
+    // notice queued; if the outbox write fails, nothing is recorded and the
+    // request fails. The destination is the address read from the account,
+    // never anything the client sent. The write is conditional on the state
+    // the password was checked against, so a reset, suspension or completed
+    // change that lands meanwhile wins.
+    const notice = emailTemplates.emailChangeRequestedSecurityAlertEmail(
+      user.email,
+      normalizedEmail,
+      this.emailService.getAppName(),
+    );
+    const noticeQueued = await withSecurityTransaction(
+      this.prisma,
+      async (tx) => {
+        const recorded = await tx.user.updateMany({
+          where: {
+            id: userId,
+            email: user.email,
+            authVersion: user.authVersion,
+            status: UserStatus.ACTIVE,
+          },
+          data: {
+            pendingEmail: normalizedEmail,
+            pendingEmailTokenHash: tokenHash,
+            pendingEmailExpiresAt: expiresAt,
+          },
+        } as any);
+        if (recorded.count !== 1) {
+          throw new ConflictException({
+            code: 'ACCOUNT_CHANGED',
+            message:
+              'Your account changed while this request was made. Sign in again and retry.',
+          });
+        }
+        return this.emailService.send(
+          user.email,
+          notice.subject,
+          notice.html,
+          notice.text,
+          {
+            recipientUserId: userId,
+            scenarioKey: 'auth.email_change.requested',
+            priority: EmailPriority.P0_SECURITY,
+            idempotencyKey: `auth:email-change-requested:${userId}:${tokenHash}`,
+          },
+          tx,
+        );
       },
-    } as any));
+    );
+    this.logEmailDispatchOutcome({
+      scenarioKey: 'auth.email_change.requested',
+      userId,
+      recipientEmail: user.email,
+      result: noticeQueued,
+    });
 
     const confirmLink = buildEmailChangeConfirmationLink(rawToken);
     const emailContent = emailTemplates.confirmEmailChangeEmail(
@@ -2934,11 +3097,26 @@ export class AuthService {
   }
 
   async confirmEmailChange(token: string) {
-    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const invalidLink = () =>
+      new BadRequestException('Invalid or expired email change link');
+    const rawToken = typeof token === 'string' ? token.trim() : '';
+    // `<64 hex>.<authVersion>` — see requestEmailChange. Links issued before
+    // the revision was bound carry no revision and are refused; they expired
+    // within 15 minutes anyway.
+    const parsed = EMAIL_CHANGE_TOKEN_PATTERN.exec(rawToken);
+    const boundAuthVersion = parsed ? Number(parsed[1]) : NaN;
+    if (!Number.isSafeInteger(boundAuthVersion)) {
+      throw invalidLink();
+    }
+
+    const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+    const now = new Date();
     const user = await this.prisma.user.findFirst({
       where: {
         pendingEmailTokenHash: tokenHash,
-        pendingEmailExpiresAt: { gt: new Date() },
+        pendingEmailExpiresAt: { gt: now },
+        authVersion: boundAuthVersion,
+        status: UserStatus.ACTIVE,
       },
       select: {
         id: true,
@@ -2948,22 +3126,48 @@ export class AuthService {
     } as any);
 
     if (!user || !user.pendingEmail) {
-      throw new BadRequestException('Invalid or expired email change link');
+      throw invalidLink();
     }
 
     const previousEmail = user.email;
     const nextEmail = user.pendingEmail;
 
-    await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
-      where: { id: user.id },
-      data: {
-        email: nextEmail,
-        pendingEmail: null,
-        pendingEmailTokenHash: null,
-        pendingEmailExpiresAt: null,
-        isEmailVerified: true,
-      },
-    } as any));
+    // One conditional write decides and applies: the token, its expiry, the
+    // bound revision and the account status are re-checked by the statement
+    // itself, so a password reset or suspension that lands between the read
+    // above and this write still wins.
+    try {
+      const applied = await withSecurityWrite(this.prisma, async (tx) =>
+        tx.user.updateMany({
+          where: {
+            id: user.id,
+            pendingEmailTokenHash: tokenHash,
+            pendingEmail: nextEmail,
+            pendingEmailExpiresAt: { gt: now },
+            authVersion: boundAuthVersion,
+            status: UserStatus.ACTIVE,
+          },
+          data: {
+            email: nextEmail,
+            pendingEmail: null,
+            pendingEmailTokenHash: null,
+            pendingEmailExpiresAt: null,
+            isEmailVerified: true,
+          },
+        } as any),
+      );
+      if (applied.count !== 1) {
+        throw invalidLink();
+      }
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictException({
+          code: 'EMAIL_ALREADY_IN_USE',
+          message: 'That email address is already in use',
+        });
+      }
+      throw error;
+    }
 
     const changedEmail = emailTemplates.emailChangedSecurityAlertEmail(
       previousEmail,
@@ -3841,6 +4045,7 @@ export class AuthService {
         password: true,
         passwordCredentialStatus: true,
         mustResetPassword: true,
+        status: true,
         email: true,
         username: true,
         userProfile: { select: canonicalUserProfileSelect },
@@ -3848,17 +4053,22 @@ export class AuthService {
       },
     });
 
-    if (!user || (user.role !== Role.Admin && user.role !== Role.SuperAdmin)) {
-      throw new UnauthorizedException('Invalid account or credentials');
-    }
-    if (!user.mustResetPassword) {
-      throw new BadRequestException(
-        'This account does not require a password reset',
-      );
-    }
-
-    if (!this.hasLocalPassword(user)) {
-      throw new UnauthorizedException('Invalid account or credentials');
+    // Public endpoint for privileged accounts: every failure gets the same
+    // answer, so it cannot be used to list admin emails or tell which are in
+    // first-login state. The password is evaluated ONLY for an account that is
+    // in that state (a 128-bit temporary password): for any other admin this
+    // route has no lockout, and verifying here would make it a password oracle
+    // that bypasses the sign-in lockout.
+    const invalidCredentials = () =>
+      new UnauthorizedException('Invalid account or credentials');
+    if (
+      !user ||
+      (user.role !== Role.Admin && user.role !== Role.SuperAdmin) ||
+      user.status !== UserStatus.ACTIVE ||
+      !user.mustResetPassword ||
+      !this.hasLocalPassword(user)
+    ) {
+      throw invalidCredentials();
     }
 
     const valid = await this.verifyOptionalPassword(
@@ -3866,7 +4076,7 @@ export class AuthService {
       currentPassword,
     );
     if (!valid) {
-      throw new UnauthorizedException('Temporary password is incorrect');
+      throw invalidCredentials();
     }
 
     validatePasswordPolicy(

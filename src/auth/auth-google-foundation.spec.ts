@@ -86,6 +86,8 @@ describe('AuthService Google auth foundation', () => {
         update: jest.fn(),
         updateMany: jest.fn(),
         create: jest.fn(),
+        // Codes issued to the account inside the issuance window.
+        count: jest.fn().mockResolvedValue(0),
       },
       passwordSetupToken: {
         findFirst: jest.fn(),
@@ -402,7 +404,9 @@ describe('AuthService Google auth foundation', () => {
     expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
   });
 
-  it('returns login-options for Google-only password setup without user ids', async () => {
+  it('returns one login-options answer for every address without reading any account (C04-03)', async () => {
+    // A Google-only account used to get its real methods here and an unknown
+    // address got none: one request revealed whether an address had an account.
     mockPrisma.user.findUnique.mockResolvedValue({
       id: 'user-1',
       status: UserStatus.ACTIVE,
@@ -410,16 +414,23 @@ describe('AuthService Google auth foundation', () => {
       passwordCredentialStatus: PasswordCredentialStatus.NOT_SET,
       authIdentities: [{ provider: AuthProvider.GOOGLE }],
     });
-
-    await expect(service.getLoginOptions('ADA@example.com')).resolves.toEqual({
+    const uniform = {
       requestId: expect.any(String),
       methods: {
-        password: false,
+        password: true,
         google: true,
-        passwordSetupAvailable: true,
+        passwordSetupAvailable: false,
       },
       message: 'Continue with an available sign-in method.',
-    });
+    };
+
+    await expect(service.getLoginOptions('ADA@example.com')).resolves.toEqual(
+      uniform,
+    );
+    await expect(
+      service.getLoginOptions('nobody@example.com'),
+    ).resolves.toEqual(uniform);
+    expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
   });
 
   it('stores email login codes hashed and returns a generic response', async () => {
@@ -462,6 +473,40 @@ describe('AuthService Google auth foundation', () => {
         priority: EmailPriority.P0_SECURITY,
       }),
     );
+  });
+
+  it('stops issuing codes to one account at the per-account budget, with the same response', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      id: 'user-1',
+      email: 'ada@example.com',
+      status: UserStatus.ACTIVE,
+      password: null,
+      passwordCredentialStatus: PasswordCredentialStatus.NOT_SET,
+      authIdentities: [{ provider: AuthProvider.GOOGLE }],
+    });
+    mockPasswordService.hashPassword.mockResolvedValue('hashed-code');
+    mockPrisma.emailLoginCode.count.mockResolvedValue(3);
+
+    await expect(
+      service.requestEmailLoginCode('ada@example.com'),
+    ).resolves.toEqual({
+      message:
+        'If this account can set up a password, a verification code has been sent.',
+    });
+
+    // Issuers are serialised on the account row, so the count is exact.
+    expect(mockPrisma.$queryRaw).toHaveBeenCalled();
+    expect(mockPrisma.emailLoginCode.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        userId: 'user-1',
+        createdAt: { gt: expect.any(Date) },
+      }),
+    });
+    // No new code (so no fresh attempt budget), the live one is not revoked,
+    // and no mail is sent.
+    expect(mockPrisma.emailLoginCode.create).not.toHaveBeenCalled();
+    expect(mockPrisma.emailLoginCode.updateMany).not.toHaveBeenCalled();
+    expect(mockEmailService.send).not.toHaveBeenCalled();
   });
 
   it('confirms an email code, marks it used, and returns a setup token without logging in', async () => {

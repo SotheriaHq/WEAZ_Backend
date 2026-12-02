@@ -1,4 +1,4 @@
-import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
+import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import {
   BadRequestException,
   Injectable,
@@ -17,6 +17,10 @@ import {
 import { randomInt } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { PasswordService } from 'src/auth/helper/password.service';
+import {
+  burnSpentEmailCode,
+  reserveEmailCodeAttempt,
+} from 'src/auth/helper/email-code-attempts';
 import { EmailService } from 'src/email/email.service';
 import * as emailTemplates from 'src/email/email.templates';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
@@ -188,10 +192,17 @@ export class PayoutService {
       orderBy: { createdAt: 'desc' },
     });
 
+    // The attempt is spent before the comparison, in one conditional write, so
+    // concurrent confirmations cannot together exceed the budget.
     if (
       !activeCode ||
       !activeCode.pendingValue ||
-      activeCode.attempts >= PAYOUT_CODE_MAX_ATTEMPTS
+      !(await reserveEmailCodeAttempt(
+        this.prisma,
+        activeCode.id,
+        PAYOUT_CODE_MAX_ATTEMPTS,
+        now,
+      ))
     ) {
       throw new BadRequestException(PAYOUT_CODE_REJECTED_MESSAGE);
     }
@@ -201,16 +212,14 @@ export class PayoutService {
       .catch(() => false);
 
     if (!valid) {
-      const spent = activeCode.attempts + 1 >= PAYOUT_CODE_MAX_ATTEMPTS;
-      await withSecurityWrite(this.prisma, async (tx) => tx.emailLoginCode.update({
-        where: { id: activeCode.id },
-        data: {
-          attempts: { increment: 1 },
-          // Burn the code once the budget is spent, so a wrong guess cannot be
-          // retried indefinitely against a live code.
-          ...(spent ? { usedAt: now } : {}),
-        },
-      }));
+      // Burn the code once the budget is spent, so a wrong guess cannot be
+      // retried indefinitely against a live code.
+      const spent = await burnSpentEmailCode(
+        this.prisma,
+        activeCode.id,
+        PAYOUT_CODE_MAX_ATTEMPTS,
+        now,
+      );
       throw new BadRequestException(
         spent
           ? 'Too many incorrect codes. Request a new payout code to try again.'

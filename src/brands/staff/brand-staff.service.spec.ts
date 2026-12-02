@@ -47,8 +47,10 @@ describe('BrandStaffService', () => {
       findMany: jest.fn(),
       findFirst: jest.fn(),
       findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
     },
     $executeRaw: jest.fn().mockResolvedValue(0),
     $transaction: jest.fn((callback) => callback(prisma)),
@@ -325,7 +327,7 @@ describe('BrandStaffService', () => {
         user: { email: 'staff@example.com', username: 'staff' },
       }),
     );
-    prisma.brandStaffInvite.update.mockResolvedValue({});
+    prisma.brandStaffInvite.updateMany.mockResolvedValue({ count: 1 });
 
     const result = await service.acceptInvite('staff-1', token);
 
@@ -337,15 +339,21 @@ describe('BrandStaffService', () => {
       }),
     );
     expect(prisma.brandMember.create).toHaveBeenCalled();
-    expect(prisma.brandStaffInvite.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          status: BrandStaffInviteStatus.ACCEPTED,
-          invitedUserId: 'staff-1',
-          acceptedAt: expect.any(Date),
-        }),
-      }),
-    );
+    // The claim re-checks the same predicate the pre-checks used.
+    expect(prisma.brandStaffInvite.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'invite-1',
+        status: BrandStaffInviteStatus.PENDING,
+        acceptedAt: null,
+        expiresAt: { gt: expect.any(Date) },
+      },
+      data: {
+        status: BrandStaffInviteStatus.ACCEPTED,
+        invitedUserId: 'staff-1',
+        acceptedAt: expect.any(Date),
+      },
+    });
+    expect(prisma.brandStaffInvite.update).not.toHaveBeenCalled();
     expect(adminAuditService.safeLogInTransaction).toHaveBeenCalledWith(
       prisma,
       expect.objectContaining({
@@ -356,6 +364,94 @@ describe('BrandStaffService', () => {
         }),
       }),
     );
+  });
+
+  describe('invite state races', () => {
+    const token = '0123456789abcdef0123456789abcdef';
+    const pendingInvite = () => ({
+      id: 'invite-1',
+      brandId: 'brand-1',
+      email: 'staff@example.com',
+      role: BrandMemberRole.CATALOG_MANAGER,
+      status: BrandStaffInviteStatus.PENDING,
+      tokenHash: hashToken(token),
+      invitedById: 'owner-1',
+      invitedUserId: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null,
+    });
+
+    it('an invite cancelled after the pre-checks creates no membership', async () => {
+      prisma.brandStaffInvite.findUnique.mockResolvedValue(pendingInvite());
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'staff-1',
+        email: 'staff@example.com',
+        role: Role.User,
+      });
+      // The owner's cancel committed between the read and the claim.
+      prisma.brandStaffInvite.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.acceptInvite('staff-1', token),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.brandMember.create).not.toHaveBeenCalled();
+      expect(prisma.brandMember.update).not.toHaveBeenCalled();
+      expect(adminAuditService.safeLogInTransaction).not.toHaveBeenCalled();
+    });
+
+    it('cancel cannot relabel an invite accepted after its read', async () => {
+      prisma.brandStaffInvite.findUnique.mockResolvedValue(pendingInvite());
+      prisma.brandStaffInvite.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.cancelInvite('owner-1', 'brand-1', 'invite-1'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.brandStaffInvite.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'invite-1', status: BrandStaffInviteStatus.PENDING },
+        }),
+      );
+      expect(prisma.brandStaffInvite.update).not.toHaveBeenCalled();
+      expect(adminAuditService.safeLog).not.toHaveBeenCalled();
+    });
+
+    it('cancel of a still-pending invite succeeds and is audited', async () => {
+      prisma.brandStaffInvite.findUnique.mockResolvedValue(pendingInvite());
+      prisma.brandStaffInvite.updateMany.mockResolvedValue({ count: 1 });
+      prisma.brandStaffInvite.findUniqueOrThrow.mockResolvedValue({
+        ...pendingInvite(),
+        status: BrandStaffInviteStatus.CANCELLED,
+        cancelledAt: new Date(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const result = await service.cancelInvite(
+        'owner-1',
+        'brand-1',
+        'invite-1',
+      );
+
+      expect(result).toEqual(
+        expect.objectContaining({ status: BrandStaffInviteStatus.CANCELLED }),
+      );
+      expect(adminAuditService.safeLog).toHaveBeenCalledTimes(1);
+    });
+
+    it('reject cannot relabel an invite accepted after its read', async () => {
+      prisma.brandStaffInvite.findUnique.mockResolvedValue(pendingInvite());
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'staff-1',
+        email: 'staff@example.com',
+      });
+      prisma.brandStaffInvite.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.rejectInvite('staff-1', token),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.brandStaffInvite.update).not.toHaveBeenCalled();
+      expect(adminAuditService.safeLog).not.toHaveBeenCalled();
+    });
   });
 
   it('expired token is rejected', async () => {

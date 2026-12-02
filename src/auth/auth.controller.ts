@@ -68,6 +68,7 @@ import {
   ExchangeStudioHandoffDto,
 } from './dto/studio-handoff.dto';
 import { StudioHandoffService } from './studio-handoff.service';
+import { ThrottleByClientAddress } from './decorator/throttle-by-client-address.decorator';
 import { VerifyEmailCodeDto } from './dto/verify-email-code.dto';
 import {
   ConfirmEmailLoginCodeDto,
@@ -120,6 +121,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('login')
   @ApiOperation({ summary: 'User login' })
   @ApiBody({ type: LoginDto })
@@ -136,6 +138,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('signup')
   @ApiOperation({ summary: 'User signup' })
   @ApiBody({ type: CreateUserDto })
@@ -152,6 +155,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('google')
   @HttpCode(200)
   @ApiOperation({ summary: 'Sign up or log in with a Google ID token' })
@@ -166,6 +170,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('login-options')
   @HttpCode(200)
   @ApiOperation({
@@ -177,6 +182,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('email-login-code/request')
   @HttpCode(200)
   @ApiOperation({
@@ -190,6 +196,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('email-login-code/confirm')
   @HttpCode(200)
   @ApiOperation({
@@ -211,6 +218,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('password/setup')
   @HttpCode(200)
   @ApiOperation({
@@ -237,6 +245,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('account-reactivation/request')
   @ApiOperation({
     summary:
@@ -250,6 +259,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('admin/reset-password/request')
   @ApiOperation({ summary: 'Request admin reset password token' })
   @Throttle({ default: { limit: 3, ttl: 900000 } })
@@ -260,6 +270,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('admin/reset-password/confirm')
   @ApiOperation({ summary: 'Confirm admin reset password with token' })
   @Throttle({ default: { limit: 5, ttl: 900000 } })
@@ -270,6 +281,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('admin/reset-password/first-login')
   @ApiOperation({
     summary: 'Complete first-login required admin password reset',
@@ -286,6 +298,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('password-reset/request')
   @ApiOperation({ summary: 'Request password reset token for regular users' })
   @Throttle({ default: { limit: 3, ttl: 900000 } })
@@ -315,6 +328,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('password-reset/confirm')
   @ApiOperation({
     summary: 'Confirm password reset with token for regular users',
@@ -599,6 +613,7 @@ export class AuthController {
   }
 
   @IsPublic()
+  @ThrottleByClientAddress()
   @Post('verify-email-code')
   @ApiOperation({ summary: 'Verify email by code' })
   @ApiBody({

@@ -401,13 +401,23 @@ export class BrandStaffService {
       throw new BadRequestException('Only pending invites can be cancelled');
     }
 
-    const updated = await withSecurityWrite(this.prisma, async (tx) => tx.brandStaffInvite.update({
-      where: { id: invite.id },
-      data: {
-        status: BrandStaffInviteStatus.CANCELLED,
-        cancelledAt: new Date(),
-      },
-    }));
+    // Conditional on PENDING: an acceptance that committed after the read
+    // above must not be relabelled CANCELLED while its membership stays active.
+    const updated = await withSecurityTransaction(this.prisma, async (tx) => {
+      const cancelled = await tx.brandStaffInvite.updateMany({
+        where: { id: invite.id, status: BrandStaffInviteStatus.PENDING },
+        data: {
+          status: BrandStaffInviteStatus.CANCELLED,
+          cancelledAt: new Date(),
+        },
+      });
+      if (cancelled.count !== 1) {
+        throw new BadRequestException('Only pending invites can be cancelled');
+      }
+      return tx.brandStaffInvite.findUniqueOrThrow({
+        where: { id: invite.id },
+      });
+    });
     await this.adminAuditService.safeLog({
       actorUserId,
       action: BRAND_STAFF_AUDIT_ACTIONS.INVITE_CANCEL,
@@ -464,6 +474,28 @@ export class BrandStaffService {
     }
 
     return withSecurityTransaction(this.prisma, async (tx) => {
+      // Claim first, with the same predicate the checks above used. An owner
+      // cancelling the invite (or it expiring) between those checks and this
+      // write must win; a claim that touches no row rolls the whole
+      // acceptance back, so no membership is created.
+      const acceptedAt = new Date();
+      const claimed = await tx.brandStaffInvite.updateMany({
+        where: {
+          id: invite.id,
+          status: BrandStaffInviteStatus.PENDING,
+          acceptedAt: null,
+          expiresAt: { gt: acceptedAt },
+        },
+        data: {
+          status: BrandStaffInviteStatus.ACCEPTED,
+          invitedUserId: user.id,
+          acceptedAt,
+        },
+      });
+      if (claimed.count !== 1) {
+        throw new BadRequestException('This invite can no longer be accepted');
+      }
+
       const existingMember = await tx.brandMember.findUnique({
         where: {
           brandId_userId: {
@@ -496,15 +528,6 @@ export class BrandStaffService {
             },
             include: { user: { select: STAFF_USER_SELECT } },
           });
-
-      await tx.brandStaffInvite.update({
-        where: { id: invite.id },
-        data: {
-          status: BrandStaffInviteStatus.ACCEPTED,
-          invitedUserId: user.id,
-          acceptedAt: new Date(),
-        },
-      });
 
       await this.adminAuditService.safeLogInTransaction(tx, {
         actorUserId,
@@ -553,14 +576,23 @@ export class BrandStaffService {
       );
     }
 
-    const updated = await withSecurityWrite(this.prisma, async (tx) => tx.brandStaffInvite.update({
-      where: { id: invite.id },
-      data: {
-        status: BrandStaffInviteStatus.REJECTED,
-        invitedUserId: user.id,
-        rejectedAt: new Date(),
-      },
-    }));
+    // Same rule as cancel: only a still-pending invite can be rejected.
+    const updated = await withSecurityTransaction(this.prisma, async (tx) => {
+      const rejected = await tx.brandStaffInvite.updateMany({
+        where: { id: invite.id, status: BrandStaffInviteStatus.PENDING },
+        data: {
+          status: BrandStaffInviteStatus.REJECTED,
+          invitedUserId: user.id,
+          rejectedAt: new Date(),
+        },
+      });
+      if (rejected.count !== 1) {
+        throw new BadRequestException('This invite can no longer be rejected');
+      }
+      return tx.brandStaffInvite.findUniqueOrThrow({
+        where: { id: invite.id },
+      });
+    });
     await this.adminAuditService.safeLog({
       actorUserId,
       action: BRAND_STAFF_AUDIT_ACTIONS.INVITE_REJECT,

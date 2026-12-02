@@ -350,6 +350,11 @@ model RefreshToken {
   stepUpChallenges SecurityStepUpChallenge[]
   sessionVersion Int @default(0)
   issuedAuthVersion Int @default(-1)
+  /// Generation of the current secret. Each rotation increments it; secrets
+  /// carry their generation under an HMAC tag, so an authentic earlier secret
+  /// is recognised as reuse without storing any token history.
+  refreshGeneration Int @default(0)
+  refreshRotatedAt DateTime?
   deviceKey String?
   deviceName String?
   parentSessionId String? @db.Uuid
@@ -392,6 +397,21 @@ model SecuritySessionHistory {
   @@index([userId, deviceKey, createdAt])
   @@index([endedAt])
   @@index([expiresAt])
+}
+
+/// Password-lockout state for sign-in identifiers that match no account with a
+/// password. It mirrors the per-account lockout so that failure, lock and
+/// suspension responses cannot reveal whether an account exists. Keyed by an
+/// HMAC of the normalised identifier; no email or username is stored.
+model LoginIdentifierLockout {
+  identifierHash String    @id
+  failedAttempts Int       @default(0)
+  lastFailedAt   DateTime?
+  lockedUntil    DateTime?
+  suspendedAt    DateTime?
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@index([updatedAt])
 }
 
 model StudioHandoffCode {
