@@ -133,4 +133,3 @@ Paystack must confirm ARU’s use case, target entitlement, valid sandbox fixtur
 ## 15. Audit conclusion
 
 The existing Studio application is the right entry point. Automatic identity checking is feasible as a separate prerequisite to human brand approval. ARU-specific Paystack capability remains unproven. The next bounded assignment is PAY-P02-IMP after the dependencies above are resolved. Phase 3, activation, deployment and identity approval were outside this audit.
-
