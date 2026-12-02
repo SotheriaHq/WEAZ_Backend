@@ -4,7 +4,7 @@
 
 ARU has one deployed environment, SIT. The owner identified the personal Paystack account as the previous account and the business account as the intended target. Deployment run [46810828056](https://github.com/SotheriaHq/WEAZ_Backend/actions/runs/46810828056) recorded backend revision `77a6e6f`. The implementation starts at that revision and uses the audit from `25733e6`. Changes are backend-only. Central collection, brand subaccounts and controlled payouts continue to use the existing architecture.
 
-The local branch is ready for engineering review. Hold merge, credential rotation and deployment pending the checks below. The SSH connection to SIT timed out. There is no observed deployed financial snapshot, confirmed provider balance, or evidence that either merchant has no pending operations. The deployment revision proves code delivery only.
+The 2 December closeout incorporated backend SIT at `ee4ba5f` and retained `f0915b3` in branch history. The earlier SSH timeout was resolved. See section 9 for the read-only SIT snapshot and release gates.
 
 ## 2. Finding resolution matrix
 
@@ -14,10 +14,10 @@ Status distinguishes branch behavior from provider and deployed acceptance. Path
 |---|---|---|---|
 | F001 Credential policy | Fixed locally | `common/utils/paystack-secret.ts` under src and checkout, store, billing, payout and refund callers use the same test-key validation. Policy suite covers aliases, denied deployments and distinct merchant credentials. | Verify secret-store configuration on every deployed process. |
 | F002 Financial provenance | Partial | Prisma, payment service, billing capture and refund services retain the originating merchant and mode. Historical verification still works while writes are paused. Migration suite tests wrong-account and unknown references. | Old provenance needs dashboard evidence. |
-| F003 Scoped resources | Partial | Scoped destination, transfer and refund uniqueness, archived destination mappings, scoped webhook keys and renewal eligibility. PostgreSQL rehearsal exercises cross-merchant reuse, duplicate rejection and legacy refund attribution. Store suite tests a lost subaccount response. | Populate the restricted inventory, reconcile pending jobs, rehearse recreation in the business sandbox and resolve the pending late-capture writer dependency. No dedicated ARU Paystack customer-code mapping was identified. Reconcile dashboard customer codes separately and never infer ownership from email. |
+| F003 Scoped resources | Partial | Scoped destination, transfer and refund uniqueness, archived destination mappings, scoped webhook keys and renewal eligibility. PostgreSQL rehearsal exercises cross-merchant reuse, duplicate rejection and legacy refund attribution. Store suite tests a lost subaccount response. | Populate the restricted inventory, reconcile pending jobs, rehearse recreation in the business sandbox and compare both dashboards. No dedicated ARU Paystack customer-code mapping was identified. Reconcile dashboard customer codes separately and never infer ownership from email. |
 | F004 Authenticated ingress | Partial | Both payment and payout paths use raw-body HMAC, verified signing identity, timestamp checking and account-specific routing. Policy, webhook and migration tests cover tampering, key mismatch, stale signatures, old credentials and wrong-account queued events. | Receive signed payment and transfer events through actual SIT ingress for both accounts. |
 | F005 Execution controls | Fixed locally | Independent write gates cover checkout, saved charges, renewals, destinations, transfers, finalization and refunds, including provider calls made by workers. Read-only historical verification remains available. Payout, billing, refund and migration suites passed. | Verify controls and outstanding OTP operations using the deployed worker configuration. |
-| F006 Synthetic destinations | Fixed locally | Store and payout services require an approved sandbox for test-bank resolution and reject synthetic payout destinations at admission and execution. Migration suite covers live key, unknown environment, expiry and leased worker. | Count and quarantine existing SIT synthetic destinations. |
+| F006 Synthetic destinations | Fixed locally | Store and payout services require an approved sandbox for test-bank resolution and reject synthetic payout destinations at admission and execution. Migration suite covers live key, unknown environment, expiry and leased worker. | SIT inventory returned zero synthetic destinations. Repeat before migration. |
 | F007 Identity | Deferred | Authenticated identification events exit before payment processing. The migration suite exercises this case. | BVN eligibility for ARU's marketplace remains unconfirmed. The previous sandbox HTTP 400 establishes neither eligibility nor ineligibility. Phase 2 requires separate authorization. |
 
 ## 3. Configuration inventory
@@ -60,7 +60,7 @@ The no-emit TypeScript check passed using a temporary project extending tsconfig
 
 ## 6. Deployment and migration instructions
 
-1. Before approval, verify the SIT revision and current database migration history. Check all refund writers for the new primary key. The separately developed late-capture refund writer currently expects the old conflict target. The migration aborts if its known function already exists. Coordinate both merge orders and rerun a combined rehearsal before either reaches SIT.
+1. Require the reviewed combined revision. Apply the original late-capture recovery migration first, then the Paystack origin migration. Database triggers and generated application clients must move together. Keep old writers stopped. If either migration checksum or ordering differs on a target database, reconcile its history before deployment.
 2. With read-only deployed access, run `psql -X -v ON_ERROR_STOP=1 -f docs/operations/paystack-reconciliation.sql` using an authorized connection profile. Record snapshot time, revision, scope, counts and currency totals in restricted storage. Match provider exports from both sandbox dashboards to attempts, captures, refunds, open subscriptions, authorizations, subaccounts, recipients, pending/OTP payouts, queued work and unmatched references. Record unknowns and preserve reservations. Never infer a merchant from a key prefix or account email.
 3. Verify the personal and business dashboard identifiers and sandbox mode, permissions for historical status reads, distinct secrets and webhook signing keys. Verify callback https://weaz.me/bag/payment-return and canonical ingress https://api.weaz.me/webhooks/paystack against the actual SIT routes. Configure both dashboards, proxy trust, source-IP handling, clock synchronization and retry delivery. Store secrets in deployment configuration only.
 4. Rehearse against a restricted database restore using compatible code. After schema application, run `node scripts/paystack-origin-dry-run.cjs <restricted-manifest.json>` with P01_READ_ONLY_DATABASE_URL, P01_PREVIOUS_MERCHANT_ID and P01_TARGET_MERCHANT_ID. Supply at most 1000 rows per batch with resource, id, reference, merchantId, environment and evidence. Repeat against the same snapshot and compare outputs. Preserve exceptions and resolve pending historical operations before authorizing their replacement.
@@ -71,11 +71,11 @@ The no-emit TypeScript check passed using a temporary project extending tsconfig
 
 ## 7. Outstanding dependencies
 
-The deployed database connection was unreachable from this session. The owner confirmed the roles of the accounts, but neither dashboard identifier, configured key mode, balance, old-account read permissions, test resource recreation nor actual signed ingress delivery was independently observed. The read-only aggregate and manifest tools are available; the deployed snapshot, exception counts and exposure totals are unknown. No secrets or dashboard exports belong in this report. Paystack eligibility for independent identity verification is unresolved.
+Dashboard identity, sandbox balance, historical read permissions, actual signed callback delivery for both merchants and destination recreation still require provider evidence. Section 6 gives the acceptance procedure. No dashboard keys, private exports or raw webhook bodies belong here.
 
 ## 8. Final implementation conclusion
 
-**Review ready. Merge and SIT acceptance pending.** All six Phase 1 findings have branch changes; F002, F003 and F004 still require evidence or compatibility work. Switching credentials is unsafe until reconciliation and provider rehearsal pass. Branch controls reject live financial execution; the effective settings on deployed SIT remain unverified. Phase 1 acceptance is blocked. Automatic identity approval stays disabled and Phase 2 has not started.
+See the dated closeout below for current engineering and release decisions. The original Phase 1 manifest follows.
 
 ### Backend file manifest
 
@@ -110,3 +110,24 @@ The deployed database connection was unreachable from this session. The owner co
 - `src/subscriptions/subscription-paystack.service.ts`
 - `src/subscriptions/subscription-renewal-query.ts`
 - `src/subscriptions/subscriptions.service.ts`
+
+## 9. Phase 1 engineering closeout, 2 December 2026
+
+**Revisions.** Original implementation `f0915b3`, refund correction `acbf141`, combined backend baseline `10cdadd6aa64dfa2de3a112acf597d268dcfd71e`. This includes remote backend SIT `ee4ba5f009656c0f9e9f29ac8e4ba7bbaf439745`. The separate security checkout has uncommitted work based on `5fbbcf0`. Only its refund migration, writer, tests and financial dependencies were incorporated. The broader security release and its administrative endpoints remain under separate ownership. On later integration retain the combined versions of the writer, schema and refund admission code.
+
+**Refund compatibility.** Migration `20261201160000_late_capture_recovery` establishes the historical registry and exactly-one-owner constraint. `20261202163000_paystack_origin` replaces the provider-wide unique index with a lookup index and enforces uniqueness in the shared registry on (provider, origin, provider refund ID). Existing records stay legacy until evidence-backed capture attribution moves them atomically. All three writers use that registry. The late-capture service reads the locked payment attempt for its merchant, reads or claims the typed composite key and carries the origin through submit, verify, poll and search. Financial leases, the shared capture limit and ledger idempotency continue to apply. Mock or unknown provider-traffic modes now fail before a Paystack refund API request. Historical traffic labelled `live` by the old application still requires an independently established test origin and test credential.
+
+**SIT evidence.** A bounded SSH retry succeeded against the documented SIT host. The deployed checkout reported `ee4ba5f`. The reconciliation SQL completed against `wiez_sit` in read-only repeatable-read mode. No Paystack attempts, saved authorizations, standard/custom refunds, registry identities, subscription contracts/invoices/captures, payouts, unfinished syncs or recipient retirements were present. Stored bank destinations, recipient codes and synthetic banks each counted zero. A follow-up read at 18:48 UTC on 2 December found zero ledger accounts. Separate grouped reads found no escrow holds, custom allocations or brand balance adjustments, and zero unfinished migrations. Provider-only balances, orders, dashboard resources and pending OTPs cannot be inferred from an empty application database.
+
+**Acceptance procedure.** An authorized operator must record both sandbox integration IDs and establish historical read permissions using an existing known provider reference or a specifically approved sandbox fixture. Match dashboard exports and balances to a fresh application snapshot. Use each dashboard to deliver a genuine signed event to SIT, confirm merchant routing and replay handling, then rehearse business-sandbox destination creation and interrupted-response recovery using authorized test data. Record masked evidence and final states. No credentials switched or real payment, refund, transfer or identity verification initiated.
+
+**Verification.** The original 60-test record remains in section 5. This closeout ran 17 passing tests in the refund provider, late-capture recovery and shared-ceiling suites, plus 30 passing tests in the custom-order queue suite run alone. All used the existing Paystack Jest configuration with --runInBand. These counts overlap the earlier refund-provider suite. Prisma generation and focused no-emit TypeScript validation of the corrected writer, ceiling, provider client, queue and their imported dependencies passed. The rollback-only PostgreSQL rehearsal applied both actual migrations in order, exercised a standard-versus-late collision, allowed two merchants to own the same late refund ID, replayed the same owner and preserved legacy attribution checks. An initial generation attempt and a wider typecheck were stopped by the memory guard. The final focused runs passed.
+
+| Decision | Status |
+|---|---|
+| Engineering completion | Complete for the reviewed combined refund implementation and Phase 1 corrections. |
+| Code review readiness | Ready on the local implementation branch. |
+| SIT deployment readiness | Conditional on release review, coordinated compatible API/worker binaries, restore rehearsal and verified runtime configuration. |
+| SIT acceptance | Open pending two genuine signed sandbox deliveries and the provider reconciliation above. |
+| Personal-to-business migration | Hold until historical reads, both provider inventories and business destination recreation pass. |
+| Live payment activation | Out of scope. SIT only. Live credentials are rejected by this implementation. |
