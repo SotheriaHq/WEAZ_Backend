@@ -9,6 +9,7 @@ import { BRAND_PERMISSION_CODES } from './brand-permissions';
 import { effectiveBrandPermissions } from './effective-brand-permissions';
 import {
   delegatePermissionsUnderOwner,
+  ownerInGoodStandingWhere,
   ownerRestrictsDelegates,
   SUSPENDED_OWNER_STAFF_PERMISSIONS,
 } from './owner-standing';
@@ -120,6 +121,36 @@ describe('owner standing (DD-1: suspended owner restricts delegates)', () => {
         'brand-1',
       ),
     ).toEqual([...BRAND_PERMISSION_CODES]);
+  });
+});
+
+describe('owner standing Prisma filter (CYCLE-E-E05-01)', () => {
+  // Minimal evaluator for the exact shape ownerInGoodStandingWhere returns.
+  const matches = (
+    where: ReturnType<typeof ownerInGoodStandingWhere>,
+    owner: { status: string; adminSuspendedReason: string | null },
+  ) =>
+    (where.OR as Array<Record<string, any>>).some(
+      (branch) =>
+        branch.status === owner.status &&
+        (!branch.adminSuspendedReason ||
+          String(owner.adminSuspendedReason ?? '').startsWith(
+            branch.adminSuspendedReason.startsWith,
+          )),
+    );
+
+  it.each([
+    ['ACTIVE', null],
+    ['SUSPENDED', 'Policy violation'],
+    ['SUSPENDED', null],
+    ['SUSPENDED', LOGIN_LOCKOUT_SUSPENSION_REASON],
+    ['DEACTIVATED', 'USER_SELF_DELETE'],
+    ['DEACTIVATED', LOGIN_LOCKOUT_SUSPENSION_REASON],
+  ])('agrees with ownerRestrictsDelegates for %s / %s', (status, reason) => {
+    const owner = { status, adminSuspendedReason: reason };
+    expect(matches(ownerInGoodStandingWhere(), owner)).toBe(
+      !ownerRestrictsDelegates(owner),
+    );
   });
 });
 

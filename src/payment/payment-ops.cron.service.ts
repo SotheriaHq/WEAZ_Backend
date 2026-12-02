@@ -105,6 +105,26 @@ export class PaymentOpsCronService {
         );
       }
 
+      // Same checkout-recovery pass: stock held by checkouts that can no
+      // longer be paid. Its own failure must not hide the finalize result.
+      let stranded = { scanned: 0, released: 0, expired: 0, failed: 0 };
+      try {
+        const recovered =
+          await this.paymentService.recoverStrandedCheckoutReservations();
+        stranded = { ...recovered, failed: recovered.failed.length };
+        if (recovered.scanned > 0) {
+          this.logger.log(
+            `Stranded checkout reservations scanned=${recovered.scanned} released=${recovered.released} expired=${recovered.expired} failed=${recovered.failed.length}`,
+          );
+        }
+      } catch (error) {
+        this.logger.warn(
+          `Stranded checkout reservation recovery failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+
       await this.paymentRuntimeHealthService.recordCronHeartbeat(
         'paid-unified-finalize-reconcile',
         'ok',
@@ -112,6 +132,10 @@ export class PaymentOpsCronService {
           scanned: result.scanned,
           finalized: result.finalized,
           failed: result.failed.length,
+          strandedScanned: stranded.scanned,
+          strandedReleased: stranded.released,
+          strandedExpired: stranded.expired,
+          strandedFailed: stranded.failed,
         },
       );
     } catch (error) {
