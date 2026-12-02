@@ -8,6 +8,8 @@ import { Roles } from 'src/auth/decorator/roles.decorator';
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { RequirePermissions } from 'src/admin/decorators/require-permissions.decorator';
 import { AdminPermissionGuard } from 'src/admin/guards/admin-permission.guard';
+import { BulkRemoveThreadsDto } from '../admin/moderation/dto/bulk-remove-threads.dto';
+import { QuarantineThreadsDto } from '../admin/moderation/dto/quarantine-threads.dto';
 
 @ApiTags('moderation')
 @ApiBearerAuth()
@@ -20,13 +22,7 @@ export class ModerationController {
   @Post('threads/quarantine')
   @RequirePermissions(ADMIN_PERMISSIONS.MODERATION_WRITE)
   async quarantineThreads(
-    @Body()
-    body: {
-      userId: string;
-      contentId: string;
-      contentType: ContentTarget;
-      reason?: string;
-    },
+    @Body() body: QuarantineThreadsDto,
   ) {
     await this.prisma.quarantinedThread.create({
       data: {
@@ -42,14 +38,7 @@ export class ModerationController {
   @Post('threads/bulk-remove')
   @RequirePermissions(ADMIN_PERMISSIONS.MODERATION_WRITE)
   async bulkRemoveThreads(
-    @Body()
-    body: {
-      entries: Array<{
-        userId: string;
-        contentId: string;
-        contentType: ContentTarget;
-      }>;
-    },
+    @Body() body: BulkRemoveThreadsDto,
   ) {
     for (const e of body.entries ?? []) {
       if (e.contentType === 'COLLECTION') {

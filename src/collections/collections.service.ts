@@ -105,9 +105,11 @@ import {
 import { UploadService } from 'src/upload/upload.service';
 import { StoreService } from 'src/store/store.service';
 import { CreateProductDto } from 'src/store/dto/create-product.dto';
+import { validateProductCommercialInput } from 'src/store/product-commercial-input';
 import * as crypto from 'crypto';
 import { sanitizeTags } from 'src/common/utils/tag-validator';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
+import { COLLECTION_INVITE_MAX_TTL_SECONDS } from './dto/collection-request-input.dto';
 import { parse } from 'csv-parse/sync';
 import { SystemTagsService } from 'src/tags/system-tags.service';
 import { TagIndexService } from 'src/tags/tag-index.service';
@@ -5260,8 +5262,8 @@ export class CollectionsService {
     if (orderIndexSet.size !== items.length) {
       throw new BadRequestException('Duplicate orderIndex in reorder request');
     }
-    if (items.some((item) => item.orderIndex < 0)) {
-      throw new BadRequestException('orderIndex must be non-negative');
+    if (items.some((item) => !Number.isInteger(item.orderIndex) || item.orderIndex < 0 || item.orderIndex > 2_147_483_647)) {
+      throw new BadRequestException('orderIndex must be a nonnegative whole number within the supported range');
     }
 
     const existing = await this.prisma.storeCollectionProduct.findMany({
@@ -5862,9 +5864,10 @@ export class CollectionsService {
       sizeOptions?: string[];
     },
   ) {
-    await this.assertOwner(collectionId, ownerId, 'STORE');
+    const collection = await this.assertOwner(collectionId, ownerId, 'STORE');
+    if (template.basePrice !== undefined) validateProductCommercialInput({ price: template.basePrice });
     const links = await this.prisma.storeCollectionProduct.findMany({
-      where: { collectionId },
+      where: { collectionId, product: { brand: { ownerId: collection.ownerId } } },
       select: { productId: true },
     });
     const productIds = links.map((l) => l.productId);
@@ -5901,9 +5904,27 @@ export class CollectionsService {
       data.sizes = template.sizeOptions;
     }
 
-    await this.prisma.product.updateMany({
-      where: { id: { in: productIds } },
-      data,
+    await this.prisma.$transaction(async (tx) => {
+      const price = template.basePrice;
+      const updated = await tx.product.updateMany({
+        where: {
+          id: { in: productIds },
+          brand: { ownerId: collection.ownerId },
+          collections: { some: { collectionId } },
+          ...(price === undefined ? {} : {
+            AND: [
+              { OR: [{ salePrice: null }, { salePrice: { lte: price } }] },
+              { OR: [{ costPerItem: null }, { costPerItem: { lte: price } }] },
+            ],
+          }),
+        },
+        data,
+      });
+      if (Object.keys(data).length && updated.count !== productIds.length) {
+        throw new BadRequestException(
+          'Some products no longer belong to this collection or have a sale price or cost above the proposed base price.',
+        );
+      }
     });
 
     if (this.systemTags && nextTags !== undefined) {
@@ -9137,7 +9158,12 @@ export class CollectionsService {
     const payload = {
       cid: collectionId,
       iat: Math.floor(Date.now() / 1000),
-      exp: Math.floor(Date.now() / 1000) + Math.max(60, ttlSeconds),
+      exp:
+        Math.floor(Date.now() / 1000) +
+        Math.min(
+          COLLECTION_INVITE_MAX_TTL_SECONDS,
+          Math.max(60, Math.trunc(ttlSeconds) || 86400),
+        ),
     } as any;
     const secret = this.getInviteSecret();
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -9167,7 +9193,15 @@ export class CollectionsService {
     }
     if (!payload?.cid || !payload?.exp)
       throw new BadRequestException('Invalid token');
-    if (Date.now() / 1000 > payload.exp)
+    // A link is never honoured beyond 14 days from issue, including links
+    // issued before that limit existed.
+    const now = Date.now() / 1000;
+    const issuedAt = Number(payload.iat);
+    if (
+      now > Number(payload.exp) ||
+      !Number.isFinite(issuedAt) ||
+      now > issuedAt + COLLECTION_INVITE_MAX_TTL_SECONDS
+    )
       throw new BadRequestException('Token expired');
     const collectionId = String(payload.cid);
     await this.prisma.collectionAccess.upsert({

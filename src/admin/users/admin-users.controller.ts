@@ -1,16 +1,16 @@
 import {
-  Controller,
-  Get,
-  Post,
-  Patch,
-  Delete,
-  Param,
   Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  Headers,
+  Param,
+  Patch,
+  Post,
   Query,
   Req,
-  Headers,
   UseGuards,
-  ForbiddenException,
   ValidationPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
@@ -30,6 +30,7 @@ import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { ReviewReactivationRequestDto } from './dto/review-reactivation-request.dto';
 import { ReissueTempPasswordDto } from './dto/reissue-temp-password.dto';
 import { resolveSearchQuery } from 'src/common/utils/search-query';
+import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 
 @ApiTags('admin/users')
 @ApiBearerAuth()
@@ -56,9 +57,9 @@ export class AdminUsersController {
   async list(
     @Query('cursor') cursor?: string,
     @Query('limit') limit?: string,
-    @Query('role') role?: Role,
-    @Query('status') status?: UserStatus,
-    @Query('type') type?: UserType,
+    @Query('role', new OptionalEnumPipe(Role)) role?: Role,
+    @Query('status', new OptionalEnumPipe(UserStatus)) status?: UserStatus,
+    @Query('type', new OptionalEnumPipe(UserType)) type?: UserType,
     @Query('q') q?: string,
     @Query('search') search?: string,
     @Query('sort') sort?: 'created_asc' | 'created_desc',

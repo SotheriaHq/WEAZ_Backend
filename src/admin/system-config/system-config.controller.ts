@@ -9,6 +9,9 @@ import { RequirePermissions } from '../decorators/require-permissions.decorator'
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { SystemConfigService } from './system-config.service';
 import { Request } from 'express';
+import {
+  SystemConfigBulkDto,
+} from '../admin-request-input.dto';
 
 @ApiTags('admin/system-config')
 @ApiBearerAuth()
@@ -36,7 +39,7 @@ export class SystemConfigController {
   @ApiOperation({ summary: 'Bulk update config entries' })
   @RequirePermissions(ADMIN_PERMISSIONS.SYSTEM_SETTINGS_WRITE)
   async bulkUpdate(
-    @Body() dto: { entries: { key: string; value: string }[] },
+    @Body() dto: SystemConfigBulkDto,
     @Req() req: Request & { user: { id: string } },
   ) {
     return this.service.bulkUpdate(dto.entries, req.user.id, req);

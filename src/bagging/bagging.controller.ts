@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  ParseUUIDPipe,
   Post,
   Req,
   UseGuards,
@@ -48,7 +49,7 @@ export class BaggingController {
   @UseGuards(JwtAuthGuard)
   @Post('collections/:collectionId/bag-all')
   async bagCollectionAll(
-    @Param('collectionId') collectionId: string,
+    @Param('collectionId', ParseUUIDPipe) collectionId: string,
     @Req() req: any,
     @Body() body: BagCollectionAllDto,
   ) {
@@ -62,7 +63,7 @@ export class BaggingController {
   @UseGuards(JwtAuthGuard)
   @Post('collections/:collectionId/bag-selected')
   async bagCollectionSelected(
-    @Param('collectionId') collectionId: string,
+    @Param('collectionId', ParseUUIDPipe) collectionId: string,
     @Req() req: any,
     @Body() body: BagCollectionSelectedDto,
   ) {

@@ -10,11 +10,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  FinancialDocumentType,
+  ReconciliationItemStatus,
+  ReconciliationRunStatus,
+  ReconciliationScope,
   Role,
-  SettlementFinalReleaseTrigger,
   SettlementOrderType,
   SettlementPolicyScope,
-  SettlementReleaseMode,
 } from '@prisma/client';
 import { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
@@ -25,41 +27,25 @@ import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { RequirePermissions } from '../decorators/require-permissions.decorator';
 import { AdminPermissionGuard } from '../guards/admin-permission.guard';
 import { AdminFinanceService } from './admin-finance.service';
-
-type CommissionRuleScope = 'PLATFORM' | 'BRAND';
-
-type ReconciliationScope = 'PAYMENTS' | 'PAYOUTS' | 'LEDGER_INTEGRITY';
-
-type ReconciliationRunStatus = 'RUNNING' | 'COMPLETED' | 'FAILED';
-
-type ReconciliationItemStatus =
-  | 'MATCHED'
-  | 'DISCREPANCY'
-  | 'UNMATCHED_INTERNAL'
-  | 'RESOLVED';
-
-type FinancialDocumentType =
-  | 'BUYER_RECEIPT'
-  | 'BRAND_SETTLEMENT_STATEMENT'
-  | 'PLATFORM_COMMISSION_INVOICE'
-  | 'CREDIT_NOTE';
-
-type SettlementPolicyDto = {
-  orderType: SettlementOrderType;
-  scope?: SettlementPolicyScope;
-  brandId?: string | null;
-  currency?: string | null;
-  releaseMode?: SettlementReleaseMode;
-  upfrontReleaseEnabled?: boolean;
-  upfrontReleasePercent?: number;
-  settlementDelayHours?: number;
-  autoReleaseDays?: number;
-  finalReleaseTrigger?: SettlementFinalReleaseTrigger;
-  isDefault?: boolean;
-  isActive?: boolean;
-  effectiveFrom?: string;
-  effectiveTo?: string | null;
-};
+import {
+  SettlementPolicyDto,
+  UpdateSettlementPolicyDto,
+} from './settlement-policy.dto';
+import {
+  CreateCommissionRuleDto,
+  UpdateCommissionRuleDto,
+} from './commission-rule.dto';
+import {
+  AdminOptionalReasonDto,
+  AdminRequiredNoteDto,
+  AdminRequiredReasonDto,
+  EscrowReleaseDto,
+  ReconciliationRunDto,
+  SettlementPreviewDto,
+  SettlementRepairDto,
+} from '../admin-request-input.dto';
+import { queryLimit } from '../../common/utils/query-pagination';
+import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 
 @Controller('admin/finance')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -79,7 +65,7 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   repairCustomOrderSettlements(
-    @Body() dto: { limit?: number },
+    @Body() dto: SettlementRepairDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -107,7 +93,7 @@ export class AdminFinanceController {
       subjectType,
       q,
       brandId,
-      take: take ? parseInt(take, 10) : undefined,
+      take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
     });
   }
 
@@ -138,7 +124,7 @@ export class AdminFinanceController {
       referenceType,
       dateFrom,
       dateTo,
-      take: take ? parseInt(take, 10) : undefined,
+      take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
     });
   }
 
@@ -153,7 +139,7 @@ export class AdminFinanceController {
     return this.financeService.listEscrowHolds({
       status,
       brandId,
-      take: take ? parseInt(take, 10) : undefined,
+      take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
     });
   }
 
@@ -161,7 +147,7 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   releaseEscrowHold(
     @Param('id') id: string,
-    @Body() dto: { holdType: 'STANDARD_ORDER' | 'CUSTOM_ORDER'; note?: string },
+    @Body() dto: EscrowReleaseDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -172,7 +158,7 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   freezeEscrowHold(
     @Param('id') id: string,
-    @Body() dto: { reason: string },
+    @Body() dto: AdminRequiredReasonDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -189,8 +175,10 @@ export class AdminFinanceController {
   @Get('settlement-policies')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   listSettlementPolicies(
-    @Query('orderType') orderType?: SettlementOrderType,
-    @Query('scope') scope?: SettlementPolicyScope,
+    @Query('orderType', new OptionalEnumPipe(SettlementOrderType))
+    orderType?: SettlementOrderType,
+    @Query('scope', new OptionalEnumPipe(SettlementPolicyScope))
+    scope?: SettlementPolicyScope,
     @Query('brandId') brandId?: string,
     @Query('currency') currency?: string,
     @Query('isActive') isActive?: string,
@@ -205,22 +193,13 @@ export class AdminFinanceController {
         isActive === undefined
           ? undefined
           : String(isActive).toLowerCase() === 'true',
-      take: take ? parseInt(take, 10) : undefined,
+      take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
     });
   }
 
   @Post('settlement-policies/preview')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
-  previewSettlementPolicy(
-    @Body()
-    dto: {
-      orderType: SettlementOrderType;
-      brandId: string;
-      currency: string;
-      amount: number;
-      effectiveAt?: string;
-    },
-  ) {
+  previewSettlementPolicy(@Body() dto: SettlementPreviewDto) {
     return this.financeService.previewSettlementPolicy(dto);
   }
 
@@ -244,7 +223,7 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   updateSettlementPolicy(
     @Param('id') id: string,
-    @Body() dto: Partial<SettlementPolicyDto>,
+    @Body() dto: UpdateSettlementPolicyDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -274,20 +253,7 @@ export class AdminFinanceController {
   @Post('commission-rules')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   createCommissionRule(
-    @Body()
-    dto: {
-      name: string;
-      scope?: CommissionRuleScope;
-      brandId?: string | null;
-      currency?: string | null;
-      ratePercent: number;
-      minFeeAmount?: number | null;
-      maxFeeAmount?: number | null;
-      isDefault?: boolean;
-      isActive?: boolean;
-      effectiveFrom?: string;
-      effectiveTo?: string | null;
-    },
+    @Body() dto: CreateCommissionRuleDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -298,18 +264,7 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   updateCommissionRule(
     @Param('id') id: string,
-    @Body()
-    dto: {
-      name?: string;
-      currency?: string | null;
-      ratePercent?: number;
-      minFeeAmount?: number | null;
-      maxFeeAmount?: number | null;
-      isDefault?: boolean;
-      isActive?: boolean;
-      effectiveFrom?: string;
-      effectiveTo?: string | null;
-    },
+    @Body() dto: UpdateCommissionRuleDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -319,7 +274,7 @@ export class AdminFinanceController {
   @Post('reconciliation-runs')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   createReconciliationRun(
-    @Body() dto: { scope: ReconciliationScope },
+    @Body() dto: ReconciliationRunDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -329,14 +284,16 @@ export class AdminFinanceController {
   @Get('reconciliation-runs')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   listReconciliationRuns(
-    @Query('scope') scope?: ReconciliationScope,
-    @Query('status') status?: ReconciliationRunStatus,
+    @Query('scope', new OptionalEnumPipe(ReconciliationScope))
+    scope?: ReconciliationScope,
+    @Query('status', new OptionalEnumPipe(ReconciliationRunStatus))
+    status?: ReconciliationRunStatus,
     @Query('take') take?: string,
   ) {
     return this.financeService.listReconciliationRuns({
       scope,
       status,
-      take: take ? parseInt(take, 10) : undefined,
+      take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
     });
   }
 
@@ -344,13 +301,14 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   listReconciliationItems(
     @Query('runId') runId?: string,
-    @Query('status') status?: ReconciliationItemStatus,
+    @Query('status', new OptionalEnumPipe(ReconciliationItemStatus))
+    status?: ReconciliationItemStatus,
     @Query('take') take?: string,
   ) {
     return this.financeService.listReconciliationItems({
       runId,
       status,
-      take: take ? parseInt(take, 10) : undefined,
+      take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
     });
   }
 
@@ -371,7 +329,7 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   releaseReconciliationItem(
     @Param('id') id: string,
-    @Body() dto: { reason?: string },
+    @Body() dto: AdminOptionalReasonDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -389,7 +347,7 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   resolveReconciliationItem(
     @Param('id') id: string,
-    @Body() dto: { note: string },
+    @Body() dto: AdminRequiredNoteDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -406,7 +364,8 @@ export class AdminFinanceController {
   @Get('documents')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   listDocuments(
-    @Query('type') type?: FinancialDocumentType,
+    @Query('type', new OptionalEnumPipe(FinancialDocumentType))
+    type?: FinancialDocumentType,
     @Query('payoutId') payoutId?: string,
     @Query('paymentAttemptId') paymentAttemptId?: string,
     @Query('take') take?: string,
@@ -415,7 +374,7 @@ export class AdminFinanceController {
       type,
       payoutId,
       paymentAttemptId,
-      take: take ? parseInt(take, 10) : undefined,
+      take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
     });
   }
 

@@ -1,10 +1,10 @@
 import {
+  Body,
   Controller,
   Get,
-  Post,
-  Patch,
   Param,
-  Body,
+  Patch,
+  Post,
   Query,
   Req,
   UseGuards,
@@ -19,6 +19,11 @@ import { RequirePermissions } from '../decorators/require-permissions.decorator'
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { AdminDisputesService } from './admin-disputes.service';
 import { Request } from 'express';
+import {
+  DisputeCreateDto,
+  DisputeUpdateDto,
+} from '../admin-request-input.dto';
+import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 
 @ApiTags('admin/disputes')
 @ApiBearerAuth()
@@ -34,7 +39,7 @@ export class AdminDisputesController {
   async list(
     @Query('cursor') cursor?: string,
     @Query('limit') limit?: string,
-    @Query('status') status?: AdminDisputeStatus,
+    @Query('status', new OptionalEnumPipe(AdminDisputeStatus)) status?: AdminDisputeStatus,
     @Query('type') type?: string,
   ) {
     return this.service.list({
@@ -49,14 +54,7 @@ export class AdminDisputesController {
   @RequirePermissions(ADMIN_PERMISSIONS.DISPUTES_RESOLVE)
   @ApiOperation({ summary: 'Create a dispute' })
   async create(
-    @Body()
-    dto: {
-      type: string;
-      reporterId: string;
-      targetType: string;
-      targetId: string;
-      description: string;
-    },
+    @Body() dto: DisputeCreateDto,
     @Req() req: Request & { user: { id: string } },
   ) {
     return this.service.create(dto, req.user.id, req);
@@ -67,13 +65,7 @@ export class AdminDisputesController {
   @ApiOperation({ summary: 'Update a dispute' })
   async update(
     @Param('id') id: string,
-    @Body()
-    dto: {
-      status?: AdminDisputeStatus;
-      resolution?: string;
-      adminNotes?: string;
-      assignedToId?: string;
-    },
+    @Body() dto: DisputeUpdateDto,
     @Req() req: Request & { user: { id: string; role: Role } },
   ) {
     return this.service.update(

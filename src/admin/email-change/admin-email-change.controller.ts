@@ -25,6 +25,7 @@ import { Role } from '@prisma/client';
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { RequirePermissions } from '../decorators/require-permissions.decorator';
 import { AdminPermissionGuard } from '../guards/admin-permission.guard';
+import { queryLimit, queryPage } from '../../common/utils/query-pagination';
 
 class RequestEmailChangeDto {
   @IsEmail()
@@ -91,8 +92,8 @@ export class AdminEmailChangeController {
   @RequirePermissions(ADMIN_PERMISSIONS.PERMISSIONS_MANAGE)
   listRequests(@Query('page') page?: string, @Query('limit') limit?: string) {
     return this.service.listPendingRequests(
-      Number(page) || 1,
-      Number(limit) || 20,
+      queryPage(page),
+      queryLimit(limit),
     );
   }
 

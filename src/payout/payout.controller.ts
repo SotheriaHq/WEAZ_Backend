@@ -15,6 +15,8 @@ import { JwtAuthGuard } from '../auth/guard/jwt-auth.guard';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
 import { BRAND_PERMISSIONS } from 'src/brands/permissions/brand-permissions';
+import { ConfirmPayoutRequestDto, RequestPayoutDto } from './dto/payout-request.dto';
+import { queryLimit, queryPage } from '../common/utils/query-pagination';
 
 @Controller('brands/:brandId/payouts')
 @UseGuards(JwtAuthGuard)
@@ -40,8 +42,8 @@ export class PayoutController {
     );
     return this.payoutService.findAll(
       brandId,
-      page ? parseInt(page, 10) : 1,
-      limit ? parseInt(limit, 10) : 20,
+      queryPage(page),
+      queryLimit(limit),
     );
   }
 
@@ -128,7 +130,7 @@ export class PayoutController {
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async requestPayout(
     @Param('brandId') brandId: string,
-    @Body() body: { amount: number },
+    @Body() body: RequestPayoutDto,
     @Req() req: any,
   ) {
     await this.payoutService.assertBrandOwnership(brandId, req.user.id);
@@ -152,7 +154,7 @@ export class PayoutController {
   @Throttle({ default: { limit: 10, ttl: 300000 } })
   async confirmPayoutRequest(
     @Param('brandId') brandId: string,
-    @Body() body: { code: string },
+    @Body() body: ConfirmPayoutRequestDto,
     @Req() req: any,
   ) {
     await this.payoutService.assertBrandOwnership(brandId, req.user.id);

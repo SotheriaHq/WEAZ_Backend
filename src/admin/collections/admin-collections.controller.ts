@@ -1,12 +1,12 @@
 import {
+  Body,
   Controller,
   Get,
-  Patch,
   Param,
-  Body,
+  Patch,
   Query,
-  UseGuards,
   Req,
+  UseGuards,
 } from '@nestjs/common';
 import { CollectionStatus, Role } from '@prisma/client';
 import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
@@ -18,6 +18,10 @@ import { RequirePermissions } from '../decorators/require-permissions.decorator'
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { AdminCollectionsService } from './admin-collections.service';
 import { resolveSearchQuery } from 'src/common/utils/search-query';
+import {
+  ContentModerationDto,
+} from '../admin-request-input.dto';
+import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 
 @Controller('admin/collections')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -33,7 +37,7 @@ export class AdminCollectionsController {
     @Query('q') q?: string,
     @Query('search') search?: string,
     @Query('ownerId') ownerId?: string,
-    @Query('status') status?: CollectionStatus,
+    @Query('status', new OptionalEnumPipe(CollectionStatus)) status?: CollectionStatus,
   ) {
     return this.collectionsService.list({
       cursor,
@@ -48,12 +52,7 @@ export class AdminCollectionsController {
   @RequirePermissions(ADMIN_PERMISSIONS.COLLECTIONS_MODERATE)
   moderate(
     @Param('id') id: string,
-    @Body()
-    dto: {
-      status?: CollectionStatus;
-      action?: 'UNPUBLISH' | 'REPUBLISH' | 'HARD_DELETE';
-      reason?: string;
-    },
+    @Body() dto: ContentModerationDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.sub;

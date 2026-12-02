@@ -1,12 +1,16 @@
 import {
   IsArray,
+  IsInt,
   IsNumber,
+  Max,
   IsOptional,
   IsString,
   ValidateNested,
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { MAX_COMMERCE_AMOUNT } from '../../common/pricing/commerce-amount';
+import { RequestDecimal } from '../../common/decorators/request-scalar';
 
 // STORE_COLLECTION_GROUPING:
 // These DTOs manage explicit product membership inside a StoreCollection
@@ -34,8 +38,10 @@ export class ReorderItemDto {
   @IsString()
   productId: string;
 
-  @IsNumber()
+  @IsInt()
   @Min(0)
+  @Max(2147483647)
+  @RequestDecimal()
   orderIndex: number;
 }
 
@@ -54,7 +60,10 @@ export class ApplyTemplateDto {
   tags?: string[];
 
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(MAX_COMMERCE_AMOUNT)
+  @RequestDecimal()
   basePrice?: number;
 
   @IsOptional()

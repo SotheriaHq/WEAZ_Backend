@@ -8,6 +8,9 @@ import { RequirePermissions } from '../decorators/require-permissions.decorator'
 import { AdminNotificationsService } from './admin-notifications.service';
 import { Request } from 'express';
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
+import {
+  AdminNotificationSendDto,
+} from '../admin-request-input.dto';
 
 @Controller('admin/notifications')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -26,14 +29,7 @@ export class AdminNotificationsController {
   @Post('send')
   @RequirePermissions(ADMIN_PERMISSIONS.NOTIFICATIONS_SEND)
   send(
-    @Body()
-    dto: {
-      targetUserId: string;
-      channel: string;
-      relatedAuditLogId?: string;
-      messageTemplate: string;
-      customMessage?: string;
-    },
+    @Body() dto: AdminNotificationSendDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.sub;

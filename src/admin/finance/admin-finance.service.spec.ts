@@ -41,6 +41,10 @@ describe('AdminFinanceService settlement policy management', () => {
       },
       customOrderLedgerAllocation: {
         findMany: jest.fn().mockResolvedValue([]),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 75 }, _count: 2 }),
+      },
+      customOrderQueueRefund: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 25 } }),
       },
       ledgerEntry: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -318,6 +322,11 @@ describe('AdminFinanceService settlement policy management', () => {
 
     const overview = await service.getOverview();
 
+    expect(overview).toMatchObject({
+      queuedCustomHeldAmount: 75,
+      queuedCustomOrderCount: 2,
+      pendingRefundAmount: 25,
+    });
     expect(overview.settlementState).toEqual(
       expect.objectContaining({
         totalHeldFunds: 1100,

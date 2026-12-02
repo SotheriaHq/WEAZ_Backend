@@ -4,6 +4,7 @@ import { AnalyticsService } from './analytics.service';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { ContentTarget } from '@prisma/client';
 import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
+import { OptionalEnumPipe } from '../common/pipes/optional-enum.pipe';
 
 const MAX_ANALYTICS_RANGE_MS = 90 * 86400000; // clamp queries to 90 days
 const DEFAULT_RANGE_MS = 7 * 86400000;
@@ -18,7 +19,7 @@ export class AnalyticsController {
   @Get('threads')
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async threads(
-    @Query('contentType') contentType: ContentTarget,
+    @Query('contentType', new OptionalEnumPipe(ContentTarget)) contentType: ContentTarget,
     @Query('contentId') contentId: string,
     @Query('from') from: string,
     @Query('to') to: string,

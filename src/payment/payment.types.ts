@@ -1,8 +1,10 @@
 import { PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
+import { RequestBoolean } from '../common/decorators/request-scalar';
 import {
   IsBoolean,
   IsEmail,
+  IsDefined,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -97,6 +99,7 @@ export class CheckoutContactInfoDto {
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   billingSameAsShipping?: boolean;
 
   @IsOptional()
@@ -143,10 +146,14 @@ export class InitializeUnifiedCheckoutDto {
   @MaxLength(160)
   customerName: string;
 
+  @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => ShippingAddressDto)
   shippingAddress: ShippingAddressDto;
 
+  @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => CheckoutContactInfoDto)
   contactInfo: CheckoutContactInfoDto;

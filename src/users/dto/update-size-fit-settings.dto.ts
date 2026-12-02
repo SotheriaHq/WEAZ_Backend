@@ -6,6 +6,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { RequestBoolean } from '../../common/decorators/request-scalar';
 import {
   AutoSizeRecommendationModeDto,
   FitPreferenceDto,
@@ -36,6 +37,7 @@ export class UpdateSizeFitSettingsDto {
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   notifyOnShare?: boolean;
 
   @IsOptional()

@@ -20,11 +20,7 @@ initSentry();
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { TransformInterceptor } from './transform/transform.interceptor';
-import {
-  BadRequestException,
-  ForbiddenException,
-  ValidationPipe,
-} from '@nestjs/common';
+import { ForbiddenException } from '@nestjs/common';
 import { Logger } from 'nestjs-pino';
 import { AllExceptionsFilter } from './filters/All-exception.filter';
 import cookieParser from 'cookie-parser';
@@ -34,11 +30,7 @@ import { ConfigService } from '@nestjs/config';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { requestLoggerMiddleware } from './common/middleware/request-logger.middleware';
 import { securityHeadersFor } from './common/middleware/security-headers';
-import { InputSanitizationPipe } from './common/pipes/input-sanitization.pipe';
-import {
-  formatPrimaryValidationMessage,
-  formatValidationErrors,
-} from './common/utils/validation-error-redaction';
+import { createGlobalValidationPipes } from './common/pipes/global-validation.pipe';
 import { sanitizeErrorForLog } from './common/utils/sensitive-log';
 import { MonitoringService } from './monitoring/monitoring.service';
 import { existsSync, readFileSync } from 'fs';
@@ -275,47 +267,7 @@ async function bootstrap() {
 
     app.use(requestLoggerMiddleware);
 
-    app.useGlobalPipes(
-      new InputSanitizationPipe(),
-      new ValidationPipe({
-        whitelist: true,
-        forbidNonWhitelisted: true,
-        transform: true,
-        transformOptions: { enableImplicitConversion: true },
-        disableErrorMessages: false,
-        stopAtFirstError: false,
-        exceptionFactory: (errors) => {
-          try {
-            const formattedErrors = formatValidationErrors(errors);
-            const primaryMessage =
-              formatPrimaryValidationMessage(formattedErrors);
-
-            try {
-              logger.warn(
-                'Validation errors:',
-                JSON.stringify(formattedErrors, null, 2),
-              );
-            } catch {
-              logger.warn('Validation failed (details could not be logged).');
-            }
-
-            return new BadRequestException({
-              message: primaryMessage,
-              errors: formattedErrors,
-              statusCode: 400,
-            });
-          } catch (factoryError) {
-            logger.error(
-              'Validation exception factory failed:',
-              sanitizeErrorForLog(factoryError),
-            );
-            return new BadRequestException(
-              'Please check your information and try again.',
-            );
-          }
-        },
-      }),
-    );
+    app.useGlobalPipes(...createGlobalValidationPipes(logger));
 
     const enableSwagger = toBoolean(
       configService.get<string>('ENABLE_SWAGGER'),

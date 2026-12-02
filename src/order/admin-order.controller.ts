@@ -21,6 +21,8 @@ import { AdminPermissionGuard } from 'src/admin/guards/admin-permission.guard';
 import { QueueReconcileRefundDto } from 'src/custom-orders/queue/custom-order-queue.dto';
 import { StandardOrderRefundsService } from 'src/finance/standard-order-refunds.service';
 import { OrderService } from './order.service';
+import { queryLimit, queryPage } from '../common/utils/query-pagination';
+import { OptionalEnumPipe } from '../common/pipes/optional-enum.pipe';
 
 @Controller('admin/orders')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -36,12 +38,12 @@ export class AdminOrderController {
   async findAll(
     @Query('page') page?: string,
     @Query('limit') limit?: string,
-    @Query('status') status?: OrderStatus,
+    @Query('status', new OptionalEnumPipe(OrderStatus)) status?: OrderStatus,
     @Query('q') search?: string,
   ) {
     return this.orderService.findAllForAdmin(
-      page ? parseInt(page, 10) : 1,
-      limit ? parseInt(limit, 10) : 20,
+      queryPage(page),
+      queryLimit(limit),
       status,
       search,
     );

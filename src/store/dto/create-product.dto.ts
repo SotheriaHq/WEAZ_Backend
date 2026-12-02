@@ -17,6 +17,7 @@ import {
   IsNotEmpty,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
+import { RequestBoolean, RequestDecimal } from '../../common/decorators/request-scalar';
 
 export enum ProductGender {
   MALE = 'MALE',
@@ -59,13 +60,13 @@ export class ProductVariantDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
-  @Type(() => Number)
+  @RequestDecimal()
   price?: number;
 
   @IsOptional()
   @IsInt()
   @Min(0)
-  @Type(() => Number)
+  @RequestDecimal()
   stock?: number;
 
   @IsOptional()
@@ -133,13 +134,13 @@ export class CreateProductDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
-  @Type(() => Number)
+  @RequestDecimal()
   price?: number;
 
   @IsOptional()
   @IsNumber()
   @Min(0)
-  @Type(() => Number)
+  @RequestDecimal()
   salePrice?: number;
 
   @IsOptional()
@@ -179,7 +180,7 @@ export class CreateProductDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
-  @Type(() => Number)
+  @RequestDecimal()
   costPerItem?: number;
 
   // Variants
@@ -209,6 +210,7 @@ export class CreateProductDto {
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   sizingModeDeprecatedAliasUsed?: boolean;
 
   @IsOptional()
@@ -222,6 +224,7 @@ export class CreateProductDto {
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   rtwLinkedToInventory?: boolean;
 
   @IsOptional()
@@ -274,29 +277,33 @@ export class CreateProductDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
-  @Type(() => Number)
+  @RequestDecimal()
   totalStock?: number;
 
   @IsOptional()
   @IsNumber()
   @Min(0)
-  @Type(() => Number)
+  @RequestDecimal()
   lowStockThreshold?: number;
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   trackInventory?: boolean;
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   allowBackorders?: boolean;
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   standardCheckoutEnabled?: boolean;
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   customOrderEnabled?: boolean;
 
   // Metadata
@@ -316,12 +323,14 @@ export class CreateProductDto {
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   isActive?: boolean;
 
   // isFeatured removed — featuring is now admin-only via FeaturedItem table
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   isPhysicalProduct?: boolean;
 
   @IsOptional()
@@ -332,6 +341,7 @@ export class CreateProductDto {
   // Policies
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   returnsEligible?: boolean;
 
   // SEO

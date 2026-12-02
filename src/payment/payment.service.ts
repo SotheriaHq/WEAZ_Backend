@@ -3,6 +3,9 @@ import {
   type ProductPriceInput,
 } from 'src/common/pricing/product-price';
 import { consumePaidCartLines } from '../bagging/cart-transaction.util';
+import { paymentRequestSnapshot } from './payment-request-snapshot';
+import { requireCartQuantity } from '../bagging/cart-quantity';
+import { commerceAmount } from '../common/pricing/commerce-amount';
 import { loadStandardPaymentOrders } from './standard-payment-order-query';
 import { lockCheckoutSession } from './checkout-session-query';
 import type { NotificationEvent } from '../notifications/notification-batch-query';
@@ -60,7 +63,7 @@ import {
 } from 'src/brand-verification/verification-truth.util';
 import { v4 as uuidv4 } from 'uuid';
 import { FxRateService } from './fx-rate.service';
-import { SETTLEMENT_CURRENCY, assertChargeCurrency } from './currency-policy';
+import { MAX_CHECKOUT_TOTAL_NGN, SETTLEMENT_CURRENCY, assertChargeCurrency } from './currency-policy';
 import { lockPaymentAttempt } from './payment-attempt-query';
 import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
@@ -621,11 +624,8 @@ export class PaymentService implements OnModuleInit {
         // Refused before any rate snapshot or stock reservation is made.
         const currency = assertChargeCurrency(currencies[0] ?? SETTLEMENT_CURRENCY);
 
-        const standardSubtotal = this.roundMoney(
-          standardLineDrafts.reduce((sum, line) => sum + line.lineTotal, 0),
-        );
-        const customSubtotal = this.roundMoney(
-          customLineDrafts.reduce((sum, line) => sum + line.lineTotal, 0),
+        const subtotalDecimal = [...standardLineDrafts, ...customLineDrafts].reduce(
+          (sum, line) => sum.plus(line.lineTotal), new Prisma.Decimal(0),
         );
         const distinctStandardBrands = new Set(
           standardLineDrafts.map((line) => line.brandId),
@@ -638,10 +638,11 @@ export class PaymentService implements OnModuleInit {
               )
             : 0;
         const discountAmount = 0;
-        const subtotal = this.roundMoney(standardSubtotal + customSubtotal);
-        const grandTotal = this.roundMoney(
-          subtotal + shippingCost - discountAmount,
-        );
+        const subtotal = commerceAmount(subtotalDecimal);
+        const grandTotal = commerceAmount(subtotalDecimal.plus(shippingCost).minus(discountAmount));
+        if (grandTotal > MAX_CHECKOUT_TOTAL_NGN) {
+          throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
+        }
 
         const validatedCardSession =
           await this.resolveCardValidationSessionForInitialize({
@@ -5666,7 +5667,13 @@ export class PaymentService implements OnModuleInit {
 
     const email = String(paymentData.email ?? '').trim();
     const rawPhone = String(paymentData.phone ?? '').trim();
-    const consentAccepted = Boolean(paymentData.consentAccepted);
+    for (const key of ['consentAccepted', 'billingSameAsShipping', 'saveNewCard', 'useSavedCard']) {
+      const value = paymentData[key];
+      if (value === undefined) continue;
+      if (value === 'true' || value === 'false') paymentData[key] = value === 'true';
+      else if (typeof value !== 'boolean') throw new BadRequestException('Invalid payment preference');
+    }
+    const consentAccepted = paymentData.consentAccepted === true;
 
     if (!email) {
       throw new BadRequestException('Customer email is required');
@@ -6820,21 +6827,8 @@ export class PaymentService implements OnModuleInit {
     paymentMethod: PaymentMethod,
     paymentData: Record<string, any>,
   ): Record<string, any> {
-    if (paymentMethod !== PaymentMethod.PAYSTACK) {
-      return paymentData;
-    }
-
-    const next = { ...paymentData };
-    delete next.cardNumber;
-    delete next.cvv;
-    delete next.expiry;
-    delete next.cardHolderName;
-    delete next.pin;
-    delete next.otp;
-    delete next.phoneOtp;
-    delete next.pan;
-    delete next.cvc;
-    delete next.validationSessionId;
+    const next = paymentRequestSnapshot(paymentMethod, paymentData);
+    if (paymentMethod !== PaymentMethod.PAYSTACK) return next;
 
     if (this.hasRawPaystackCardDetails(paymentData)) {
       const draft = this.getNormalizedPaystackCardDraft(paymentData);
@@ -6850,15 +6844,12 @@ export class PaymentService implements OnModuleInit {
       if (!storedLast4) {
         next.newCardDraft = null;
       } else {
-        const storedMasked =
-          this.normalizeCardText(storedDraft.maskedCardNumber) ??
-          `******${storedLast4}`;
         next.newCardDraft = {
           cardHolderName:
             this.normalizeCardText(storedDraft.cardHolderName) ?? '',
           expiry: this.normalizeCardText(storedDraft.expiry) ?? '',
           last4: storedLast4,
-          maskedCardNumber: storedMasked,
+          maskedCardNumber: `******${storedLast4}`,
         };
       }
     }
@@ -7561,12 +7552,7 @@ export class PaymentService implements OnModuleInit {
         );
       }
 
-      const quantity = Number(item.quantity ?? 0);
-      if (!Number.isFinite(quantity) || quantity <= 0) {
-        throw new BadRequestException(
-          `Invalid quantity selected for ${product.name}`,
-        );
-      }
+      const quantity = requireCartQuantity(item.quantity);
 
       const baseUnitPrice = selectedVariant?.price
         ? Number(selectedVariant.price)
@@ -7637,7 +7623,7 @@ export class PaymentService implements OnModuleInit {
           .trim()
           .toUpperCase(),
         unitPrice: this.roundMoney(unitPrice),
-        lineTotal: this.roundMoney(unitPrice * quantity),
+        lineTotal: commerceAmount(new Prisma.Decimal(unitPrice).times(quantity)),
         sizingMode,
         requiredMeasurementKeys,
         sizeFitData: Object.keys(sizeFitData).length > 0 ? sizeFitData : null,

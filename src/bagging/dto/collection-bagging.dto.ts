@@ -1,14 +1,15 @@
 import {
   IsArray,
   IsBoolean,
-  IsInt,
+  ValidateNested,
+  ValidateIf,
   IsObject,
   IsOptional,
   IsString,
-  Max,
-  Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { CartQuantity } from '../cart-quantity';
+import { RequestBoolean } from '../../common/decorators/request-scalar';
 import { DiscoveryAttributionDto } from 'src/common/discovery-attribution';
 
 export class CollectionBagSelectionDto {
@@ -20,17 +21,15 @@ export class CollectionBagSelectionDto {
   @IsString()
   selectedColor?: string;
 
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(99)
-  @Type(() => Number)
+  @ValidateIf((_, value) => value !== undefined)
+  @CartQuantity()
   quantity?: number;
 }
 
 export class CollectionBagAcknowledgementsDto {
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   staleFittingsAccepted?: boolean;
 }
 
@@ -42,6 +41,8 @@ export class BagCollectionAllDto extends DiscoveryAttributionDto {
 
   @IsOptional()
   @IsObject()
+  @ValidateNested()
+  @Type(() => CollectionBagAcknowledgementsDto)
   acknowledgements?: CollectionBagAcknowledgementsDto;
 }
 

@@ -4,6 +4,7 @@ import {
   HttpException,
   InternalServerErrorException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { AllExceptionsFilter } from './All-exception.filter';
 
 describe('AllExceptionsFilter', () => {
@@ -106,6 +107,39 @@ describe('AllExceptionsFilter', () => {
     expect(payload.path).toBe('/auth/login');
     expect(JSON.stringify(payload)).not.toContain('RawPassword123!');
     expect(payload.errors[0].value).toBe('[REDACTED]');
+  });
+
+  it('answers a malformed id with 400, without echoing it, and leaves other database errors at 500', () => {
+    process.env.NODE_ENV = 'production';
+    const filter = new AllExceptionsFilter();
+    const driverError = (originalCode: string) =>
+      new Prisma.PrismaClientKnownRequestError('Invalid input value', {
+        code: 'P2007',
+        clientVersion: 'test',
+        meta: {
+          driverAdapterError: {
+            cause: {
+              originalCode,
+              originalMessage:
+                'invalid input syntax for type uuid: "not-a-uuid"',
+            },
+          },
+        },
+      });
+
+    const malformed = createHost();
+    filter.catch(driverError('22P02'), malformed.host);
+    expect(malformed.response.status).toHaveBeenCalledWith(400);
+    const payload = malformed.response.json.mock.calls[0][0];
+    expect(payload).toMatchObject({
+      statusCode: 400,
+      message: 'Invalid input value',
+    });
+    expect(JSON.stringify(payload)).not.toContain('not-a-uuid');
+
+    const other = createHost();
+    filter.catch(driverError('23514'), other.host);
+    expect(other.response.status).toHaveBeenCalledWith(500);
   });
 
   it('does not expose stack traces or internal 500 details in production', () => {

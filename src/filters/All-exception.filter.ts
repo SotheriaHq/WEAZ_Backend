@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
 import {
   redactSensitiveLogValue,
@@ -43,6 +44,24 @@ export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
 
   constructor(private readonly monitoring?: MonitoringService) {}
+
+  /**
+   * Postgres could not parse a request value as its column type (22P02,
+   * invalid_text_representation). Under `@prisma/adapter-pg` that surfaces as
+   * P2007 with the driver's original code (probed 1 December). Other P2007
+   * causes stay server faults.
+   */
+  private isInvalidInputValue(exception: unknown): boolean {
+    if (
+      !(exception instanceof Prisma.PrismaClientKnownRequestError) ||
+      exception.code !== 'P2007'
+    )
+      return false;
+    const meta = exception.meta as
+      | { driverAdapterError?: { cause?: { originalCode?: unknown } } }
+      | undefined;
+    return meta?.driverAdapterError?.cause?.originalCode === '22P02';
+  }
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
@@ -130,6 +149,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
             ? 'Internal server error'
             : exceptionResponse;
       }
+    } else if (this.isInvalidInputValue(exception)) {
+      // A malformed value for a typed column (a non-UUID id in a URL, say)
+      // is the client's input, not a server fault. The value is not echoed.
+      status = HttpStatus.BAD_REQUEST;
+      message = 'Invalid input value';
     } else {
       status = HttpStatus.INTERNAL_SERVER_ERROR;
       message = 'Internal server error';

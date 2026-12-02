@@ -16,19 +16,18 @@ import { BadRequestException } from '@nestjs/common';
  * Catalogue prices are set in a charge currency, so a basket can always be paid.
  */
 export const SETTLEMENT_CURRENCY = 'NGN';
+export const MAX_CHECKOUT_TOTAL_NGN = 5_000_000;
 export const CHARGE_CURRENCIES: readonly string[] = ['NGN'];
 
 export const normalizeCurrencyCode = (value: unknown): string =>
-  String(value ?? '')
-    .trim()
-    .toUpperCase();
+  typeof value === 'string' ? value.trim().toUpperCase() : '';
 
 export const isChargeableCurrency = (value: unknown): boolean =>
   CHARGE_CURRENCIES.includes(normalizeCurrencyCode(value));
 
 /** A price a shopper cannot pay is refused where it is set, in plain words. */
 export function assertCatalogueCurrency(value: unknown): string {
-  const code = normalizeCurrencyCode(value || SETTLEMENT_CURRENCY);
+  const code = normalizeCurrencyCode(value ?? SETTLEMENT_CURRENCY);
   if (!isChargeableCurrency(code)) {
     throw new BadRequestException({
       code: 'CURRENCY_NOT_SUPPORTED_FOR_PRICES',

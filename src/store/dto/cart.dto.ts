@@ -1,15 +1,16 @@
 import {
   IsString,
-  IsNumber,
+  IsUUID,
+  ValidateIf,
   IsOptional,
-  Min,
-  Max,
   IsArray,
   IsObject,
   IsIn,
   IsBoolean,
 } from 'class-validator';
-import { Type, Transform } from 'class-transformer';
+import { Transform } from 'class-transformer';
+import { CartQuantity } from '../../bagging/cart-quantity';
+import { RequestBoolean } from '../../common/decorators/request-scalar';
 import { DiscoveryAttributionDto } from 'src/common/discovery-attribution';
 
 const normalizeSizingMode = ({ value }: { value: unknown }) =>
@@ -17,14 +18,11 @@ const normalizeSizingMode = ({ value }: { value: unknown }) =>
 
 /** Optional sourceSection/sourcePosition: where in Market the add began. */
 export class AddToCartDto extends DiscoveryAttributionDto {
-  @IsString()
+  @IsUUID()
   productId: string;
 
-  @IsOptional()
-  @IsNumber()
-  @Min(1)
-  @Max(99)
-  @Type(() => Number)
+  @ValidateIf((_, value) => value !== undefined)
+  @CartQuantity()
   quantity?: number = 1;
 
   @IsOptional()
@@ -59,13 +57,11 @@ export class AddToCartDto extends DiscoveryAttributionDto {
 
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   measurementOverrideAccepted?: boolean;
 }
 
 export class UpdateCartItemDto {
-  @IsNumber()
-  @Min(1)
-  @Max(99)
-  @Type(() => Number)
+  @CartQuantity()
   quantity: number;
 }

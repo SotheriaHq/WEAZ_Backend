@@ -7,6 +7,7 @@ import { AdminPermissionGuard } from '../guards/admin-permission.guard';
 import { RequirePermissions } from '../decorators/require-permissions.decorator';
 import { AdminAuditService } from '../services/admin-audit.service';
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
+import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 
 @Controller('admin/audit-logs')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -20,7 +21,7 @@ export class AdminAuditController {
     @Query('cursor') cursor?: string,
     @Query('limit') limit?: string,
     @Query('actorUserId') actorUserId?: string,
-    @Query('action') action?: AdminAuditAction,
+    @Query('action', new OptionalEnumPipe(AdminAuditAction)) action?: AdminAuditAction,
     @Query('targetType') targetType?: string,
     @Query('targetId') targetId?: string,
   ) {

@@ -6,6 +6,7 @@ import {
   Delete,
   Body,
   Param,
+  ParseUUIDPipe,
   Query,
   Req,
   UseGuards,
@@ -47,6 +48,10 @@ import { multerOptionsForFileType } from 'src/upload/upload-policy';
 import { FileType } from 'src/upload/upload.enums';
 import { Request } from 'express';
 import { LegalActionDto } from 'src/legal/dto/legal-acceptance.dto';
+import { ProductPricePreviewDto } from './dto/price-preview.dto';
+import { OptionalReasonDto } from '../collections/dto/collection-request-input.dto';
+import { OrderNoteDto } from './dto/order-note.dto';
+import { queryLimit, queryPage } from '../common/utils/query-pagination';
 
 /**
  * Product ids are UUIDs. Any other path segment (for example the retired
@@ -241,7 +246,7 @@ export class StoreController {
   @Post('products/:id/republish-request')
   async requestProductRepublish(
     @Param('id') productId: string,
-    @Body() body: { reason?: string },
+    @Body() body: OptionalReasonDto,
     @Req() req: any,
   ) {
     return this.storeService.requestProductRepublishApproval(
@@ -317,14 +322,14 @@ export class StoreController {
   @Post('products/:id/price-preview')
   async getProductPriceChangePreview(
     @Param('id') productId: string,
-    @Body() body: { newPrice: number; newSalePrice?: number },
+    @Body() body: ProductPricePreviewDto,
     @Req() req: any,
   ) {
     return this.storeService.getProductPriceChangePreview(
       req.user.id,
       productId,
       body.newPrice,
-      body.newSalePrice,
+      body.newSalePrice ?? undefined,
     );
   }
 
@@ -483,7 +488,7 @@ export class StoreController {
   @UseGuards(JwtAuthGuard)
   @Patch(['cart/:itemId', 'store/cart/:itemId'])
   async updateCartItem(
-    @Param('itemId') itemId: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
     @Body(ValidationPipe) dto: UpdateCartItemDto,
     @Req() req: any,
   ) {
@@ -492,7 +497,7 @@ export class StoreController {
 
   @UseGuards(JwtAuthGuard)
   @Delete(['cart/:itemId', 'store/cart/:itemId'])
-  async removeFromCart(@Param('itemId') itemId: string, @Req() req: any) {
+  async removeFromCart(@Param('itemId', ParseUUIDPipe) itemId: string, @Req() req: any) {
     return this.storeService.removeFromCart(req.user.id, itemId);
   }
 
@@ -531,8 +536,8 @@ export class StoreController {
   ) {
     return this.storeService.getWishlist(
       req.user.id,
-      page ? parseInt(page, 10) : 1,
-      limit ? parseInt(limit, 10) : 20,
+      queryPage(page),
+      queryLimit(limit, { max: 200 }),
     );
   }
 
@@ -558,8 +563,8 @@ export class StoreController {
   ) {
     return this.storeService.getMyOrders(
       req.user.id,
-      page ? parseInt(page, 10) : 1,
-      limit ? parseInt(limit, 10) : 20,
+      queryPage(page),
+      queryLimit(limit),
     );
   }
 
@@ -588,7 +593,7 @@ export class StoreController {
   ])
   async confirmMyOrderDelivery(
     @Param('orderId') orderId: string,
-    @Body() body: { note?: string },
+    @Body() body: OrderNoteDto,
     @Req() req: any,
   ) {
     return this.storeService.confirmOrderDelivery(
@@ -602,7 +607,7 @@ export class StoreController {
   @Post(['orders/:orderId/cancel', 'store/orders/:orderId/cancel'])
   async cancelMyOrder(
     @Param('orderId') orderId: string,
-    @Body() body: { reason?: string },
+    @Body() body: OptionalReasonDto,
     @Req() req: any,
   ) {
     return this.storeService.cancelMyOrder(req.user.id, orderId, body?.reason);

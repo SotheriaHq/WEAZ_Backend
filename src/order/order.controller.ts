@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Get,
   Param,
@@ -6,7 +7,6 @@ import {
   Query,
   Req,
   UseGuards,
-  Body,
 } from '@nestjs/common';
 import { OrderService } from './order.service';
 import { JwtAuthGuard } from '../auth/guard/jwt-auth.guard';
@@ -14,6 +14,9 @@ import { OrderStatus } from '@prisma/client';
 import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
 import { BRAND_PERMISSIONS } from 'src/brands/permissions/brand-permissions';
 import { OrderAccessService } from './order-access.service';
+import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
+import { queryLimit, queryPage } from '../common/utils/query-pagination';
+import { OptionalEnumPipe } from '../common/pipes/optional-enum.pipe';
 
 @Controller('brands/:brandId/orders')
 @UseGuards(JwtAuthGuard)
@@ -30,7 +33,7 @@ export class OrderController {
     @Req() req: any,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
-    @Query('status') status?: OrderStatus,
+    @Query('status', new OptionalEnumPipe(OrderStatus)) status?: OrderStatus,
     @Query('q') search?: string,
   ) {
     await this.brandPermissionService.assertPermission(
@@ -40,8 +43,8 @@ export class OrderController {
     );
     return this.orderService.findAll(
       brandId,
-      page ? parseInt(page, 10) : 1,
-      limit ? parseInt(limit, 10) : 20,
+      queryPage(page),
+      queryLimit(limit),
       status,
       search,
     );
@@ -65,7 +68,7 @@ export class OrderController {
   async updateStatus(
     @Param('brandId') brandId: string,
     @Param('orderId') orderId: string,
-    @Body() body: { status: OrderStatus },
+    @Body() body: UpdateOrderStatusDto,
     @Req() req: any,
   ) {
     await this.orderAccessService.assertOrderBrandUpdate(

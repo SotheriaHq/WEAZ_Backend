@@ -1,14 +1,14 @@
 import { Throttle } from '@nestjs/throttler';
 import {
+  Body,
   Controller,
   Get,
+  Param,
   Patch,
   Post,
-  Param,
-  Body,
   Query,
-  UseGuards,
   Req,
+  UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
 import { RolesGuard } from 'src/auth/guard/role.guard';
@@ -19,6 +19,12 @@ import { RequirePermissions } from '../decorators/require-permissions.decorator'
 import { AdminPayoutsService } from './admin-payouts.service';
 import { Request } from 'express';
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
+import {
+  AdminOptionalReasonDto,
+  PayoutStatusDto,
+  TransferOtpDto,
+} from '../admin-request-input.dto';
+import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 
 @Controller('admin/payouts')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -29,7 +35,7 @@ export class AdminPayoutsController {
   @Get()
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   list(
-    @Query('status') status?: PayoutStatus,
+    @Query('status', new OptionalEnumPipe(PayoutStatus)) status?: PayoutStatus,
     @Query('brandId') brandId?: string,
     @Query('cursor') cursor?: string,
     @Query('take') take?: string,
@@ -52,7 +58,7 @@ export class AdminPayoutsController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   updateStatus(
     @Param('id') id: string,
-    @Body() dto: { status: PayoutStatus; reason?: string },
+    @Body() dto: PayoutStatusDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -72,7 +78,7 @@ export class AdminPayoutsController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   release(
     @Param('id') id: string,
-    @Body() dto: { reason?: string },
+    @Body() dto: AdminOptionalReasonDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
@@ -100,7 +106,7 @@ export class AdminPayoutsController {
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   finalizeTransferOtp(
     @Param('id') id: string,
-    @Body() dto: { otp: string },
+    @Body() dto: TransferOtpDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;

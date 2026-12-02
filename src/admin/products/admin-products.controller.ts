@@ -18,6 +18,9 @@ import { RequirePermissions } from '../decorators/require-permissions.decorator'
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { AdminProductsService } from './admin-products.service';
 import { resolveSearchQuery } from 'src/common/utils/search-query';
+import {
+  ProductModerationDto,
+} from '../admin-request-input.dto';
 
 @Controller('admin/products')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
@@ -49,12 +52,7 @@ export class AdminProductsController {
   @RequirePermissions(ADMIN_PERMISSIONS.PRODUCTS_MODERATE)
   moderate(
     @Param('id') id: string,
-    @Body()
-    dto: {
-      isActive?: boolean;
-      action?: 'UNPUBLISH' | 'REPUBLISH' | 'HARD_DELETE';
-      reason?: string;
-    },
+    @Body() dto: ProductModerationDto,
     @Req() req: Request,
   ) {
     const actorId = (req as any).user.sub;

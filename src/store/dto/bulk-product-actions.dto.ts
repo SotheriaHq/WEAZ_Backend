@@ -7,6 +7,8 @@ import {
   IsUUID,
 } from 'class-validator';
 
+import { RequestBoolean } from '../../common/decorators/request-scalar';
+
 export class BulkProductIdsDto {
   @IsArray()
   @ArrayMinSize(1)
@@ -18,6 +20,7 @@ export class BulkProductIdsDto {
 export class BulkDeleteProductsDto extends BulkProductIdsDto {
   @IsOptional()
   @IsBoolean()
+  @RequestBoolean()
   cancelPendingOrders?: boolean;
 }
 

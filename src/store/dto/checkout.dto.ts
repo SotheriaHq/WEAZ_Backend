@@ -4,14 +4,13 @@ import {
   IsString,
   IsEnum,
   ValidateNested,
-  IsNumber,
   IsObject,
   IsNotEmpty,
   MaxLength,
-  Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PaymentMethod } from '@prisma/client';
+import { CartQuantity } from '../../bagging/cart-quantity';
 import {
   IsPhoneNumberField,
   ToE164Phone,
@@ -22,9 +21,7 @@ export class CheckoutItemDto {
   @IsString()
   productId: string;
 
-  @IsNumber()
-  @Min(1)
-  @Type(() => Number)
+  @CartQuantity()
   quantity: number;
 
   @IsOptional()
