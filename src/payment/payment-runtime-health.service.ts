@@ -216,7 +216,7 @@ export class PaymentRuntimeHealthService {
       }),
       this.prisma.paymentAttempt.count({
         where: {
-          providerMode: 'live',
+          providerMode: { in: ['live', 'test'] },
           status: {
             in: ['PENDING', 'REQUIRES_ACTION', 'PROCESSING'],
           },

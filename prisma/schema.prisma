@@ -3170,6 +3170,8 @@ model SubscriptionTier {
 }
 
 model BrandSubscription {
+  paystackMerchantId String?
+  paystackEnvironment String?
   id               String                  @id @default(uuid()) @db.Uuid
   brandId          String                  @db.Uuid
   brand            Brand                   @relation(fields: [brandId], references: [id], onDelete: Cascade)
@@ -3319,7 +3321,7 @@ model BrandSubscriptionPaymentCapture {
   invoiceId String @db.Uuid
   invoice BrandSubscriptionInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   reference String @unique
-  providerTransactionId String? @unique
+  providerTransactionId String?
   amount Decimal @db.Decimal(12, 2)
   currency String
   paidAt DateTime
@@ -3335,6 +3337,7 @@ model BrandSubscriptionPaymentCapture {
   updatedAt DateTime @updatedAt
   @@index([status, nextAttemptAt])
   @@index([invoiceId])
+  @@unique([paystackMerchantId, paystackEnvironment, providerTransactionId], map: "SubCapture_providerTransactionId_scope")
 }
 
 model CustomOrderQueueRefund {
@@ -3622,12 +3625,12 @@ model StorePaymentAccount {
   bankClaim                   StorePayoutBankClaim?      @relation(fields: [bankClaimFingerprint], references: [fingerprint], onDelete: NoAction)
   isAccountResolved           Boolean                   @default(false)
   accountResolvedAt           DateTime?
-  subaccountCode              String?                   @unique
+  subaccountCode              String?
   subaccountId                String?
   subaccountActive            Boolean                   @default(false)
   subaccountVerified          Boolean                   @default(false)
   subaccountLastSyncAt        DateTime?
-  transferRecipientCode       String?                   @unique
+  transferRecipientCode       String?
   transferRecipientId         String?
   transferRecipientActive     Boolean                   @default(false)
   transferRecipientLastSyncAt DateTime?
@@ -3637,20 +3640,40 @@ model StorePaymentAccount {
   updatedAt                   DateTime                  @updatedAt
 
   @@index([status, updatedAt])
+  @@unique([paystackMerchantId, paystackEnvironment, subaccountCode], map: "StoreAccount_subaccountCode_scope")
+  @@unique([paystackMerchantId, paystackEnvironment, transferRecipientCode], map: "StoreAccount_transferRecipientCode_scope")
 }
 
 // Bank identity uses a separate, stable HMAC key, never a plaintext account number.
+/// Historical payout routing information retained when the brand moves to another merchant.
+model PaystackDestinationHistory {
+  brandId String @db.Uuid
+  merchantId String
+  providerEnvironment String
+  accountUpdatedAt DateTime
+  subaccountCode String?
+  subaccountId String?
+  recipientCode String?
+  recipientId String?
+  archivedAt DateTime @default(now())
+
+  @@id([brandId, merchantId, providerEnvironment, accountUpdatedAt])
+}
+
 model StorePayoutBankClaim {
+  paystackMerchantId String?
+  paystackEnvironment String?
   fingerprint String @id
   keyId String
   brandId String @db.Uuid
   brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
-  recipientCode String? @unique
+  recipientCode String?
   paymentAccount StorePaymentAccount?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([brandId])
+  @@unique([paystackMerchantId, paystackEnvironment, recipientCode], map: "StorePayoutBankClaim_recipientCode_scope")
 }
 
 // One release gate; readers share the lock, preparation requires exclusive access.
@@ -3691,7 +3714,8 @@ model StorePaymentAccountSync {
 model StorePayoutRecipientRetirement {
   paystackMerchantId String?
   paystackEnvironment String?
-  recipientCode String @id
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  recipientCode String
   brandId String @db.Uuid
   brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
   bankFingerprint String?
@@ -3704,6 +3728,7 @@ model StorePayoutRecipientRetirement {
 
   @@index([retiredAt, leaseExpiresAt])
   @@index([bankFingerprint, retiredAt])
+  @@unique([paystackMerchantId, paystackEnvironment, recipientCode], map: "RecipientRetirement_scope")
 }
 
 model SystemTag {
@@ -3877,7 +3902,7 @@ model StandardOrderRefund {
   createdAt          DateTime       @default(now())
   updatedAt          DateTime       @updatedAt
 
-  @@unique([provider, providerRefundId])
+  @@index([provider, providerRefundId])
   @@index([status, nextAttemptAt])
   @@index([paymentAttemptId])
 }
@@ -3885,6 +3910,7 @@ model StandardOrderRefund {
 /// One provider refund has exactly one typed owner across both refund domains.
 /// Retained identity history cannot be assigned to another logical refund.
 model ProviderRefundIdentity {
+  origin String @default("legacy")
   provider String
   providerRefundId String
   paymentAttemptId String @db.Uuid
@@ -3894,7 +3920,7 @@ model ProviderRefundIdentity {
   customRefundId String? @db.Uuid
   customRefund CustomOrderQueueRefund? @relation(fields: [customRefundId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   createdAt DateTime @default(now())
-  @@id([provider, providerRefundId])
+  @@id([provider, origin, providerRefundId])
   @@index([paymentAttemptId])
   @@index([standardRefundId])
   @@index([customRefundId])
@@ -5097,9 +5123,9 @@ model Payout {
   gatewayReference               String?
   providerRecipientCode          String?
   providerRecipientId            String?
-  providerTransferCode           String?      @unique
+  providerTransferCode           String?
   providerTransferId             String?
-  providerTransferReference      String?      @unique
+  providerTransferReference      String?
   providerTransferStatus         String?
   providerTransferFailureCode    String?
   providerTransferFailureMessage String?
@@ -5130,6 +5156,8 @@ model Payout {
   @@index([assignedAdminId, status])
   @@index([providerTransferStatus, createdAt])
   @@index([providerRecipientCode, status])
+  @@unique([paystackMerchantId, paystackEnvironment, providerTransferCode], map: "Payout_providerTransferCode_scope")
+  @@unique([paystackMerchantId, paystackEnvironment, providerTransferReference], map: "Payout_providerTransferReference_scope")
 }
 
 model PayoutEvent {

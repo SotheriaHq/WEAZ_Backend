@@ -97,7 +97,7 @@ export class CustomOrderOpsCronService {
       const attempts = await this.prisma.paymentAttempt.findMany({
         where: {
           subjectType: PaymentSubjectType.CUSTOM_ORDER,
-          providerMode: 'live',
+          providerMode: { in: ['live', 'test'] },
           status: {
             in: ['PENDING', 'REQUIRES_ACTION', 'PROCESSING'],
           },

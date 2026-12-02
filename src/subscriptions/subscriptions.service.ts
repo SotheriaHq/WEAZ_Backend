@@ -632,6 +632,7 @@ export class SubscriptionsService {
         },
         data: {
           savedPaymentMethodId: selected.savedPaymentMethodId,
+          paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
           providerAuthorizationCode: encryptSubscriptionAuthorization(
             selected.authorizationCode,
             resolved.brandId,
@@ -1056,6 +1057,8 @@ export class SubscriptionsService {
                 : null),
             ...(quote.kind === 'UPGRADE' && quote.amountNgn === 0
               ? {
+                  paystackMerchantId: selectedCard ? paystackMerchant() : quote.current?.paystackMerchantId,
+                  paystackEnvironment: selectedCard ? 'test' : quote.current?.paystackEnvironment,
                   providerAuthorizationCode: selectedCard
                     ? encryptSubscriptionAuthorization(
                         selectedCard.authorizationCode,
@@ -1607,6 +1610,7 @@ export class SubscriptionsService {
           ...(savedCard ? { savedPaymentMethodId: savedCard.id } : {}),
           ...(encryptedAuthorization
             ? {
+                paystackMerchantId: invoice.paystackMerchantId, paystackEnvironment: invoice.paystackEnvironment,
                 providerAuthorizationCode: encryptedAuthorization,
                 providerAuthorizationJson:
                   authorizationContext as Prisma.InputJsonValue,
@@ -1942,6 +1946,7 @@ export class SubscriptionsService {
               billingAnchorDay: current.billingAnchorDay,
               recurringConsentAt: current.recurringConsentAt,
               recurringPolicyVersion: current.recurringPolicyVersion,
+              paystackMerchantId: current.paystackMerchantId, paystackEnvironment: current.paystackEnvironment,
               providerAuthorizationCode: current.providerAuthorizationCode,
               providerAuthorizationJson:
                 current.providerAuthorizationJson ?? Prisma.JsonNull,
@@ -2097,6 +2102,12 @@ export class SubscriptionsService {
         });
         return;
       }
+      requirePaystackExecution('RENEWAL');
+      assertActivePaystackOrigin(invoice);
+      assertActivePaystackOrigin(subscription);
+      if (!linkedCard) throw new BadRequestException('Reauthorize the subscription card for this merchant.');
+      assertActivePaystackOrigin(linkedCard);
+      requirePaystackExecution('SAVED_CHARGE');
       const count = invoice.attemptCount + 1;
       const reference = subscriptionAttemptReference(invoice.reference, count);
       const identities = this.paymentIdentities(invoice.paymentIdentityJson);
@@ -2110,10 +2121,6 @@ export class SubscriptionsService {
         },
       });
       invoice.paymentIdentityJson = identities;
-      requirePaystackExecution('RENEWAL');
-      assertActivePaystackOrigin(invoice);
-      if (!linkedCard) throw new BadRequestException('Reauthorize the subscription card for this merchant.');
-      assertActivePaystackOrigin(linkedCard);
       const charge = await this.paystack.charge(
         reference,
         Math.round(Number(invoice.amount) * 100),
@@ -2240,6 +2247,7 @@ export class SubscriptionsService {
         if (capture.providerRefundId)
           refund = await this.paystack.verifyRefund(capture.providerRefundId, capture);
         else {
+          requirePaystackExecution('REFUND');
           await this.prisma.brandSubscriptionPaymentCapture.update({
             where: { id: capture.id },
             data: { status: 'REFUND_SUBMITTING', attempts: { increment: 1 } },
@@ -2367,6 +2375,8 @@ export class SubscriptionsService {
         status: string;
         amount: Prisma.Decimal;
         currency: string;
+        paystackMerchantId: string | null;
+        paystackEnvironment: string | null;
         providerRefundId: string | null;
         providerTransactionId: string | null;
         invoiceId: string;
@@ -2375,7 +2385,7 @@ export class SubscriptionsService {
         brandId: string;
       }>
     >(Prisma.sql`
-      SELECT c.id, c.reference, c.status, c.amount, c.currency,
+      SELECT c.id, c.reference, c.status, c.amount, c.currency, c."paystackMerchantId", c."paystackEnvironment",
         c."providerRefundId", c."providerTransactionId", i.id AS "invoiceId",
         i.amount AS "invoiceAmount", i.currency AS "invoiceCurrency", s."brandId"
       FROM "BrandSubscriptionPaymentCapture" c

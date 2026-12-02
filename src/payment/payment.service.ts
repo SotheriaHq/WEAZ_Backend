@@ -663,6 +663,10 @@ export class PaymentService implements OnModuleInit {
         const reference = `TH-UC-${Date.now()}-${uuidv4().slice(0, 8)}`;
         const initialAttemptExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
         const requestedGateway = String(dto.paymentMethod);
+        if (requestedGateway === 'PAYSTACK') {
+          requirePaystackExecution('INITIALIZE');
+          if (gatewayPaymentData.useSavedCard) requirePaystackExecution('SAVED_CHARGE');
+        }
 
         const created = await this.prisma.$transaction(async (tx) => {
           await this.consumeCardValidationSessionForInitialize(
@@ -825,7 +829,7 @@ export class PaymentService implements OnModuleInit {
               provider: requestedGateway,
               ...(requestedGateway === 'PAYSTACK' && providerMode !== 'mock'
                 ? { paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test' } : {}),
-              providerMode,
+              providerMode: requestedGateway === 'PAYSTACK' && providerMode !== 'mock' ? 'test' : providerMode,
               providerReference: null,
               providerTransactionId: null,
               providerAccessCode: null,
@@ -933,7 +937,7 @@ export class PaymentService implements OnModuleInit {
                 subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
                 checkoutSessionId: checkoutSession.id,
                 correlationId,
-                providerMode,
+                providerMode: createdAttempt.providerMode,
               },
             },
           });
@@ -1730,7 +1734,7 @@ export class PaymentService implements OnModuleInit {
             PaymentSubjectType.UNIFIED_CHECKOUT,
           ],
         },
-        providerMode: 'live',
+        providerMode: { in: ['test', 'live'] },
         status: { in: ['PENDING', 'REQUIRES_ACTION', 'PROCESSING'] },
         updatedAt: { lt: cutoff },
       },
@@ -1845,7 +1849,7 @@ export class PaymentService implements OnModuleInit {
     const attempts = await this.prisma.paymentAttempt.findMany({
       where: {
         subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
-        providerMode: 'live',
+        providerMode: { in: ['test', 'live'] },
         status: 'PAID',
         checkoutSessionId: { not: null },
         checkoutSession: {
@@ -2757,6 +2761,11 @@ export class PaymentService implements OnModuleInit {
       );
       await this.markProviderEventProcessed(providerEventKey);
       return;
+    }
+
+    if (normalizedGateway === 'PAYSTACK' && (!attempt.paystackMerchantId || attempt.paystackEnvironment !== 'test' ||
+      !providerEventKey.startsWith(`test:${attempt.paystackMerchantId}:`))) {
+      throw new UnauthorizedException('Queued event requires merchant reconciliation.');
     }
 
     const correlationId = this.resolveCorrelationId(
@@ -3761,7 +3770,7 @@ export class PaymentService implements OnModuleInit {
         customOrderIds,
         checkoutSessionId: checkoutSession.id,
         gateway: attempt.provider,
-        providerMode: attempt.providerMode === 'live' ? 'live' : 'mock',
+        providerMode: attempt.providerMode === 'test' ? 'test' : this.getProviderModeForAttempt(attempt),
         paymentMethod: attempt.paymentMethod,
         status: attempt.status as PaymentAttemptStatus,
         currency: attempt.currency,
@@ -3869,7 +3878,7 @@ export class PaymentService implements OnModuleInit {
             attempt.checkoutIntentId ??
             undefined,
           gateway: attempt.provider,
-          providerMode: attempt.providerMode === 'live' ? 'live' : 'mock',
+          providerMode: attempt.providerMode === 'test' ? 'test' : this.getProviderModeForAttempt(attempt),
           paymentMethod: attempt.paymentMethod,
           status: attempt.status as PaymentAttemptStatus,
           currency: attempt.currency,
@@ -3982,7 +3991,7 @@ export class PaymentService implements OnModuleInit {
         customOrderId: undefined,
         checkoutIntentId: checkoutIntent.id,
         gateway: attempt.provider,
-        providerMode: attempt.providerMode === 'live' ? 'live' : 'mock',
+        providerMode: attempt.providerMode === 'test' ? 'test' : this.getProviderModeForAttempt(attempt),
         paymentMethod: attempt.paymentMethod,
         status: attempt.status as PaymentAttemptStatus,
         currency: checkoutIntent.currency,
@@ -4073,7 +4082,7 @@ export class PaymentService implements OnModuleInit {
       correlationId: attempt.correlationId ?? undefined,
       subjectType: 'STANDARD_ORDER',
       gateway: attempt.provider,
-      providerMode: attempt.providerMode === 'live' ? 'live' : 'mock',
+      providerMode: attempt.providerMode === 'test' ? 'test' : this.getProviderModeForAttempt(attempt),
       paymentMethod: attempt.paymentMethod,
       status: attempt.status as PaymentAttemptStatus,
       currency: attempt.currency,
@@ -5910,11 +5919,11 @@ export class PaymentService implements OnModuleInit {
   }
 
   private isMockMode(): boolean {
-    // Default is 'live'. To use mock/test mode, explicitly set PAYMENTS_MODE=mock in your .env.
-    // We do NOT default to mock to prevent accidental mock-mode deploys in production.
-    return (
-      (process.env.PAYMENTS_MODE ?? 'live').trim().toLowerCase() !== 'live'
-    );
+    const mode = (process.env.PAYMENTS_MODE ?? 'live').trim().toLowerCase();
+    if (mode === 'live') return false;
+    if (mode === 'mock' && isPaystackSandbox() && process.env.ALLOW_PAYMENT_SIMULATION === 'true') return true;
+    throw new Error('Unapproved payment execution mode.');
+
   }
 
   private hasRedisRuntimeConfiguration(): boolean {
@@ -6150,11 +6159,11 @@ export class PaymentService implements OnModuleInit {
   private getProviderModeForAttempt(
     attempt: NonNullable<PaymentAttemptRecord>,
   ) {
-    return String(attempt.providerMode || '')
-      .trim()
-      .toLowerCase() === 'live'
-      ? 'live'
-      : 'mock';
+    const mode = String(attempt.providerMode).toLowerCase();
+    if (mode === 'mock') return 'mock';
+    if (mode === 'live' || mode === 'test') return 'live'; // Real provider transport, including the sandbox.
+    throw new BadRequestException('Unrecognized payment execution mode.');
+
   }
 
   private buildVerificationUpdatePayload(

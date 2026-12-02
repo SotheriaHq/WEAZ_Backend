@@ -28,6 +28,7 @@ export function paystackMerchant(env: Environment = process.env): string {
   if (!/^[a-zA-Z0-9-]{1,80}$/.test(id) || !resolvePaystackSecret(env)) {
     throw new Error('Paystack merchant configuration is incomplete.');
   }
+  if (env.PAYSTACK_HISTORICAL_SECRET_KEY?.trim() === resolvePaystackSecret(env)) throw new Error('Paystack merchant credentials overlap.');
   if (id === env.PAYSTACK_HISTORICAL_MERCHANT_ID?.trim()) throw new Error('Paystack merchant roles overlap.');
   return id;
 }

@@ -1,4 +1,4 @@
-import { assertActivePaystackOrigin, requirePaystackExecution } from '../common/utils/paystack-secret';
+import { assertActivePaystackOrigin, paystackMerchant, requirePaystackExecution } from '../common/utils/paystack-secret';
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma, type BrandSubscriptionCheckoutCommand } from '@prisma/client';
 import { randomUUID } from 'crypto';
@@ -316,7 +316,7 @@ export class SubscriptionCheckoutCommands {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'wiez-payment-methods-' + cmd.actorId}))`;
         const card = await tx.savedPaymentMethod.findFirst({
           where: {
-            id: cmd.savedCardId,
+            id: cmd.savedCardId, paystackEnvironment: 'test', paystackMerchantId: paystackMerchant(),
             buyerId: cmd.actorId,
             status: 'ACTIVE',
           },

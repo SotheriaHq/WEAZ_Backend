@@ -22,6 +22,21 @@ describe('payout-account admission boundary', () => {
     previous: null,
     devBypass: false,
   };
+  it('recovers a lost subaccount response only when the stored operation has one matching result', async () => {
+    const service = Object.create(StorePaymentAccountSynchronizer.prototype);
+    service.fenced = jest.fn().mockResolvedValue(undefined);
+    const row = { id: 'attempt', createdAt: new Date() };
+    const record = { metadata: { wiezAccountSyncId: row.id, wiezBrandId: command.brandId } };
+    service.provider = jest.fn().mockResolvedValueOnce([record]).mockResolvedValueOnce([record,record]).mockResolvedValueOnce([]);
+    await expect(service.reconcileSubaccount(row, command)).resolves.toEqual(record);
+    await expect(service.reconcileSubaccount(row, command)).rejects.toThrow();
+    await expect(service.reconcileSubaccount(row, command)).rejects.toThrow();
+    for (const [url, options] of service.provider.mock.calls) {
+      expect(url).toMatch(/^\/subaccount\?/);
+      expect(options.method).toBe('GET');
+    }
+  });
+
   const operation = () => ({
     actor: { id: 'actor', sid: 'session', authVersion: 1, role: 'User' },
     policy: {

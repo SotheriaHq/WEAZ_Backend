@@ -11,6 +11,7 @@ export function authenticatedPaystackMerchant(
     [active, env.PAYSTACK_WEBHOOK_SECRET, env.PAYSTACK_WEBHOOK_KEY_ID],
     [env.PAYSTACK_HISTORICAL_MERCHANT_ID?.trim(), env.PAYSTACK_HISTORICAL_WEBHOOK_SECRET, env.PAYSTACK_HISTORICAL_WEBHOOK_KEY_ID],
   ];
+  if (candidates[1][1] && candidates[1][1] === candidates[0][1]) return null;
   const modern = headers['paystack-signature'];
   const matches = new Set<string>();
   function equal(signature: string, key: string, prefix = '') {

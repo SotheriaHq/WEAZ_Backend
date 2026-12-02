@@ -4,7 +4,7 @@ import { RefundProviderClient, RefundCapture } from './refund-provider.client';
 const capture = (overrides: Partial<RefundCapture> = {}): RefundCapture => ({
   reference: 'TH-UC-1',
   provider: 'PAYSTACK',
-  providerMode: 'test',
+  providerMode: 'test', paystackMerchantId: 'business', paystackEnvironment: 'test',
   providerTransactionId: '501',
   amount: new Prisma.Decimal('40.00'),
   currency: 'USD',
@@ -21,19 +21,22 @@ const json = (body: unknown, status = 200) =>
   }) as Response;
 
 describe('RefundProviderClient', () => {
-  const originalKey = process.env.PAYSTACK_SECRET_KEY;
+  const originalEnv = process.env;
+  const originalFetch = global.fetch;
   let fetchMock: jest.Mock;
   const client = new RefundProviderClient({
     PAYSTACK: 'https://paystack.test',
   });
 
   beforeEach(() => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_synthetic';
+    process.env = { ...originalEnv, PAYSTACK_DEPLOYMENT: 'sit', PAYSTACK_MERCHANT_ID: 'business',
+      PAYSTACK_SECRET_KEY: ['sk','test','a'.repeat(40)].join('_'), PAYSTACK_EXECUTION_SUSPENDED:'false', PAYSTACK_REFUND_ENABLED:'true' };
     fetchMock = jest.fn();
     global.fetch = fetchMock as unknown as typeof fetch;
   });
   afterAll(() => {
-    process.env.PAYSTACK_SECRET_KEY = originalKey;
+    process.env = originalEnv;
+    global.fetch = originalFetch;
   });
 
   it('treats what was charged, not the NGN settlement, as the refundable amount', () => {

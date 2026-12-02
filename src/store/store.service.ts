@@ -157,7 +157,7 @@ import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-fina
 import { buildPayoutSourceBreakdown } from 'src/payout/payout-detail.presenter';
 import {
   describePaystackSecretEnvKeys,
-  resolvePaystackSecret, isPaystackSandbox, requirePaystackExecution,
+  resolvePaystackSecret, paystackMerchant, isPaystackSandbox, requirePaystackExecution,
 } from 'src/common/utils/paystack-secret';
 import { BrandAccessService } from 'src/brands/brand-access.service';
 import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
@@ -9071,8 +9071,9 @@ export class StoreService {
         `${owner?.userProfile?.firstName ?? ''} ${owner?.userProfile?.lastName ?? ''}`.trim() || brand.name,
       primaryContactEmail: String(dto.primaryContactEmail || '').trim() || existingAccount?.primaryContactEmail || owner?.email || null,
       primaryContactPhone: this.resolvePrimaryContactPhone(dto.primaryContactPhone, existingAccount?.primaryContactPhone, owner?.userProfile?.phoneNumber),
-      previous: existingAccount ? { updatedAt: existingAccount.updatedAt.toISOString(), subaccountCode: existingAccount.subaccountCode,
-        recipientCode: existingAccount.transferRecipientCode, bankFingerprint: existingAccount.bankClaimFingerprint } : null,
+      previous: existingAccount ? { updatedAt: existingAccount.updatedAt.toISOString(),
+        subaccountCode: existingAccount.paystackMerchantId === paystackMerchant() ? existingAccount.subaccountCode : null,
+        recipientCode: existingAccount.paystackMerchantId === paystackMerchant() ? existingAccount.transferRecipientCode : null, bankFingerprint: existingAccount.bankClaimFingerprint } : null,
       devBypass: this.shouldBypassPaystackSyncForDevTestAccount(bankCode),
     }, (value) => this.encryptStorePaymentValue(value));
     // Provider outcomes must persist after logout, but a revoked caller must not receive the account response.

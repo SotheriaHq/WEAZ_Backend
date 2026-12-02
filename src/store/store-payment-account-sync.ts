@@ -269,7 +269,19 @@ export class StorePaymentAccountSynchronizer {
       requirePaystackExecution('DESTINATION');
       const merchant = paystackMerchant();
       if (current && (current.paystackMerchantId !== merchant || current.paystackEnvironment !== 'test')) {
-        throw new ConflictException('Previous payout account requires migration review.');
+        if (!current.paystackMerchantId || current.paystackEnvironment !== 'test' ||
+          current.paystackMerchantId !== process.env.PAYSTACK_HISTORICAL_MERCHANT_ID?.trim() ||
+          process.env.PAYSTACK_DESTINATION_MIGRATION_ENABLED !== 'true' || command.devBypass ||
+          current.bankClaimFingerprint !== fingerprint || command.previous?.subaccountCode || command.previous?.recipientCode) {
+          throw new ConflictException('Previous payout account requires migration review.');
+        }
+        // The archive and the admitted command commit together. Retries preserve the first snapshot.
+        await tx.paystackDestinationHistory.createMany({ skipDuplicates: true, data: [{
+          brandId: current.brandId, merchantId: current.paystackMerchantId, providerEnvironment: current.paystackEnvironment,
+          accountUpdatedAt: current.updatedAt, subaccountCode: current.subaccountCode, subaccountId: current.subaccountId,
+          recipientCode: current.transferRecipientCode, recipientId: current.transferRecipientId,
+        }] });
+
       }
       if (
         (current?.updatedAt.toISOString() ?? null) !==
@@ -571,13 +583,13 @@ export class StorePaymentAccountSynchronizer {
         row = await this.fenced(row, async (tx) => {
           const other = await tx.storePayoutBankClaim.findFirst({
             where: {
-              recipientCode: recipient!.recipient_code,
+              paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test', recipientCode: recipient!.recipient_code,
               fingerprint: { not: row.bankFingerprint },
             },
             select: { fingerprint: true },
           });
-          const account = await tx.storePaymentAccount.findUnique({
-            where: { transferRecipientCode: recipient!.recipient_code },
+          const account = await tx.storePaymentAccount.findFirst({
+            where: { paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test', transferRecipientCode: recipient!.recipient_code },
             select: { brandId: true },
           });
           if (other || (account && account.brandId !== row.brandId))
@@ -588,7 +600,7 @@ export class StorePaymentAccountSynchronizer {
             });
           await tx.storePayoutBankClaim.update({
             where: { fingerprint: row.bankFingerprint },
-            data: { recipientCode: recipient!.recipient_code },
+            data: { paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test', recipientCode: recipient!.recipient_code },
           });
           return tx.storePaymentAccountSync.update({
             where: { id: row.id },
@@ -613,6 +625,8 @@ export class StorePaymentAccountSynchronizer {
           (saved.previous?.updatedAt ?? null)
         )
           throw pending();
+        const sameMerchantAccount = account?.paystackMerchantId === paystackMerchant() ? account : null;
+        if (account && !sameMerchantAccount && (!subaccount || !recipient)) throw pending();
         const data = {
           paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
           status: 'ACTIVE' as const,
@@ -632,38 +646,38 @@ export class StorePaymentAccountSynchronizer {
           isAccountResolved: true,
           accountResolvedAt: now,
           subaccountCode:
-            subaccount?.subaccount_code ?? account?.subaccountCode ?? null,
+            subaccount?.subaccount_code ?? sameMerchantAccount?.subaccountCode ?? null,
           subaccountId:
             subaccount?.id != null
               ? String(subaccount.id)
-              : (account?.subaccountId ?? null),
+              : (sameMerchantAccount?.subaccountId ?? null),
           subaccountActive: Boolean(
-            subaccount?.active ?? account?.subaccountActive,
+            subaccount?.active ?? sameMerchantAccount?.subaccountActive,
           ),
           subaccountVerified: Boolean(
-            subaccount?.is_verified ?? account?.subaccountVerified,
+            subaccount?.is_verified ?? sameMerchantAccount?.subaccountVerified,
           ),
           subaccountLastSyncAt: subaccount
             ? now
-            : (account?.subaccountLastSyncAt ?? null),
+            : (sameMerchantAccount?.subaccountLastSyncAt ?? null),
           transferRecipientCode:
-            recipient?.recipient_code ?? account?.transferRecipientCode ?? null,
+            recipient?.recipient_code ?? sameMerchantAccount?.transferRecipientCode ?? null,
           transferRecipientId:
             recipient?.id != null
               ? String(recipient.id)
-              : (account?.transferRecipientId ?? null),
+              : (sameMerchantAccount?.transferRecipientId ?? null),
           transferRecipientActive: Boolean(
-            recipient?.active ?? account?.transferRecipientActive,
+            recipient?.active ?? sameMerchantAccount?.transferRecipientActive,
           ),
           transferRecipientLastSyncAt: recipient
             ? now
-            : (account?.transferRecipientLastSyncAt ?? null),
+            : (sameMerchantAccount?.transferRecipientLastSyncAt ?? null),
           lastSyncError: null,
           metadata: {
-            ...(account?.metadata &&
-            typeof account.metadata === 'object' &&
-            !Array.isArray(account.metadata)
-              ? account.metadata
+            ...(sameMerchantAccount?.metadata &&
+            typeof sameMerchantAccount.metadata === 'object' &&
+            !Array.isArray(sameMerchantAccount.metadata)
+              ? sameMerchantAccount.metadata
               : {}),
             paystackBankId: resolved.bank_id ?? null,
             lastProviderSyncAt: now.toISOString(),
@@ -687,7 +701,7 @@ export class StorePaymentAccountSynchronizer {
           saved.previous.recipientCode !== recipient.recipient_code
         ) {
           await tx.storePayoutRecipientRetirement.upsert({
-            where: { recipientCode: saved.previous.recipientCode },
+            where: { paystackMerchantId_paystackEnvironment_recipientCode: { paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test', recipientCode: saved.previous.recipientCode } },
             create: {
               paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
               recipientCode: saved.previous.recipientCode,
@@ -767,16 +781,17 @@ export class StorePaymentAccountSynchronizer {
     // Filter before LIMIT: pending payouts must not starve unrelated eligible retirements.
     const candidates = await this.prisma.$queryRaw<
       Array<{
+        id: string;
         recipientCode: string;
         brandId: string;
         bankFingerprint: string | null;
       }>
     >`
-      SELECT r."recipientCode",r."brandId",r."bankFingerprint" FROM "StorePayoutRecipientRetirement" r
+      SELECT r.id,r."recipientCode",r."brandId",r."bankFingerprint" FROM "StorePayoutRecipientRetirement" r
       WHERE r."paystackMerchantId"=${paystackMerchant()} AND r."paystackEnvironment"='test' AND r."retiredAt" IS NULL AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt" <= clock_timestamp())
-        AND NOT EXISTS (SELECT 1 FROM "StorePaymentAccount" a WHERE a."transferRecipientCode"=r."recipientCode")
+        AND NOT EXISTS (SELECT 1 FROM "StorePaymentAccount" a WHERE a."paystackMerchantId"=r."paystackMerchantId" AND a."paystackEnvironment"=r."paystackEnvironment" AND a."transferRecipientCode"=r."recipientCode")
         AND NOT EXISTS (SELECT 1 FROM "StorePaymentAccountSync" s WHERE s."brandId"=r."brandId" AND s."finishedAt" IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM "Payout" p WHERE p."providerRecipientCode"=r."recipientCode" AND
+        AND NOT EXISTS (SELECT 1 FROM "Payout" p WHERE (p."paystackMerchantId" IS NULL OR (p."paystackMerchantId"=r."paystackMerchantId" AND p."paystackEnvironment"=r."paystackEnvironment")) AND p."providerRecipientCode"=r."recipientCode" AND
           (p."status" NOT IN ('PAID','REJECTED') OR p."transferLeaseToken" IS NOT NULL OR
             (p."status"='REJECTED' AND p."providerTransferInitiatedAt" IS NOT NULL)))
       ORDER BY r."createdAt",r."recipientCode" LIMIT 10`;
@@ -784,20 +799,20 @@ export class StorePaymentAccountSynchronizer {
       const token = randomUUID();
       const admitted = await this.prisma.$transaction(async (tx) => {
         await this.lockBrand(tx, candidate.brandId);
-        await tx.$queryRaw`SELECT "recipientCode" FROM "StorePayoutRecipientRetirement" WHERE "recipientCode"=${candidate.recipientCode} FOR UPDATE`;
+        await tx.$queryRaw`SELECT "recipientCode" FROM "StorePayoutRecipientRetirement" WHERE id=${candidate.id}::uuid FOR UPDATE`;
         const current =
           await tx.storePayoutRecipientRetirement.findUniqueOrThrow({
-            where: { recipientCode: candidate.recipientCode },
+            where: { id: candidate.id },
           });
         const now = await this.now(tx);
         if (
-          current.retiredAt ||
+          current.paystackMerchantId !== paystackMerchant() || current.paystackEnvironment !== 'test' || current.retiredAt ||
           (current.leaseExpiresAt && current.leaseExpiresAt > now)
         )
           return false;
         const [account, sync, payout] = await Promise.all([
-          tx.storePaymentAccount.findUnique({
-            where: { transferRecipientCode: current.recipientCode },
+          tx.storePaymentAccount.findFirst({
+            where: { paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test', transferRecipientCode: current.recipientCode },
             select: { id: true },
           }),
           tx.storePaymentAccountSync.findFirst({
@@ -821,7 +836,7 @@ export class StorePaymentAccountSynchronizer {
         ]);
         if (account || sync || payout) return false;
         await tx.storePayoutRecipientRetirement.update({
-          where: { recipientCode: current.recipientCode },
+          where: { id: candidate.id },
           data: {
             leaseToken: token,
             leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
@@ -852,7 +867,7 @@ export class StorePaymentAccountSynchronizer {
             await this.lockBrand(tx, candidate.brandId);
             const current = await tx.storePayoutRecipientRetirement.findFirst({
               where: {
-                recipientCode: candidate.recipientCode,
+                id: candidate.id,
                 leaseToken: token,
                 retiredAt: null,
                 leaseExpiresAt: { gt: await this.now(tx) },
@@ -860,8 +875,8 @@ export class StorePaymentAccountSynchronizer {
               select: { recipientCode: true },
             });
             if (!current) return false;
-            return !(await tx.storePaymentAccount.findUnique({
-              where: { transferRecipientCode: candidate.recipientCode },
+            return !(await tx.storePaymentAccount.findFirst({
+            where: { paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test', transferRecipientCode: candidate.recipientCode },
               select: { id: true },
             }));
           });
@@ -877,7 +892,7 @@ export class StorePaymentAccountSynchronizer {
           await this.lockBrand(tx, candidate.brandId);
           const done = await tx.storePayoutRecipientRetirement.updateMany({
             where: {
-              recipientCode: candidate.recipientCode,
+              id: candidate.id,
               leaseToken: token,
               retiredAt: null,
               leaseExpiresAt: { gt: await this.now(tx) },
@@ -891,6 +906,7 @@ export class StorePaymentAccountSynchronizer {
           if (done.count && candidate.bankFingerprint)
             await tx.storePayoutBankClaim.deleteMany({
               where: {
+                paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
                 fingerprint: candidate.bankFingerprint,
                 brandId: candidate.brandId,
                 recipientCode: candidate.recipientCode,

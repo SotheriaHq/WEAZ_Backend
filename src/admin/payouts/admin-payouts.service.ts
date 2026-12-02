@@ -20,7 +20,6 @@ import {
   Prisma,
   Role,
 } from '@prisma/client';
-import { timingSafeEqual } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
 import { LedgerService } from 'src/finance/ledger.service';
@@ -639,7 +638,6 @@ export class AdminPayoutsService {
     actorRole: Role,
     req: Request,
   ) {
-    this.assertTransferExecutionEnabled();
     requirePaystackExecution('PAYOUT_FINALIZE');
     const cleanOtp = String(otp || '').trim();
     if (!cleanOtp)
@@ -830,11 +828,13 @@ export class AdminPayoutsService {
     try {
       // No database transaction, source lock or connection is held over HTTP.
       const origin = await this.prisma.payout.findUniqueOrThrow({
-        where: { id: payoutId }, select: { paystackMerchantId: true, paystackEnvironment: true, brandId: true },
+        where: { id: payoutId }, select: { paystackMerchantId: true, paystackEnvironment: true, brandId: true, providerRecipientCode: true },
       });
       if (init.method === 'POST') {
         const account = await this.prisma.storePaymentAccount.findUnique({ where: { brandId: origin.brandId } });
-        if (!account?.bankCode || account.bankCode === '001' || account.paystackMerchantId !== origin.paystackMerchantId ||
+        if (!account?.bankCode || account.bankCode === '001' || !account.transferRecipientActive ||
+          account.status !== 'ACTIVE' || account.transferRecipientCode !== origin.providerRecipientCode ||
+          account.paystackEnvironment !== origin.paystackEnvironment || account.paystackMerchantId !== origin.paystackMerchantId ||
           origin.paystackMerchantId !== paystackMerchant()) throw new ConflictException('Payout destination requires review.');
       }
       const payload = await this.callPaystack(path, init, originatingPaystackSecret(origin.paystackMerchantId, origin.paystackEnvironment));
@@ -989,6 +989,11 @@ export class AdminPayoutsService {
           data: { processedAt: new Date() },
         });
         return;
+      }
+
+      if (!current.paystackMerchantId || current.paystackEnvironment !== 'test' ||
+        !job.providerEventKey.startsWith(`test:${current.paystackMerchantId}:`)) {
+        throw new UnauthorizedException('Queued transfer event requires merchant reconciliation.');
       }
 
       await this.applyProviderTransferSync(
@@ -1601,8 +1606,7 @@ export class AdminPayoutsService {
     secret?: string,
   ) {
     if ((init?.method ?? 'GET').toUpperCase() !== 'GET') {
-      requirePaystackExecution('PAYOUT_TRANSFERS');
-      if (path === '/transfer/finalize_transfer') requirePaystackExecution('PAYOUT_FINALIZE');
+      requirePaystackExecution(path === '/transfer/finalize_transfer' ? 'PAYOUT_FINALIZE' : 'PAYOUT_TRANSFERS');
     }
     if (!secret) throw new ConflictException('Payout origin is missing.');
     const { bodyJson, headers, ...rest } = init ?? {};
@@ -1796,17 +1800,7 @@ export class AdminPayoutsService {
     return null;
   }
 
-  private safeCompare(left: string, right: string) {
-    const leftBuffer = Buffer.from(String(left || '').trim());
-    const rightBuffer = Buffer.from(String(right || '').trim());
-    if (leftBuffer.length === 0 || rightBuffer.length === 0) {
-      return false;
-    }
-    if (leftBuffer.length !== rightBuffer.length) {
-      return false;
-    }
-    return timingSafeEqual(leftBuffer, rightBuffer);
-  }
+
 
   private computeProviderEventKey(
     providerEventType: string | null | undefined,
