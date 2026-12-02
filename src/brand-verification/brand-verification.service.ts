@@ -192,6 +192,7 @@ export class BrandVerificationService {
       this.prisma.brandVerificationAttempt.findFirst({
         where: { brandId: brand.id },
         orderBy: [{ attemptNumber: 'desc' }],
+        select: { id: true, attemptNumber: true, status: true, submittedAt: true, reviewedAt: true, cancelledAt: true, rejectionReasons: true, infoRequestedItems: true },
       }),
       this.prisma.brandVerificationAttempt.findMany({
         where: { brandId: brand.id },
@@ -973,44 +974,60 @@ export class BrandVerificationService {
     };
   }
 
-  async getDetails(brandId: string) {
+  async getDetails(brandId: string, adminId: string) {
     const brand = await this.prisma.brand.findUnique({
       where: { id: brandId },
-      include: {
-        owner: {
-          select: {
-            id: true,
-            email: true,
-            status: true,
-            deactivatedAt: true,
-            userProfile: { select: canonicalUserProfileSelect },
-          },
-        },
-        verificationAttempts: {
-          orderBy: { attemptNumber: 'desc' },
-          take: 5,
-        },
-        verificationNotes: {
-          orderBy: { createdAt: 'desc' },
-          take: 20,
-        },
+      select: {
+        id: true, name: true, updatedAt: true, isStoreOpen: true,
+        verificationStatus: true, verificationSubmittedAt: true, verificationReviewedAt: true,
+        verificationReviewedById: true, verificationAttemptNumber: true,
+        owner: { select: { id: true, email: true, status: true, deactivatedAt: true,
+          userProfile: { select: { firstName: true, lastName: true } } } },
+        verificationAttempts: { orderBy: { attemptNumber: 'desc' }, take: 1 },
+        verificationNotes: { orderBy: { createdAt: 'desc' }, take: 20,
+          select: { id: true, adminId: true, text: true, createdAt: true } },
       },
     });
-
     if (!brand) throw new NotFoundException('Brand not found');
-    const latestAttempt = brand.verificationAttempts[0] ?? null;
-    const documents = latestAttempt
-      ? await this.buildReviewerDocuments(latestAttempt)
-      : [];
+    const assigned = Boolean(adminId && brand.verificationReviewedById === adminId);
+    const attempt = assigned ? brand.verificationAttempts[0] : null;
     return {
-      ...brand,
-      maskedOwnerNin: latestAttempt?.ownerNin
-        ? this.maskValue(latestAttempt.ownerNin, 4)
-        : null,
-      documents,
-      badgeState: this.getBadgeState(brand as any),
-      latestAttempt,
+      id: brand.id, name: brand.name, updatedAt: brand.updatedAt,
+      verificationStatus: brand.verificationStatus, verificationSubmittedAt: brand.verificationSubmittedAt,
+      verificationReviewedAt: brand.verificationReviewedAt, verificationReviewedById: brand.verificationReviewedById,
+      verificationAttemptNumber: brand.verificationAttemptNumber,
+      verificationNotes: assigned ? brand.verificationNotes : [],
+      owner: { id: brand.owner.id, email: brand.owner.email, firstName: brand.owner.userProfile?.firstName,
+        lastName: brand.owner.userProfile?.lastName },
+      badgeState: this.getBadgeState(brand),
+      maskedOwnerNin: attempt?.ownerNin ? this.maskValue(attempt.ownerNin) : null,
+      documents: attempt ? await this.buildReviewerDocuments(attempt) : [],
+      latestAttempt: attempt ? {
+        id: attempt.id, ownerLegalFirstName: attempt.ownerLegalFirstName, ownerLegalLastName: attempt.ownerLegalLastName,
+        ownerDateOfBirth: attempt.ownerDateOfBirth, ownerPhoneNumber: this.maskValue(attempt.ownerPhoneNumber ?? ''),
+        businessAddress: attempt.businessAddress, cacNumber: this.maskValue(attempt.cacNumber ?? ''),
+        legalEntityType: attempt.legalEntityType, authorityType: attempt.authorityType, idDocumentType: attempt.idDocumentType,
+        signatureMethod: attempt.signatureMethod, letterVersion: attempt.letterVersion, letterSignedAt: attempt.letterSignedAt,
+        evidenceManifest: attempt.evidenceManifest,
+      } : null,
     };
+  }
+
+  async revealNin(brandId: string, adminId: string) {
+    return this.prisma.$transaction(async tx => {
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "_id" AS id FROM "Brand" WHERE "_id"=${brandId}::uuid
+        AND "verificationReviewedById"=${adminId}::uuid AND "verificationStatus"='IN_REVIEW' FOR UPDATE`;
+      if (!rows.length) throw new ForbiddenException('Assigned review required');
+      const attempt = await tx.brandVerificationAttempt.findFirst({
+        where: { brandId }, orderBy: { attemptNumber: 'desc' }, select: { id: true, ownerNin: true },
+      });
+      if (!attempt?.ownerNin) throw new NotFoundException('Identity evidence unavailable');
+      await tx.$executeRaw`INSERT INTO "AdminAuditLog" ("_id","actorUserId",action,"targetType","targetId",metadata)
+        VALUES (${randomUUID()}::uuid,${adminId}::uuid,'ADMIN_VERIFICATION_IDENTITY_REVEAL','Brand',${brandId},
+        jsonb_build_object('attribute','nin','attemptId',${attempt.id}::text))`;
+      return { nin: attempt.ownerNin, attemptId: attempt.id };
+    });
   }
 
   async claim(
@@ -1600,10 +1617,11 @@ export class BrandVerificationService {
     return note;
   }
 
-  async getNotes(brandId: string) {
+  async getNotes(brandId: string, adminId: string) {
     return {
       notes: await this.prisma.brandVerificationNote.findMany({
-        where: { brandId },
+        where: { brandId, brand: { verificationReviewedById: adminId } },
+        select: { id: true, adminId: true, text: true, createdAt: true },
         orderBy: { createdAt: 'desc' },
       }),
     };
@@ -1627,12 +1645,12 @@ export class BrandVerificationService {
    * separate history table is needed, and the trail is retroactive — requests
    * made before this endpoint existed still appear.
    */
-  async getInfoRequestHistory(brandId: string) {
+  async getInfoRequestHistory(brandId: string, adminId: string) {
     const brand = await this.prisma.brand.findUnique({
-      where: { id: brandId },
-      select: { id: true },
+      where: { id: brandId }, select: { verificationReviewedById: true },
     });
     if (!brand) throw new NotFoundException('Brand not found');
+    if (!adminId || brand.verificationReviewedById !== adminId) return { events: [], totalInfoRequests: 0, totalSubmissions: 0 };
 
     const [requestLogs, attempts] = await Promise.all([
       (this.prisma as any).adminAuditLog.findMany({
@@ -2278,6 +2296,7 @@ export class BrandVerificationService {
 
   private maskValue(value: string, visibleTail = 4) {
     if (!value) return value;
+    if (value.length <= visibleTail) return "****";
     const tail = value.slice(-visibleTail);
     return `${'*'.repeat(Math.max(0, value.length - visibleTail))}${tail}`;
   }

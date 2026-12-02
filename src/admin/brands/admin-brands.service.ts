@@ -131,7 +131,9 @@ export class AdminBrandsService {
   async getById(brandId: string) {
     const brand = await this.prisma.brand.findUnique({
       where: { id: brandId },
-      include: {
+      select: {
+        id: true, name: true, ownerId: true, logo: true, description: true,
+        isStoreOpen: true, storePublishedAt: true, verificationStatus: true, createdAt: true, updatedAt: true,
         owner: {
           select: adminUserDisplaySelect,
         },

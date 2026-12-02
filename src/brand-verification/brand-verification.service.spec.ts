@@ -673,7 +673,7 @@ describe('BrandVerificationService', () => {
       // infoRequested* columns and a resubmission cleared them, so the live
       // record only ever held the most recent open request. The requests
       // survive on AdminAuditLog rows, which is what this reads back.
-      prisma.brand.findUnique.mockResolvedValue({ id: 'brand-1' });
+      prisma.brand.findUnique.mockResolvedValue({ id: 'brand-1', verificationReviewedById: 'admin-1' });
       prisma.adminAuditLog.findMany.mockResolvedValue([
         {
           id: 'log-1',
@@ -714,7 +714,7 @@ describe('BrandVerificationService', () => {
         },
       ]);
 
-      const history = await service.getInfoRequestHistory('brand-1');
+      const history = await service.getInfoRequestHistory('brand-1','admin-1');
 
       expect(history.totalInfoRequests).toBe(1);
       expect(history.totalSubmissions).toBe(2);
