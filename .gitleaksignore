@@ -52,3 +52,6 @@ f38eee406ead97ab7a0fc36182b66233dabdd078:docs/security/adaptive-command-delivery
 f38eee406ead97ab7a0fc36182b66233dabdd078:docs/security/adaptive-command-delivery-verification-2026-11-10.json:generic-api-key:304
 f38eee406ead97ab7a0fc36182b66233dabdd078:docs/security/adaptive-command-delivery-verification-2026-11-10.json:generic-api-key:309
 f38eee406ead97ab7a0fc36182b66233dabdd078:docs/security/adaptive-command-delivery-verification-2026-11-10.json:generic-api-key:311
+# Synthetic 32-hex invite token in a spec (Cycle C PR commit); later rebuilt in code:
+405006b3d3f0afba626091138fc68eb2bd4cca58:src/brands/staff/brand-staff.service.spec.ts:generic-api-key:370
+39ca23a3a817ca8e7f69f4e9b0f88e9319ba18f4:src/brands/staff/brand-staff.service.spec.ts:generic-api-key:372

@@ -2,6 +2,7 @@ import { UserStatus } from '@prisma/client';
 import {
   LOGIN_LOCKOUT_SUSPENSION_REASON,
   LoginLockoutService,
+  PASSWORD_EVALUATION_LEASE_MS,
 } from './login-lockout.service';
 
 describe('LoginLockoutService', () => {
@@ -157,6 +158,104 @@ describe('LoginLockoutService', () => {
         adminSuspendedReason: null,
       }),
     );
+  });
+
+  describe('password evaluation lease', () => {
+    beforeEach(() => {
+      mockPrisma.user.findUnique = jest.fn();
+    });
+
+    it('claims only while no lock or other lease is active', async () => {
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
+      const before = Date.now();
+
+      const lease = await service.claimPasswordEvaluation('user-1');
+
+      expect(lease).toBeInstanceOf(Date);
+      expect(lease!.getTime()).toBeGreaterThanOrEqual(
+        before + PASSWORD_EVALUATION_LEASE_MS,
+      );
+      const call = mockPrisma.user.updateMany.mock.calls[0][0];
+      expect(call.where.id).toBe('user-1');
+      expect(call.where.OR).toEqual([
+        { loginLockedUntil: null },
+        { loginLockedUntil: { lte: expect.any(Date) } },
+      ]);
+      expect(call.data).toEqual({ loginLockedUntil: lease });
+    });
+
+    it('refuses a concurrent claim with the existing lock contract', async () => {
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 0 });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        loginLockedUntil: new Date(Date.now() + 8_000),
+      });
+
+      await expect(
+        service.claimPasswordEvaluation('user-1'),
+      ).rejects.toMatchObject({
+        status: 429,
+        response: {
+          message: expect.stringContaining('in progress'),
+          errors: expect.objectContaining({
+            code: 'LOGIN_TEMPORARILY_LOCKED',
+            retryAfterSeconds: expect.any(Number),
+          }),
+        },
+      });
+    });
+
+    it('reports a real lock committed by another request as a lock', async () => {
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 0 });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        loginLockedUntil: new Date(Date.now() + 300_000),
+      });
+
+      await expect(
+        service.claimPasswordEvaluation('user-1'),
+      ).rejects.toMatchObject({
+        status: 429,
+        response: {
+          message: expect.stringContaining('Too many failed sign-in attempts'),
+        },
+      });
+    });
+
+    it('snapshot gate reports a lease as in progress, not as failures', () => {
+      expect(() =>
+        service.assertLoginAllowed({
+          ...baseUser(),
+          loginLockedUntil: new Date(Date.now() + 9_000),
+        }),
+      ).toThrow(/in progress/);
+    });
+
+    it('releases only its own lease value, never a lock written meanwhile', async () => {
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 0 });
+      const lease = new Date(Date.now() + PASSWORD_EVALUATION_LEASE_MS);
+
+      await service.releasePasswordEvaluation('user-1', lease);
+
+      expect(mockPrisma.user.updateMany).toHaveBeenCalledWith({
+        where: { id: 'user-1', loginLockedUntil: lease },
+        data: { loginLockedUntil: null },
+      });
+    });
+
+    it('release failure is swallowed (the lease expires on its own)', async () => {
+      mockPrisma.user.updateMany.mockRejectedValue(new Error('db down'));
+      await expect(
+        service.releasePasswordEvaluation('user-1', new Date()),
+      ).resolves.toBeUndefined();
+    });
+
+    it('makes no claim when lockout is disabled', async () => {
+      process.env.LOGIN_LOCKOUT_ENABLED = 'false';
+      await expect(
+        service.claimPasswordEvaluation('user-1'),
+      ).resolves.toBeNull();
+      await service.releasePasswordEvaluation('user-1', null);
+      expect(mockPrisma.user.updateMany).not.toHaveBeenCalled();
+    });
   });
 
   it('can be disabled via env', () => {

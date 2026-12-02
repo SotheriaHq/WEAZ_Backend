@@ -6,6 +6,8 @@ import { Throttle, ThrottlerModule } from '@nestjs/throttler';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
 import { AppThrottlerGuard } from './app-throttler.guard';
+import { IsPublic } from '../decorator/is-public.decorator';
+import { ThrottleByClientAddress } from '../decorator/throttle-by-client-address.decorator';
 
 /**
  * End-to-end proof, over a real HTTP server.
@@ -40,6 +42,15 @@ class ProbeController {
   @Throttle({ default: { limit: 2, ttl: 60_000 } })
   @Get('strict')
   strict() {
+    return { ok: true };
+  }
+
+  /** A public credential route, mirroring sign-in: counted by address only. */
+  @IsPublic()
+  @ThrottleByClientAddress()
+  @Throttle({ default: { limit: 2, ttl: 60_000 } })
+  @Get('credential')
+  credential() {
     return { ok: true };
   }
 
@@ -149,6 +160,16 @@ describe('AppThrottlerGuard (integration, real HTTP)', () => {
     expect(
       (await hit('/probe/default', { authorization: `Bearer ${alg}` })).status,
     ).toBe(429);
+  });
+
+  it('counts a public credential route by ADDRESS, whatever valid token is attached', async () => {
+    // Password spraying from one address with tokens for self-registered
+    // accounts: each token must not buy its own sign-in budget.
+    const as = (sub: string) => ({ authorization: `Bearer ${tokenFor(sub)}` });
+    expect((await hit('/probe/credential', as('sprayer-1'))).status).toBe(200);
+    expect((await hit('/probe/credential', as('sprayer-2'))).status).toBe(200);
+    expect((await hit('/probe/credential', as('sprayer-3'))).status).toBe(429);
+    expect((await hit('/probe/credential')).status).toBe(429);
   });
 
   it('sends rate-limit headers a client can act on', async () => {

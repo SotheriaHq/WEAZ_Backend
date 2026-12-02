@@ -61,6 +61,25 @@ export type PasswordSessionRotation = {
  */
 const HMAC_REFRESH_HASH_PREFIX = 'hmac1:';
 
+/** Domain separation for the generation tag inside refresh secrets. */
+const REFRESH_LINEAGE_CONTEXT = 'aru.refresh-lineage.v1';
+
+/**
+ * A request still carrying the immediately previous secret this soon after a
+ * rotation is two refreshes of one session crossing in flight (tabs, retries),
+ * not theft. It is answered 409 REFRESH_ROTATED and given nothing. No secret
+ * other than the current one ever produces a successor.
+ */
+export const REFRESH_ROTATION_RACE_WINDOW_MS = 30_000;
+
+/** `SecuritySessionHistory.endedReason` for a session family ended by reuse. */
+export const REFRESH_REUSE_ENDED_REASON = 'REFRESH_REUSE_DETECTED';
+
+type PresentedRefresh =
+  | { kind: 'current' }
+  | { kind: 'replayed'; generation: number }
+  | { kind: 'invalid' };
+
 @Injectable()
 export class TokenService {
   private readonly logger = new Logger(TokenService.name);
@@ -245,6 +264,155 @@ export class TokenService {
     return bcrypt.compare(secret, storedHash);
   }
 
+  /** Keys a generation tag may have been minted with, current first. */
+  private get refreshLineageKeys(): string[] {
+    const previous = this.configService
+      .get<string>('REFRESH_TOKEN_HASH_SECRET_PREVIOUS')
+      ?.trim();
+    return Array.from(
+      new Set(
+        [this.refreshTokenHashSecret, previous].filter((key): key is string =>
+          Boolean(key),
+        ),
+      ),
+    );
+  }
+
+  // The tag also binds the session's issued account revision. A credential
+  // change (password change) re-issues the session under a new revision, so
+  // secrets from before it stop verifying: they are refused as invalid, and
+  // never mistaken for reuse that would end the newly secured session.
+  private refreshLineageTag(
+    key: string,
+    sessionId: string,
+    generation: number,
+    nonceHex: string,
+    authVersion: number,
+  ): Buffer {
+    return createHmac('sha256', key)
+      .update(
+        `${REFRESH_LINEAGE_CONTEXT}|${sessionId.toLowerCase()}|${authVersion}|${generation}|${nonceHex}`,
+      )
+      .digest()
+      .subarray(0, 16);
+  }
+
+  /**
+   * A refresh secret is still 32 bytes as 64 hex, so clients see no change:
+   * generation (uint32, big-endian) | 12 random bytes | 16-byte HMAC tag over
+   * the session id, generation and nonce. The tag lets the server recognise
+   * an authentic secret from an earlier generation of this one session —
+   * proof of reuse — without keeping any history of consumed secrets.
+   */
+  private mintRefreshSecret(
+    sessionId: string,
+    generation: number,
+    authVersion: number,
+  ): string {
+    if (
+      !Number.isSafeInteger(generation) ||
+      generation < 0 ||
+      generation > 0xffffffff
+    ) {
+      throw new Error('Refresh generation out of range');
+    }
+    const prefix = Buffer.alloc(4);
+    prefix.writeUInt32BE(generation);
+    const nonce = randomBytes(12);
+    const tag = this.refreshLineageTag(
+      this.refreshTokenHashSecret,
+      sessionId,
+      generation,
+      nonce.toString('hex'),
+      authVersion,
+    );
+    return Buffer.concat([prefix, nonce, tag]).toString('hex');
+  }
+
+  /**
+   * The generation of a secret minted for THIS session, or null. The embedded
+   * generation is never trusted without its tag, and the tag binds the session
+   * id, so a secret from another session or another account never qualifies.
+   */
+  private authenticRefreshGeneration(
+    sessionId: string,
+    secret: string,
+    authVersion: number,
+  ): number | null {
+    const bytes = Buffer.from(secret, 'hex');
+    if (bytes.length !== 32) return null;
+    const generation = bytes.readUInt32BE(0);
+    const nonceHex = bytes.subarray(4, 16).toString('hex');
+    const tag = bytes.subarray(16);
+    let matched = false;
+    for (const key of this.refreshLineageKeys) {
+      if (
+        timingSafeEqual(
+          tag,
+          this.refreshLineageTag(
+            key,
+            sessionId,
+            generation,
+            nonceHex,
+            authVersion,
+          ),
+        )
+      ) {
+        matched = true;
+      }
+    }
+    return matched ? generation : null;
+  }
+
+  /**
+   * current: the session's live secret. replayed: an authentic secret from an
+   * earlier generation of this session, already consumed. invalid: anything
+   * else, including pre-lineage secrets that have since rotated.
+   */
+  private async classifyPresentedRefresh(
+    secret: string,
+    stored: RefreshToken,
+  ): Promise<PresentedRefresh> {
+    if (await this.verifyRefreshSecret(secret, stored.tokenHash))
+      return { kind: 'current' };
+    const generation = this.authenticRefreshGeneration(
+      stored.id,
+      secret,
+      stored.issuedAuthVersion,
+    );
+    if (generation !== null && generation < stored.refreshGeneration) {
+      return { kind: 'replayed', generation };
+    }
+    return { kind: 'invalid' };
+  }
+
+  /**
+   * Confirmed reuse: end the presented session and the Studio sessions derived
+   * from it (FK cascade). Other devices of the account are untouched. Access
+   * tokens bound to the ended sessions stop working on their next request,
+   * because every request resolves its session row (current-principal).
+   */
+  private async containRefreshReuse(
+    tx: Prisma.TransactionClient,
+    stored: RefreshToken,
+  ): Promise<number> {
+    const children = await tx.refreshToken.findMany({
+      where: { parentSessionId: stored.id, userId: stored.userId },
+      select: { id: true },
+    });
+    const familyIds = [stored.id, ...children.map((child) => child.id)];
+    // The history trigger keeps a reason that is already set, so the device
+    // list records why these sessions ended.
+    await tx.securitySessionHistory.updateMany({
+      where: { id: { in: familyIds }, userId: stored.userId, endedAt: null },
+      data: { endedAt: new Date(), endedReason: REFRESH_REUSE_ENDED_REASON },
+    });
+    await tx.refreshToken.deleteMany({
+      where: { id: stored.id, userId: stored.userId },
+    });
+    return familyIds.length;
+  }
+
   private isMobileClient(req: Request): boolean {
     const platformHeader = req.headers['x-client-platform'];
     const value = Array.isArray(platformHeader)
@@ -334,15 +502,29 @@ export class TokenService {
     tx: Prisma.TransactionClient, parent?: RefreshToken | null,
   ) {
     const sessionId = uuidv4();
-    const secret = randomBytes(32).toString('hex');
-    const expiresAt = new Date(Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity));
-    const device = parent ? { deviceKey: parent.deviceKey, deviceName: parent.deviceName } : this.securityDevice(req, userId);
-    await tx.refreshToken.create({ data: {
-      id: sessionId, tokenHash: this.hashRefreshSecret(secret), userId, sessionVersion: 1, issuedAuthVersion,
-      ...device, parentSessionId: parent?.id ?? null,
-      userAgent: req.headers['user-agent'] ?? null, ipAddress: this.extractClientIp(req),
-      locationLabel: this.describeRequestLocation(req), lastUsedAt: new Date(), expiresAt,
-    } });
+    const secret = this.mintRefreshSecret(sessionId, 0, issuedAuthVersion);
+    const expiresAt = new Date(
+      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity),
+    );
+    const device = parent
+      ? { deviceKey: parent.deviceKey, deviceName: parent.deviceName }
+      : this.securityDevice(req, userId);
+    await tx.refreshToken.create({
+      data: {
+        id: sessionId,
+        tokenHash: this.hashRefreshSecret(secret),
+        userId,
+        sessionVersion: 1,
+        issuedAuthVersion,
+        ...device,
+        parentSessionId: parent?.id ?? null,
+        userAgent: req.headers['user-agent'] ?? null,
+        ipAddress: this.extractClientIp(req),
+        locationLabel: this.describeRequestLocation(req),
+        lastUsedAt: new Date(),
+        expiresAt,
+      },
+    });
     return `${sessionId}.${secret}`;
   }
 
@@ -350,13 +532,37 @@ export class TokenService {
     currentToken: RefreshToken, req: Request, ttlMs: number, tx: Prisma.TransactionClient,
     parent?: RefreshToken | null,
   ) {
-    const secret = randomBytes(32).toString('hex');
-    const expiresAt = new Date(Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity));
+    const nextGeneration = currentToken.refreshGeneration + 1;
+    const secret = this.mintRefreshSecret(
+      currentToken.id,
+      nextGeneration,
+      currentToken.issuedAuthVersion,
+    );
+    const expiresAt = new Date(
+      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity),
+    );
+    // Compare-and-swap on the consumed secret AND its generation: exactly one
+    // successor can ever exist for a given secret.
     const rotation = await tx.refreshToken.updateMany({
-      where: { id: currentToken.id, tokenHash: currentToken.tokenHash, sessionVersion: 1,
-        issuedAuthVersion: currentToken.issuedAuthVersion, riskState: { not: 'REVOKED' }, expiresAt: { gt: new Date() } },
-      data: { tokenHash: this.hashRefreshSecret(secret), userAgent: req.headers['user-agent'] ?? null,
-        ipAddress: this.extractClientIp(req), locationLabel: this.describeRequestLocation(req), lastUsedAt: new Date(), expiresAt },
+      where: {
+        id: currentToken.id,
+        tokenHash: currentToken.tokenHash,
+        refreshGeneration: currentToken.refreshGeneration,
+        sessionVersion: 1,
+        issuedAuthVersion: currentToken.issuedAuthVersion,
+        riskState: { not: 'REVOKED' },
+        expiresAt: { gt: new Date() },
+      },
+      data: {
+        tokenHash: this.hashRefreshSecret(secret),
+        refreshGeneration: nextGeneration,
+        refreshRotatedAt: new Date(),
+        userAgent: req.headers['user-agent'] ?? null,
+        ipAddress: this.extractClientIp(req),
+        locationLabel: this.describeRequestLocation(req),
+        lastUsedAt: new Date(),
+        expiresAt,
+      },
     });
     if (rotation.count !== 1) throw new ConflictException({ code: 'REFRESH_ROTATED', message: 'This refresh was already consumed. Retry with the current session.' });
     return `${currentToken.id}.${secret}`;
@@ -429,26 +635,74 @@ export class TokenService {
   async refreshToken(rawRefreshToken: string, req: Request, res: Response) {
     try {
       const { sessionId, secret } = this.parseRefreshToken(rawRefreshToken);
+      const expired = () =>
+        new UnauthorizedException('Invalid or expired refresh token');
+      const rejected = () => new UnauthorizedException('Invalid refresh token');
 
-      const storedToken = await this.prisma.refreshToken.findUnique({
+      const snapshot = await this.prisma.refreshToken.findUnique({
         where: { id: sessionId },
       });
 
-      if (!storedToken || storedToken.expiresAt <= new Date() || storedToken.riskState === 'REVOKED') {
-        throw new UnauthorizedException('Invalid or expired refresh token');
+      if (
+        !snapshot ||
+        snapshot.expiresAt <= new Date() ||
+        snapshot.riskState === 'REVOKED'
+      ) {
+        throw expired();
       }
 
-      const isValid = await this.verifyRefreshSecret(
-        secret,
-        storedToken.tokenHash,
-      );
-      if (!isValid) {
-        throw new UnauthorizedException('Invalid refresh token');
-      }
+      // Cheap filter before any lock. A secret that is neither this session's
+      // current one nor an authentic earlier one is refused here, so invalid
+      // or unrelated tokens never revoke anything.
+      const firstLook = await this.classifyPresentedRefresh(secret, snapshot);
+      if (firstLook.kind === 'invalid') throw rejected();
 
-      if (storedToken.sessionVersion !== 1) throw new UnauthorizedException('Sign in again to secure this session');
-      const tokens = await withSecurityTransaction(this.prisma, async (tx) => {
-        const user = await this.lockAccount(tx, storedToken.userId);
+      if (snapshot.sessionVersion !== 1)
+        throw new UnauthorizedException('Sign in again to secure this session');
+      const outcome = await withSecurityTransaction(this.prisma, async (tx) => {
+        // Account row lock first (the established order): every refresh,
+        // rotation, logout and revocation for this account queues here, across
+        // processes and instances. The decision below uses only state read
+        // under this lock.
+        const user = await this.lockAccount(tx, snapshot.userId);
+        const storedToken = await tx.refreshToken.findUnique({
+          where: { id: sessionId },
+        });
+        if (
+          !storedToken ||
+          storedToken.userId !== snapshot.userId ||
+          storedToken.expiresAt <= new Date() ||
+          storedToken.riskState === 'REVOKED' ||
+          storedToken.sessionVersion !== 1
+        ) {
+          throw expired();
+        }
+        const presented =
+          storedToken.tokenHash === snapshot.tokenHash &&
+          storedToken.refreshGeneration === snapshot.refreshGeneration
+            ? firstLook
+            : await this.classifyPresentedRefresh(secret, storedToken);
+        if (presented.kind === 'invalid') throw rejected();
+        if (presented.kind === 'replayed') {
+          const rotatedAt = storedToken.refreshRotatedAt?.getTime() ?? 0;
+          if (
+            presented.generation === storedToken.refreshGeneration - 1 &&
+            Date.now() - rotatedAt <= REFRESH_ROTATION_RACE_WINDOW_MS
+          ) {
+            throw new ConflictException({
+              code: 'REFRESH_ROTATED',
+              message:
+                'This refresh was already consumed. Retry with the current session.',
+            });
+          }
+          const familySize = await this.containRefreshReuse(tx, storedToken);
+          return {
+            kind: 'reuse' as const,
+            storedToken,
+            presentedGeneration: presented.generation,
+            familySize,
+          };
+        }
         if (storedToken.issuedAuthVersion !== user.authVersion)
           throw new UnauthorizedException('Account security changed. Please sign in again.');
         if (user.mustResetPassword && this.isAdminRole(user.role)) throw new UnauthorizedException('Password reset required');
@@ -462,14 +716,45 @@ export class TokenService {
         if (this.isAdminRole(user.role) && Date.now() - origin.createdAt.getTime() > ADMIN_ABSOLUTE_SESSION_TTL_MS) {
           throw new UnauthorizedException('Admin session expired. Please log in again');
         }
-        const refreshTtl = Math.min(this.getRefreshTtlForUser(user), this.isAdminRole(user.role) ? ADMIN_ABSOLUTE_SESSION_TTL_MS - (Date.now() - origin.createdAt.getTime()) : Infinity);
-        const rotatedRefreshToken = await this.rotateRefreshToken(storedToken, req, refreshTtl, tx, parent);
-        const accessToken = await this.jwtService.signAsync({ ...buildAuthTokenPayload(user), sid: storedToken.id }, {
-          secret: this.accessTokenSecret, expiresIn: this.accessTokenTtlSeconds,
-        });
-        return { accessToken, rotatedRefreshToken, refreshTtl };
+        const refreshTtl = Math.min(
+          this.getRefreshTtlForUser(user),
+          this.isAdminRole(user.role)
+            ? ADMIN_ABSOLUTE_SESSION_TTL_MS -
+                (Date.now() - origin.createdAt.getTime())
+            : Infinity,
+        );
+        const rotatedRefreshToken = await this.rotateRefreshToken(
+          storedToken,
+          req,
+          refreshTtl,
+          tx,
+          parent,
+        );
+        const accessToken = await this.jwtService.signAsync(
+          { ...buildAuthTokenPayload(user), sid: storedToken.id },
+          {
+            secret: this.accessTokenSecret,
+            expiresIn: this.accessTokenTtlSeconds,
+          },
+        );
+        return {
+          kind: 'rotated' as const,
+          accessToken,
+          rotatedRefreshToken,
+          refreshTtl,
+        };
       });
-      const { accessToken, rotatedRefreshToken, refreshTtl } = tokens;
+      if (outcome.kind === 'reuse') {
+        // Logged after commit, so a rolled-back containment is never reported.
+        // Identifiers only; no secret or hash.
+        this.logger.warn(
+          `Refresh token reuse detected; session family ended: userId=${outcome.storedToken.userId} ` +
+            `sessionId=${outcome.storedToken.id} presentedGeneration=${outcome.presentedGeneration} ` +
+            `currentGeneration=${outcome.storedToken.refreshGeneration} familySize=${outcome.familySize}`,
+        );
+        throw rejected();
+      }
+      const { accessToken, rotatedRefreshToken, refreshTtl } = outcome;
 
       this.attachAuthCookies(res, accessToken, rotatedRefreshToken, refreshTtl);
 
@@ -636,18 +921,44 @@ export class TokenService {
     const now = Date.now();
     const expiresAt = Math.min(now + this.getRefreshTtlForUser(after), absoluteExpiresAt);
     const ttl = expiresAt - now;
-    if (ttl <= 0) throw new UnauthorizedException('Admin session expired. Sign in again.');
-    const secret = randomBytes(32).toString('hex');
-    const updated = await tx.refreshToken.updateMany({ where: {
-      id: sessionId, userId, tokenHash: session.tokenHash, issuedAuthVersion: before.authVersion,
-      sessionVersion: 1, riskState: 'NORMAL', parentSessionId: null, expiresAt: { gt: new Date() },
-    }, data: {
-      tokenHash: this.hashRefreshSecret(secret), issuedAuthVersion: after.authVersion,
-      expiresAt: new Date(expiresAt), lastUsedAt: new Date(now),
-      userAgent: req.headers['user-agent'] ?? null, ipAddress: this.extractClientIp(req),
-      locationLabel: this.describeRequestLocation(req), strongAuthenticatedAt: null, strongAuthVersion: null,
-    } });
-    if (updated.count !== 1) throw new ConflictException('This session changed. No password change was committed.');
+    if (ttl <= 0)
+      throw new UnauthorizedException('Admin session expired. Sign in again.');
+    const nextGeneration = session.refreshGeneration + 1;
+    const secret = this.mintRefreshSecret(
+      sessionId,
+      nextGeneration,
+      after.authVersion,
+    );
+    const updated = await tx.refreshToken.updateMany({
+      where: {
+        id: sessionId,
+        userId,
+        tokenHash: session.tokenHash,
+        refreshGeneration: session.refreshGeneration,
+        issuedAuthVersion: before.authVersion,
+        sessionVersion: 1,
+        riskState: 'NORMAL',
+        parentSessionId: null,
+        expiresAt: { gt: new Date() },
+      },
+      data: {
+        tokenHash: this.hashRefreshSecret(secret),
+        issuedAuthVersion: after.authVersion,
+        refreshGeneration: nextGeneration,
+        refreshRotatedAt: new Date(now),
+        expiresAt: new Date(expiresAt),
+        lastUsedAt: new Date(now),
+        userAgent: req.headers['user-agent'] ?? null,
+        ipAddress: this.extractClientIp(req),
+        locationLabel: this.describeRequestLocation(req),
+        strongAuthenticatedAt: null,
+        strongAuthVersion: null,
+      },
+    });
+    if (updated.count !== 1)
+      throw new ConflictException(
+        'This session changed. No password change was committed.',
+      );
     // This one explicit transition has already verified the old actor and
     // advanced exactly one revision. Ordinary revocation helpers must never
     // adopt the replacement revision on behalf of an older request.

@@ -78,6 +78,37 @@ describe('AuthService', () => {
     recordAcceptedDocuments: jest.fn(),
   };
 
+  // In-memory LoginIdentifierLockout: enough of Prisma's where semantics
+  // (equality, null, lt/lte, OR) for the identifier lockout to run for real.
+  const identifierRows = new Map<string, any>();
+  const fieldMatches = (value: any, condition: any): boolean => {
+    if (condition === null) return value === null || value === undefined;
+    if (condition instanceof Date)
+      return value instanceof Date && value.getTime() === condition.getTime();
+    if (typeof condition === 'object') {
+      if ('lt' in condition)
+        return value instanceof Date && value < condition.lt;
+      if ('lte' in condition)
+        return value instanceof Date && value <= condition.lte;
+    }
+    return value === condition;
+  };
+  const rowMatches = (row: any, where: any): boolean =>
+    Object.entries(where).every(([key, condition]) =>
+      key === 'OR'
+        ? (condition as any[]).some((branch) => rowMatches(row, branch))
+        : fieldMatches(row[key], condition),
+    );
+  const applyData = (row: any, data: any) => {
+    for (const [key, value] of Object.entries(data)) {
+      row[key] =
+        value && typeof value === 'object' && 'increment' in (value as any)
+          ? row[key] + (value as any).increment
+          : value;
+    }
+    return row;
+  };
+
   const mockPrisma: any = {
     user: {
       findFirst: jest.fn(),
@@ -85,6 +116,43 @@ describe('AuthService', () => {
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
+    },
+    loginIdentifierLockout: {
+      findUnique: jest.fn(async ({ where }: any) => {
+        const row = identifierRows.get(where.identifierHash);
+        return row ? { ...row } : null;
+      }),
+      createMany: jest.fn(async ({ data }: any) => {
+        let count = 0;
+        for (const entry of data) {
+          if (!identifierRows.has(entry.identifierHash)) {
+            identifierRows.set(entry.identifierHash, {
+              identifierHash: entry.identifierHash,
+              failedAttempts: 0,
+              lastFailedAt: null,
+              lockedUntil: null,
+              suspendedAt: null,
+            });
+            count += 1;
+          }
+        }
+        return { count };
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const row of identifierRows.values()) {
+          if (rowMatches(row, where)) {
+            applyData(row, data);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
+      update: jest.fn(async ({ where, data }: any) => {
+        const row = identifierRows.get(where.identifierHash);
+        if (!row) throw new Error('Record to update not found');
+        return { ...applyData(row, data) };
+      }),
     },
     userProfile: {
       upsert: jest.fn(),
@@ -105,9 +173,16 @@ describe('AuthService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    identifierRows.clear();
     mockPrisma.user.findUnique.mockReset().mockResolvedValue(null);
     mockPrisma.user.findFirst.mockReset().mockResolvedValue(null);
     mockNotifications.create.mockReset().mockResolvedValue(null);
+    // validateUser claims a per-account evaluation lease (user.updateMany)
+    // and re-reads the row by id under it: serve the row findFirst serves.
+    mockPrisma.user.updateMany.mockReset().mockResolvedValue({ count: 1 });
+    mockPrisma.user.findUnique.mockImplementation((args: any) =>
+      args?.where?.id ? mockPrisma.user.findFirst(args) : Promise.resolve(null),
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -237,16 +312,15 @@ describe('AuthService', () => {
       failedLoginAttempts: 1,
     });
 
-    await expect(
-      service.validateUser('user@example.com', 'wrong-password'),
-    ).rejects.toMatchObject({
-      response: expect.objectContaining({
-        message: 'Invalid email or password',
-        errors: expect.objectContaining({
-          code: 'INVALID_CREDENTIALS',
-          attemptsRemaining: 6,
-        }),
-      }),
+    // C04-03: the body carries no remaining-attempt count, so it is the same
+    // for real and unknown accounts (see the enumeration tests below).
+    const error = await service
+      .validateUser('user@example.com', 'wrong-password')
+      .catch((caught) => caught);
+    expect(error.getStatus()).toBe(401);
+    expect(error.getResponse()).toEqual({
+      message: 'Invalid email or password',
+      errors: { code: 'INVALID_CREDENTIALS' },
     });
   });
 
@@ -275,6 +349,125 @@ describe('AuthService', () => {
           retryAfterSeconds: 60,
         }),
       }),
+    });
+  });
+
+  describe('account existence is not disclosed by password sign-in (C04-03)', () => {
+    const realAccount = (failedLoginAttempts: number) => ({
+      id: 'user-1',
+      email: 'user@example.com',
+      password: 'hashed-password',
+      status: UserStatus.ACTIVE,
+      failedLoginAttempts,
+      lastFailedLoginAt: failedLoginAttempts ? new Date() : null,
+      loginLockedUntil: null,
+    });
+
+    // Status and body with the one per-request timestamp removed.
+    const outcome = (error: any) => {
+      const body = JSON.parse(JSON.stringify(error.getResponse()));
+      if (body?.errors?.lockedUntil) body.errors.lockedUntil = '<time>';
+      return { status: error.getStatus(), body };
+    };
+
+    const failReal = async (failedBefore: number) => {
+      mockPrisma.user.findFirst.mockResolvedValueOnce(
+        realAccount(failedBefore),
+      );
+      mockPrisma.user.findUnique.mockImplementation(async () =>
+        realAccount(failedBefore),
+      );
+      mockPasswordService.verifyPassword.mockResolvedValue(false);
+      mockPrisma.user.update.mockResolvedValueOnce({
+        failedLoginAttempts: failedBefore + 1,
+      });
+      return signIn('user@example.com');
+    };
+
+    // Compared at the public boundary, POST /auth/login (AuthService.login).
+    const signIn = (email: string) =>
+      service
+        .login({ email, password: 'wrong' } as any, {} as any, {} as any)
+        .catch((e) => e);
+    const failUnknown = () => signIn('nobody@example.com');
+
+    beforeEach(() => {
+      mockPasswordService.hashPassword.mockResolvedValue('decoy-hash');
+      mockPasswordService.verifyPassword.mockResolvedValue(false);
+    });
+
+    it('answers an unknown address exactly like a wrong password, at the 1st, 3rd and last failure', async () => {
+      const unknown: any[] = [];
+      for (let attempt = 1; attempt <= 7; attempt += 1) {
+        unknown.push(await failUnknown());
+        // Let any lock run out before the next attempt, as a patient prober would.
+        for (const row of identifierRows.values()) row.lockedUntil = null;
+      }
+
+      for (const attempt of [1, 3, 7]) {
+        mockPrisma.user.findUnique.mockReset();
+        const real = await failReal(attempt - 1);
+        expect(outcome(unknown[attempt - 1])).toEqual(outcome(real));
+      }
+      expect(outcome(unknown[0]).status).toBe(401);
+      expect(outcome(unknown[2]).status).toBe(429);
+      expect(outcome(unknown[6]).status).toBe(403);
+    });
+
+    it('keeps an unknown address locked without spending password work on it', async () => {
+      for (let attempt = 1; attempt <= 3; attempt += 1) await failUnknown();
+      mockPasswordService.verifyPassword.mockClear();
+
+      const locked = await failUnknown();
+      expect(outcome(locked).status).toBe(429);
+      expect(outcome(locked).body.errors.code).toBe('LOGIN_TEMPORARILY_LOCKED');
+      expect(mockPasswordService.verifyPassword).not.toHaveBeenCalled();
+    });
+
+    it('spends the same password-hash work on an unknown address as on a real one', async () => {
+      await failUnknown();
+      expect(mockPasswordService.verifyPassword).toHaveBeenCalledTimes(1);
+      expect(mockPasswordService.verifyPassword).toHaveBeenCalledWith(
+        'decoy-hash',
+        'wrong',
+      );
+    });
+
+    it('treats an account without a password like an unknown address', async () => {
+      mockPrisma.user.findFirst.mockResolvedValueOnce({
+        ...realAccount(0),
+        password: null,
+        passwordCredentialStatus: 'NOT_SET',
+      });
+      const passwordless = await signIn('user@example.com');
+      const unknown = await failUnknown();
+
+      expect(outcome(passwordless)).toEqual(outcome(unknown));
+      // The account row is never touched; the identifier row carries the state.
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+      expect(identifierRows.size).toBe(2);
+    });
+
+    it('stores no email or username in the identifier lockout table', async () => {
+      await failUnknown();
+      const [key] = [...identifierRows.keys()];
+      expect(key).toMatch(/^[a-f0-9]{64}$/);
+      expect(key).not.toContain('nobody');
+    });
+
+    it('answers login() for an unknown address with the shared invalid-credentials body', async () => {
+      const error = await service
+        .login(
+          { email: 'nobody@example.com', password: 'wrong' } as any,
+          {} as any,
+          {} as any,
+        )
+        .catch((e) => e);
+      expect(error.getStatus()).toBe(401);
+      expect(error.getResponse()).toEqual({
+        message: 'Invalid email or password',
+        errors: { code: 'INVALID_CREDENTIALS' },
+      });
     });
   });
 
@@ -314,8 +507,16 @@ describe('AuthService', () => {
     (mockPrisma.user.update as jest.Mock).mockResolvedValue({
       failedLoginAttempts: 7,
     });
+    const suspensionRow = {
+      id: 'user-1',
+      status: UserStatus.ACTIVE,
+      password: 'hashed-password',
+      failedLoginAttempts: 6,
+      lastFailedLoginAt: new Date(),
+    };
     (mockPrisma.user.findUnique as jest.Mock)
-      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null) // exact-identifier lookup misses
+      .mockResolvedValueOnce(suspensionRow) // re-read under the lease
       .mockResolvedValue({
         email: 'user@example.com',
         userProfile: { firstName: 'Ada' },
@@ -436,6 +637,140 @@ describe('AuthService', () => {
       }),
     );
     expect(result).not.toHaveProperty('password');
+  });
+
+  describe('validateUser evaluation lease (concurrent sign-in attempts)', () => {
+    const row = {
+      id: 'user-1',
+      email: 'user@example.com',
+      password: 'hashed-password',
+      status: UserStatus.ACTIVE,
+      failedLoginAttempts: 0,
+      lastFailedLoginAt: null,
+      loginLockedUntil: null,
+    };
+    const leaseClaims = () =>
+      mockPrisma.user.updateMany.mock.calls.filter(
+        ([args]: any[]) => args?.data?.loginLockedUntil instanceof Date,
+      );
+    const leaseReleases = () =>
+      mockPrisma.user.updateMany.mock.calls.filter(
+        ([args]: any[]) =>
+          args?.data?.loginLockedUntil === null &&
+          args?.where?.loginLockedUntil instanceof Date,
+      );
+
+    it('never evaluates the password when another attempt holds the lease', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(row);
+      mockPrisma.user.updateMany.mockResolvedValueOnce({ count: 0 });
+      mockPrisma.user.findUnique.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.where?.id
+            ? { loginLockedUntil: new Date(Date.now() + 9_000) }
+            : null,
+        ),
+      );
+
+      await expect(
+        service.validateUser('user@example.com', 'guess'),
+      ).rejects.toMatchObject({
+        status: 429,
+        response: expect.objectContaining({
+          errors: expect.objectContaining({
+            code: 'LOGIN_TEMPORARILY_LOCKED',
+          }),
+        }),
+      });
+      expect(mockPasswordService.verifyPassword).not.toHaveBeenCalled();
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('honours a lockout suspension committed while the request was in flight', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(row);
+      mockPrisma.user.findUnique.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.where?.id
+            ? {
+                ...row,
+                status: UserStatus.SUSPENDED,
+                adminSuspendedReason:
+                  'Automatic security suspension: too many failed login attempts',
+                failedLoginAttempts: 7,
+              }
+            : null,
+        ),
+      );
+
+      await expect(
+        service.validateUser('user@example.com', 'guess'),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(mockPasswordService.verifyPassword).not.toHaveBeenCalled();
+      expect(leaseReleases()).toHaveLength(1);
+    });
+
+    it('counts the failure from the fresh counter, not the stale snapshot', async () => {
+      // Snapshot says 0 failures; two more committed before the lease.
+      mockPrisma.user.findFirst.mockResolvedValue(row);
+      mockPrisma.user.findUnique.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.where?.id
+            ? { ...row, failedLoginAttempts: 2, lastFailedLoginAt: new Date() }
+            : null,
+        ),
+      );
+      mockPasswordService.verifyPassword.mockResolvedValue(false);
+      mockPrisma.user.update.mockResolvedValue({ failedLoginAttempts: 3 });
+
+      await expect(
+        service.validateUser('user@example.com', 'guess'),
+      ).rejects.toMatchObject({ status: 429 });
+      expect(mockPrisma.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            failedLoginAttempts: { increment: 1 },
+          }),
+        }),
+      );
+    });
+
+    it('verifies against the hash read under the lease (a reset that just committed wins)', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(row);
+      mockPrisma.user.findUnique.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.where?.id ? { ...row, password: 'hash-after-reset' } : null,
+        ),
+      );
+      mockPasswordService.verifyPassword.mockResolvedValue(false);
+      mockPrisma.user.update.mockResolvedValue({ failedLoginAttempts: 1 });
+
+      await expect(
+        service.validateUser('user@example.com', 'old-password'),
+      ).rejects.toMatchObject({ status: 401 });
+      expect(mockPasswordService.verifyPassword).toHaveBeenCalledWith(
+        'hash-after-reset',
+        'old-password',
+      );
+    });
+
+    it('claims once and releases its own lease after success and after failure', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(row);
+      mockPasswordService.verifyPassword.mockResolvedValueOnce(true);
+      await service.validateUser('user@example.com', 'correct-password');
+      expect(leaseClaims()).toHaveLength(1);
+      expect(leaseReleases()).toHaveLength(1);
+      expect(leaseReleases()[0][0].where.loginLockedUntil).toBe(
+        leaseClaims()[0][0].data.loginLockedUntil,
+      );
+
+      mockPrisma.user.updateMany.mockClear();
+      mockPasswordService.verifyPassword.mockResolvedValueOnce(false);
+      mockPrisma.user.update.mockResolvedValue({ failedLoginAttempts: 1 });
+      await expect(
+        service.validateUser('user@example.com', 'wrong'),
+      ).rejects.toMatchObject({ status: 401 });
+      expect(leaseClaims()).toHaveLength(1);
+      expect(leaseReleases()).toHaveLength(1);
+    });
   });
 
   it('auth responses include themePreference without resolvedTheme', () => {

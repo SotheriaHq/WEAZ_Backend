@@ -223,6 +223,11 @@ describe('PayoutService', () => {
       ...overrides,
     });
 
+    beforeEach(() => {
+      // Attempt reservation and the final spend claim both use updateMany.
+      prisma.emailLoginCode.updateMany.mockResolvedValue({ count: 1 });
+    });
+
     it('creates the payout for the amount the CODE authorised', async () => {
       prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode());
       prisma.emailLoginCode.updateMany.mockResolvedValue({ count: 1 });
@@ -268,7 +273,9 @@ describe('PayoutService', () => {
     */
     it('produces no payout when the code was already claimed', async () => {
       prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode());
-      prisma.emailLoginCode.updateMany.mockResolvedValue({ count: 0 });
+      prisma.emailLoginCode.updateMany
+        .mockResolvedValueOnce({ count: 1 }) // attempt reserved
+        .mockResolvedValueOnce({ count: 0 }); // spend claim lost the race
 
       await expect(
         service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID),
@@ -295,11 +302,31 @@ describe('PayoutService', () => {
         service.confirmPayoutRequest(BRAND_ID, '000000', USER_ID),
       ).rejects.toBeInstanceOf(BadRequestException);
 
-      expect(prisma.emailLoginCode.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ attempts: { increment: 1 } }),
-        }),
+      // Reserved before the comparison, conditionally on the remaining budget.
+      expect(prisma.emailLoginCode.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'code-1',
+          usedAt: null,
+          expiresAt: { gt: expect.any(Date) },
+          attempts: { lt: 5 },
+        },
+        data: { attempts: { increment: 1 } },
+      });
+      expect(prisma.emailLoginCode.update).not.toHaveBeenCalled();
+      expect(prisma.payout.create).not.toHaveBeenCalled();
+    });
+
+    it('never compares a code once the budget is spent (concurrent guesses)', async () => {
+      prisma.emailLoginCode.findFirst.mockResolvedValue(
+        liveCode({ attempts: 4 }),
       );
+      // Another request took the last attempt between the read and this write.
+      prisma.emailLoginCode.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(passwordService.verifyPassword).not.toHaveBeenCalled();
       expect(prisma.payout.create).not.toHaveBeenCalled();
     });
 
@@ -311,13 +338,12 @@ describe('PayoutService', () => {
 
       await expect(
         service.confirmPayoutRequest(BRAND_ID, '000000', USER_ID),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      ).rejects.toThrow(/Too many incorrect codes/);
 
-      expect(prisma.emailLoginCode.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ usedAt: expect.any(Date) }),
-        }),
-      );
+      expect(prisma.emailLoginCode.updateMany).toHaveBeenCalledWith({
+        where: { id: 'code-1', usedAt: null, attempts: { gte: 5 } },
+        data: { usedAt: expect.any(Date) },
+      });
     });
 
     it('re-checks the balance at confirmation, not just at request', async () => {

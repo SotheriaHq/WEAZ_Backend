@@ -1,4 +1,8 @@
+import 'reflect-metadata';
 import * as jwt from 'jsonwebtoken';
+import { Reflector } from '@nestjs/core';
+import { IS_PUBLIC_KEY } from '../decorator/is-public.decorator';
+import { THROTTLE_BY_CLIENT_ADDRESS_KEY } from '../decorator/throttle-by-client-address.decorator';
 import { AppThrottlerGuard } from './app-throttler.guard';
 import {
   buildTracker,
@@ -272,6 +276,79 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
         },
       });
       await expect(trackerFor(req)).resolves.toBe('user:user-alpha');
+    });
+  });
+
+  describe('public credential routes (@ThrottleByClientAddress)', () => {
+    const handler = () => undefined;
+    class AuthControllerStub {}
+    const context = {
+      getHandler: () => handler,
+      getClass: () => AuthControllerStub,
+    } as any;
+
+    const trackerWithMetadata = (
+      req: Record<string, any>,
+      metadata: Record<string, boolean>,
+    ) => {
+      const guard = Object.create(AppThrottlerGuard.prototype) as any;
+      guard.cookieName = COOKIE;
+      guard.getSecrets = () => [SECRET];
+      guard.reflector = new Reflector();
+      for (const [key, value] of Object.entries(metadata)) {
+        Reflect.defineMetadata(key, value, AuthControllerStub);
+      }
+      return guard.getTracker(req, context) as Promise<string>;
+    };
+
+    afterEach(() => {
+      for (const key of Reflect.getMetadataKeys(AuthControllerStub)) {
+        Reflect.deleteMetadata(key, AuthControllerStub);
+      }
+    });
+
+    it('counts a public credential route by address even with a valid token attached', async () => {
+      // One address holding tokens for several self-registered accounts must
+      // not get a separate sign-in budget per token.
+      const ip = '102.89.42.51';
+      const metadata = {
+        [IS_PUBLIC_KEY]: true,
+        [THROTTLE_BY_CLIENT_ADDRESS_KEY]: true,
+      };
+      const trackers = await Promise.all(
+        ['user-alpha', 'user-beta', 'user-gamma'].map((sub) =>
+          trackerWithMetadata(
+            request({
+              ip,
+              headers: { authorization: `Bearer ${signFor(sub)}` },
+            }),
+            metadata,
+          ),
+        ),
+      );
+      expect(new Set(trackers)).toEqual(new Set([`ip:${ip}`]));
+    });
+
+    it('keeps per-account counting for authenticated routes on the same controller', async () => {
+      await expect(
+        trackerWithMetadata(
+          request({
+            headers: { authorization: `Bearer ${signFor('user-alpha')}` },
+          }),
+          { [THROTTLE_BY_CLIENT_ADDRESS_KEY]: true },
+        ),
+      ).resolves.toBe('user:user-alpha');
+    });
+
+    it('keeps per-account counting for public routes outside a marked controller', async () => {
+      await expect(
+        trackerWithMetadata(
+          request({
+            headers: { authorization: `Bearer ${signFor('user-alpha')}` },
+          }),
+          { [IS_PUBLIC_KEY]: true },
+        ),
+      ).resolves.toBe('user:user-alpha');
     });
   });
 

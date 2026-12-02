@@ -8,6 +8,8 @@ import {
 } from '@nestjs/throttler';
 import { shouldEnforceThrottling } from 'src/common/logging/pino.config';
 import { getJwtVerificationSecrets } from 'src/common/config/jwt-secrets';
+import { IS_PUBLIC_KEY } from '../decorator/is-public.decorator';
+import { THROTTLE_BY_CLIENT_ADDRESS_KEY } from '../decorator/throttle-by-client-address.decorator';
 import {
   buildTracker,
   extractAccessToken,
@@ -61,6 +63,18 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     return this.verificationSecrets;
   }
 
+  /** True for a public handler marked @ThrottleByClientAddress. */
+  private countsByClientAddress(context: ExecutionContext): boolean {
+    const targets = [context.getHandler(), context.getClass()];
+    return Boolean(
+      this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, targets) &&
+        this.reflector.getAllAndOverride<boolean>(
+          THROTTLE_BY_CLIENT_ADDRESS_KEY,
+          targets,
+        ),
+    );
+  }
+
   /**
    * Identify the caller for counting purposes.
    *
@@ -73,10 +87,20 @@ export class AppThrottlerGuard extends ThrottlerGuard {
    * authenticate before this one, that identity should win over re-verifying
    * the token ourselves.
    */
-  protected async getTracker(req: Record<string, unknown>): Promise<string> {
+  protected async getTracker(
+    req: Record<string, unknown>,
+    context?: ExecutionContext,
+  ): Promise<string> {
     const ip = String(
       req.ip ?? (req.ips as string[] | undefined)?.[0] ?? 'unknown',
     );
+
+    // Public credential routes count by address only: an attached token is
+    // the caller's choice and must not buy a separate per-account budget.
+    // The `context` argument is supplied by @nestjs/throttler 6.x.
+    if (context && this.countsByClientAddress(context)) {
+      return buildTracker(null, ip);
+    }
 
     const attached = req.user as { id?: string; sub?: string } | undefined;
     const attachedId = attached?.id ?? attached?.sub;

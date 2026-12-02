@@ -617,6 +617,38 @@ export function emailChangedSecurityAlertEmail(
   };
 }
 
+/**
+ * Sent to the CURRENT address when someone signed in to the account asks to
+ * move it to another address. Nothing has changed yet. It carries no token,
+ * code or sign-in link: the only destinations are ARU's own password reset
+ * and account security pages, reached by the reader's normal sign-in.
+ */
+export function emailChangeRequestedSecurityAlertEmail(
+  currentEmail: string,
+  requestedEmail: string,
+  appName: string,
+): EmailContent {
+  const companyName = normalizeCompanyName(appName);
+  const safeCurrent = escapeHtml(currentEmail);
+  const safeRequested = escapeHtml(requestedEmail);
+  const resetUrl = resolveAppUrl('/forgot-password');
+  const securityUrl = resolveAppUrl('/settings?tab=account-security');
+  return {
+    subject: `${companyName} security alert: email change requested`,
+    html: wrap(
+      'Email change requested',
+      `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">Someone signed in to your account asked to change its email from <strong>${safeCurrent}</strong> to <strong>${safeRequested}</strong>.</p>`)}
+      ${p(`<strong>Your email has not changed.</strong> The change only happens if the link sent to the new address is opened within ${EMAIL_LINK_TTL_LABEL}.`)}
+      ${p('If this was you, there is nothing more to do here.')}
+      ${warningBox(`<p style="margin:0;color:#9a3412;font-size:13px">If this was not you, reset your password now. A password reset cancels the pending change and signs out every device.</p>`)}
+      <div style="text-align:center;margin:24px 0">${btn(resetUrl, 'Reset Password')}</div>
+      ${muted(`You can also review signed-in devices in account security: ${escapeHtml(securityUrl)}`)}`,
+      companyName,
+    ),
+    text: `${companyName} security alert: email change requested\n\nSomeone signed in to your account asked to change its email from ${currentEmail} to ${requestedEmail}.\n\nYour email has not changed. It only changes if the link sent to the new address is opened within ${EMAIL_LINK_TTL_LABEL}.\n\nIf this was not you, reset your password now: ${resetUrl}\nA password reset cancels the pending change and signs out every device.\n\nReview signed-in devices: ${securityUrl}`,
+  };
+}
+
 // ─────────────────────────────────────────────
 // CONTENT
 // ─────────────────────────────────────────────

@@ -57,9 +57,72 @@ describe('Email verification boundary', () => {
     await expect(
       service.verifyEmailByCode('shopper@example.com', token),
     ).resolves.toEqual({ message: 'Email verified successfully' });
+    // Consumes exactly the row whose digest matched.
     expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { email: 'shopper@example.com' },
+      where: { id: 'shopper' },
       data: { isEmailVerified: true, emailVerificationCode: null },
+    });
+  });
+
+  describe('does not reveal accounts or verification status', () => {
+    const outcome = (promise: Promise<unknown>) =>
+      promise.then(
+        () => 'resolved',
+        (error: any) => `${error?.constructor?.name}:${error?.message}`,
+      );
+
+    it('answers an unknown address, a verified address and a wrong code identically', async () => {
+      const other = issueExpiringEmailToken();
+
+      prisma.user.findUnique.mockResolvedValueOnce(null);
+      const unknown = await outcome(
+        service.verifyEmailByCode('nobody@example.com', token),
+      );
+
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'shopper',
+        isEmailVerified: true,
+        emailVerificationCode: null,
+      });
+      const verified = await outcome(
+        service.verifyEmailByCode('shopper@example.com', token),
+      );
+
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'shopper',
+        isEmailVerified: false,
+        emailVerificationCode: other.stored,
+      });
+      const wrongCode = await outcome(
+        service.verifyEmailByCode('shopper@example.com', token),
+      );
+
+      expect(unknown).toBe('BadRequestException:Invalid verification code');
+      expect(verified).toBe(unknown);
+      expect(wrongCode).toBe(unknown);
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('tells only the holder of the matching code that it is already verified', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'shopper',
+        isEmailVerified: true,
+        emailVerificationCode: issued.stored,
+      });
+      await expect(
+        service.verifyEmailByCode('shopper@example.com', token),
+      ).resolves.toEqual({ message: 'Email already verified' });
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('normalises the address before the lookup', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      await expect(
+        service.verifyEmailByCode('  Shopper@Example.COM ', token),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.user.findUnique).toHaveBeenCalledWith({
+        where: { email: 'shopper@example.com' },
+      });
     });
   });
 

@@ -159,6 +159,12 @@ describe('email links', () => {
         'new@wiez.test',
         app,
       ),
+      emailChangeRequestedSecurityAlertEmail:
+        templates.emailChangeRequestedSecurityAlertEmail(
+          'old@wiez.test',
+          'new@wiez.test',
+          app,
+        ),
       // Notification payloads usually carry a path, not a URL.
       collectionPublishedEmail: templates.collectionPublishedEmail(
         'Ada Studio',
