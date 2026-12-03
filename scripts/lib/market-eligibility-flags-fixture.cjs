@@ -15,6 +15,10 @@ const HOLDS_MIGRATION = path.resolve(
   __dirname,
   '../../prisma/migrations/20261201120000_market_flag_withdrawal_holds/migration.sql',
 );
+const OWNER_STANDING_MIGRATION = path.resolve(
+  __dirname,
+  '../../prisma/migrations/20261203090000_market_eligibility_owner_standing/migration.sql',
+);
 const BASE_TABLES =['Brand', 'User', 'StoreCollection', 'StoreCollectionProduct'];
 const MEDIA_TABLES = ['ProductMedia', 'FileUpload', 'FileVariant'];
 const PRODUCT_COLUMNS = [
@@ -58,6 +62,15 @@ async function installMarketEligibilityFlags(query) {
   const media = productReady && MEDIA_TABLES.every((table) => tables.has(table));
   const constant = (name) =>
     `CREATE FUNCTION ${name}(p "Product") RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT false $$`;
+  // OD-E1 reads the owner's suspension reason; older hand-built fixtures
+  // predate the column (production has always had it).
+  const userColumns = new Set(
+    (await query(`SELECT column_name AS name FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'User'`)).map((row) => row.name),
+  );
+  if (tables.has('User') && !userColumns.has('adminSuspendedReason')) {
+    await query('ALTER TABLE "User" ADD COLUMN "adminSuspendedReason" text');
+  }
   await query('SET check_function_bodies = off');
   try {
     for (const statement of statements(fs.readFileSync(MIGRATION, 'utf8'))) {
@@ -102,6 +115,14 @@ async function installMarketEligibilityFlags(query) {
       if (/^(BEGIN|COMMIT|SET LOCAL)\b/i.test(statement)) continue;
       await query(statement);
     }
+    // OD-E1 owner standing: the real rule, its user trigger and the backfill.
+    // A fixture without the base tables keeps its constant-false rule.
+    if (base && userColumns.has('status')) {
+      for (const statement of statements(fs.readFileSync(OWNER_STANDING_MIGRATION, 'utf8'))) {
+        if (/^(BEGIN|COMMIT|SET LOCAL)\b/i.test(statement)) continue;
+        await query(statement);
+      }
+    }
   } finally {
     await query('RESET check_function_bodies');
   }
@@ -134,5 +155,6 @@ module.exports = {
   seedWithoutMarketFlagTriggers,
   MIGRATION,
   HOLDS_MIGRATION,
+  OWNER_STANDING_MIGRATION,
   statements,
 };

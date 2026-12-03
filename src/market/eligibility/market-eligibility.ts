@@ -3,8 +3,13 @@ import {
   CollectionStatus,
   CollectionVisibility,
   Prisma,
-  UserStatus,
 } from '@prisma/client';
+import {
+  OWNER_STANDING_SELECT,
+  ownerInGoodStanding,
+  ownerInGoodStandingSqlFor,
+  ownerInGoodStandingWhere,
+} from '../../brands/permissions/owner-standing';
 
 /** Fields required by the hydrated gate. Missing authority fields fail closed. */
 export const PRODUCT_ELIGIBILITY_FIELDS = {
@@ -33,9 +38,11 @@ export const PRODUCT_ELIGIBILITY_FIELDS = {
   },
 } satisfies Prisma.ProductSelect;
 
+// Owner standing (OD-E1): an automatic login lockout does not take a store
+// off the Market; an admin suspension or a deactivation does.
 export const PRODUCT_ELIGIBILITY_BRAND_FIELDS = {
   isStoreOpen: true,
-  owner: { select: { status: true } },
+  owner: { select: OWNER_STANDING_SELECT },
 } satisfies Prisma.BrandSelect;
 
 export interface ProductEligibilityRow {
@@ -51,7 +58,10 @@ export interface ProductEligibilityRow {
   customOrderEnabled?: boolean | null;
   brand?: {
     isStoreOpen?: boolean | null;
-    owner?: { status?: string | null } | null;
+    owner?: {
+      status?: string | null;
+      adminSuspendedReason?: string | null;
+    } | null;
   } | null;
   collections?: ReadonlyArray<{
     collection?: {
@@ -126,7 +136,7 @@ export function eligibleProductWhere(
     deletedAt: null,
     archivedAt: null,
     price: { gt: 0 },
-    brand: { isStoreOpen: true, owner: { status: UserStatus.ACTIVE } },
+    brand: { isStoreOpen: true, owner: ownerInGoodStandingWhere() },
     AND: [
       { OR: [{ publishAt: null }, { publishAt: { lte: now } }] },
       { OR: [{ totalStock: { gt: 0 } }, { customOrderEnabled: true }] },
@@ -160,13 +170,13 @@ export function eligibleStoreCollectionWhere(
     visibility: CollectionVisibility.PUBLIC,
     isAvailableInStore: true,
     deletedAt: null,
-    owner: { status: UserStatus.ACTIVE, brand: { isStoreOpen: true } },
+    owner: { ...ownerInGoodStandingWhere(), brand: { isStoreOpen: true } },
     products: { some: { product: eligibleProductWhere(now) } },
   };
 }
 
 export function eligibleBrandWhere(): Prisma.BrandWhereInput {
-  return { isStoreOpen: true, owner: { status: UserStatus.ACTIVE } };
+  return { isStoreOpen: true, owner: ownerInGoodStandingWhere() };
 }
 
 export function eligibleDesignWhere(): Prisma.CollectionWhereInput {
@@ -180,7 +190,7 @@ export function eligibleDesignWhere(): Prisma.CollectionWhereInput {
     status: CollectionStatus.PUBLISHED,
     visibility: CollectionVisibility.PUBLIC,
     deletedAt: null,
-    owner: { status: UserStatus.ACTIVE, brand: { isStoreOpen: true } },
+    owner: { ...ownerInGoodStandingWhere(), brand: { isStoreOpen: true } },
     OR: [{ coverMedia: { file } }, { medias: { some: { file } } }],
   };
 }
@@ -189,7 +199,8 @@ export function eligibleDesignWhere(): Prisma.CollectionWhereInput {
 export function eligibleBrandSql(): Prisma.Sql {
   return Prisma.sql`b."isStoreOpen" = true AND EXISTS (
     SELECT 1 FROM "User" eligibility_owner
-    WHERE eligibility_owner."_id" = b."ownerId" AND eligibility_owner.status = 'ACTIVE'
+    WHERE eligibility_owner."_id" = b."ownerId"
+      AND ${ownerInGoodStandingSqlFor('eligibility_owner')}
   )`;
 }
 
@@ -202,7 +213,8 @@ export function eligibleStoreCollectionSql(now = new Date()): Prisma.Sql {
       SELECT 1 FROM "User" eligibility_owner
       JOIN "Brand" eligibility_brand ON eligibility_brand."ownerId" = eligibility_owner."_id"
       WHERE eligibility_owner."_id" = sc."ownerId"
-        AND eligibility_owner.status = 'ACTIVE' AND eligibility_brand."isStoreOpen" = true
+        AND ${ownerInGoodStandingSqlFor('eligibility_owner')}
+        AND eligibility_brand."isStoreOpen" = true
     )
     AND EXISTS (
       SELECT 1 FROM "StoreCollectionProduct" eligibility_outer_link
@@ -266,7 +278,10 @@ export function isEligibleProduct(
     row.deletedAt !== null ||
     row.archivedAt !== null ||
     row.brand?.isStoreOpen !== true ||
-    row.brand.owner?.status !== UserStatus.ACTIVE ||
+    !ownerInGoodStanding({
+      status: row.brand.owner?.status ?? '',
+      adminSuspendedReason: row.brand.owner?.adminSuspendedReason ?? null,
+    }) ||
     !Array.isArray(row.collections) ||
     !Number.isFinite(now.getTime())
   )

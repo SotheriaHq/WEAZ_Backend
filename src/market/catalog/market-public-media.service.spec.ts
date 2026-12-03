@@ -185,7 +185,11 @@ describe('bounded current-public media resolution', () => {
     );
     const sql = query.mock.calls[0][0] as Prisma.Sql;
     expect(sql.text).toContain('profile."profileImageId"=logo."fileId"');
-    expect(sql.text).toContain("owner.status='ACTIVE'");
+    // OD-E1: the owner in good standing (ACTIVE, or the automatic lockout).
+    expect(sql.text).toContain("owner.status = 'ACTIVE'");
+    expect(sql.text).toContain("owner.status = 'SUSPENDED'");
+    expect(sql.text).toContain('owner."adminSuspendedReason" LIKE');
+    expect(sql.values).toContain('Automatic security suspension%');
     expect(sql.text).toContain('file."fileType"=\'PROFILE_IMAGE\'');
     expect(sql.text).toContain('brand."isStoreOpen"');
     expect([...result.originals.keys()]).toEqual([third]);

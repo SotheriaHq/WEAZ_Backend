@@ -12,13 +12,16 @@ require('dotenv').config({ quiet: true, ...(process.env.DOTENV_PATH ? { path: pr
 require('ts-node').register({ transpileOnly: true });
 require('tsconfig-paths/register');
 const { Prisma } = require('@prisma/client');
-const { eligibleProductSql } = require('../src/market/eligibility/market-eligibility');
+const { eligibleProductSql, eligibleBrandSql } = require('../src/market/eligibility/market-eligibility');
+const { LOGIN_LOCKOUT_SUSPENSION_REASON } = require('../src/auth/helper/login-lockout.constants');
 const { marketRenderableCoverSql } = require('../src/market/catalog/market-filter.sql');
 
 const TRIM =
   '\u0009\u000a\u000b\u000c\u000d                  　﻿';
 
-// Pre-WP17 eligibleProductSql without the publishAt clause, verbatim.
+// Pre-WP17 eligibleProductSql without the publishAt clause, verbatim, except
+// the owner clause, which follows OD-E1 (3 December): ACTIVE, or SUSPENDED by
+// the automatic login lockout.
 const ORACLE_BASE = `p."isActive" = true
     AND p."publicationStatus" = 'PUBLISHED'
     AND p."deletedAt" IS NULL AND p."archivedAt" IS NULL
@@ -30,7 +33,9 @@ const ORACLE_BASE = `p."isActive" = true
       JOIN "User" eligibility_owner ON eligibility_owner."_id" = eligibility_brand."ownerId"
       WHERE eligibility_brand."_id" = p."brandId"
         AND eligibility_brand."isStoreOpen" = true
-        AND eligibility_owner.status = 'ACTIVE'
+        AND (eligibility_owner.status = 'ACTIVE'
+          OR (eligibility_owner.status = 'SUSPENDED'
+            AND eligibility_owner."adminSuspendedReason" LIKE 'Automatic security suspension%'))
     )
     AND (
       NOT EXISTS (SELECT 1 FROM "StoreCollectionProduct" eligibility_link WHERE eligibility_link."productId" = p."_id")
@@ -225,6 +230,41 @@ async function main() {
       await q(`UPDATE "Brand" SET "ownerId"=$2 WHERE "_id"=$1`, [b, owner]);
       await parity('owner restored');
       assert.equal((await flags(a.id)).base, true);
+    });
+
+    await check('OD-E1: a login lockout keeps the store listed; admin suspension and deactivation do not', async () => {
+      const brandListed = async () => {
+        const sql = Prisma.sql`SELECT b."_id" AS id FROM "Brand" b WHERE ${eligibleBrandSql()} AND b."_id" = ${b}::uuid`;
+        return (await q(sql.text, sql.values)).rows.length === 1;
+      };
+      const setOwner = async (status, reason) =>
+        q(`UPDATE "User" SET status=$2,"adminSuspendedReason"=$3 WHERE "_id"=$1`, [owner, status, reason]);
+      await setOwner('SUSPENDED', LOGIN_LOCKOUT_SUSPENSION_REASON);
+      await parity('owner locked out');
+      assert.equal((await flags(a.id)).base, true, 'lockout keeps the product listed');
+      assert.equal(await brandListed(), true, 'lockout keeps the brand listed');
+      // Admin converts the lockout into a suspension: only the reason changes.
+      await q(`UPDATE "User" SET "adminSuspendedReason"='Fraud review' WHERE "_id"=$1`, [owner]);
+      await parity('lockout replaced by admin suspension');
+      assert.equal((await flags(a.id)).base, false, 'reason-only change refreshes the flag');
+      assert.equal(await brandListed(), false);
+      await setOwner('SUSPENDED', 'Admin suspension: Automatic security suspension');
+      await parity('prefixed admin reason');
+      assert.equal((await flags(a.id)).base, false);
+      await setOwner('SUSPENDED', LOGIN_LOCKOUT_SUSPENSION_REASON);
+      assert.equal((await flags(a.id)).base, true);
+      // Password reset lifts the lockout (Cycle C): listed throughout.
+      await setOwner('ACTIVE', null);
+      await parity('lockout lifted by reset');
+      assert.equal((await flags(a.id)).base, true);
+      await setOwner('DEACTIVATED', null);
+      await parity('owner deactivated');
+      assert.equal((await flags(a.id)).base, false);
+      assert.equal(await brandListed(), false);
+      await setOwner('ACTIVE', null);
+      await parity('owner reactivated');
+      assert.equal((await flags(a.id)).base, true);
+      assert.equal(await brandListed(), true);
     });
 
     await check('collection links and collection state refresh linked products', async () => {

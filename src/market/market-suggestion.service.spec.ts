@@ -10,6 +10,20 @@ import {
 } from './dto/market-suggestion.dto';
 import { MarketSuggestionService } from './market-suggestion.service';
 
+// OD-E1 (owner decision, 3 December): Market reads require an owner in good
+// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
+// ACTIVE. Admin suspension and deactivation stay excluded.
+const OWNER_IN_GOOD_STANDING = {
+  OR: [
+    { status: 'ACTIVE' },
+    {
+      status: 'SUSPENDED',
+      adminSuspendedReason: { startsWith: 'Automatic security suspension' },
+    },
+  ],
+};
+
+
 describe('MarketSuggestionService', () => {
   const now = new Date('2026-05-25T10:00:00.000Z');
 
@@ -586,28 +600,28 @@ describe('MarketSuggestionService', () => {
     }
   });
 
-  it('excludes suspended owners: every product, collection and brand query requires an ACTIVE owner', async () => {
+  it('excludes admin-suspended and deactivated owners: every product, collection and brand query requires an owner in good standing (OD-E1)', async () => {
     const prisma = createPrisma();
     await runEveryContext(
       new MarketSuggestionService(prisma as any, suppressionService() as any),
     );
 
     for (const where of whereOf(prisma.product.findMany)) {
-      expect(where.brand.owner).toEqual({ status: 'ACTIVE' });
+      expect(where.brand.owner).toEqual(OWNER_IN_GOOD_STANDING);
     }
     for (const where of whereOf(prisma.storeCollectionProduct.findMany)) {
-      expect(where.product.brand.owner).toEqual({ status: 'ACTIVE' });
+      expect(where.product.brand.owner).toEqual(OWNER_IN_GOOD_STANDING);
     }
     expect(prisma.storeCollection.findMany).toHaveBeenCalled();
     for (const where of whereOf(prisma.storeCollection.findMany)) {
-      expect(where.owner.status).toBe('ACTIVE');
-      expect(where.products.some.product.brand.owner).toEqual({
-        status: 'ACTIVE',
-      });
+      expect(where.owner.OR).toEqual(OWNER_IN_GOOD_STANDING.OR);
+      expect(where.products.some.product.brand.owner).toEqual(
+        OWNER_IN_GOOD_STANDING,
+      );
     }
     expect(prisma.brand.findMany).toHaveBeenCalled();
     for (const where of whereOf(prisma.brand.findMany)) {
-      expect(where.owner).toEqual({ status: 'ACTIVE' });
+      expect(where.owner).toEqual(OWNER_IN_GOOD_STANDING);
     }
   });
 

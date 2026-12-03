@@ -67,7 +67,7 @@ async function main() {
     // Only the existing model columns read by this policy are needed. The real
     // generated Prisma client still executes all joins and relation predicates.
     await db.query(`
-      CREATE TABLE "User" ("_id" uuid PRIMARY KEY, status "UserStatus" NOT NULL);
+      CREATE TABLE "User" ("_id" uuid PRIMARY KEY, status "UserStatus" NOT NULL, "adminSuspendedReason" text);
       CREATE TABLE "Brand" ("_id" uuid PRIMARY KEY, "ownerId" uuid NOT NULL REFERENCES "User", "isStoreOpen" boolean NOT NULL);
       CREATE TABLE "Product" (
         "_id" uuid PRIMARY KEY, "brandId" uuid NOT NULL REFERENCES "Brand",
@@ -123,7 +123,13 @@ async function main() {
               ? now
               : null,
         open: failures !== 10,
-        ownerStatus: failures === 11 ? 'SUSPENDED' : 'ACTIVE',
+        // OD-E1: 11 is an admin suspension (hidden); 19 is the automatic
+        // login lockout, which keeps the store listed.
+        ownerStatus: failures === 11 || failures === 19 ? 'SUSPENDED' : 'ACTIVE',
+        ownerReason:
+          failures === 19
+            ? 'Automatic security suspension: too many failed login attempts'
+            : null,
         stock: failures === 12 || i % 5 === 0 ? 0 : 2,
         custom: failures !== 12 && i % 5 === 0,
         price: failures === 13 ? 0 : 10000,
@@ -136,9 +142,10 @@ async function main() {
         row.thumbnail = 'https://media.example/thumb.webp';
         row.images = [];
       }
-      await db.query('INSERT INTO "User" VALUES ($1,$2)', [
+      await db.query('INSERT INTO "User" VALUES ($1,$2,$3)', [
         owner,
         row.ownerStatus,
+        row.ownerReason,
       ]);
       await db.query('INSERT INTO "Brand" VALUES ($1,$2,$3)', [
         brand,

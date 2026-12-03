@@ -8,6 +8,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { ownerInGoodStandingSqlFor } from '../brands/permissions/owner-standing';
 import {
   RUNWAY_BEHAVIOR_RETENTION_MS,
   RUNWAY_BEHAVIOR_CACHE_VERSION,
@@ -221,7 +222,7 @@ export class RunwayFeedService {
     return this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT c."_id" AS id FROM "Collection" c
       WHERE c.domain = 'DESIGN' AND c.status = 'PUBLISHED' AND c.visibility = 'PUBLIC' AND c."deletedAt" IS NULL
-        AND EXISTS (SELECT 1 FROM "User" u WHERE u."_id" = c."ownerId" AND u.status = 'ACTIVE')
+        AND EXISTS (SELECT 1 FROM "User" u WHERE u."_id" = c."ownerId" AND ${ownerInGoodStandingSqlFor('u')})
         ${tag ? Prisma.sql`AND c.tags @> ARRAY[${tag}]::text[]` : Prisma.empty}
         ${category ? Prisma.sql`AND EXISTS (SELECT 1 FROM "CollectionCategory" cat WHERE cat."_id" = c."categoryId" AND cat.slug = ${category})` : Prisma.empty}
         ${related ? Prisma.sql`AND (${clauses.length ? Prisma.join(clauses, ' OR ') : Prisma.sql`FALSE`})` : Prisma.empty}

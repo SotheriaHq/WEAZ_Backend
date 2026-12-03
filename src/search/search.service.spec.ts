@@ -3,6 +3,20 @@ import { CollectionStatus, TagStatus } from '@prisma/client';
 import { SearchController } from './search.controller';
 import { RECENT_SEARCH_TTL_SECONDS, SearchService } from './search.service';
 
+// OD-E1 (owner decision, 3 December): Market reads require an owner in good
+// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
+// ACTIVE. Admin suspension and deactivation stay excluded.
+const OWNER_IN_GOOD_STANDING = {
+  OR: [
+    { status: 'ACTIVE' },
+    {
+      status: 'SUSPENDED',
+      adminSuspendedReason: { startsWith: 'Automatic security suspension' },
+    },
+  ],
+};
+
+
 describe('SearchController', () => {
   it('rejects invalid type values instead of broadening the query', async () => {
     const service = {
@@ -312,7 +326,7 @@ describe('SearchService', () => {
           publicationStatus: CollectionStatus.PUBLISHED,
           deletedAt: null,
           archivedAt: null,
-          brand: { isStoreOpen: true, owner: { status: 'ACTIVE' } },
+          brand: { isStoreOpen: true, owner: OWNER_IN_GOOD_STANDING },
           AND: expect.arrayContaining([
             {
               OR: [

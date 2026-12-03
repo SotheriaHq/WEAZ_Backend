@@ -1,4 +1,5 @@
-import { BrandVerificationStatus, UserStatus } from '@prisma/client';
+import { BrandVerificationStatus } from '@prisma/client';
+import { ownerInGoodStanding } from '../brands/permissions/owner-standing';
 
 export const VERIFIED_BADGE_EXPLANATION_PATH = '/help/verified-badge';
 
@@ -42,7 +43,9 @@ export const isBrandStoreVerified = (
 type BrandVerificationTruthInput = {
   verificationStatus?: BrandVerificationStatus | null;
   isStoreOpen?: boolean | null;
-  ownerStatus?: UserStatus | string | null;
+  ownerStatus?: string | null;
+  /** Without it a SUSPENDED owner counts as an admin suspension (fail closed). */
+  ownerSuspendedReason?: string | null;
   ownerDeactivatedAt?: Date | null;
 };
 
@@ -58,7 +61,11 @@ export const getBrandVerificationTruth = (
 ): BrandVerificationTruth => {
   const verificationStatus =
     input.verificationStatus ?? BrandVerificationStatus.NOT_SUBMITTED;
-  const ownerIsActive = input.ownerStatus === UserStatus.ACTIVE;
+  // OD-E1: an automatic login lockout does not hide the badge.
+  const ownerIsActive = ownerInGoodStanding({
+    status: input.ownerStatus ?? '',
+    adminSuspendedReason: input.ownerSuspendedReason ?? null,
+  });
   const verificationBadgeVisible =
     verificationStatus === BrandVerificationStatus.APPROVED &&
     Boolean(input.isStoreOpen) &&

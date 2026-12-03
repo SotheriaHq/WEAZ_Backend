@@ -27,6 +27,7 @@ export type BrandProfileMetricsInput = {
   ownerId: string;
   brand?: BrandMetricSource | null;
   ownerStatus?: UserStatus | null;
+  ownerSuspendedReason?: string | null;
   ownerDeactivatedAt?: Date | null;
   emailVerified?: boolean | null;
 };
@@ -172,6 +173,7 @@ export class BrandMetricsService {
       verificationStatus: brand?.verificationStatus,
       isStoreOpen: brand?.isStoreOpen,
       ownerStatus: input.ownerStatus,
+      ownerSuspendedReason: input.ownerSuspendedReason ?? null,
       ownerDeactivatedAt: input.ownerDeactivatedAt ?? null,
     });
 

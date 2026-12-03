@@ -6,6 +6,20 @@ import { StoreService } from './store.service';
 import { StorePaymentAccountSynchronizer } from './store-payment-account-sync';
 import { ConflictException } from '@nestjs/common';
 
+// OD-E1 (owner decision, 3 December): Market reads require an owner in good
+// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
+// ACTIVE. Admin suspension and deactivation stay excluded.
+const OWNER_IN_GOOD_STANDING = {
+  OR: [
+    { status: 'ACTIVE' },
+    {
+      status: 'SUSPENDED',
+      adminSuspendedReason: { startsWith: 'Automatic security suspension' },
+    },
+  ],
+};
+
+
 describe('StoreService', () => {
   const originalStorePaymentAccountSecret =
     process.env.STORE_PAYMENT_ACCOUNT_SECRET;
@@ -758,7 +772,7 @@ describe('StoreService', () => {
       expect.arrayContaining([
         expect.objectContaining({
           publicationStatus: CollectionStatus.PUBLISHED,
-          brand: { isStoreOpen: true, owner: { status: 'ACTIVE' } },
+          brand: { isStoreOpen: true, owner: OWNER_IN_GOOD_STANDING },
           price: { gt: 0 },
         }),
       ]),

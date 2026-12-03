@@ -60,7 +60,7 @@ async function main() {
       "SET statement_timeout = '30s'; SET lock_timeout = '1s'; SET timezone = 'UTC'",
     );
     await db.query(`
-      CREATE TABLE "User" ("_id" uuid PRIMARY KEY, status text NOT NULL);
+      CREATE TABLE "User" ("_id" uuid PRIMARY KEY, status text NOT NULL, "adminSuspendedReason" text);
       CREATE TABLE "Brand" ("_id" uuid PRIMARY KEY, "ownerId" uuid REFERENCES "User", "isStoreOpen" boolean);
       CREATE TABLE "CollectionCategory" ("_id" uuid PRIMARY KEY, "isActive" boolean);
       CREATE TABLE "CollectionCategoryType" ("_id" uuid PRIMARY KEY, "categoryId" uuid REFERENCES "CollectionCategory", "isActive" boolean);

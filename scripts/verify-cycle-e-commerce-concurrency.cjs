@@ -30,7 +30,10 @@ const { PaymentService } = require('../src/payment/payment.service');
 const { StoreService } = require('../src/store/store.service');
 const { OrderService } = require('../src/order/order.service');
 const { lockCheckoutProducts, lockCheckoutVariants, isSellableAfterLock } = require('../src/payment/checkout-inventory-query');
-const { LOGIN_LOCKOUT_SUSPENSION_REASON } = require('../src/auth/helper/login-lockout.constants');
+const { LOGIN_LOCKOUT_SUSPENSION_REASON, adminSuspensionReason } = require('../src/auth/helper/login-lockout.constants');
+const { LoginLockoutService } = require('../src/auth/helper/login-lockout.service');
+const { CustomOrderQueueService } = require('../src/custom-orders/queue/custom-order-queue.service');
+const { eligibleBrandSql, eligibleProductWhere } = require('../src/market/eligibility/market-eligibility');
 
 Logger.overrideLogger(['error']);
 // No provider can be reached from this proof, whatever the .env holds.
@@ -43,9 +46,16 @@ const settle = (promise) =>
   );
 
 function paymentFor(prisma) {
+  // Post-commit side effects (escrow sync, notifications) are stubbed: the
+  // invariants proved here are attempts, orders, reservations and stock.
   return Object.assign(Object.create(PaymentService.prototype), {
     prisma,
     logger: new Logger('cycle-e-proof'),
+    standardOrderFinanceSyncService: { syncPaidOrdersByReferences: async () => undefined },
+    customOrderFinanceSyncService: { ensureSettlementForCustomOrderIds: async () => undefined },
+    notifyOrderPlacementAfterPayment: async () => undefined,
+    notifyCustomOrderPlacementAfterPayment: async () => undefined,
+    notifyFinanceAdminsOfStandardPayment: async () => undefined,
     fxRateService: {
       resolveSettlement: async ({ attempt }) => ({
         settlementCurrency: attempt.settlementCurrency ?? 'NGN',
@@ -449,6 +459,273 @@ async function transitionScenarios(prisma, otherPrisma, cases) {
   }
 }
 
+function orderServiceWithRefunds(prisma, refunds) {
+  const noop = async () => undefined;
+  return new OrderService(
+    prisma,
+    { create: noop, emitOrderUpdated: noop },
+    { initiateRefund: async (_tx, args) => { refunds.push(args.orderId); return { refundId: 'synthetic' }; } },
+    { releaseShipmentPortion: noop },
+    {},
+  );
+}
+
+/** Intercepts the first read of `method` on prisma.order and runs `between` after it. */
+function interleaveOrderRead(prisma, method, between) {
+  let fired = false;
+  return new Proxy(prisma, {
+    get(target, key) {
+      if (key !== 'order') return target[key];
+      return new Proxy(target.order, {
+        get(orders, name) {
+          if (name !== method || fired) return orders[name];
+          return async (args) => {
+            fired = true;
+            const snapshot = await orders[name](args);
+            await between();
+            return snapshot;
+          };
+        },
+      });
+    },
+  });
+}
+
+async function odE1Scenarios(prisma, cases) {
+  // OD-E1 (owner decision, 3 December): a login lockout must not stop commerce;
+  // admin suspension and deactivation still do. Real lockout service, real SQL.
+  const { ownerId, brandId } = await createBrand(prisma);
+  const productId = await createProduct(prisma, brandId, 5, { thumbnail: 'https://cdn.example/item.webp' });
+  const buyer = await createUser(prisma);
+  await bag(prisma, buyer, productId);
+  const queue = new CustomOrderQueueService(prisma, {}, {}, {});
+  const lockout = new LoginLockoutService(prisma);
+  const surfaces = async () => {
+    const brandSql = Prisma.sql`SELECT 1 AS ok FROM "Brand" b WHERE ${eligibleBrandSql()} AND b."_id" = ${brandId}::uuid`;
+    return {
+      storedFlag: (await prisma.product.findUniqueOrThrow({ where: { id: productId }, select: { marketEligibleBase: true } })).marketEligibleBase,
+      marketQuery: (await prisma.product.count({ where: { id: productId, ...eligibleProductWhere() } })) === 1,
+      brandSearchSql: (await prisma.$queryRaw(brandSql)).length === 1,
+      customIntake: (await settle(queue.assertIntakeForBrands(buyer, [brandId]))).ok,
+      queueSafety: (await queue.capacity(prisma, brandId, new Date())).safetyAllowed,
+      standardCheckout: (await settle(paymentFor(prisma).loadUnifiedStandardLineDrafts(buyer))).ok,
+    };
+  };
+  const allEqual = (state, expected, label) => {
+    for (const [key, value] of Object.entries(state)) assert.equal(value, expected, `${label}: ${key}`);
+  };
+  const results = {};
+  allEqual((results.active = await surfaces()), true, 'active owner');
+
+  // Real failed-login policy until it suspends the owner.
+  let outcome;
+  for (let i = 0; i < 20; i += 1) {
+    const state = await prisma.user.findUniqueOrThrow({ where: { id: ownerId } });
+    outcome = await lockout.registerFailedPasswordAttempt(state);
+    if (outcome.suspended) break;
+  }
+  assert.equal(outcome.suspended, true, 'the lockout still suspends the account');
+  const locked = await prisma.user.findUniqueOrThrow({ where: { id: ownerId } });
+  assert.equal(locked.status, 'SUSPENDED');
+  assert.equal(locked.adminSuspendedReason, LOGIN_LOCKOUT_SUSPENSION_REASON);
+  assert.equal(lockout.isAutoLockoutSuspension?.(locked.adminSuspendedReason) ?? true, true);
+  allEqual((results.lockout = await surfaces()), true, 'login lockout');
+
+  // Existing order continuity while locked out.
+  const orderId = randomUUID();
+  await prisma.order.create({ data: { id: orderId, brandId, buyerId: buyer, customerName: 'Synthetic Buyer', items: [], status: 'PROCESSING', totalAmount: new Prisma.Decimal('1000.00'), paymentStatus: 'PAID', currency: 'NGN' } });
+  const shipped = await settle(orderServiceFor(prisma).updateStatus(ownerId, orderId, 'SHIPPED', ownerId));
+  assert.equal(shipped.ok, true, `ship during lockout: ${shipped.message}`);
+  const confirmed = await settle(storeFor(prisma).confirmOrderDelivery(buyer, orderId));
+  assert.equal(confirmed.ok, true, `buyer confirmation during lockout: ${confirmed.message}`);
+
+  // Admin converts the lockout into a suspension (reason only changes).
+  await prisma.user.update({ where: { id: ownerId }, data: { adminSuspendedReason: adminSuspensionReason('Fraud review') } });
+  allEqual((results.adminSuspended = await surfaces()), false, 'admin suspension');
+  await prisma.user.update({ where: { id: ownerId }, data: { adminSuspendedReason: adminSuspensionReason(`${LOGIN_LOCKOUT_SUSPENSION_REASON} (typed by an admin)`) } });
+  allEqual((results.adminTextLookingLikeLockout = await surfaces()), false, 'admin text that looks like a lockout');
+  await prisma.user.update({ where: { id: ownerId }, data: { status: 'DEACTIVATED', deactivatedAt: new Date(), adminSuspendedReason: null, adminSuspendedAt: null } });
+  allEqual((results.deactivated = await surfaces()), false, 'deactivated');
+  // Lockout again, then the password-reset reactivation (Cycle C).
+  await prisma.user.update({ where: { id: ownerId }, data: { status: 'SUSPENDED', deactivatedAt: null, adminSuspendedAt: new Date(), adminSuspendedReason: LOGIN_LOCKOUT_SUSPENSION_REASON } });
+  await prisma.user.update({ where: { id: ownerId }, data: lockout.getPasswordResetClearData(true) });
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: ownerId } })).status, 'ACTIVE');
+  allEqual((results.afterReset = await surfaces()), true, 'after password reset');
+  cases.push({
+    id: 'ODE1-OWNER-STANDING',
+    invariant: 'a login lockout does not stop Market listing, search, custom intake, queue work, checkout or existing orders; admin suspension and deactivation do; the lockout itself still suspends sign-in',
+    result: `surfaces [storedFlag, marketQuery, brandSearchSql, customIntake, queueSafety, standardCheckout]: active all open; lockout (real policy, ${outcome.attempts} failures) all open + ship and buyer confirmation succeed; admin suspension all closed; admin text looking like a lockout all closed; deactivated all closed; after reset all open`,
+  });
+}
+
+async function cancelShipScenarios(prisma, otherPrisma, cases) {
+  // Cycle E 6.2: both outcomes of admin SLA cancel vs brand ship, forced in order.
+  const { ownerId, brandId } = await createBrand(prisma);
+  const buyer = await createUser(prisma);
+  const productId = await createProduct(prisma, brandId, 3);
+  const order = async () => {
+    const id = randomUUID();
+    await prisma.order.create({ data: { id, brandId, buyerId: buyer, customerName: 'Synthetic Buyer', items: [], status: 'PROCESSING', totalAmount: new Prisma.Decimal('1000.00'), paymentStatus: 'PAID', currency: 'NGN' } });
+    return id;
+  };
+  const final = async (id) => (await prisma.order.findUniqueOrThrow({ where: { id } })).status;
+  const rows = [];
+  const run = async (label, fn, expectStatus, expectRefunds) => {
+    const refunds = [];
+    const id = await order();
+    const outcome = await fn(id, refunds);
+    const status = await final(id);
+    assert.equal(status, expectStatus, `${label}: final status`);
+    assert.deepEqual(refunds, expectRefunds ? [id] : [], `${label}: refunds`);
+    // Fulfilment and cancellation stay closed afterwards.
+    const lateShip = await settle(orderServiceWithRefunds(prisma, refunds).updateStatus(ownerId, id, 'SHIPPED', ownerId));
+    const lateCancel = await settle(orderServiceWithRefunds(prisma, refunds).cancelOverdueOrderByAdmin(id, 'admin-proof'));
+    if (status === 'CANCELLED') assert.equal(lateShip.ok, false, `${label}: cancelled order cannot ship`);
+    assert.equal(lateCancel.ok && lateCancel.value?.data?.cancelled === true, false, `${label}: no second cancellation`);
+    assert.deepEqual(refunds, expectRefunds ? [id] : [], `${label}: still one refund at most`);
+    rows.push(`${label}: ${outcome} -> ${status}, refunds ${refunds.length}`);
+  };
+
+  await run('cancel then ship', async (id, refunds) => {
+    const cancel = await orderServiceWithRefunds(prisma, refunds).cancelOverdueOrderByAdmin(id, 'admin-proof');
+    const ship = await settle(orderServiceWithRefunds(prisma, refunds).updateStatus(ownerId, id, 'SHIPPED', ownerId));
+    assert.equal(cancel.data.cancelled, true);
+    assert.equal(ship.ok, false);
+    return `cancel ok, ship ${ship.status}`;
+  }, 'CANCELLED', true);
+
+  await run('ship then cancel', async (id, refunds) => {
+    await orderServiceWithRefunds(prisma, refunds).updateStatus(ownerId, id, 'SHIPPED', ownerId);
+    const cancel = await settle(orderServiceWithRefunds(prisma, refunds).cancelOverdueOrderByAdmin(id, 'admin-proof'));
+    assert.equal(cancel.ok, false);
+    return `ship ok, cancel ${cancel.status}`;
+  }, 'SHIPPED', false);
+
+  await run('ship reads, cancel commits, ship writes', async (id, refunds) => {
+    const interleaved = interleaveOrderRead(prisma, 'findFirst', async () => {
+      const cancel = await orderServiceWithRefunds(otherPrisma, refunds).cancelOverdueOrderByAdmin(id, 'admin-proof');
+      assert.equal(cancel.data.cancelled, true);
+    });
+    const ship = await settle(orderServiceWithRefunds(interleaved, refunds).updateStatus(ownerId, id, 'SHIPPED', ownerId));
+    assert.equal(ship.ok, false);
+    assert.equal(ship.status, 409);
+    return 'cancel committed between, ship 409';
+  }, 'CANCELLED', true);
+
+  await run('cancel reads, ship commits, cancel writes', async (id, refunds) => {
+    const interleaved = interleaveOrderRead(prisma, 'findUnique', async () => {
+      await orderServiceWithRefunds(otherPrisma, refunds).updateStatus(ownerId, id, 'SHIPPED', ownerId);
+    });
+    const cancel = await orderServiceWithRefunds(interleaved, refunds).cancelOverdueOrderByAdmin(id, 'admin-proof');
+    assert.equal(cancel.data.cancelled, false);
+    return 'ship committed between, cancel lost its compare-and-swap (cancelled=false)';
+  }, 'SHIPPED', false);
+
+  assert.equal(await stockOf(prisma, productId), 3, 'neither outcome changes inventory');
+  cases.push({
+    id: 'E9-CANCEL-VS-SHIP-ORDERED',
+    invariant: 'both race outcomes are safe: exactly one transition, refund only when cancelled, no later fulfilment or second cancellation, no inventory effect',
+    result: rows.join('; ') + '; stock unchanged 3/3',
+  });
+}
+
+async function recoveryScenarios(prisma, otherPrisma, cases) {
+  // Cycle E 6.3: interruption, payment confirmation racing recovery.
+  const past = new Date(Date.now() - 60 * 60 * 1000);
+  const { brandId } = await createBrand(prisma);
+  async function stranded(attemptOverrides) {
+    const productId = await createProduct(prisma, brandId, 5);
+    const buyer = await createUser(prisma);
+    await bag(prisma, buyer, productId, 1);
+    const checkout = await reserveCheckout(prisma, buyer, attemptOverrides);
+    await prisma.checkoutSession.update({ where: { id: checkout.sessionId }, data: { expiresAt: past } });
+    return { ...checkout, productId, buyer };
+  }
+  const bankTransfer = { provider: 'BANK_TRANSFER', paymentMethod: 'BANK_TRANSFER', status: 'REQUIRES_ACTION', expiresAt: past };
+  const orderCount = (sessionId) => prisma.order.count({ where: { unifiedCheckoutSessionId: sessionId } });
+  const rows = [];
+
+  // Crash inside a run: the release throws for this row; the next run completes it.
+  {
+    const s = await stranded({});
+    await prisma.paymentAttempt.update({ where: { reference: s.reference }, data: { status: 'FAILED', expiresAt: past } });
+    const crashing = paymentFor(prisma);
+    crashing.releaseUnifiedCheckoutAttempt = async () => { throw new Error('simulated crash'); };
+    const first = await crashing.recoverStrandedCheckoutReservations();
+    assert.ok(first.failed.some((f) => f.reference === s.reference));
+    assert.equal(await stockOf(prisma, s.productId), 4, 'crashed run returned nothing');
+    const second = await paymentFor(prisma).recoverStrandedCheckoutReservations();
+    assert.equal(await stockOf(prisma, s.productId), 5, 'next run returns it once');
+    const third = await paymentFor(prisma).recoverStrandedCheckoutReservations();
+    assert.equal(third.scanned, 0);
+    assert.equal(await stockOf(prisma, s.productId), 5);
+    rows.push(`crash mid-run: stock 4 -> 5 on the next run (released ${second.released}), third run scanned 0`);
+  }
+  // Process died between the EXPIRED commit and the release.
+  {
+    const s = await stranded(bankTransfer);
+    await prisma.paymentAttempt.update({ where: { reference: s.reference }, data: { status: 'EXPIRED' } });
+    const run = await paymentFor(prisma).recoverStrandedCheckoutReservations();
+    assert.equal(await stockOf(prisma, s.productId), 5);
+    assert.deepEqual(await reservationStatuses(prisma, s.sessionId), ['RELEASED']);
+    rows.push(`expired but never released: released on the next run (${run.released})`);
+  }
+  // Confirmation first, then recovery.
+  {
+    const s = await stranded(bankTransfer);
+    await paymentFor(prisma).applyAttemptStatus(s.reference, '', 'PAID', 'webhook');
+    const run = await paymentFor(prisma).recoverStrandedCheckoutReservations();
+    const orders = await orderCount(s.sessionId);
+    const reservations = await reservationStatuses(prisma, s.sessionId);
+    assert.equal(await stockOf(prisma, s.productId), 4, 'paid checkout keeps its stock');
+    assert.ok(!reservations.includes('RELEASED'), 'recovery never releases a paid checkout');
+    rows.push(`confirm then recover: orders ${orders}, reservations ${reservations.join('/')}, stock 4, recovery scanned ${run.scanned}`);
+  }
+  // Recovery first, then a late confirmation.
+  {
+    const s = await stranded(bankTransfer);
+    await paymentFor(prisma).recoverStrandedCheckoutReservations();
+    assert.equal(await stockOf(prisma, s.productId), 5);
+    await paymentFor(prisma).applyAttemptStatus(s.reference, '', 'PAID', 'webhook');
+    const attempt = await prisma.paymentAttempt.findUniqueOrThrow({ where: { reference: s.reference } });
+    assert.equal(await orderCount(s.sessionId), 0, 'released stock is never sold by a late confirmation');
+    assert.equal(await stockOf(prisma, s.productId), 5, 'no second restoration');
+    rows.push(`recover then late confirm: attempt stays ${attempt.status}, no order, stock 5 (late-capture record is Cycle B REV-05)`);
+  }
+  // Concurrent confirmation and recovery, two connections, five rounds.
+  {
+    let paidWins = 0;
+    let recoveryWins = 0;
+    for (let round = 0; round < 5; round += 1) {
+      const s = await stranded(bankTransfer);
+      await Promise.all([
+        settle(paymentFor(prisma).applyAttemptStatus(s.reference, '', 'PAID', 'webhook')),
+        settle(paymentFor(otherPrisma).recoverStrandedCheckoutReservations()),
+      ]);
+      const attempt = await prisma.paymentAttempt.findUniqueOrThrow({ where: { reference: s.reference } });
+      const stock = await stockOf(prisma, s.productId);
+      const reservations = await reservationStatuses(prisma, s.sessionId);
+      if (attempt.status === 'PAID') {
+        assert.equal(stock, 4);
+        assert.ok(!reservations.includes('RELEASED'));
+        paidWins += 1;
+      } else {
+        assert.equal(attempt.status, 'EXPIRED');
+        assert.equal(stock, 5);
+        assert.deepEqual(reservations, ['RELEASED']);
+        assert.equal(await orderCount(s.sessionId), 0);
+        recoveryWins += 1;
+      }
+    }
+    rows.push(`5 concurrent rounds: payment won ${paidWins}, recovery won ${recoveryWins}, never both`);
+  }
+  cases.push({
+    id: 'E11-RECOVERY-EDGES',
+    invariant: 'recovery survives interruption, returns stock once, never releases a paid checkout, and a payment racing it resolves to exactly one outcome',
+    result: rows.join('; '),
+  });
+}
+
 async function migrate(testUrl, database) {
   const code = await new Promise((resolve, reject) => {
     let diagnostics = '';
@@ -505,6 +782,9 @@ async function main() {
     await strandedScenarios(prisma, otherPrisma, evidence.cases);
     await eligibilityScenarios(prisma, evidence.cases);
     await transitionScenarios(prisma, otherPrisma, evidence.cases);
+    await odE1Scenarios(prisma, evidence.cases);
+    await cancelShipScenarios(prisma, otherPrisma, evidence.cases);
+    await recoveryScenarios(prisma, otherPrisma, evidence.cases);
     evidence.passed = true;
   } catch (error) {
     evidence.error = String(error?.stack ?? error).replace(/postgres(?:ql)?:\/\/\S+/g, '[database-url-redacted]');

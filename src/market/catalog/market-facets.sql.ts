@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { ownerInGoodStandingSqlFor } from '../../brands/permissions/owner-standing';
 import { productEffectivePriceSql } from '../../common/pricing/product-price.sql';
 import { normalizeTokenSql } from '../../common/utils/sql-text-normalization';
 import { CanonicalMarketFilters } from './market-filters';
@@ -253,7 +254,7 @@ export function marketFacetQueries(
       Prisma.sql`count(p."_id")`,
       selectedSql(Prisma.sql`b."_id"::text`, filters.brandIds),
     )}
-    FROM "Brand" b JOIN "User" u ON u."_id"=b."ownerId" AND u.status='ACTIVE'
+    FROM "Brand" b JOIN "User" u ON u."_id"=b."ownerId" AND ${ownerInGoodStandingSqlFor('u')}
     LEFT JOIN ${matched('brand')} p ON p."brandId"=b."_id"
     WHERE b."isStoreOpen"=true AND EXISTS(SELECT 1 FROM ${MARKET_FACET_PUBLIC} pub WHERE pub.brand_id=b."_id")
     GROUP BY b."_id",b.name`,
