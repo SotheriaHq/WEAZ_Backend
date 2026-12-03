@@ -16,7 +16,7 @@ const client = new Client({ connectionString: url.toString() });
 async function main() {
   await client.connect();
   await client.query('BEGIN');
-  await client.query(`CREATE TEMP TABLE "User" ("_id" uuid PRIMARY KEY,status text);
+  await client.query(`CREATE TEMP TABLE "User" ("_id" uuid PRIMARY KEY,status text,"adminSuspendedReason" text);
     CREATE TEMP TABLE "Brand" ("ownerId" uuid,country text);
     CREATE TEMP TABLE "Collection" ("_id" uuid PRIMARY KEY,"ownerId" uuid,domain text,status text,visibility text,"deletedAt" timestamp,tags text[],"categoryId" uuid,"createdAt" timestamp,"likesCount" int);
     CREATE TEMP TABLE "FileUpload" ("_id" uuid PRIMARY KEY,"processingStatus" text,"originalDeletedAt" timestamp,"s3Url" text);
