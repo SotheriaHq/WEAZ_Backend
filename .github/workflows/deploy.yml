@@ -122,6 +122,14 @@ jobs:
           node --test scripts/check-adaptive-runtime.test.cjs
       - name: HTTP and realtime transport security headers
         run: npm test -- src/common/middleware/security-headers.spec.ts --runInBand
+      - name: Checkout lock, owner standing and commerce races (real PostgreSQL and Redis)
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+          REDIS_URL: redis://127.0.0.1:6379/15
+        run: |
+          node scripts/verify-checkout-redis-lock.cjs
+          node scripts/verify-market-eligibility-flags.cjs
+          node scripts/verify-cycle-e-commerce-concurrency.cjs
       - name: Adaptive access real database and Redis verification
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres

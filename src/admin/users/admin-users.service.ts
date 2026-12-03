@@ -35,6 +35,7 @@ import { Request } from 'express';
 import { EmailService } from 'src/email/email.service';
 import * as emailTemplates from 'src/email/email.templates';
 import { resolveWebAppBaseUrl } from 'src/common/utils/web-app-url';
+import { adminSuspensionReason } from 'src/auth/helper/login-lockout.constants';
 import {
   adminUserDisplaySelect,
   mapAdminUserDisplay,
@@ -405,7 +406,7 @@ export class AdminUsersService {
     const updateData: Record<string, unknown> = { status: newStatus };
     if (newStatus === UserStatus.SUSPENDED) {
       updateData.adminSuspendedAt = now;
-      updateData.adminSuspendedReason = reason ?? null;
+      updateData.adminSuspendedReason = adminSuspensionReason(reason);
     }
     if (newStatus === UserStatus.DEACTIVATED) {
       updateData.deactivatedAt = now;

@@ -20,6 +20,7 @@ import { Request } from 'express';
 import { EmailService } from 'src/email/email.service';
 import { PhysicalVerificationService } from 'src/brand-verification/physical-verification.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
+import { adminSuspensionReason } from 'src/auth/helper/login-lockout.constants';
 import * as emailTemplates from 'src/email/email.templates';
 import {
   adminUserDisplaySelect,
@@ -557,7 +558,8 @@ export class AdminBrandsService {
         data: {
           status: 'SUSPENDED',
           adminSuspendedAt: new Date(),
-          adminSuspendedReason: reason ?? 'Brand suspended by admin',
+          adminSuspendedReason:
+            adminSuspensionReason(reason) ?? 'Brand suspended by admin',
         },
       });
 

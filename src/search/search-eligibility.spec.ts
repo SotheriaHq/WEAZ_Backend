@@ -1,5 +1,19 @@
 import { SearchService } from './search.service';
 
+// OD-E1 (owner decision, 3 December): Market reads require an owner in good
+// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
+// ACTIVE. Admin suspension and deactivation stay excluded.
+const OWNER_IN_GOOD_STANDING = {
+  OR: [
+    { status: 'ACTIVE' },
+    {
+      status: 'SUSPENDED',
+      adminSuspendedReason: { startsWith: 'Automatic security suspension' },
+    },
+  ],
+};
+
+
 const product = () => ({
   id: 'product',
   name: 'Adire shirt',
@@ -53,7 +67,7 @@ describe('Search eligibility at cache hydration', () => {
       expect(table.findMany).toHaveBeenCalledTimes(1);
     expect(prisma.product.findMany.mock.calls[0][0].where).toMatchObject({
       publicationStatus: 'PUBLISHED',
-      brand: { owner: { status: 'ACTIVE' } },
+      brand: { owner: OWNER_IN_GOOD_STANDING },
     });
   });
 

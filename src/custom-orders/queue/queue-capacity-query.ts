@@ -23,6 +23,7 @@ type CapacityBrand = Pick<
 >;
 type Row = CapacityBrand & {
   ownerStatus: User['status'];
+  ownerSuspendedReason: User['adminSuspendedReason'];
   agreementId: string | null;
   agreementStatus: BrandSubscription['status'] | null;
   agreementPeriodEnd: Date | null;
@@ -44,6 +45,7 @@ export async function loadQueueCapacityContext(
       b."queueJumpEnabled", b."customOrderIntakeBlockedAt", b."customOrderIntakeBlockReason",
       b."activeOrderCapOverride", b."activeOrderCapOverrideUntil", b."massCancelAttentionAt",
       b."assignedSubscriptionTierKey", u.status AS "ownerStatus",
+      u."adminSuspendedReason" AS "ownerSuspendedReason",
       a.id AS "agreementId", a.status AS "agreementStatus", a."currentPeriodEnd" AS "agreementPeriodEnd",
       t.key AS "tierKey", t."maxActive", t."maxInDelivery", t."queueJumpAllowed", c."deltaActive"
     FROM "Brand" b JOIN "User" u ON u."_id" = b."ownerId"
@@ -65,6 +67,7 @@ export async function loadQueueCapacityContext(
   if (!row) return null;
   const {
     ownerStatus,
+    ownerSuspendedReason,
     agreementId,
     agreementStatus,
     agreementPeriodEnd,
@@ -76,7 +79,14 @@ export async function loadQueueCapacityContext(
     ...brand
   } = row;
   return {
-    brand: { ...brand, owner: { id: row.ownerId, status: ownerStatus } },
+    brand: {
+      ...brand,
+      owner: {
+        id: row.ownerId,
+        status: ownerStatus,
+        adminSuspendedReason: ownerSuspendedReason,
+      },
+    },
     agreement:
       agreementId && agreementStatus && agreementPeriodEnd
         ? {

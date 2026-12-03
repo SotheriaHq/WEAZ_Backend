@@ -54,6 +54,31 @@ export function delegatePermissionsUnderOwner<T extends string>(
   );
 }
 
+/**
+ * The same standing rule, read as commercial eligibility (OD-E1): Market
+ * listings, purchases, custom-order intake and existing custom-order work keep
+ * going through an automatic login lockout. An admin suspension or a
+ * deactivation still stops them.
+ */
+export function ownerInGoodStanding(owner: OwnerStanding): boolean {
+  return !ownerRestrictsDelegates(owner);
+}
+
+/**
+ * SQL predicate for an owner row already in scope as `alias` (for example
+ * `u` in `JOIN "User" u`). Text comparison, so it also works where the column
+ * is read without the enum cast.
+ */
+export function ownerInGoodStandingSqlFor(alias: string): Prisma.Sql {
+  if (!/^[a-z_][a-z0-9_]*$/.test(alias)) {
+    throw new Error(`Invalid SQL alias: ${alias}`);
+  }
+  const ref = Prisma.raw(alias);
+  return Prisma.sql`(${ref}.status = 'ACTIVE'
+    OR (${ref}.status = 'SUSPENDED'
+      AND ${ref}."adminSuspendedReason" LIKE ${`${AUTO_LOCKOUT_REASON_MARKER}%`}))`;
+}
+
 /** SQL counterpart of !ownerRestrictsDelegates for the owner at `ownerId`. */
 export function ownerAllowsDelegatesSql(ownerId: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`EXISTS (SELECT 1 FROM "User" standing_owner

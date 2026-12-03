@@ -1,5 +1,19 @@
 import { CollectionsService } from './collections.service';
 
+// OD-E1 (owner decision, 3 December): Market reads require an owner in good
+// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
+// ACTIVE. Admin suspension and deactivation stay excluded.
+const OWNER_IN_GOOD_STANDING = {
+  OR: [
+    { status: 'ACTIVE' },
+    {
+      status: 'SUSPENDED',
+      adminSuspendedReason: { startsWith: 'Automatic security suspension' },
+    },
+  ],
+};
+
+
 const product = (publicationStatus = 'PUBLISHED') => ({
   id: publicationStatus,
   name: publicationStatus === 'PUBLISHED' ? 'Public piece' : 'Private piece',
@@ -140,7 +154,7 @@ describe('public Store Collection eligibility', () => {
         expect.arrayContaining([
           expect.objectContaining({
             products: expect.any(Object),
-            owner: { status: 'ACTIVE', brand: { isStoreOpen: true } },
+            owner: { ...OWNER_IN_GOOD_STANDING, brand: { isStoreOpen: true } },
           }),
         ]),
       );

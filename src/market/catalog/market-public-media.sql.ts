@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { ownerInGoodStandingSqlFor } from '../../brands/permissions/owner-standing';
 import { eligibleProductSql } from '../eligibility/market-eligibility';
 import { marketPlan } from './market-read-plans';
 
@@ -74,7 +75,7 @@ export function marketMediaAuthoritySql(
     ? Prisma.sql`ARRAY(SELECT DISTINCT logo."ownerId"::text
         FROM jsonb_to_recordset(${JSON.stringify(input.logos.map(({ fileId, ownerId, brandId }) => ({ fileId, ownerId, brandId: brandId ?? null })))}::jsonb) AS logo("fileId" uuid,"ownerId" uuid,"brandId" uuid)
         JOIN "UserProfile" profile ON profile."profileImageId"=logo."fileId" AND profile."userId"=logo."ownerId"
-        JOIN "User" owner ON owner."_id"=logo."ownerId" AND owner.status='ACTIVE'
+        JOIN "User" owner ON owner."_id"=logo."ownerId" AND ${ownerInGoodStandingSqlFor('owner')}
         WHERE logo."fileId"=file."_id" AND file."userId"=logo."ownerId" AND file."fileType"='PROFILE_IMAGE'
           AND (logo."brandId" IS NULL OR EXISTS(SELECT 1 FROM "Brand" brand WHERE brand."_id"=logo."brandId" AND brand."ownerId"=logo."ownerId" AND brand."isStoreOpen")))`
     : Prisma.sql`ARRAY[]::text[]`;

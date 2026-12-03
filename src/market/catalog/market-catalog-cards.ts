@@ -10,6 +10,7 @@ import {
   PRODUCT_ELIGIBILITY_FIELDS,
   PRODUCT_ELIGIBILITY_BRAND_FIELDS,
 } from '../eligibility/market-eligibility';
+import { OWNER_STANDING_SELECT } from '../../brands/permissions/owner-standing';
 import { MarketOrderedRow } from './market-ordered-reader';
 
 /** Catalogue page capture: up to 60 cards plus one look-ahead row. */
@@ -61,7 +62,8 @@ export const MARKET_CATALOG_CARD_SELECT = {
       name: true,
       logo: true,
       createdAt: true,
-      owner: { select: { id: true, status: true } },
+      // Standing fields (OD-E1) plus the id the logo lookup needs.
+      owner: { select: { id: true, ...OWNER_STANDING_SELECT } },
     },
   },
   category: { select: { id: true, slug: true, name: true, isActive: true } },
