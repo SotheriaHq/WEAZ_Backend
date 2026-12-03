@@ -5,6 +5,7 @@ import {
   IsString,
   MaxLength,
 } from 'class-validator';
+import { IsSafeSocialLink } from '../../common/decorators/is-safe-social-link.decorator';
 
 export class UpdateStoreProfileDto {
   @IsOptional()
@@ -40,25 +41,30 @@ export class UpdateStoreProfileDto {
   @IsOptional()
   @IsString()
   @MaxLength(60)
+  @IsSafeSocialLink('Instagram')
   socialInstagram?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(60)
+  @IsSafeSocialLink('Facebook')
   socialFacebook?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(60)
+  @IsSafeSocialLink('Twitter')
   socialTwitter?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(60)
+  @IsSafeSocialLink('TikTok')
   socialTiktok?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(200)
+  @IsSafeSocialLink('Website')
   socialWebsite?: string;
 }

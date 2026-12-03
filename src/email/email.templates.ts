@@ -293,8 +293,8 @@ export function adminAccountCreatedEmail(
       'Admin account ready',
       `${p(`An administrator account has been set up for you on <strong>${companyName}</strong>. Here are your login credentials:`)}
       <table style="width:100%;margin:16px 0;border-collapse:collapse;border-radius:12px;overflow:hidden">
-        <tr style="background:#f9fafb"><td style="padding:12px 16px;color:#6b7280;font-size:14px;border-bottom:1px solid #e5e7eb">Email</td><td style="padding:12px 16px;font-weight:600;font-size:14px;border-bottom:1px solid #e5e7eb">${email}</td></tr>
-        <tr><td style="padding:12px 16px;color:#6b7280;font-size:14px">Temporary Password</td><td style="padding:12px 16px;font-weight:600;font-family:monospace;font-size:15px;letter-spacing:1px">${tempPassword}</td></tr>
+        <tr style="background:#f9fafb"><td style="padding:12px 16px;color:#6b7280;font-size:14px;border-bottom:1px solid #e5e7eb">Email</td><td style="padding:12px 16px;font-weight:600;font-size:14px;border-bottom:1px solid #e5e7eb">${escapeHtml(email)}</td></tr>
+        <tr><td style="padding:12px 16px;color:#6b7280;font-size:14px">Temporary Password</td><td style="padding:12px 16px;font-weight:600;font-family:monospace;font-size:15px;letter-spacing:1px">${escapeHtml(tempPassword)}</td></tr>
       </table>
       ${warningBox(`<p style="margin:0;color:#9a3412;font-size:13px;font-weight:600">⚠️ You must change your password immediately on first login. Temporary credentials expire after 24 hours.</p>`)}
       <div style="text-align:center;margin:24px 0">${btn(loginUrl, 'Log In to Admin Console')}</div>`,
@@ -357,7 +357,7 @@ export function brandVerificationApprovedEmail(
     subject: `✅ "${brandName}" is now verified on ${companyName}`,
     html: wrap(
       "✅ You're verified",
-      `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">🎉 Congratulations — <strong>${brandName}</strong> is now verified on ${companyName}!</p>`)}
+      `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">🎉 Congratulations — <strong>${escapeHtml(brandName)}</strong> is now verified on ${companyName}!</p>`)}
       ${p(`Your verified badge is now live on your public brand profile. Buyers notice it — it signals trust, authenticity, and that you mean business.`)}
       ${p(`Here is what unlocks for verified brands:`)}
       <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
@@ -382,7 +382,7 @@ export function verificationSubmittedEmail(
     subject: `📥 Verification request received for "${brandName}"`,
     html: wrap(
       '📥 Verification submitted',
-      `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">📥 Your verification request for <strong>${brandName}</strong> is in our review queue.</p>`)}
+      `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">📥 Your verification request for <strong>${escapeHtml(brandName)}</strong> is in our review queue.</p>`)}
       ${p(`Our team reviews each brand manually to maintain the trust and quality that ${companyName} buyers expect. Here's what happens next:`)}
       <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
         <li>🔍 Our team reviews your brand details and documents</li>
@@ -407,7 +407,7 @@ export function verificationInReviewEmail(
     subject: `👀 "${brandName}" verification is under review`,
     html: wrap(
       '👀 Under review',
-      `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">👀 A reviewer has picked up the verification request for <strong>${brandName}</strong>.</p>`)}
+      `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">👀 A reviewer has picked up the verification request for <strong>${escapeHtml(brandName)}</strong>.</p>`)}
       ${p(`No action is needed from your side right now. Our team is reviewing your brand profile, documents, and contact information.`)}
       ${p(`If we need anything else, we'll reach out directly. Otherwise, you'll hear from us soon with a decision.`)}
       <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'Check Verification Status')}</div>`,
@@ -425,7 +425,7 @@ export function verificationInfoRequestedEmail(
   const companyName = normalizeCompanyName(appName);
   const itemsMarkup = requestedItems.length
     ? `<ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:8px 0 16px;font-size:14px">${requestedItems
-        .map((item) => `<li>📎 ${item}</li>`)
+        .map((item) => `<li>📎 ${escapeHtml(item)}</li>`)
         .join('')}</ul>`
     : '';
   const itemsText = requestedItems.length
@@ -436,7 +436,7 @@ export function verificationInfoRequestedEmail(
     subject: `📎 Action needed: "${brandName}" verification needs info`,
     html: wrap(
       '📎 A little more info needed',
-      `${warningBox(`<p style="margin:0;color:#9a3412;font-size:14px">📋 We need a bit more information to complete the review for <strong>${brandName}</strong>.</p>`)}
+      `${warningBox(`<p style="margin:0;color:#9a3412;font-size:14px">📋 We need a bit more information to complete the review for <strong>${escapeHtml(brandName)}</strong>.</p>`)}
       ${p(`Here's exactly what we need from you:`)}
       ${itemsMarkup}
       ${p(`Providing complete, accurate information speeds up your review. Head to the verification workspace to make the updates.`)}
@@ -458,8 +458,8 @@ export function brandVerificationRejectedEmail(
     subject: `Verification update for "${brandName}" — next steps`,
     html: wrap(
       'Verification not approved',
-      `${p(`Thank you for applying for brand verification on ${companyName}. After reviewing <strong>${brandName}</strong>, we were unable to approve the request at this time.`)}
-      ${errorBox(`<p style="color:#991b1b;margin:0;font-size:14px;line-height:1.6"><strong>Reason:</strong> ${reason}</p>`)}
+      `${p(`Thank you for applying for brand verification on ${companyName}. After reviewing <strong>${escapeHtml(brandName)}</strong>, we were unable to approve the request at this time.`)}
+      ${errorBox(`<p style="color:#991b1b;margin:0;font-size:14px;line-height:1.6"><strong>Reason:</strong> ${escapeHtml(reason)}</p>`)}
       ${p(`This isn't the end of the road. Here's how to move forward:`)}
       <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
         <li>📖 Review the feedback carefully</li>
@@ -483,7 +483,7 @@ export function verificationCooldownExpiredEmail(
     subject: `✅ "${brandName}" can re-apply for ${companyName} verification`,
     html: wrap(
       '✅ Ready to reapply',
-      `${successBox(`<p style="margin:0;color:#166534;font-size:14px">✅ The verification cooldown for <strong>${brandName}</strong> has expired — you can submit a new request.</p>`)}
+      `${successBox(`<p style="margin:0;color:#166534;font-size:14px">✅ The verification cooldown for <strong>${escapeHtml(brandName)}</strong> has expired — you can submit a new request.</p>`)}
       ${p(`Take a moment to review your brand profile before reapplying. Make sure your brand name, logo, category, and any documents are complete and accurate.`)}
       ${p(`Strong applications are specific: clear photos, a consistent brand story, and a real contact presence. The more we can verify, the faster we can approve.`)}
       <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'Start a New Application')}</div>`,
@@ -502,7 +502,7 @@ export function verificationNudgeEmail(
     subject: `🏅 Build more trust — verify "${brandName}" on ${companyName}`,
     html: wrap(
       '🏅 Make your brand stand out',
-      `${p(`<strong>${brandName}</strong> is live on ${companyName}. That's a great start — but verified brands consistently sell more, get more followers, and stand out in the market.`)}
+      `${p(`<strong>${escapeHtml(brandName)}</strong> is live on ${companyName}. That's a great start — but verified brands consistently sell more, get more followers, and stand out in the market.`)}
       ${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px;font-weight:600">Verified brands see up to 3× more buyer engagement than unverified ones.</p>`)}
       ${p(`What you unlock with verification:`)}
       <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
@@ -533,7 +533,7 @@ export function accountSuspendedEmail(
     subject: `Important: Your ${companyName} account has been suspended`,
     html: wrap(
       'Account suspended',
-      `${p(`Hi ${firstName}, we're reaching out regarding your ${companyName} account.`)}
+      `${p(`Hi ${escapeHtml(firstName)}, we're reaching out regarding your ${companyName} account.`)}
       ${errorBox(`<p style="color:#991b1b;margin:0;font-size:14px;line-height:1.6"><strong>Reason for suspension:</strong> ${reason || 'Policy violation'}</p>`)}
       ${p(`We take community safety seriously. If you believe this decision was made in error, you can submit a reactivation request — our team will review it within 48 hours.`)}
       ${muted(`Your data is preserved during suspension. Approved reactivations restore full access.`)}`,
@@ -552,7 +552,7 @@ export function accountReactivatedEmail(
     subject: `✅ Your ${companyName} account is active again`,
     html: wrap(
       `✅ Welcome back, ${firstName}`,
-      `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">✅ Your ${companyName} account has been fully reactivated, ${firstName}.</p>`)}
+      `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">✅ Your ${companyName} account has been fully reactivated, ${escapeHtml(firstName)}.</p>`)}
       ${p(`Everything is exactly as you left it — your designs, products, orders, and followers are all still there.`)}
       ${p(`We're glad to have you back. If you have any questions or need help getting back up to speed, reply to this email and our team will assist you right away.`)}
       <div style="text-align:center;margin:24px 0">${btn(resolveAppUrl('/'), `Back to ${companyName}`)}</div>`,
@@ -572,7 +572,7 @@ export function confirmEmailChangeEmail(
     subject: `Confirm your new ${companyName} email address`,
     html: wrap(
       'Confirm email change',
-      `${p(`We received a request to change the email address on your <strong>${companyName}</strong> account to <strong>${newEmail}</strong>.`)}
+      `${p(`We received a request to change the email address on your <strong>${companyName}</strong> account to <strong>${escapeHtml(newEmail)}</strong>.`)}
       ${p(`Click the button below to confirm the new email address. Your current email stays active until you complete this confirmation. The link works for ${EMAIL_LINK_TTL_LABEL}, once.`)}
       <div style="text-align:center;margin:24px 0">${btn(confirmLink, 'Confirm New Email')}</div>
       ${warningBox('<p style="margin:0;color:#9a3412;font-size:13px">If you did not request this change, you can ignore this email and your account email will remain unchanged.</p>')}`,
@@ -609,7 +609,7 @@ export function emailChangedSecurityAlertEmail(
     subject: `${companyName} security alert: email address changed`,
     html: wrap(
       'Email address changed',
-      `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">Your account email was changed from <strong>${previousEmail}</strong> to <strong>${newEmail}</strong>.</p>`)}
+      `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">Your account email was changed from <strong>${escapeHtml(previousEmail)}</strong> to <strong>${escapeHtml(newEmail)}</strong>.</p>`)}
       ${p("If this was you, you're all set. If this wasn't you, secure your account immediately and contact support.")}`,
       companyName,
     ),
@@ -665,8 +665,8 @@ export function collectionPublishedEmail(
     subject: `🎨 "${designTitle}" is live on ${companyName}!`,
     html: wrap(
       '🎨 Your design is live',
-      `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">🎨 <strong>${designTitle}</strong> is now published and visible to the ${companyName} community!</p>`)}
-      ${p(`<strong>${brandName}</strong>, your design is out in the world. Buyers, followers, and fashion lovers can now discover it, save it, comment, and place custom orders.`)}
+      `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">🎨 <strong>${escapeHtml(designTitle)}</strong> is now published and visible to the ${companyName} community!</p>`)}
+      ${p(`<strong>${escapeHtml(brandName)}</strong>, your design is out in the world. Buyers, followers, and fashion lovers can now discover it, save it, comment, and place custom orders.`)}
       ${p(`Here's how to maximise its reach:`)}
       <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
         <li>📲 Share the design link on your socials and stories</li>
@@ -698,7 +698,7 @@ export function disputeResolvedEmail(
     html: wrap(
       '✅ Dispute resolved',
       `${p(`A dispute you were involved in on ${companyName} has been closed and a resolution has been reached.`)}
-      ${successBox(`<p style="color:#166534;margin:0;font-size:14px;line-height:1.6"><strong>Resolution:</strong> ${resolution}</p>`)}
+      ${successBox(`<p style="color:#166534;margin:0;font-size:14px;line-height:1.6"><strong>Resolution:</strong> ${escapeHtml(resolution)}</p>`)}
       ${p(`If you have questions about this outcome or believe the decision needs review, please reply to this email — our team is here to help.`)}`,
       companyName,
     ),

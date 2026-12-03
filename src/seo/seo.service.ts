@@ -25,6 +25,8 @@ import {
   buildHomeJsonLd,
   humanizeMarketSectionKey,
   mergeJsonLdGraph,
+  serializeJsonLdForHtml,
+  toPublicHttpUrl,
 } from './seo-schema.helpers';
 import { parseSeoPath } from './seo-path.parser';
 import type { SeoPageMeta, SeoSitemapEntry } from './seo.types';
@@ -190,7 +192,7 @@ export class SeoService {
     const ogImage = meta.og.image ? this.escapeHtml(meta.og.image) : '';
     const robots = this.escapeHtml(meta.robots);
     const jsonLd = meta.jsonLd
-      ? `<script type="application/ld+json">${JSON.stringify(meta.jsonLd)}</script>`
+      ? `<script type="application/ld+json">${serializeJsonLdForHtml(meta.jsonLd)}</script>`
       : '';
 
     return `<!doctype html>
@@ -388,7 +390,9 @@ ${jsonLd}
       brand?.socialFacebook,
       brand?.socialTwitter,
       brand?.socialWebsite,
-    ].filter((value): value is string => Boolean(value && value.trim()));
+    ]
+      .map((value) => toPublicHttpUrl(value))
+      .filter((value): value is string => value !== null);
 
     return this.buildMeta({
       canonicalPath: brandPath,
