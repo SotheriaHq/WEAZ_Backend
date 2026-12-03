@@ -1,5 +1,5 @@
 import { BrandVerificationStatus } from '@prisma/client';
-import { ownerInGoodStanding } from 'src/brands/permissions/owner-standing';
+import { ownerInGoodStanding } from '../brands/permissions/owner-standing';
 
 export const VERIFIED_BADGE_EXPLANATION_PATH = '/help/verified-badge';
 

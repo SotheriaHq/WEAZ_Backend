@@ -1,5 +1,5 @@
 import { Prisma, UserStatus } from '@prisma/client';
-import { AUTO_LOCKOUT_REASON_MARKER } from 'src/auth/helper/login-lockout.constants';
+import { AUTO_LOCKOUT_REASON_MARKER } from '../../auth/helper/login-lockout.constants';
 import {
   BRAND_PERMISSIONS,
   type BrandPermissionCode,
