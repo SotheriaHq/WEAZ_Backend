@@ -3853,6 +3853,21 @@ model StandardOrderRefund {
 
 /// One provider refund has exactly one typed owner across both refund domains.
 /// Retained identity history cannot be assigned to another logical refund.
+enum LateCaptureRecoveryStatus {
+  DETECTED
+  REFUND_PENDING
+  REFUND_PROCESSING
+  REFUNDED
+  REFUND_FAILED
+  REFUND_AMBIGUOUS
+  RECONCILED_PAID
+}
+
+enum LateCaptureResolutionType {
+  REFUNDED
+  RECONCILED_TO_PAID
+}
+
 model ProviderRefundIdentity {
   provider String
   providerRefundId String
@@ -3862,11 +3877,55 @@ model ProviderRefundIdentity {
   standardRefund StandardOrderRefund? @relation(fields: [standardRefundId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   customRefundId String? @db.Uuid
   customRefund CustomOrderQueueRefund? @relation(fields: [customRefundId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  lateCaptureRecoveryId String? @db.Uuid
+  lateCaptureRecovery LateCaptureRecovery? @relation(fields: [lateCaptureRecoveryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   createdAt DateTime @default(now())
   @@id([provider, providerRefundId])
   @@index([paymentAttemptId])
   @@index([standardRefundId])
   @@index([customRefundId])
+  @@index([lateCaptureRecoveryId])
+}
+
+model LateCaptureRecovery {
+  id                    String                     @id @default(uuid()) @db.Uuid
+  paymentAttemptId      String                     @unique @db.Uuid
+  paymentAttempt        PaymentAttempt             @relation(fields: [paymentAttemptId], references: [id], onDelete: Restrict)
+  paymentReference      String                     @unique
+  buyerId               String?                    @db.Uuid
+  provider              String
+  providerMode          String
+  providerTransactionId String?
+  providerEventKey      String?
+  captureAmount         Decimal                    @db.Decimal(12, 2)
+  captureCurrency       String
+  disposition           String
+  discoverySource       String
+  status                LateCaptureRecoveryStatus  @default(DETECTED)
+  resolutionType        LateCaptureResolutionType?
+  unappliedLedgerTxId   String?                    @db.Uuid
+  settlementLedgerTxId  String?                    @db.Uuid
+  providerRefundId      String?
+  providerRefundStatus  String?
+  refundAmount          Decimal?                   @db.Decimal(12, 2)
+  refundCurrency        String?
+  refundLeaseToken      String?                    @db.Uuid
+  refundLockedAt        DateTime?
+  refundAttempts        Int                        @default(0)
+  lastError             String?
+  resolvedById          String?                    @db.Uuid
+  resolutionNote        String?
+  detectedAt            DateTime                   @default(now())
+  refundSubmittedAt     DateTime?
+  resolvedAt            DateTime?
+  createdAt             DateTime                   @default(now())
+  updatedAt             DateTime                   @updatedAt
+  providerIdentities    ProviderRefundIdentity[]
+
+  @@unique([provider, providerRefundId])
+  @@index([status, createdAt])
+  @@index([buyerId, status])
+  @@index([providerRefundId])
 }
 
 model EscrowHold {
@@ -4808,6 +4867,8 @@ model PaymentAttempt {
   finalizationLastFailedAt       DateTime?
   finalizationLastFailureReason  String?
   finalizationCompensationStatus String?
+  lateCaptureCheckCount          Int                                @default(0)
+  lateCaptureNextCheckAt         DateTime?
   expiresAt                      DateTime?
   confirmedAt                    DateTime?
   finalizedAt                    DateTime?
@@ -4820,9 +4881,11 @@ model PaymentAttempt {
   queueRefunds                   CustomOrderQueueRefund[]
   standardOrderRefunds           StandardOrderRefund[]
   checkoutIntentLinks            PaymentAttemptCheckoutIntentLink[]
+  lateCaptureRecovery            LateCaptureRecovery?
 
   @@index([buyerId, createdAt])
   @@index([status, createdAt])
+  @@index([status, provider, providerMode, lateCaptureNextCheckAt, updatedAt])
   @@index([subjectType, checkoutSessionId])
   @@index([subjectType, customOrderId])
   @@index([subjectType, checkoutIntentId])
@@ -6066,6 +6129,8 @@ enum AdminAuditAction {
   ADMIN_FINANCE_RECONCILIATION_CLAIM
   ADMIN_FINANCE_RECONCILIATION_RELEASE
   ADMIN_FINANCE_RECONCILIATION_RESOLVE
+  ADMIN_FINANCE_LATE_PAYMENT_REFUND
+  ADMIN_FINANCE_LATE_PAYMENT_RECONCILE
   ADMIN_SLA_CREATE
   ADMIN_SLA_UPDATE
   ADMIN_SLA_DELETE

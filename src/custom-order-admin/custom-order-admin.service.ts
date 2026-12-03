@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   Optional,
@@ -20,6 +21,11 @@ import {
 } from '@prisma/client';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { BRAND_SETTLEMENT_CURRENCY } from 'src/finance/brand-position-query';
+import {
+  assertBrandPayoutSafe,
+  assertNoPaystackDisputeForReference,
+  hasActiveOrLostPaystackDispute,
+} from 'src/finance/brand-financial-safety';
 import {
   EXTENSION_POLICY,
   isRushOrder,
@@ -1882,6 +1888,8 @@ export class CustomOrderAdminService {
       payoutId: null,
       customOrder: {
         ...(dto.brandId ? { brandId: dto.brandId } : {}),
+        cancelledAt: null,
+        paymentStatus: PaymentStatus.PAID,
         status: {
           in: [
             CustomOrderStatus.ACCEPTED,
@@ -1899,7 +1907,7 @@ export class CustomOrderAdminService {
       },
     } as Prisma.CustomOrderLedgerAllocationWhereInput;
 
-    const allocations = await this.prisma.customOrderLedgerAllocation.findMany({
+    const rawAllocations = await this.prisma.customOrderLedgerAllocation.findMany({
       where: allocationFilter,
       select: {
         id: true,
@@ -1910,11 +1918,38 @@ export class CustomOrderAdminService {
         customOrder: {
           select: {
             brandId: true,
+            paymentReference: true,
           },
         },
       },
       take: 1000,
     });
+
+    const uniqueRefs = Array.from(
+      new Set(
+        rawAllocations
+          .map((item) => item.customOrder?.paymentReference)
+          .filter((value): value is string => Boolean(value)),
+      ),
+    );
+    const disputedRefs = new Set<string>();
+    if (uniqueRefs.length > 0) {
+      const attempts = await this.prisma.paymentAttempt.findMany({
+        where: { reference: { in: uniqueRefs } },
+        select: { reference: true, responseSnapshot: true },
+      });
+      for (const attempt of attempts) {
+        if (hasActiveOrLostPaystackDispute(attempt.responseSnapshot)) {
+          disputedRefs.add(attempt.reference);
+        }
+      }
+    }
+
+    const allocations = rawAllocations.filter(
+      (item) =>
+        !item.customOrder?.paymentReference ||
+        !disputedRefs.has(item.customOrder.paymentReference),
+    );
 
     if (allocations.length === 0) {
       return {
@@ -1994,19 +2029,41 @@ export class CustomOrderAdminService {
         continue;
       }
       await this.prisma.$transaction(async (tx) => {
-        /*
-          Debt comes off the top, before anything becomes payable.
+        await assertBrandPayoutSafe(tx, group.brandId);
 
-          This is the "deducted from subsequent orders" half of the refund
-          policy: WIEZ pays a refunded shopper immediately, the brand carries
-          the shortfall, and the brand's next earnings settle it — oldest debt
-          first. The brand's position already counts these eligible earnings,
-          so the payout is capped at that position: what the brand is ACTUALLY
-          owed, and an approver is never looking at a figure about to change.
-
-          A batch fully consumed by debt creates no payout at all; a zero-value
-          payout row is a thing somebody has to explain.
-        */
+        const uniqueOrderIds = Array.from(new Set(group.customOrderIds));
+        const liveOrders = await tx.customOrder.findMany({
+          where: { id: { in: uniqueOrderIds } },
+          select: {
+            id: true,
+            status: true,
+            cancelledAt: true,
+            paymentReference: true,
+            disputes: {
+              where: {
+                status: {
+                  in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                },
+              },
+              select: { id: true },
+              take: 1,
+            },
+          },
+        });
+        for (const orderRow of liveOrders) {
+          if (
+            orderRow.cancelledAt ||
+            ['CANCELLED', 'REFUND_IN_PROGRESS', 'REFUNDED', 'REFUNDED_AND_CLOSED'].includes(
+              String(orderRow.status),
+            ) ||
+            (orderRow.disputes?.length ?? 0) > 0
+          ) {
+            throw new ConflictException(
+              'CUSTOM_ORDER_PAYOUT_BATCH_DISPUTE_OR_REFUND_BLOCKED',
+            );
+          }
+          await assertNoPaystackDisputeForReference(tx, orderRow.paymentReference);
+        }
         const { payable, withheld } = await this.brandBalance.payableFromRelease(
           tx,
           { brandId: group.brandId, amount: group.totalAmount.toFixed(2), currency: group.currency },
@@ -2056,7 +2113,6 @@ export class CustomOrderAdminService {
           );
         }
 
-        const uniqueOrderIds = Array.from(new Set(group.customOrderIds));
         await tx.customOrderTimelineEvent.createMany({
           data: uniqueOrderIds.map((customOrderId) => ({
             customOrderId,

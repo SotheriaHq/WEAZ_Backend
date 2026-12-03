@@ -1,10 +1,13 @@
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import {
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import {
   AdminAuditAction,
   CustomOrderLedgerAllocationStatus,
@@ -29,6 +32,14 @@ import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-fina
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
 import { assertBrandPayoutSafe } from 'src/finance/brand-financial-safety';
+import {
+  reconcileLateSuccessAfterReleaseInTx,
+  releasePayoutSourceReservations,
+  sumReservedPayoutSourceAmount,
+  verifyPaystackTransferForRelease,
+} from 'src/finance/payout-reservation-release';
+import { LedgerService } from 'src/finance/ledger.service';
+import { lockPayoutSource } from 'src/admin/payouts/payout-transfer-query';
 import { PrismaService } from '../prisma/prisma.service';
 import { loadByIds } from '../common/bulk-read.util';
 import { AdminAuditService } from 'src/admin/services/admin-audit.service';
@@ -74,6 +85,8 @@ export class PayoutService {
     private readonly brandBalanceService: BrandBalanceService,
     @Optional()
     private readonly adminAuditService?: AdminAuditService,
+    @Optional()
+    private readonly ledgerService?: LedgerService,
   ) {}
 
   private buyerName(buyer: any): string {
@@ -1522,5 +1535,240 @@ export class PayoutService {
 
   private roundMoney(value: number) {
     return Math.round((value + Number.EPSILON) * 100) / 100;
+  }
+
+  /**
+   * Allow a verified brand owner to cancel an authoritatively failed payout
+   * (no active transfer lease and live-verified terminal failure or unsubmitted
+   * transfer) so reserved earnings return cleanly to withdrawable balance.
+   */
+  async cancelFailedPayout(
+    brandId: string,
+    payoutId: string,
+    actorId: string,
+    req?: Request,
+  ) {
+    await this.assertBrandOwnership(brandId, actorId);
+    const actor = await this.prisma.user?.findUnique?.({
+      where: { id: actorId },
+      select: { id: true, status: true, isEmailVerified: true },
+    });
+    if (!actor || actor.status !== 'ACTIVE' || !actor.isEmailVerified) {
+      throw new ForbiddenException(
+        'A verified active brand owner account is required to cancel a failed payout.',
+      );
+    }
+
+    const candidate = await this.prisma.payout.findUnique({
+      where: { id: payoutId },
+    });
+    if (!candidate || candidate.brandId !== brandId) {
+      throw new NotFoundException('Payout not found');
+    }
+    if (candidate.status !== PayoutStatus.FAILED) {
+      throw new ConflictException(
+        `Only FAILED payouts can be cancelled here (current status: ${candidate.status})`,
+      );
+    }
+    if (candidate.transferLeaseToken) {
+      throw new ConflictException(
+        'A payout transfer attempt is currently in progress. Please wait for verification.',
+      );
+    }
+
+    const correlationHeader = req?.headers?.['x-correlation-id'];
+    const correlationId =
+      (Array.isArray(correlationHeader)
+        ? correlationHeader[0]
+        : correlationHeader) || `cancel-failed-${payoutId}`;
+
+    // Contact Paystack strictly outside any DB transaction/lock.
+    const verification = await verifyPaystackTransferForRelease(candidate);
+
+    if (verification.outcome === 'CONFIRMED_SUCCESS') {
+      await withSecurityTransaction(this.prisma, async (tx) => {
+        await lockPayoutSource(tx, payoutId);
+        const current = await tx.payout.findUnique({ where: { id: payoutId } });
+        if (!current || current.brandId !== brandId) return;
+        if (current.status === PayoutStatus.REJECTED) {
+          await reconcileLateSuccessAfterReleaseInTx(tx, {
+            payout: current,
+            providerPayload: verification.providerPayload,
+            source: 'brand-cancel-verify',
+            providerEventType: 'transfer.verify',
+            correlationId: String(correlationId),
+            ledgerService: this.ledgerService,
+          });
+          return;
+        }
+        if (current.status === PayoutStatus.FAILED && !current.transferLeaseToken) {
+          await tx.payout.update({
+            where: { id: payoutId },
+            data: {
+              status: PayoutStatus.RECONCILIATION_REVIEW,
+              statusReason:
+                'Paystack confirmed transfer succeeded during cancellation verification; held for reconciliation.',
+              providerTransferStatus: 'SUCCESS',
+              providerTransferPayload: verification.providerPayload,
+            },
+          });
+          await (tx as any).payoutEvent?.create?.({
+            data: {
+              id: uuidv4(),
+              payoutId,
+              type: 'UNEXPECTED_PROVIDER_SUCCESS_ON_CANCEL',
+              source: 'brand-self-service',
+              correlationId: String(correlationId),
+              processedAt: new Date(),
+              payload: verification.providerPayload,
+            },
+          });
+          await (tx as any).operationalAlert?.upsert?.({
+            where: { dedupeKey: `unexpected-payout-success:${payoutId}` },
+            create: {
+              category: 'PAYMENT',
+              severity: 'CRITICAL',
+              event: 'UNEXPECTED_PROVIDER_SUCCESS_ON_CANCEL',
+              title: `Paystack transfer already succeeded (${payoutId})`,
+              message: `Brand cancellation check discovered Paystack transfer succeeded for FAILED payout ${payoutId}. Reservations remain held for reconciliation.`,
+              userId: actorId,
+              entityType: 'Payout',
+              entityId: payoutId,
+              correlationId: String(correlationId),
+              dedupeKey: `unexpected-payout-success:${payoutId}`,
+              metadata: { brandId, payoutId },
+            },
+            update: {
+              severity: 'CRITICAL',
+              lastSeenAt: new Date(),
+              occurrenceCount: { increment: 1 },
+              correlationId: String(correlationId),
+            },
+          });
+        }
+      });
+      throw new ConflictException(
+        'Provider confirmed this payout transfer succeeded; funds remain reserved for reconciliation.',
+      );
+    }
+
+    if (
+      verification.outcome !== 'NEVER_SUBMITTED' &&
+      verification.outcome !== 'CONFIRMED_FAILED'
+    ) {
+      throw new ConflictException(
+        'Provider transfer outcome is not confirmed failed yet. Admin verification is required before releasing funds.',
+      );
+    }
+
+    return withSecurityTransaction(this.prisma, async (tx) => {
+      await lockPayoutSource(tx, payoutId);
+      const current = await tx.payout.findUnique({
+        where: { id: payoutId },
+      });
+      if (!current || current.brandId !== brandId) {
+        throw new NotFoundException('Payout not found');
+      }
+      if (current.status !== PayoutStatus.FAILED) {
+        throw new ConflictException(
+          `Only FAILED payouts can be cancelled here (current status: ${current.status})`,
+        );
+      }
+      if (current.transferLeaseToken) {
+        throw new ConflictException(
+          'A payout transfer attempt is currently in progress. Please wait for verification.',
+        );
+      }
+      if (
+        Boolean(current.providerTransferInitiatedAt) !==
+          Boolean(candidate.providerTransferInitiatedAt) ||
+        (current.providerTransferCode ?? null) !==
+          (candidate.providerTransferCode ?? null) ||
+        (current.providerTransferReference ?? null) !==
+          (candidate.providerTransferReference ?? null)
+      ) {
+        throw new ConflictException(
+          'Payout transfer state changed during provider verification. Retry cancellation.',
+        );
+      }
+
+      const reservations = await sumReservedPayoutSourceAmount(tx, payoutId);
+      const releasedReservationAmount =
+        reservations.customCount > 0 || reservations.standardCount > 0
+          ? reservations.totalAmount
+          : Number(current.amount ?? 0);
+
+      const now = new Date();
+      const reason =
+        current.failureReason ||
+        'Cancelled by brand after confirmed payout failure';
+      const guard = await tx.payout.updateMany({
+        where: {
+          id: payoutId,
+          brandId,
+          status: PayoutStatus.FAILED,
+          transferLeaseToken: null,
+        },
+        data: {
+          status: PayoutStatus.REJECTED,
+          statusReason: reason,
+        },
+      });
+      if ((guard?.count ?? 0) !== 1) {
+        throw new ConflictException(
+          'Payout status changed before cancellation completed',
+        );
+      }
+
+      await releasePayoutSourceReservations(tx, payoutId);
+      await (tx as any).payoutEvent?.create?.({
+        data: {
+          id: uuidv4(),
+          payoutId,
+          type: 'STATUS_REJECTED',
+          source: 'brand-self-service',
+          correlationId: String(correlationId),
+          processedAt: now,
+          payload: {
+            actorId,
+            previousStatus: PayoutStatus.FAILED,
+            providerVerificationOutcome: verification.outcome,
+            providerTransferStatus: verification.providerStatus,
+            releasedReservationAmount,
+          },
+        },
+      });
+
+      await this.adminAuditService?.safeLogInTransaction(
+        tx,
+        {
+          actorUserId: actorId,
+          action: 'BRAND_PAYOUT_REQUEST' as AdminAuditAction,
+          targetType: 'Payout',
+          targetId: payoutId,
+          previousState: {
+            status: current.status,
+            providerTransferStatus: current.providerTransferStatus ?? null,
+          },
+          newState: {
+            status: PayoutStatus.REJECTED,
+            statusReason: reason,
+          },
+          metadata: {
+            operation: 'CANCEL_FAILED_PAYOUT',
+            brandId,
+            reason,
+            providerVerificationOutcome: verification.outcome,
+            providerVerificationStatus: verification.providerStatus,
+            releasedReservationAmount,
+            correlationId: String(correlationId),
+            cancelledAt: now.toISOString(),
+          },
+        },
+        req,
+      );
+
+      return tx.payout.findUnique({ where: { id: payoutId } });
+    });
   }
 }

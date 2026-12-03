@@ -8,6 +8,8 @@ import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-
 import { PasswordService } from 'src/auth/helper/password.service';
 import { EmailService } from 'src/email/email.service';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
+import { AdminAuditService } from 'src/admin/services/admin-audit.service';
+import { LedgerService } from 'src/finance/ledger.service';
 
 const BRAND_ID = 'brand-1';
 const USER_ID = 'user-1';
@@ -77,6 +79,20 @@ describe('PayoutService', () => {
             applyEarningsToDebt: jest
               .fn()
               .mockResolvedValue({ recovered: 0, remaining: 0 }),
+          },
+        },
+        {
+          provide: AdminAuditService,
+          useValue: {
+            safeLogInTransaction: jest.fn(async (tx: any, entry: any) => {
+              await tx.adminAuditLog?.create?.({ data: entry });
+            }),
+          },
+        },
+        {
+          provide: LedgerService,
+          useValue: {
+            postPayoutDisbursed: jest.fn().mockResolvedValue({}),
           },
         },
       ],
@@ -348,6 +364,215 @@ describe('PayoutService', () => {
       await expect(
         service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID),
       ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('cancelFailedPayout (CYCLE-B-B09-01 / CYCLE-B-REV-06)', () => {
+    it('enforces verified user, checks live Paystack transfer status outside DB locks, escalates unexpected SUCCESS without releasing, and writes audit logs on confirmed failure', async () => {
+      process.env.PAYSTACK_SECRET_KEY = 'sk_test_payout_verify';
+      prisma.brand.findUnique.mockResolvedValue({ ownerId: USER_ID });
+      prisma.user.findUnique.mockResolvedValue({
+        id: USER_ID,
+        status: 'ACTIVE',
+        isEmailVerified: true,
+      });
+
+      const unverifiedPrisma = prisma.user.findUnique;
+      unverifiedPrisma.mockResolvedValueOnce({
+        id: USER_ID,
+        status: 'ACTIVE',
+        isEmailVerified: false,
+      });
+      await expect(
+        service.cancelFailedPayout(BRAND_ID, 'p_any', USER_ID),
+      ).rejects.toThrow('verified active brand owner');
+
+      prisma.payout = {
+        create: jest.fn(),
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce({
+            id: 'p_uncertain',
+            brandId: BRAND_ID,
+            amount: 5000,
+            currency: 'NGN',
+            status: 'FAILED',
+            transferLeaseToken: null,
+            providerTransferInitiatedAt: new Date(),
+            providerTransferReference: 'wiez-payout-p_uncertain',
+            providerTransferStatus: 'OUTCOME_UNKNOWN',
+          })
+          // Unexpected Paystack SUCCESS outside lock -> inside lock reads current
+          .mockResolvedValueOnce({
+            id: 'p_paid_ext',
+            brandId: BRAND_ID,
+            amount: 5000,
+            currency: 'NGN',
+            status: 'FAILED',
+            transferLeaseToken: null,
+            providerTransferInitiatedAt: new Date(),
+            providerTransferReference: 'wiez-payout-p_paid_ext',
+            providerTransferStatus: 'OUTCOME_UNKNOWN',
+          })
+          .mockResolvedValueOnce({
+            id: 'p_paid_ext',
+            brandId: BRAND_ID,
+            amount: 5000,
+            currency: 'NGN',
+            status: 'FAILED',
+            transferLeaseToken: null,
+          })
+          // Confirmed failed -> outside lock + inside lock + final findUnique
+          .mockResolvedValueOnce({
+            id: 'p_failed',
+            brandId: BRAND_ID,
+            amount: 5000,
+            currency: 'NGN',
+            status: 'FAILED',
+            transferLeaseToken: null,
+            providerTransferInitiatedAt: new Date(),
+            providerTransferReference: 'wiez-payout-p_failed',
+            providerTransferCode: 'TRF_failed',
+            providerTransferStatus: 'FAILED',
+            failureReason: 'Bank rejected',
+          })
+          .mockResolvedValueOnce({
+            id: 'p_failed',
+            brandId: BRAND_ID,
+            amount: 5000,
+            currency: 'NGN',
+            status: 'FAILED',
+            transferLeaseToken: null,
+            providerTransferInitiatedAt: new Date(),
+            providerTransferReference: 'wiez-payout-p_failed',
+            providerTransferCode: 'TRF_failed',
+            providerTransferStatus: 'FAILED',
+            failureReason: 'Bank rejected',
+          })
+          .mockResolvedValueOnce({
+            id: 'p_failed',
+            brandId: BRAND_ID,
+            status: 'REJECTED',
+          }),
+        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      prisma.customOrderLedgerAllocation = {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { netBrandAmount: 3000 },
+          _count: { id: 1 },
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      prisma.payoutLedgerSourceAllocation = {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { amount: 2000 },
+          _count: { id: 1 },
+        }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      prisma.payoutEvent = {
+        create: jest.fn().mockResolvedValue({}),
+      };
+      prisma.operationalAlert = {
+        upsert: jest.fn().mockResolvedValue({}),
+      };
+      prisma.adminAuditLog = {
+        create: jest.fn().mockResolvedValue({}),
+      };
+
+      (global as any).fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: true,
+            data: {
+              reference: 'wiez-payout-p_uncertain',
+              amount: 500000,
+              currency: 'NGN',
+              status: 'pending',
+            },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: true,
+            data: {
+              reference: 'wiez-payout-p_paid_ext',
+              amount: 500000,
+              currency: 'NGN',
+              status: 'success',
+            },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: true,
+            data: {
+              reference: 'wiez-payout-p_failed',
+              transfer_code: 'TRF_failed',
+              amount: 500000,
+              currency: 'NGN',
+              status: 'failed',
+            },
+          }),
+        });
+
+      await expect(
+        service.cancelFailedPayout(BRAND_ID, 'p_uncertain', USER_ID),
+      ).rejects.toThrow('Provider transfer outcome is not confirmed failed yet');
+
+      await expect(
+        service.cancelFailedPayout(BRAND_ID, 'p_paid_ext', USER_ID),
+      ).rejects.toThrow('Provider confirmed this payout transfer succeeded');
+      expect(prisma.payout.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'p_paid_ext' },
+          data: expect.objectContaining({ status: 'RECONCILIATION_REVIEW' }),
+        }),
+      );
+      expect(prisma.customOrderLedgerAllocation.updateMany).not.toHaveBeenCalled();
+
+      const cancelled = await service.cancelFailedPayout(
+        BRAND_ID,
+        'p_failed',
+        USER_ID,
+        {
+          headers: { 'x-correlation-id': 'corr-cancel-1', 'user-agent': 'jest' },
+          socket: { remoteAddress: '127.0.0.1' },
+        } as any,
+      );
+      expect(cancelled).toMatchObject({ id: 'p_failed', status: 'REJECTED' });
+      expect(prisma.customOrderLedgerAllocation.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ payoutId: 'p_failed' }),
+          data: { payoutId: null },
+        }),
+      );
+      expect(prisma.payoutLedgerSourceAllocation.deleteMany).toHaveBeenCalledWith(
+        { where: { payoutId: 'p_failed' } },
+      );
+      expect(prisma.adminAuditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            actorUserId: USER_ID,
+            targetType: 'Payout',
+            targetId: 'p_failed',
+            metadata: expect.objectContaining({
+              operation: 'CANCEL_FAILED_PAYOUT',
+              releasedReservationAmount: 5000,
+              providerVerificationOutcome: 'CONFIRMED_FAILED',
+              correlationId: 'corr-cancel-1',
+            }),
+          }),
+        }),
+      );
     });
   });
 });

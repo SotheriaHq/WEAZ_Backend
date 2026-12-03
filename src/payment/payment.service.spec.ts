@@ -1,5 +1,16 @@
-import { BadRequestException } from '@nestjs/common';
-import { PaymentMethod } from '@prisma/client';
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  CheckoutSessionStatus,
+  CustomOrderLedgerAllocationStatus,
+  CustomOrderLedgerAllocationType,
+  CustomOrderStatus,
+  EscrowHoldStatus,
+  InventoryReservationStatus,
+  PaymentMethod,
+  PaymentSubjectType,
+  Prisma,
+} from '@prisma/client';
+import { createHmac } from 'crypto';
 import { PaymentService } from './payment.service';
 
 describe('PaymentService', () => {
@@ -1832,5 +1843,2302 @@ describe('PaymentService', () => {
         }),
       }),
     );
+  });
+
+  describe('B.02 outdated checkout session reuse & late capture safety', () => {
+    let previousPaymentsMode: string | undefined;
+
+    beforeEach(() => {
+      previousPaymentsMode = process.env.PAYMENTS_MODE;
+      process.env.PAYMENTS_MODE = 'mock';
+    });
+
+    afterEach(() => {
+      if (previousPaymentsMode === undefined) {
+        delete process.env.PAYMENTS_MODE;
+      } else {
+        process.env.PAYMENTS_MODE = previousPaymentsMode;
+      }
+    });
+
+    const baseDto = {
+      customerName: 'Ada Okafor',
+      shippingAddress: {
+        firstName: 'Ada',
+        lastName: 'Okafor',
+        street: '1 Allen Avenue',
+        city: 'Lagos',
+        state: 'Lagos',
+        country: 'Nigeria',
+        phone: '08030000000',
+      },
+      contactInfo: { phone: '08030000000' },
+      paymentMethod: PaymentMethod.BANK_TRANSFER,
+      email: 'ada@example.com',
+      idempotencyKey: 'idem-new',
+      paymentData: {
+        email: 'ada@example.com',
+        phone: '+2348030000000',
+        senderName: 'Ada Okafor',
+        senderPhone: '+2348030000000',
+        senderBankName: 'GTBank',
+        transferPurpose: 'Order payment',
+        consentAccepted: true,
+        billingSameAsShipping: true,
+      },
+    };
+
+    const makeDraft = (overrides: Record<string, any> = {}) => ({
+      cartItemId: 'cart-1',
+      brandId: 'brand-1',
+      productId: 'prod-1',
+      productName: 'Aso Oke Jacket',
+      thumbnail: null,
+      quantity: 1,
+      selectedSize: 'M',
+      selectedColor: 'Black',
+      currency: 'NGN',
+      unitPrice: 12000,
+      lineTotal: 12000,
+      sizingMode: 'NONE',
+      requiredMeasurementKeys: [],
+      sizeFitData: null,
+      sizeRecommendationSnapshot: null,
+      sourceSection: null,
+      variantId: null,
+      reserveInventory: false,
+      sourceProduct: {
+        id: 'prod-1',
+        trackInventory: false,
+        allowBackorders: true,
+        totalStock: 10,
+        sizeStock: null,
+        sizes: ['M'],
+        colors: ['Black'],
+      },
+      ...overrides,
+    });
+
+    it('reuses an active session only when the authoritative checkout snapshot matches', async () => {
+      const redis = {
+        set: jest.fn().mockResolvedValue('OK'),
+        eval: jest.fn().mockResolvedValue(1),
+      };
+      const target = new PaymentService(
+        {} as any,
+        { getBaseCurrency: () => 'NGN', quoteAndPersist: jest.fn() } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { getRedisClient: jest.fn().mockResolvedValue(redis) } as any,
+      );
+      const snapshot = (target as any).computeUnifiedCheckoutSnapshot({
+        userId: 'buyer_1',
+        standardLineDrafts: [makeDraft()],
+        customLineDrafts: [],
+        shippingAddress: baseDto.shippingAddress,
+        shippingState: 'Lagos',
+        paymentMethod: PaymentMethod.BANK_TRANSFER,
+        channel: '',
+        savedCardId: null,
+      });
+
+      const prisma = {
+        checkoutSession: {
+          findFirst: jest
+            .fn()
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({
+              id: 'session-active-1',
+              buyerId: 'buyer_1',
+              currency: 'NGN',
+              paymentMethod: PaymentMethod.BANK_TRANSFER,
+              summaryJson: {
+                items: [{ name: 'Aso Oke Jacket', quantity: 1, price: 12000 }],
+                subtotal: 12000,
+                shippingCost: 2500,
+                discount: 0,
+                grandTotal: 14500,
+                shippingState: 'Lagos',
+                snapshotDigest: snapshot.snapshotDigest,
+              },
+              blockedLinesJson: { items: [] },
+              inventoryReservations: [],
+              lines: [],
+              paymentAttempt: {
+                id: 'attempt-active-1',
+                buyerId: 'buyer_1',
+                reference: 'TH-UC-active-1',
+                provider: 'BANK_TRANSFER',
+                status: 'PENDING',
+                currency: 'NGN',
+                settlementCurrency: 'NGN',
+                settlementAmount: 14500,
+                amount: 14500,
+                channel: null,
+                expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+              },
+            }),
+        },
+        $transaction: jest.fn(),
+      } as any;
+      (target as any).prisma = prisma;
+      jest
+        .spyOn(target as any, 'loadUnifiedStandardLineDrafts')
+        .mockResolvedValue([makeDraft()]);
+      jest
+        .spyOn(target as any, 'loadUnifiedCustomLineDrafts')
+        .mockResolvedValue({ lines: [], blocked: [] });
+
+      const result = await target.initializeUnifiedCheckout(
+        baseDto as any,
+        'buyer_1',
+        'corr-reuse',
+      );
+      expect(result.reference).toBe('TH-UC-active-1');
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('supersedes an active session when cart quantity or shipping state changes', async () => {
+      const redis = {
+        set: jest.fn().mockResolvedValue('OK'),
+        eval: jest.fn().mockResolvedValue(1),
+      };
+      const fxRateService = {
+        getBaseCurrency: () => 'NGN',
+        quoteAndPersist: jest.fn().mockResolvedValue({
+          convertedAmount: 27500,
+          snapshot: { id: 'fx-new' },
+        }),
+      };
+      const prisma = {
+        checkoutSession: {
+          findFirst: jest
+            .fn()
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({
+              id: 'session-old-1',
+              buyerId: 'buyer_1',
+              currency: 'NGN',
+              paymentMethod: PaymentMethod.BANK_TRANSFER,
+              summaryJson: {
+                shippingState: 'Lagos',
+                snapshotDigest: 'stale-digest-from-1-item',
+              },
+              blockedLinesJson: { items: [] },
+              inventoryReservations: [],
+              lines: [],
+              paymentAttempt: {
+                id: 'attempt-old-1',
+                buyerId: 'buyer_1',
+                reference: 'TH-UC-old-1',
+                provider: 'BANK_TRANSFER',
+                status: 'PENDING',
+                currency: 'NGN',
+                settlementCurrency: 'NGN',
+                settlementAmount: 14500,
+                amount: 14500,
+                channel: null,
+                expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+              },
+            }),
+          create: jest.fn().mockResolvedValue({
+            id: 'session-new-2',
+            summaryJson: {
+              items: [{ name: 'Aso Oke Jacket', quantity: 2, price: 12000 }],
+              subtotal: 24000,
+              shippingCost: 3500,
+              discount: 0,
+              grandTotal: 27500,
+              shippingState: 'Abuja',
+            },
+            blockedLinesJson: { items: [] },
+          }),
+          update: jest.fn().mockResolvedValue({ id: 'session-new-2' }),
+        },
+        checkoutSessionLine: {
+          create: jest.fn().mockResolvedValue({ id: 'line-new-1' }),
+        },
+        product: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'prod-1',
+              name: 'Aso Oke Jacket',
+              totalStock: 10,
+              sizeStock: null,
+              trackInventory: false,
+              allowBackorders: true,
+              deletedAt: null,
+              archivedAt: null,
+              isActive: true,
+              publishAt: null,
+              standardCheckoutEnabled: true,
+            },
+          ]),
+        },
+        paymentAttempt: {
+          create: jest.fn().mockResolvedValue({
+            id: 'attempt-new-2',
+            buyerId: 'buyer_1',
+            reference: 'TH-UC-new-2',
+            provider: 'BANK_TRANSFER',
+            status: 'PROCESSING',
+            currency: 'NGN',
+            settlementCurrency: 'NGN',
+            settlementAmount: 27500,
+            amount: 27500,
+          }),
+          update: jest.fn().mockResolvedValue({
+            id: 'attempt-new-2',
+            buyerId: 'buyer_1',
+            reference: 'TH-UC-new-2',
+            provider: 'BANK_TRANSFER',
+            status: 'PENDING',
+            currency: 'NGN',
+            settlementCurrency: 'NGN',
+            settlementAmount: 27500,
+            amount: 27500,
+            channel: 'BANK_TRANSFER',
+          }),
+        },
+        paymentEvent: {
+          create: jest.fn().mockResolvedValue({ id: 'evt-1' }),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        $transaction: jest.fn(async (cb: any) => cb(prisma)),
+      } as any;
+      const target = new PaymentService(
+        prisma,
+        fxRateService as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { getRedisClient: jest.fn().mockResolvedValue(redis) } as any,
+      );
+      process.env.PAYMENTS_MODE = 'mock';
+      jest
+        .spyOn(target as any, 'loadUnifiedStandardLineDrafts')
+        .mockResolvedValue([makeDraft({ quantity: 2, lineTotal: 24000 })]);
+      jest
+        .spyOn(target as any, 'loadUnifiedCustomLineDrafts')
+        .mockResolvedValue({ lines: [], blocked: [] });
+      const applyStatusSpy = jest
+        .spyOn(target as any, 'applyAttemptStatus')
+        .mockResolvedValue({ status: 'CANCELLED', reference: 'TH-UC-old-1' });
+      jest
+        .spyOn(target as any, 'initializeGateway')
+        .mockResolvedValue({
+          gateway: 'BANK_TRANSFER',
+          status: 'PENDING',
+          channel: 'BANK_TRANSFER',
+        });
+
+      const updatedDto = {
+        ...baseDto,
+        shippingAddress: { ...baseDto.shippingAddress, state: 'Abuja' },
+      };
+      const result = await target.initializeUnifiedCheckout(
+        updatedDto as any,
+        'buyer_1',
+        'corr-supersede',
+      );
+
+      expect(applyStatusSpy).toHaveBeenCalledWith(
+        'TH-UC-old-1',
+        'buyer_1',
+        'CANCELLED',
+        'initialize',
+        expect.objectContaining({
+          eventPayload: expect.objectContaining({
+            reason: 'CHECKOUT_SESSION_SUPERSEDED',
+          }),
+        }),
+      );
+      expect(result.checkoutSessionId).toBe('session-new-2');
+      expect(result.settlementAmount).toBe(27500);
+    });
+
+    it('rejects reusing an active idempotencyKey when shipping state changed', async () => {
+      const redis = {
+        set: jest.fn().mockResolvedValue('OK'),
+        eval: jest.fn().mockResolvedValue(1),
+      };
+      const prisma = {
+        checkoutSession: {
+          findFirst: jest.fn().mockResolvedValueOnce({
+            id: 'session-idem-1',
+            buyerId: 'buyer_1',
+            paymentMethod: PaymentMethod.BANK_TRANSFER,
+            summaryJson: { shippingState: 'Lagos' },
+            paymentAttempt: {
+              id: 'attempt-idem-1',
+              buyerId: 'buyer_1',
+              reference: 'TH-UC-idem-1',
+              status: 'PENDING',
+              expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+            },
+          }),
+        },
+      } as any;
+      const target = new PaymentService(
+        prisma,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { getRedisClient: jest.fn().mockResolvedValue(redis) } as any,
+      );
+
+      await expect(
+        target.initializeUnifiedCheckout(
+          {
+            ...baseDto,
+            shippingAddress: { ...baseDto.shippingAddress, state: 'Abuja' },
+          } as any,
+          'buyer_1',
+          'corr-conflict',
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('records an operational alert and payment event on late PAID webhook for superseded/expired attempt without fulfilling', async () => {
+      const supersededAttempt = {
+        id: 'attempt-superseded',
+        buyerId: 'buyer_1',
+        reference: 'TH-UC-superseded',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        status: 'CANCELLED',
+        amount: 14500,
+        currency: 'NGN',
+        provider: 'PAYSTACK',
+        correlationId: 'corr-late',
+        responseSnapshot: { supersededAt: '2026-11-30T10:00:00.000Z' },
+      };
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([supersededAttempt]),
+        paymentAttempt: {
+          findUnique: jest.fn().mockResolvedValue(supersededAttempt),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        paymentEvent: {
+          create: jest.fn().mockResolvedValue({}),
+        },
+        paymentAttemptRetryHistory: {
+          create: jest.fn().mockResolvedValue({}),
+        },
+        operationalAlert: {
+          upsert: jest.fn().mockResolvedValue({}),
+        },
+      };
+      const prisma = {
+        paymentAttempt: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'attempt-superseded',
+            buyerId: 'buyer_1',
+            reference: 'TH-UC-superseded',
+            subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+            status: 'CANCELLED',
+            amount: 14500,
+            currency: 'NGN',
+            provider: 'PAYSTACK',
+            correlationId: 'corr-late',
+          }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        paymentEvent: {
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        $transaction: jest.fn(async (cb: any) => cb(tx)),
+      } as any;
+      const target = new PaymentService(
+        prisma,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+      const finalizeSpy = jest
+        .spyOn(target as any, 'finalizeUnifiedCheckoutAttempt')
+        .mockResolvedValue(null);
+
+      await (target as any).processWebhookPayload(
+        'PAYSTACK',
+        {
+          event: 'charge.success',
+          data: {
+            id: 998877,
+            reference: 'TH-UC-superseded',
+            status: 'success',
+            amount: 1450000,
+            currency: 'NGN',
+          },
+        },
+        'TH-UC-superseded',
+        'evt-late-1',
+        { source: 'QUEUE', correlationId: 'corr-late' },
+      );
+
+      expect(finalizeSpy).not.toHaveBeenCalled();
+      expect(tx.paymentEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            type: 'LATE_PAYMENT_ON_TERMINAL_ATTEMPT',
+          }),
+        }),
+      );
+      expect(tx.operationalAlert.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { dedupeKey: 'late-payment-terminal:attempt-superseded' },
+        }),
+      );
+    });
+  });
+
+  describe('B.04 Paystack chargebacks & dispute webhooks', () => {
+    it('routes charge.dispute.create via data.transaction.reference, freezes escrow without premature debit, and handles resolution', async () => {
+      process.env.PAYSTACK_SECRET_KEY = 'sk_test_dispute_secret';
+      process.env.PAYSTACK_WEBHOOK_IP_ALLOWLIST_DISABLED = 'true';
+
+      const holdRow = {
+        id: 'hold-1',
+        orderId: 'order-1',
+        brandId: 'brand-1',
+        currency: 'NGN',
+        totalAmount: new Prisma.Decimal('10000.00'),
+        firstReleasedAt: new Date('2026-11-20T10:00:00.000Z'),
+        firstReleaseAmount: new Prisma.Decimal('6000.00'),
+        firstReleaseCommissionAmount: new Prisma.Decimal('600.00'),
+        firstReleaseNetAmount: new Prisma.Decimal('5400.00'),
+        secondReleasedAt: null,
+        secondReleaseAmount: new Prisma.Decimal('4000.00'),
+        secondReleaseCommissionAmount: new Prisma.Decimal('400.00'),
+        secondReleaseNetAmount: new Prisma.Decimal('3600.00'),
+        status: EscrowHoldStatus.PARTIALLY_RELEASED,
+        frozenAt: null,
+        frozenById: null,
+      };
+
+      let currentAttempt: Record<string, any> = {
+        id: 'attempt-disp-1',
+        buyerId: 'buyer-1',
+        reference: 'TH-UC-disp-1',
+        provider: 'PAYSTACK',
+        status: 'PAID',
+        amount: 10000,
+        settlementAmount: 10000,
+        currency: 'NGN',
+        settlementCurrency: 'NGN',
+        responseSnapshot: {},
+      };
+
+      const tx: any = {
+        $queryRaw: jest.fn(async () => [currentAttempt]),
+        paymentAttempt: {
+          findUnique: jest.fn(async () => currentAttempt),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        order: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'order-1',
+              brandId: 'brand-1',
+              totalAmount: new Prisma.Decimal('10000.00'),
+              currency: 'NGN',
+            },
+          ]),
+        },
+        customOrder: {
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        escrowHold: {
+          findUnique: jest.fn().mockResolvedValue(holdRow),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        standardOrderRefund: {
+          findUnique: jest.fn().mockResolvedValue(null),
+        },
+        paymentEvent: {
+          create: jest.fn().mockResolvedValue({}),
+        },
+        paymentAttemptRetryHistory: {
+          create: jest.fn().mockResolvedValue({}),
+        },
+        operationalAlert: {
+          upsert: jest.fn().mockResolvedValue({}),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+      };
+
+      const prisma = {
+        paymentAttempt: {
+          findUnique: tx.paymentAttempt.findUnique,
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        paymentEvent: {
+          create: jest.fn().mockResolvedValue({ id: 'pe-1' }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        $transaction: jest.fn(async (cb: any) => cb(tx)),
+      } as any;
+
+      const standardEscrow = {
+        freezeHold: jest.fn().mockResolvedValue(undefined),
+        unfreezeHold: jest.fn().mockResolvedValue(undefined),
+        lockHoldByOrderId: jest.fn().mockResolvedValue(holdRow),
+      };
+      const brandBalance = {
+        raiseAdjustment: jest.fn().mockResolvedValue({ id: 'adj-cb-1' }),
+      };
+      const ledgerService = {
+        postTransaction: jest.fn().mockResolvedValue({ id: 'ledger-cb-1' }),
+      };
+
+      const target = new PaymentService(
+        prisma,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'https://api.paystack.co',
+        undefined,
+        standardEscrow as any,
+        brandBalance as any,
+        ledgerService as any,
+      );
+
+      const createBody = {
+        event: 'charge.dispute.create',
+        data: {
+          id: 551122,
+          refund_amount: 1000000,
+          currency: 'NGN',
+          status: 'awaiting-merchant-feedback',
+          updated_at: '2026-11-30T10:00:00Z',
+          transaction: { id: 778899, reference: 'TH-UC-disp-1', amount: 1000000 },
+        },
+      };
+      const rawCreate = Buffer.from(JSON.stringify(createBody));
+      const createSig = createHmac('sha512', process.env.PAYSTACK_SECRET_KEY)
+        .update(rawCreate)
+        .digest('hex');
+
+      await target.handleWebhook('PAYSTACK', createBody, {
+        headers: { 'x-paystack-signature': createSig },
+        rawBody: rawCreate.toString('utf8'),
+        remoteAddress: '127.0.0.1',
+      });
+
+      expect(standardEscrow.freezeHold).toHaveBeenCalledWith(
+        tx,
+        'order-1',
+        'system-paystack-dispute',
+        'PAYSTACK_DISPUTE:551122',
+      );
+      expect(brandBalance.raiseAdjustment).not.toHaveBeenCalled();
+
+      // Now simulate finalized chargeback lost (merchant-accepted)
+      currentAttempt = {
+        id: 'attempt-disp-1',
+        buyerId: 'buyer-1',
+        reference: 'TH-UC-disp-1',
+        provider: 'PAYSTACK',
+        status: 'PAID',
+        amount: 10000,
+        settlementAmount: 10000,
+        currency: 'NGN',
+        settlementCurrency: 'NGN',
+        responseSnapshot: {
+          hasActivePaystackDispute: true,
+          paystackDisputes: { '551122': { outcome: 'OPEN' } },
+        },
+      };
+
+      const resolveLostBody = {
+        event: 'charge.dispute.resolve',
+        data: {
+          id: 551122,
+          refund_amount: 1000000,
+          currency: 'NGN',
+          status: 'resolved',
+          resolution: 'merchant-accepted',
+          updated_at: '2026-11-30T12:00:00Z',
+          transaction: { id: 778899, reference: 'TH-UC-disp-1', amount: 1000000 },
+        },
+      };
+      const rawLost = Buffer.from(JSON.stringify(resolveLostBody));
+      const lostSig = createHmac('sha512', process.env.PAYSTACK_SECRET_KEY)
+        .update(rawLost)
+        .digest('hex');
+
+      await target.handleWebhook('PAYSTACK', resolveLostBody, {
+        headers: { 'x-paystack-signature': lostSig },
+        rawBody: rawLost.toString('utf8'),
+        remoteAddress: '127.0.0.1',
+      });
+
+      // Only the 5400 released net is clawed back; the 3600 unreleased stays frozen
+      expect(brandBalance.raiseAdjustment).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          brandId: 'brand-1',
+          type: 'CHARGEBACK',
+          amount: new Prisma.Decimal('5400.00'),
+          sourceKey: 'paystack-chargeback:551122:order:order-1',
+        }),
+      );
+      expect(ledgerService.postTransaction).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          idempotencyKey: 'ledger:chargeback:551122:order:order-1',
+          totalAmount: new Prisma.Decimal('10000.00'),
+        }),
+      );
+
+      // Out-of-order remind after LOST must not overwrite outcome
+      currentAttempt = {
+        id: 'attempt-disp-1',
+        buyerId: 'buyer-1',
+        reference: 'TH-UC-disp-1',
+        provider: 'PAYSTACK',
+        status: 'PAID',
+        amount: 10000,
+        settlementAmount: 10000,
+        currency: 'NGN',
+        settlementCurrency: 'NGN',
+        responseSnapshot: {
+          hasActivePaystackDispute: false,
+          hasLostPaystackChargeback: true,
+          paystackDisputes: { '551122': { outcome: 'LOST' } },
+        },
+      };
+
+      await (target as any).processPaystackDisputeWebhook(
+        { id: 'attempt-disp-1', reference: 'TH-UC-disp-1', currency: 'NGN' },
+        { event: 'charge.dispute.remind', data: { id: 551122, status: 'awaiting-merchant-feedback' } },
+        'charge.dispute.remind',
+        'evt-remind-stale',
+        'corr-stale',
+      );
+
+      expect(tx.paymentEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            type: 'PAYSTACK_DISPUTE_STALE_EVENT',
+          }),
+        }),
+      );
+    });
+  });
+
+  describe('B.05 exact minor-unit verification', () => {
+    it('rejects 1-kobo difference and missing currency in verifyPaystackAttempt, accepts exact match and JPY minor units', async () => {
+      process.env.PAYSTACK_SECRET_KEY = 'sk_test_exact';
+
+      jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: jest.fn().mockResolvedValue({
+          status: true,
+          data: {
+            reference: 'TH-UC-1kobo',
+            amount: 14499,
+            currency: 'NGN',
+            status: 'success',
+          },
+        }),
+      } as any);
+
+      await expect(
+        (service as any).verifyPaystackAttempt({
+          reference: 'TH-UC-1kobo',
+          amount: 145,
+          currency: 'NGN',
+        }),
+      ).rejects.toThrow('Provider verification amount does not match the payment attempt');
+
+      jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: jest.fn().mockResolvedValue({
+          status: true,
+          data: {
+            reference: 'TH-UC-frac',
+            amount: 14500.5,
+            currency: 'NGN',
+            status: 'success',
+          },
+        }),
+      } as any);
+
+      await expect(
+        (service as any).verifyPaystackAttempt({
+          reference: 'TH-UC-frac',
+          amount: 145,
+          currency: 'NGN',
+        }),
+      ).rejects.toThrow('Provider verification payload returned an invalid amount');
+
+      jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: jest.fn().mockResolvedValue({
+          status: true,
+          data: {
+            reference: 'TH-UC-nocur',
+            amount: 14500,
+            status: 'success',
+          },
+        }),
+      } as any);
+
+      await expect(
+        (service as any).verifyPaystackAttempt({
+          reference: 'TH-UC-nocur',
+          amount: 145,
+          currency: 'NGN',
+        }),
+      ).rejects.toThrow('Provider verification currency does not match the payment attempt');
+
+      jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: jest.fn().mockResolvedValue({
+          status: true,
+          data: {
+            id: 334455,
+            reference: 'TH-UC-jpy',
+            amount: 1500,
+            currency: 'JPY',
+            status: 'success',
+          },
+        }),
+      } as any);
+
+      await expect(
+        (service as any).verifyPaystackAttempt({
+          reference: 'TH-UC-jpy',
+          amount: 1500,
+          currency: 'JPY',
+        }),
+      ).resolves.toMatchObject({
+        status: 'PAID',
+        amount: 1500,
+        currency: 'JPY',
+      });
+    });
+  });
+
+  describe('B.07 & B.08 mock/bank-transfer live hardening', () => {
+    it('blocks BANK_TRANSFER initialization directly in live mode', async () => {
+      process.env.PAYMENTS_MODE = 'live';
+      await expect(
+        (service as any).initBankTransfer(
+          'TH-UC-bt-live',
+          { senderName: 'Ada' },
+          15000,
+          'NGN',
+          'https://app.weaz.com/bag/payment-return',
+        ),
+      ).rejects.toThrow('Bank transfer checkout is only available in mock test mode');
+    });
+
+    it('fails startup in staging/sit if mock mode or payment simulation is enabled, or when sk_live_ is present', () => {
+      const prevAppEnv = process.env.APP_ENV;
+      const prevAllowSim = process.env.ALLOW_PAYMENT_SIMULATION;
+      const prevSecret = process.env.PAYSTACK_SECRET_KEY;
+
+      try {
+        process.env.NODE_ENV = 'test';
+        process.env.APP_ENV = 'staging';
+        process.env.PAYMENTS_MODE = 'mock';
+        delete process.env.PAYSTACK_SECRET_KEY;
+        expect(() => service.onModuleInit()).toThrow(
+          'PAYMENTS_MODE must be set to "live" outside local development and automated test environments.',
+        );
+
+        process.env.PAYMENTS_MODE = 'live';
+        process.env.ALLOW_PAYMENT_SIMULATION = 'true';
+        expect(() => service.onModuleInit()).toThrow(
+          'ALLOW_PAYMENT_SIMULATION cannot be enabled outside local development and automated test environments.',
+        );
+
+        delete process.env.APP_ENV;
+        process.env.NODE_ENV = 'test';
+        process.env.PAYMENTS_MODE = 'mock';
+        process.env.ALLOW_PAYMENT_SIMULATION = 'false';
+        process.env.PAYSTACK_SECRET_KEY = 'sk_live_dangerous_key';
+        expect(() => service.onModuleInit()).toThrow(
+          'Mock payments and payment simulation cannot be enabled when a live Paystack secret key (sk_live_*) is configured.',
+        );
+      } finally {
+        if (prevAppEnv === undefined) delete process.env.APP_ENV;
+        else process.env.APP_ENV = prevAppEnv;
+        if (prevAllowSim === undefined) delete process.env.ALLOW_PAYMENT_SIMULATION;
+        else process.env.ALLOW_PAYMENT_SIMULATION = prevAllowSim;
+        if (prevSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+        else process.env.PAYSTACK_SECRET_KEY = prevSecret;
+      }
+    });
+
+    it('refuses allowPaymentSimulation and client statusHint outside local dev/test or with sk_live_', () => {
+      const prevAppEnv = process.env.APP_ENV;
+      const prevAllowSim = process.env.ALLOW_PAYMENT_SIMULATION;
+      const prevSecret = process.env.PAYSTACK_SECRET_KEY;
+
+      try {
+        process.env.NODE_ENV = 'staging';
+        process.env.PAYMENTS_MODE = 'mock';
+        process.env.ALLOW_PAYMENT_SIMULATION = 'true';
+        expect((service as any).allowPaymentSimulation()).toBe(false);
+
+        const resolved = (service as any).resolveVerificationStatus(
+          {
+            provider: 'BANK_TRANSFER',
+            providerMode: 'mock',
+            status: 'PENDING',
+            responseSnapshot: {},
+          },
+          { reference: 'TH-UC-hint', gateway: 'BANK_TRANSFER', statusHint: 'success' },
+        );
+        expect(resolved).toBe('PENDING');
+
+        process.env.NODE_ENV = 'test';
+        process.env.PAYSTACK_SECRET_KEY = 'sk_live_prod';
+        expect((service as any).allowPaymentSimulation()).toBe(false);
+      } finally {
+        if (prevAppEnv === undefined) delete process.env.APP_ENV;
+        else process.env.APP_ENV = prevAppEnv;
+        if (prevAllowSim === undefined) delete process.env.ALLOW_PAYMENT_SIMULATION;
+        else process.env.ALLOW_PAYMENT_SIMULATION = prevAllowSim;
+        if (prevSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+        else process.env.PAYSTACK_SECRET_KEY = prevSecret;
+      }
+    });
+  });
+
+  describe('Phase 2.1 Group 2 (CYCLE-B-REV-02 & CYCLE-B-REV-04): Chargeback ledger & dispute outcomes', () => {
+    const buildDisputeHarness = (overrides?: {
+      attempt?: Record<string, any>;
+      standardOrders?: any[];
+      customOrders?: any[];
+      holdRow?: any;
+      standardRefund?: any;
+      customAllocations?: any[];
+      customRefundSum?: Prisma.Decimal | number | null;
+      liveCustomOrder?: any;
+      unfreezeHold?: jest.Mock;
+      postCustomOrderFinalRelease?: jest.Mock;
+      lockBrand?: jest.Mock;
+      reconcileRecoveries?: jest.Mock;
+    }) => {
+      let currentAttempt: Record<string, any> = {
+        id: 'attempt-rev24-1',
+        buyerId: 'buyer-1',
+        reference: 'TH-UC-rev24-1',
+        provider: 'PAYSTACK',
+        status: 'PAID',
+        amount: 10000,
+        settlementAmount: 10000,
+        currency: 'NGN',
+        settlementCurrency: 'NGN',
+        responseSnapshot: {
+          hasActivePaystackDispute: true,
+          paystackDisputes: { '9001': { outcome: 'OPEN' } },
+        },
+        ...(overrides?.attempt ?? {}),
+      };
+
+      const tx: any = {
+        $queryRaw: jest.fn(async () => [currentAttempt]),
+        paymentAttempt: {
+          findUnique: jest.fn(async () => currentAttempt),
+          update: jest.fn(async ({ data }: any) => {
+            currentAttempt = { ...currentAttempt, ...data };
+            return currentAttempt;
+          }),
+        },
+        order: {
+          findMany: jest.fn().mockResolvedValue(overrides?.standardOrders ?? []),
+        },
+        customOrder: {
+          findMany: jest.fn().mockResolvedValue(overrides?.customOrders ?? []),
+          findUnique: jest
+            .fn()
+            .mockResolvedValue(overrides?.liveCustomOrder ?? null),
+        },
+        escrowHold: {
+          findUnique: jest.fn().mockResolvedValue(overrides?.holdRow ?? null),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        standardOrderRefund: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue(overrides?.standardRefund ?? null),
+        },
+        customOrderLedgerAllocation: {
+          findMany: jest
+            .fn()
+            .mockResolvedValue(overrides?.customAllocations ?? []),
+          updateMany: jest.fn().mockResolvedValue({
+            count: (overrides?.customAllocations ?? []).length,
+          }),
+        },
+        customOrderQueueRefund: {
+          aggregate: jest.fn().mockResolvedValue({
+            _sum: { amount: overrides?.customRefundSum ?? null },
+          }),
+        },
+        paymentEvent: {
+          create: jest.fn().mockResolvedValue({}),
+        },
+        paymentAttemptRetryHistory: {
+          create: jest.fn().mockResolvedValue({}),
+        },
+        operationalAlert: {
+          upsert: jest.fn().mockResolvedValue({}),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+      };
+
+      const prisma = {
+        paymentAttempt: {
+          findUnique: tx.paymentAttempt.findUnique,
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        paymentEvent: {
+          create: jest.fn().mockResolvedValue({ id: 'pe-rev' }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        $transaction: jest.fn(async (cb: any) => cb(tx)),
+      } as any;
+
+      const standardEscrow = {
+        freezeHold: jest.fn().mockResolvedValue(undefined),
+        unfreezeHold: overrides?.unfreezeHold ?? jest.fn().mockResolvedValue(undefined),
+        lockHoldByOrderId: jest.fn().mockResolvedValue(overrides?.holdRow ?? null),
+      };
+      const brandBalance = {
+        raiseAdjustment: jest.fn().mockResolvedValue({ id: 'adj-rev' }),
+        lockBrand: overrides?.lockBrand ?? jest.fn().mockResolvedValue(undefined),
+        reconcileRecoveries:
+          overrides?.reconcileRecoveries ?? jest.fn().mockResolvedValue(undefined),
+      };
+      const ledgerService = {
+        postTransaction: jest.fn().mockResolvedValue({ id: 'ledger-rev' }),
+        postCustomOrderFinalRelease:
+          overrides?.postCustomOrderFinalRelease ??
+          jest.fn().mockResolvedValue({ id: 'ledger-final-rev' }),
+      };
+
+      const target = new PaymentService(
+        prisma,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'https://api.paystack.co',
+        undefined,
+        standardEscrow as any,
+        brandBalance as any,
+        ledgerService as any,
+      );
+
+      return {
+        target,
+        tx,
+        prisma,
+        standardEscrow,
+        brandBalance,
+        ledgerService,
+        getAttempt: () => currentAttempt,
+      };
+    };
+
+    it('REV-02: uses canonical BRAND_WALLET account on standard chargebacks and ignores FAILED refunds on partial chargebacks', async () => {
+      const holdRow = {
+        id: 'hold-rev2-std',
+        orderId: 'order-std-1',
+        brandId: 'brand-std-1',
+        currency: 'NGN',
+        totalAmount: new Prisma.Decimal('10000.00'),
+        firstReleasedAt: new Date('2026-11-20T10:00:00.000Z'),
+        firstReleaseAmount: new Prisma.Decimal('5000.00'),
+        firstReleaseCommissionAmount: new Prisma.Decimal('500.00'),
+        firstReleaseNetAmount: new Prisma.Decimal('4500.00'),
+        secondReleasedAt: null,
+        secondReleaseAmount: new Prisma.Decimal('5000.00'),
+        secondReleaseCommissionAmount: new Prisma.Decimal('500.00'),
+        secondReleaseNetAmount: new Prisma.Decimal('4500.00'),
+        status: EscrowHoldStatus.PARTIALLY_RELEASED,
+        frozenAt: null,
+        frozenById: null,
+      };
+
+      const failedRefundHarness = buildDisputeHarness({
+        standardOrders: [
+          {
+            id: 'order-std-1',
+            brandId: 'brand-std-1',
+            totalAmount: new Prisma.Decimal('10000.00'),
+            currency: 'NGN',
+          },
+        ],
+        holdRow,
+        standardRefund: {
+          status: 'FAILED',
+          settlementAmount: new Prisma.Decimal('10000.00'),
+        },
+      });
+
+      await (failedRefundHarness.target as any).processPaystackDisputeWebhook(
+        failedRefundHarness.getAttempt(),
+        {
+          event: 'charge.dispute.resolve',
+          data: {
+            id: 9001,
+            refund_amount: 800000, // 8000 NGN partial chargeback
+            currency: 'NGN',
+            status: 'resolved',
+            resolution: 'merchant-lost',
+            transaction: { reference: 'TH-UC-rev24-1', amount: 1000000 },
+          },
+        },
+        'charge.dispute.resolve',
+        'evt-std-lost',
+        'corr-std-lost',
+      );
+
+      // Unreleased 5000 absorbs first, remaining 3000 from 5000 released gross -> 2700 net, 300 commission
+      expect(failedRefundHarness.brandBalance.raiseAdjustment).toHaveBeenCalledWith(
+        failedRefundHarness.tx,
+        expect.objectContaining({
+          brandId: 'brand-std-1',
+          type: 'CHARGEBACK',
+          amount: new Prisma.Decimal('2700.00'),
+        }),
+      );
+      const ledgerArg =
+        failedRefundHarness.ledgerService.postTransaction.mock.calls[0][1];
+      expect(ledgerArg.lines).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'BRAND_WALLET:brand-std-1',
+            direction: 'DEBIT',
+            amount: new Prisma.Decimal('2700.00'),
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM:STANDARD_ORDER_ESCROW',
+            direction: 'DEBIT',
+            amount: new Prisma.Decimal('5000.00'),
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM:PLATFORM_COMMISSION_REVENUE',
+            direction: 'DEBIT',
+            amount: new Prisma.Decimal('300.00'),
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM:GATEWAY_RECEIVABLES',
+            direction: 'CREDIT',
+            amount: new Prisma.Decimal('8000.00'),
+          }),
+        ]),
+      );
+      expect(
+        ledgerArg.lines.some((line: any) =>
+          String(line.code).startsWith('BRAND:'),
+        ),
+      ).toBe(false);
+
+      // Active SETTLED refund reduces chargeback exposure
+      const settledRefundHarness = buildDisputeHarness({
+        standardOrders: [
+          {
+            id: 'order-std-1',
+            brandId: 'brand-std-1',
+            totalAmount: new Prisma.Decimal('10000.00'),
+            currency: 'NGN',
+          },
+        ],
+        holdRow,
+        standardRefund: {
+          status: 'SETTLED',
+          settlementAmount: new Prisma.Decimal('10000.00'),
+        },
+      });
+      await (settledRefundHarness.target as any).processPaystackDisputeWebhook(
+        settledRefundHarness.getAttempt(),
+        {
+          event: 'charge.dispute.resolve',
+          data: {
+            id: 9001,
+            refund_amount: 1000000,
+            currency: 'NGN',
+            status: 'resolved',
+            resolution: 'merchant-lost',
+            transaction: { reference: 'TH-UC-rev24-1', amount: 1000000 },
+          },
+        },
+        'charge.dispute.resolve',
+        'evt-std-settled',
+        'corr-std-settled',
+      );
+      expect(settledRefundHarness.brandBalance.raiseAdjustment).not.toHaveBeenCalled();
+      expect(settledRefundHarness.ledgerService.postTransaction).not.toHaveBeenCalled();
+    });
+
+    it('REV-02: posts balanced custom-order REVERSAL ledger using split allocations, excludes PLACEMENT_CAPTURE and FAILED refunds, and is idempotent on replay', async () => {
+      const customHarness = buildDisputeHarness({
+        attempt: {
+          amount: 20000,
+          settlementAmount: 20000,
+        },
+        customOrders: [
+          {
+            id: 'co-1',
+            brandId: 'brand-custom-1',
+            buyerPriceSummaryJson: { grandTotal: 20000 },
+            currency: 'NGN',
+          },
+        ],
+        customAllocations: [
+          {
+            id: 'alloc-place',
+            allocationType: CustomOrderLedgerAllocationType.PLACEMENT_CAPTURE,
+            status: CustomOrderLedgerAllocationStatus.HELD,
+            amount: new Prisma.Decimal('20000.00'),
+            commissionAmount: new Prisma.Decimal('2000.00'),
+            netBrandAmount: new Prisma.Decimal('18000.00'),
+            payoutId: null,
+            paidOutAt: null,
+          },
+          {
+            id: 'alloc-accept',
+            allocationType:
+              CustomOrderLedgerAllocationType.BRAND_ACCEPTANCE_PORTION,
+            status: CustomOrderLedgerAllocationStatus.PAID_OUT,
+            amount: new Prisma.Decimal('10000.00'),
+            commissionAmount: new Prisma.Decimal('1000.00'),
+            netBrandAmount: new Prisma.Decimal('9000.00'),
+            payoutId: 'payout-1',
+            paidOutAt: new Date('2026-11-25T10:00:00.000Z'),
+          },
+          {
+            id: 'alloc-final',
+            allocationType:
+              CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+            status: CustomOrderLedgerAllocationStatus.HELD,
+            amount: new Prisma.Decimal('10000.00'),
+            commissionAmount: new Prisma.Decimal('1000.00'),
+            netBrandAmount: new Prisma.Decimal('9000.00'),
+            payoutId: null,
+            paidOutAt: null,
+          },
+        ],
+        customRefundSum: new Prisma.Decimal('5000.00'),
+      });
+
+      await (customHarness.target as any).processPaystackDisputeWebhook(
+        customHarness.getAttempt(),
+        {
+          event: 'charge.dispute.resolve',
+          data: {
+            id: 9001,
+            refund_amount: 2000000,
+            currency: 'NGN',
+            status: 'resolved',
+            resolution: 'merchant-lost',
+            transaction: { reference: 'TH-UC-rev24-1', amount: 2000000 },
+          },
+        },
+        'charge.dispute.resolve',
+        'evt-custom-lost',
+        'corr-custom-lost',
+      );
+
+      expect(customHarness.tx.customOrderQueueRefund.aggregate).toHaveBeenCalledWith({
+        where: {
+          customOrderId: 'co-1',
+          status: { notIn: ['FAILED', 'CANCELLED', 'REJECTED'] },
+        },
+        _sum: { amount: true },
+      });
+
+      // Exposure = min(20000, 20000 - 5000) = 15000; unreleased = 10000; releasedDebitTotal = 5000 (4500 net, 500 commission)
+      expect(customHarness.brandBalance.raiseAdjustment).toHaveBeenCalledWith(
+        customHarness.tx,
+        expect.objectContaining({
+          brandId: 'brand-custom-1',
+          type: 'CHARGEBACK',
+          customOrderId: 'co-1',
+          amount: new Prisma.Decimal('4500.00'),
+          sourceKey: 'paystack-chargeback:9001:custom:co-1',
+        }),
+      );
+      expect(customHarness.ledgerService.postTransaction).toHaveBeenCalledWith(
+        customHarness.tx,
+        expect.objectContaining({
+          idempotencyKey: 'ledger:chargeback:9001:custom:co-1',
+          type: 'REVERSAL',
+          referenceType: 'CustomOrder',
+          referenceId: 'co-1',
+          totalAmount: new Prisma.Decimal('15000.00'),
+          lines: expect.arrayContaining([
+            expect.objectContaining({
+              code: 'SYSTEM:CUSTOM_ORDER_ESCROW',
+              direction: 'DEBIT',
+              amount: new Prisma.Decimal('10000.00'),
+            }),
+            expect.objectContaining({
+              code: 'SYSTEM:PLATFORM_COMMISSION_REVENUE',
+              direction: 'DEBIT',
+              amount: new Prisma.Decimal('500.00'),
+            }),
+            expect.objectContaining({
+              code: 'BRAND_WALLET:brand-custom-1',
+              direction: 'DEBIT',
+              amount: new Prisma.Decimal('4500.00'),
+            }),
+            expect.objectContaining({
+              code: 'SYSTEM:GATEWAY_RECEIVABLES',
+              direction: 'CREDIT',
+              amount: new Prisma.Decimal('15000.00'),
+            }),
+          ]),
+        }),
+      );
+
+      // Replay must be ignored via priorOutcome === 'LOST'
+      customHarness.brandBalance.raiseAdjustment.mockClear();
+      customHarness.ledgerService.postTransaction.mockClear();
+      await (customHarness.target as any).processPaystackDisputeWebhook(
+        customHarness.getAttempt(),
+        {
+          event: 'charge.dispute.resolve',
+          data: {
+            id: 9001,
+            refund_amount: 2000000,
+            currency: 'NGN',
+            status: 'resolved',
+            resolution: 'merchant-lost',
+            transaction: { reference: 'TH-UC-rev24-1', amount: 2000000 },
+          },
+        },
+        'charge.dispute.resolve',
+        'evt-custom-lost-replay',
+        'corr-custom-lost-replay',
+      );
+      expect(customHarness.brandBalance.raiseAdjustment).not.toHaveBeenCalled();
+      expect(customHarness.ledgerService.postTransaction).not.toHaveBeenCalled();
+    });
+
+    it('REV-04: fails closed on unrecognized charge.dispute.resolve outcomes without marking webhook processed', async () => {
+      const markProcessedSpy = jest.fn();
+      const harness = buildDisputeHarness({
+        standardOrders: [
+          {
+            id: 'order-unrec-1',
+            brandId: 'brand-unrec-1',
+            totalAmount: new Prisma.Decimal('10000.00'),
+            currency: 'NGN',
+          },
+        ],
+      });
+      jest
+        .spyOn(harness.target as any, 'markProviderEventProcessed')
+        .mockImplementation(markProcessedSpy);
+
+      await expect(
+        (harness.target as any).processWebhookPayload(
+          'PAYSTACK',
+          {
+            event: 'charge.dispute.resolve',
+            data: {
+              id: 9001,
+              refund_amount: 1000000,
+              currency: 'NGN',
+              status: 'resolved',
+              resolution: 'pending-bank-arbitration',
+              transaction: { reference: 'TH-UC-rev24-1', amount: 1000000 },
+            },
+          },
+          'TH-UC-rev24-1',
+          'evt-unrecognized-1',
+          { source: 'QUEUE', correlationId: 'corr-unrec-1' },
+        ),
+      ).rejects.toThrow(ConflictException);
+
+      expect(harness.standardEscrow.freezeHold).toHaveBeenCalledWith(
+        harness.tx,
+        'order-unrec-1',
+        'system-paystack-dispute',
+        'PAYSTACK_DISPUTE:9001',
+      );
+      expect(harness.standardEscrow.unfreezeHold).not.toHaveBeenCalled();
+      expect(harness.brandBalance.raiseAdjustment).not.toHaveBeenCalled();
+      expect(harness.getAttempt().responseSnapshot.hasActivePaystackDispute).toBe(
+        true,
+      );
+      expect(harness.tx.paymentEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            type: 'PAYSTACK_DISPUTE_UNRECOGNIZED_OUTCOME',
+            processedAt: null,
+          }),
+        }),
+      );
+      expect(harness.tx.operationalAlert.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { dedupeKey: 'paystack-dispute-unrecognized:9001' },
+        }),
+      );
+      expect(markProcessedSpy).not.toHaveBeenCalled();
+    });
+
+    it('REV-04: merchant-won restores eligible HELD allocations on COMPLETED custom order and respects open custom disputes', async () => {
+      const wonHarness = buildDisputeHarness({
+        customOrders: [
+          {
+            id: 'co-won-1',
+            brandId: 'brand-won-1',
+            buyerPriceSummaryJson: { grandTotal: 12000 },
+            currency: 'NGN',
+          },
+        ],
+        liveCustomOrder: {
+          id: 'co-won-1',
+          brandId: 'brand-won-1',
+          currency: 'NGN',
+          status: CustomOrderStatus.COMPLETED,
+          paymentStatus: 'PAID',
+          cancelledAt: null,
+          disputes: [],
+        },
+        customAllocations: [
+          {
+            id: 'alloc-won-accept',
+            allocationType:
+              CustomOrderLedgerAllocationType.BRAND_ACCEPTANCE_PORTION,
+            status: CustomOrderLedgerAllocationStatus.HELD,
+            currency: 'NGN',
+            amount: new Prisma.Decimal('6000.00'),
+            commissionAmount: new Prisma.Decimal('600.00'),
+            netBrandAmount: new Prisma.Decimal('5400.00'),
+          },
+          {
+            id: 'alloc-won-final',
+            allocationType:
+              CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+            status: CustomOrderLedgerAllocationStatus.HELD,
+            currency: 'NGN',
+            amount: new Prisma.Decimal('6000.00'),
+            commissionAmount: new Prisma.Decimal('600.00'),
+            netBrandAmount: new Prisma.Decimal('5400.00'),
+          },
+        ],
+      });
+
+      await (wonHarness.target as any).processPaystackDisputeWebhook(
+        wonHarness.getAttempt(),
+        {
+          event: 'charge.dispute.resolve',
+          data: {
+            id: 9001,
+            refund_amount: 1200000,
+            currency: 'NGN',
+            status: 'resolved',
+            resolution: 'merchant-won',
+            transaction: { reference: 'TH-UC-rev24-1', amount: 1200000 },
+          },
+        },
+        'charge.dispute.resolve',
+        'evt-won-1',
+        'corr-won-1',
+      );
+
+      expect(
+        wonHarness.tx.customOrderLedgerAllocation.updateMany,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: { in: ['alloc-won-accept', 'alloc-won-final'] },
+            status: CustomOrderLedgerAllocationStatus.HELD,
+          },
+          data: expect.objectContaining({
+            status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+          }),
+        }),
+      );
+      expect(
+        wonHarness.ledgerService.postCustomOrderFinalRelease,
+      ).toHaveBeenCalledWith(
+        wonHarness.tx,
+        expect.objectContaining({
+          customOrderId: 'co-won-1',
+          brandId: 'brand-won-1',
+          amount: 6000,
+          commissionAmount: 600,
+          netBrandAmount: 5400,
+        }),
+      );
+      expect(wonHarness.brandBalance.lockBrand).toHaveBeenCalledWith(
+        wonHarness.tx,
+        'brand-won-1',
+      );
+      expect(wonHarness.brandBalance.reconcileRecoveries).toHaveBeenCalledWith(
+        wonHarness.tx,
+        'brand-won-1',
+        'NGN',
+      );
+
+      // Open custom dispute blocks restoration even if bank dispute was won
+      const blockedByCustomDispute = buildDisputeHarness({
+        customOrders: [
+          {
+            id: 'co-blocked-1',
+            brandId: 'brand-won-1',
+            buyerPriceSummaryJson: { grandTotal: 12000 },
+            currency: 'NGN',
+          },
+        ],
+        liveCustomOrder: {
+          id: 'co-blocked-1',
+          brandId: 'brand-won-1',
+          currency: 'NGN',
+          status: CustomOrderStatus.IN_PRODUCTION,
+          paymentStatus: 'PAID',
+          cancelledAt: null,
+          disputes: [{ id: 'custom-dispute-open' }],
+        },
+        customAllocations: [
+          {
+            id: 'alloc-blocked',
+            allocationType:
+              CustomOrderLedgerAllocationType.BRAND_ACCEPTANCE_PORTION,
+            status: CustomOrderLedgerAllocationStatus.HELD,
+            amount: new Prisma.Decimal('6000.00'),
+            commissionAmount: new Prisma.Decimal('600.00'),
+            netBrandAmount: new Prisma.Decimal('5400.00'),
+          },
+        ],
+      });
+
+      await (blockedByCustomDispute.target as any).processPaystackDisputeWebhook(
+        blockedByCustomDispute.getAttempt(),
+        {
+          event: 'charge.dispute.resolve',
+          data: {
+            id: 9001,
+            refund_amount: 1200000,
+            currency: 'NGN',
+            status: 'resolved',
+            resolution: 'merchant-won',
+            transaction: { reference: 'TH-UC-rev24-1', amount: 1200000 },
+          },
+        },
+        'charge.dispute.resolve',
+        'evt-won-blocked',
+        'corr-won-blocked',
+      );
+
+      expect(
+        blockedByCustomDispute.tx.customOrderLedgerAllocation.updateMany,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Phase 2.1 Group 3 (CYCLE-B-REV-05): Terminal late capture & card validation mismatch', () => {
+    it('REV-05: verifyPayment inspects terminal Paystack attempts live, flags late capture without auto-fulfilling, and returns safe recovery copy', async () => {
+      let storedAttempt: any = {
+        id: 'attempt-term-verify',
+        buyerId: 'buyer-1',
+        reference: 'TH-UC-term-verify',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        checkoutSessionId: 'session-term-1',
+        status: 'EXPIRED',
+        amount: 14500,
+        settlementAmount: 14500,
+        currency: 'NGN',
+        settlementCurrency: 'NGN',
+        correlationId: 'corr-term-verify',
+        responseSnapshot: {},
+      };
+
+      const tx: any = {
+        $queryRaw: jest.fn(async () => [storedAttempt]),
+        paymentAttempt: {
+          update: jest.fn(async ({ data }: any) => {
+            storedAttempt = { ...storedAttempt, ...data };
+            return storedAttempt;
+          }),
+        },
+        paymentEvent: {
+          create: jest.fn().mockResolvedValue({}),
+        },
+        paymentAttemptRetryHistory: {
+          create: jest.fn().mockResolvedValue({}),
+        },
+        operationalAlert: {
+          upsert: jest.fn().mockResolvedValue({}),
+        },
+      };
+
+      const prisma = {
+        paymentAttempt: {
+          findUnique: jest.fn(async () => storedAttempt),
+          update: jest.fn(async ({ data }: any) => {
+            storedAttempt = { ...storedAttempt, ...data };
+            return storedAttempt;
+          }),
+        },
+        $transaction: jest.fn(async (cb: any) => cb(tx)),
+      } as any;
+
+      const target = new PaymentService(
+        prisma,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      jest.spyOn(target as any, 'verifyPaystackAttempt').mockResolvedValue({
+        status: 'PAID',
+        rawStatus: 'success',
+        reference: 'TH-UC-term-verify',
+        transactionId: 'pstx-late-99',
+        amount: 14500,
+        currency: 'NGN',
+        channel: 'card',
+        paidAt: '2026-12-01T01:00:00Z',
+      });
+      const finalizeSpy = jest
+        .spyOn(target as any, 'finalizeUnifiedCheckoutAttempt')
+        .mockResolvedValue(null);
+
+      const res = await target.verifyPayment(
+        { reference: 'TH-UC-term-verify', gateway: 'PAYSTACK' } as any,
+        'buyer-1',
+      );
+
+      expect(finalizeSpy).not.toHaveBeenCalled();
+      expect(res.success).toBe(false);
+      expect(res.status).toBe('EXPIRED');
+      expect(res.gatewayResponse).toContain(
+        'Fulfillment did not run; refund or reconciliation is queued.',
+      );
+      expect(tx.paymentEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            type: 'LATE_PAYMENT_ON_TERMINAL_ATTEMPT',
+            source: 'verify-explicit',
+          }),
+        }),
+      );
+      expect(storedAttempt.responseSnapshot).toMatchObject({
+        requiresRefundOrManualReconciliation: true,
+        lateCaptureRecoveryState: 'PENDING_RECOVERY_REVIEW',
+        lateCaptureDisposition: 'TERMINAL_REFUND_OR_RECONCILE',
+      });
+    });
+
+    it('REV-05: reconcileStalePaymentAttempts recovers eligible expired PAID session, flags superseded expired PAID, and sweeps unchecked terminal attempts', async () => {
+      const expiredRecoverable = {
+        id: 'attempt-recov',
+        buyerId: 'buyer-1',
+        reference: 'TH-UC-recov',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        checkoutSessionId: 'sess-recov',
+        status: 'PENDING',
+        amount: 9000,
+        settlementAmount: 9000,
+        currency: 'NGN',
+        settlementCurrency: 'NGN',
+        expiresAt: new Date(Date.now() - 60000),
+        responseSnapshot: {},
+      };
+      const expiredSuperseded = {
+        id: 'attempt-super',
+        buyerId: 'buyer-1',
+        reference: 'TH-UC-super',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        checkoutSessionId: 'sess-super',
+        status: 'PENDING',
+        amount: 9000,
+        settlementAmount: 9000,
+        currency: 'NGN',
+        settlementCurrency: 'NGN',
+        expiresAt: new Date(Date.now() - 60000),
+        responseSnapshot: { supersededAt: '2026-12-01T00:10:00Z' },
+      };
+      const terminalUnchecked = {
+        id: 'attempt-term-sweep',
+        buyerId: 'buyer-2',
+        reference: 'TH-UC-sweep',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        checkoutSessionId: 'sess-sweep',
+        status: 'CANCELLED',
+        amount: 5000,
+        settlementAmount: 5000,
+        currency: 'NGN',
+        settlementCurrency: 'NGN',
+        responseSnapshot: {},
+      };
+
+      const prisma = {
+        paymentAttempt: {
+          findMany: jest
+            .fn()
+            .mockResolvedValueOnce([expiredRecoverable, expiredSuperseded])
+            .mockResolvedValueOnce([terminalUnchecked]),
+          findUnique: jest.fn(async ({ where }: any) =>
+            where.reference === 'TH-UC-sweep' ? terminalUnchecked : null,
+          ),
+          update: jest.fn().mockResolvedValue(terminalUnchecked),
+        },
+        checkoutSession: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'sess-recov',
+            status: CheckoutSessionStatus.PAYMENT_PROCESSING,
+            inventoryReservations: [
+              {
+                status: InventoryReservationStatus.RESERVED,
+                expiresAt: new Date(Date.now() + 600000),
+              },
+            ],
+            lines: [],
+          }),
+        },
+      } as any;
+
+      const target = new PaymentService(
+        prisma,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      jest.spyOn(target as any, 'resolveAttemptVerification').mockResolvedValue({
+        nextStatus: 'PAID',
+        awaitingProviderConfirmation: false,
+        providerTransactionId: 'pstx-stale-1',
+        eventPayload: { status: 'success' },
+        responseSnapshotPatch: {
+          providerVerificationAmount: 9000,
+          providerVerificationCurrency: 'NGN',
+        },
+      });
+      const applyStatusSpy = jest
+        .spyOn(target as any, 'applyAttemptStatus')
+        .mockImplementation(async (ref: any, _uid: any, status: any) => ({
+          ...(ref === 'TH-UC-recov' ? expiredRecoverable : expiredSuperseded),
+          status,
+        }));
+      const finalizeSpy = jest
+        .spyOn(target as any, 'finalizeUnifiedCheckoutAttempt')
+        .mockResolvedValue({});
+      const recordLateSpy = jest
+        .spyOn(target as any, 'recordLatePaymentOnTerminalAttempt')
+        .mockResolvedValue(undefined);
+      jest.spyOn(target as any, 'verifyPaystackAttempt').mockResolvedValue({
+        status: 'PAID',
+        rawStatus: 'success',
+        reference: 'TH-UC-sweep',
+        transactionId: 'pstx-sweep-1',
+        amount: 5000,
+        currency: 'NGN',
+        channel: 'card',
+        paidAt: '2026-12-01T01:05:00Z',
+      });
+
+      const summary = await target.reconcileStalePaymentAttempts(
+        { limit: 20 } as any,
+        'system-cron',
+      );
+
+      expect(applyStatusSpy).toHaveBeenCalledWith(
+        'TH-UC-recov',
+        '',
+        'PAID',
+        'reconcile',
+        expect.anything(),
+      );
+      expect(finalizeSpy).toHaveBeenCalledWith('TH-UC-recov', 'buyer-1');
+      expect(applyStatusSpy).toHaveBeenCalledWith(
+        'TH-UC-super',
+        '',
+        'EXPIRED',
+        'reconcile',
+        expect.anything(),
+      );
+      expect(recordLateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ reference: 'TH-UC-super' }),
+        'PAYSTACK',
+        expect.anything(),
+        9000,
+        'NGN',
+        'pstx-stale-1',
+        expect.stringContaining('reconcile:TH-UC-super'),
+        expect.any(String),
+        'cron-reconcile',
+      );
+      expect(recordLateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ reference: 'TH-UC-sweep' }),
+        'PAYSTACK',
+        expect.anything(),
+        5000,
+        'NGN',
+        'pstx-sweep-1',
+        expect.stringContaining('cron-reconcile:TH-UC-sweep'),
+        expect.any(String),
+        'cron-reconcile',
+      );
+      expect(summary.reconciled).toEqual(
+        expect.arrayContaining(['TH-UC-recov:PENDING->PAID', 'TH-UC-super:PENDING->EXPIRED']),
+      );
+    });
+
+    it('REV-05: rejects mismatched card validationSessionId on idempotency session reuse', () => {
+      expect(() =>
+        (service as any).assertExistingSessionMatchesRequest(
+          { buyerId: 'buyer-1', paymentMethod: PaymentMethod.PAYSTACK },
+          { channel: 'card', cardValidationSessionId: 'val-sess-A' },
+          {
+            userId: 'buyer-1',
+            paymentMethod: PaymentMethod.PAYSTACK,
+            shippingState: null,
+            paymentData: {},
+            gatewayPaymentData: { channel: 'card' },
+            validationSessionId: 'val-sess-B',
+          },
+        ),
+      ).toThrow('Card validation session changed for an existing idempotency key');
+    });
+
+    it('REV-05: reconcileLateCaptureToPaid atomically reverses unapplied funds, marks PAID, finalizes checkout, and rejects expired/consumed custom intents or refunded recoveries', async () => {
+      const recoveryRow: Record<string, any> = {
+        id: 'rec-paid-1',
+        paymentAttemptId: 'attempt-late-ok',
+        paymentReference: 'TH-UC-RECON-OK',
+        buyerId: 'buyer-1',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        captureAmount: new Prisma.Decimal('20000.00'),
+        captureCurrency: 'NGN',
+        disposition: 'TERMINAL_REFUND_OR_RECONCILE',
+        discoverySource: 'webhook-reconcile',
+        status: 'DETECTED',
+        unappliedLedgerTxId: 'ltx-unapp-1',
+      };
+      const attemptRow: Record<string, any> = {
+        id: 'attempt-late-ok',
+        reference: 'TH-UC-RECON-OK',
+        buyerId: 'buyer-1',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        checkoutSessionId: 'sess-ok',
+        status: 'EXPIRED',
+        amount: new Prisma.Decimal('20000.00'),
+        currency: 'NGN',
+        orderIds: [],
+        responseSnapshot: {
+          lateProviderCaptureDetectedAt: '2026-12-01T00:10:00Z',
+          lateCaptureRecoveryState: 'PENDING_RECOVERY_REVIEW',
+          requiresRefundOrManualReconciliation: true,
+        },
+      };
+      const tx: any = {
+        $queryRaw: jest.fn().mockResolvedValue([attemptRow]),
+        standardOrderRefund: { count: jest.fn().mockResolvedValue(0) },
+        customOrderQueueRefund: { count: jest.fn().mockResolvedValue(0) },
+        checkoutSession: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'sess-ok',
+            status: CheckoutSessionStatus.PAYMENT_PROCESSING,
+            expiresAt: new Date(Date.now() + 600000),
+            inventoryReservations: [],
+            lines: [
+              {
+                id: 'line-c-1',
+                lineType: 'CUSTOM_ORDER',
+                status: 'PENDING',
+                quantity: 1,
+                orderId: null,
+                customOrderId: null,
+                checkoutIntentId: 'intent-valid-1',
+              },
+            ],
+          }),
+        },
+        paymentAttemptCheckoutIntentLink: {
+          findMany: jest.fn().mockResolvedValue([{ checkoutIntentId: 'intent-valid-1' }]),
+        },
+        customOrderCheckoutIntent: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'intent-valid-1',
+              buyerId: 'buyer-1',
+              configurationId: 'cfg-1',
+              expiresAt: new Date(Date.now() + 600000),
+              consumedAt: null,
+            },
+          ]),
+        },
+        customOrderConfiguration: {
+          findMany: jest.fn().mockResolvedValue([{ id: 'cfg-1', isActive: true }]),
+        },
+        customOrder: { findMany: jest.fn().mockResolvedValue([]) },
+        customOrderCheckoutSession: { findMany: jest.fn().mockResolvedValue([]) },
+        paymentAttempt: {
+          update: jest.fn(async ({ data }: any) => {
+            Object.assign(attemptRow, data);
+            return { ...attemptRow };
+          }),
+        },
+        lateCaptureRecovery: {
+          findFirst: jest.fn(async () => ({ ...recoveryRow })),
+          update: jest.fn(async ({ data }: any) => {
+            Object.assign(recoveryRow, data);
+            return { ...recoveryRow };
+          }),
+        },
+        paymentEvent: { create: jest.fn().mockResolvedValue({}) },
+        operationalAlert: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        adminAuditLog: { create: jest.fn().mockResolvedValue({}) },
+      };
+      const prisma: any = {
+        ...tx,
+        $transaction: jest.fn(async (cb: any) => cb(tx)),
+        paymentAttempt: {
+          ...tx.paymentAttempt,
+          findUnique: jest.fn().mockResolvedValue(attemptRow),
+        },
+        lateCaptureRecovery: {
+          findFirst: jest.fn(async () => ({
+            ...recoveryRow,
+            paymentAttempt: attemptRow,
+          })),
+        },
+      };
+      const ledgerService: any = {
+        postLateCaptureUnappliedReceived: jest.fn(),
+        postLateCaptureReconciliationReversal: jest
+          .fn()
+          .mockResolvedValue({ id: 'ltx-rev-1' }),
+      };
+      const recoverySvc = new (require('src/finance/late-capture-recovery.service').LateCaptureRecoveryService)(
+        prisma,
+        ledgerService,
+      );
+      const target = new PaymentService(
+        prisma,
+        {
+          resolveSettlement: jest.fn().mockResolvedValue({
+            settlementCurrency: 'NGN',
+            settlementAmount: 20000,
+            exchangeRateSnapshotId: null,
+          }),
+        } as any,
+        {} as any,
+        {} as any,
+        { emit: jest.fn() } as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ledgerService,
+        recoverySvc,
+      );
+      const finalizeInTxSpy = jest
+        .spyOn(target as any, 'finalizeUnifiedCheckoutInTx')
+        .mockResolvedValue({
+          checkoutSessionId: 'sess-ok',
+          orderIds: [],
+          customOrderIds: ['co-new-1'],
+          summary: {
+            currency: 'NGN',
+            items: [],
+            subtotal: 20000,
+            shippingCost: 0,
+            discount: 0,
+            grandTotal: 20000,
+            shippingName: 'Buyer',
+            shippingCity: 'Lagos',
+            shippingState: 'Lagos',
+          },
+        });
+      jest
+        .spyOn(target as any, 'postUnifiedCheckoutFinalizationSideEffects')
+        .mockResolvedValue(undefined);
+
+      const reconciled = await target.reconcileLateCaptureToPaid(
+        'TH-UC-RECON-OK',
+        'admin-1',
+        { note: 'Intent valid and confirmed', expectedReference: 'TH-UC-RECON-OK' },
+      );
+
+      expect(ledgerService.postLateCaptureReconciliationReversal).toHaveBeenCalledTimes(1);
+      expect(finalizeInTxSpy).toHaveBeenCalledTimes(1);
+      expect(reconciled.status).toBe('RECONCILED_PAID');
+      expect(attemptRow.status).toBe('PAID');
+      expect(attemptRow.responseSnapshot.requiresRefundOrManualReconciliation).toBe(false);
+
+      // Consumed or expired custom intent must refuse fulfillment safety check
+      tx.customOrderCheckoutIntent.findMany.mockResolvedValue([
+        {
+          id: 'intent-valid-1',
+          buyerId: 'buyer-1',
+          configurationId: 'cfg-1',
+          expiresAt: new Date(Date.now() - 1000),
+          consumedAt: new Date(),
+        },
+      ]);
+      const canFulfill = await (target as any).canExpiredAttemptStillFulfillSafely(
+        {
+          ...attemptRow,
+          status: 'EXPIRED',
+          responseSnapshot: {},
+        },
+        new Date(),
+      );
+      expect(canFulfill).toBe(false);
+    });
+
+    it('REV-05: reconcileTerminalLateCaptures sweeps attempts older than 24h without single-check permanent skip and surfaces refund states cleanly to buyers', async () => {
+      const oldUnchecked = {
+        id: 'attempt-old-45d',
+        buyerId: 'buyer-1',
+        reference: 'TH-UC-OLD-45D',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        subjectType: PaymentSubjectType.STANDARD_ORDER,
+        status: 'EXPIRED',
+        amount: 7500,
+        currency: 'NGN',
+        lateCaptureCheckCount: 1,
+        lateCaptureNextCheckAt: new Date(Date.now() - 1000),
+        updatedAt: new Date(Date.now() - 45 * 24 * 60 * 60 * 1000),
+        responseSnapshot: { lateCaptureCheckedAt: '2026-10-15T00:00:00Z' },
+      };
+      const prisma: any = {
+        paymentAttempt: {
+          findMany: jest.fn().mockResolvedValue([oldUnchecked]),
+          update: jest.fn().mockResolvedValue(oldUnchecked),
+        },
+      };
+      const target = new PaymentService(
+        prisma,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+      jest.spyOn(target as any, 'verifyPaystackAttempt').mockResolvedValue({
+        status: 'PROCESSING',
+        rawStatus: 'abandoned',
+      });
+
+      const sweep = await (target as any).reconcileTerminalLateCaptures(50, new Date());
+      expect(sweep.scanned).toBe(1);
+      expect(prisma.paymentAttempt.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'attempt-old-45d' },
+          data: expect.objectContaining({
+            lateCaptureCheckCount: 2,
+            lateCaptureNextCheckAt: expect.any(Date),
+          }),
+        }),
+      );
+
+      const verifyRes = (target as any).buildUnifiedVerifyResult(
+        {
+          id: 'att-ref-1',
+          reference: 'TH-UC-REFUNDED',
+          status: 'EXPIRED',
+          amount: 7500,
+          currency: 'NGN',
+          settlementCurrency: 'NGN',
+          settlementAmount: 7500,
+          providerMode: 'live',
+          responseSnapshot: {
+            requiresRefundOrManualReconciliation: false,
+            lateCaptureRecoveryState: 'REFUNDED',
+          },
+        },
+        false,
+      );
+      expect(verifyRes.lateRecoveryStatus).toBe('REFUNDED');
+      expect(verifyRes.gatewayResponse).toContain('has been refunded');
+    });
+
+    it('REV-04 + Dispute Outcomes + Severities: handles Paystack customer-won, emits CRITICAL/ERROR severities, and calls postCustomOrderImmediateRelease idempotently on merchant-won', async () => {
+      const ledgerMock = {
+        postCustomOrderImmediateRelease: jest.fn().mockResolvedValue({ id: 'ltx-imm-1' }),
+        postCustomOrderFinalRelease: jest.fn().mockResolvedValue({ id: 'ltx-fin-1' }),
+        postTransaction: jest.fn().mockResolvedValue({ id: 'ltx-cb-1' }),
+      };
+
+      const makeTx = (attemptSnap: any, hasExistingImmTx = false) => {
+        const lockedAttemptRow = {
+          id: 'attempt-disp-custom',
+          buyerId: 'buyer-1',
+          reference: 'TH-UC-CUSTOM-DISP',
+          provider: 'PAYSTACK',
+          status: 'PAID',
+          amount: 30000,
+          settlementAmount: 30000,
+          currency: 'NGN',
+          settlementCurrency: 'NGN',
+          responseSnapshot: attemptSnap,
+        };
+        const tx: any = {
+          $queryRaw: jest.fn().mockResolvedValue([lockedAttemptRow]),
+          paymentAttempt: {
+            findUnique: jest.fn().mockResolvedValue(lockedAttemptRow),
+            update: jest.fn().mockResolvedValue({}),
+          },
+          order: { findMany: jest.fn().mockResolvedValue([]) },
+          customOrder: {
+            findMany: jest.fn().mockResolvedValue([
+              {
+                id: 'co-disp-1',
+                brandId: 'brand-1',
+                currency: 'NGN',
+                buyerPriceSummaryJson: { grandTotal: 30000 },
+              },
+            ]),
+            findUnique: jest.fn().mockResolvedValue({
+              id: 'co-disp-1',
+              brandId: 'brand-1',
+              currency: 'NGN',
+              status: CustomOrderStatus.ACCEPTED,
+              paymentStatus: 'PAID',
+              cancelledAt: null,
+              disputes: [],
+            }),
+          },
+          customOrderLedgerAllocation: {
+            findMany: jest.fn().mockResolvedValue([
+              {
+                id: 'alloc-accept-1',
+                allocationType: 'BRAND_ACCEPTANCE_PORTION',
+                status: CustomOrderLedgerAllocationStatus.HELD,
+                amount: new Prisma.Decimal('15000.00'),
+                commissionAmount: new Prisma.Decimal('1500.00'),
+                netBrandAmount: new Prisma.Decimal('13500.00'),
+                currency: 'NGN',
+              },
+            ]),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          },
+          customOrderQueueRefund: {
+            aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
+          },
+          ledgerTransaction: {
+            findUnique: jest
+              .fn()
+              .mockResolvedValue(hasExistingImmTx ? { id: 'existing-imm' } : null),
+          },
+          paymentEvent: { create: jest.fn().mockResolvedValue({}) },
+          operationalAlert: {
+            upsert: jest.fn().mockResolvedValue({}),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          },
+        };
+        return tx;
+      };
+
+      // 1) merchant-won without prior immediate release calls postCustomOrderImmediateRelease
+      const txWon = makeTx({
+        hasActivePaystackDispute: true,
+        paystackDisputes: { 'dp-1': { disputeId: 'dp-1', outcome: 'OPEN', amount: '30000.00' } },
+      });
+      const targetWon = new PaymentService(
+        { $transaction: jest.fn(async (cb: any) => cb(txWon)) } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { emit: jest.fn() } as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ledgerMock as any,
+      );
+      await (targetWon as any).processPaystackDisputeWebhook(
+        { id: 'attempt-disp-custom', reference: 'TH-UC-CUSTOM-DISP', currency: 'NGN' },
+        {
+          event: 'charge.dispute.resolve',
+          data: {
+            id: 'dp-1',
+            status: 'resolved',
+            resolution: 'merchant-won',
+            refund_amount: 3000000,
+            currency: 'NGN',
+          },
+        },
+        'charge.dispute.resolve',
+        'evt-dp-won',
+        'corr-dp-won',
+      );
+      expect(ledgerMock.postCustomOrderImmediateRelease).toHaveBeenCalledWith(
+        txWon,
+        expect.objectContaining({
+          customOrderId: 'co-disp-1',
+          amount: 15000,
+          commissionAmount: 1500,
+          netBrandAmount: 13500,
+        }),
+      );
+
+      // 2) merchant-won when acceptance_release ledger tx already exists does NOT duplicate call
+      ledgerMock.postCustomOrderImmediateRelease.mockClear();
+      const txIdem = makeTx(
+        {
+          hasActivePaystackDispute: true,
+          paystackDisputes: { 'dp-2': { disputeId: 'dp-2', outcome: 'OPEN', amount: '30000.00' } },
+        },
+        true,
+      );
+      const targetIdem = new PaymentService(
+        { $transaction: jest.fn(async (cb: any) => cb(txIdem)) } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { emit: jest.fn() } as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ledgerMock as any,
+      );
+      await (targetIdem as any).processPaystackDisputeWebhook(
+        { id: 'attempt-disp-custom', reference: 'TH-UC-CUSTOM-DISP', currency: 'NGN' },
+        {
+          event: 'charge.dispute.resolve',
+          data: {
+            id: 'dp-2',
+            status: 'resolved',
+            resolution: 'declined',
+            refund_amount: 3000000,
+            currency: 'NGN',
+          },
+        },
+        'charge.dispute.resolve',
+        'evt-dp-idem',
+        'corr-dp-idem',
+      );
+      expect(ledgerMock.postCustomOrderImmediateRelease).not.toHaveBeenCalled();
+
+      // 3) Paystack customer-won classifies as LOST chargeback + ERROR alert on charge.dispute.create
+      const txCustomerWon = makeTx({});
+      const targetCustomerWon = new PaymentService(
+        { $transaction: jest.fn(async (cb: any) => cb(txCustomerWon)) } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { emit: jest.fn() } as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ledgerMock as any,
+      );
+      await (targetCustomerWon as any).processPaystackDisputeWebhook(
+        { id: 'attempt-disp-custom', reference: 'TH-UC-CUSTOM-DISP', currency: 'NGN' },
+        {
+          event: 'charge.dispute.create',
+          data: { id: 'dp-cust', status: 'awaiting-merchant-feedback', amount: 3000000, currency: 'NGN' },
+        },
+        'charge.dispute.create',
+        'evt-dp-open',
+        'corr-dp-open',
+      );
+      expect(txCustomerWon.operationalAlert.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({ severity: 'ERROR' }),
+        }),
+      );
+
+      await (targetCustomerWon as any).processPaystackDisputeWebhook(
+        { id: 'attempt-disp-custom', reference: 'TH-UC-CUSTOM-DISP', currency: 'NGN' },
+        {
+          event: 'charge.dispute.resolve',
+          data: {
+            id: 'dp-cust',
+            status: 'resolved',
+            resolution: 'customer-won',
+            refund_amount: 3000000,
+            currency: 'NGN',
+          },
+        },
+        'charge.dispute.resolve',
+        'evt-dp-cw',
+        'corr-dp-cw',
+      );
+      expect(txCustomerWon.paymentAttempt.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            responseSnapshot: expect.objectContaining({
+              hasLostPaystackChargeback: true,
+              paystackDisputes: expect.objectContaining({
+                'dp-cust': expect.objectContaining({ outcome: 'LOST' }),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
   });
 });

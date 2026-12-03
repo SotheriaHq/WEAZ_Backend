@@ -733,3 +733,35 @@ describe('paid custom-order intake entitlement', () => {
     });
   });
 });
+
+describe('CustomOrderQueueService shared capture ceiling (CYCLE-B-B07-01)', () => {
+  it('blocks custom-order full refund when StandardOrderRefund already consumed the shared capture headroom', async () => {
+    const h = harness([
+      order('co-mix-1', {
+        lane: 'ACTIVE',
+        status: 'IN_PROGRESS',
+        activatedAt: NOW,
+        paymentReference: 'shared-capture',
+        buyerPriceSummaryJson: { grandTotal: 150000, queueJumpFee: 0 },
+      }),
+    ]);
+    (h.tx.customOrderQueueRefund as any).findFirst = jest
+      .fn()
+      .mockResolvedValue(null);
+    (h.tx as any).standardOrderRefund = {
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _sum: { amount: new Prisma.Decimal(140000) } }),
+    };
+
+    await expect(
+      h.service.requestFullRefundInTransaction(
+        h.tx as any,
+        'co-mix-1',
+        'DISPUTE',
+        'ADMIN',
+        'admin-1',
+      ),
+    ).rejects.toThrow('CUSTOM_ORDER_REFUND_EXCEEDS_CAPTURE');
+  });
+});

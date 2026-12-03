@@ -8319,8 +8319,13 @@ export class StoreService {
 
     const previousStatus = order.status;
     await withSecurityTransaction(this.prisma, async (tx) => {
-      await tx.order.update({
-        where: { id: orderId },
+      const confirmed = await tx.order.updateMany({
+        where: {
+          id: orderId,
+          status: previousStatus,
+          paymentStatus: PaymentStatus.PAID,
+          buyerConfirmedDeliveryAt: null,
+        },
         data: {
           // Move to DELIVERED + set buyer confirmation in one step
           status: OrderStatus.DELIVERED,
@@ -8328,6 +8333,9 @@ export class StoreService {
           buyerConfirmedDeliveryAt: new Date(),
         },
       });
+      if (confirmed.count !== 1) {
+        throw new ConflictException('Order status changed before delivery confirmation');
+      }
 
       if (this.standardOrderEscrowService) {
         await this.standardOrderEscrowService.markBuyerDeliveryConfirmed(

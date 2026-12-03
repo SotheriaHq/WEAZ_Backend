@@ -24,6 +24,14 @@ import { Request } from 'express';
 import { LedgerService } from 'src/finance/ledger.service';
 import { assertBrandPayoutSafe } from 'src/finance/brand-financial-safety';
 import {
+  NON_RETRIABLE_PROVIDER_FAILURE_STATUSES,
+  TERMINAL_FAILURE_PROVIDER_STATUSES,
+  reconcileLateSuccessAfterReleaseInTx,
+  releasePayoutSourceReservations,
+  sumReservedPayoutSourceAmount,
+  verifyPaystackTransferForRelease,
+} from 'src/finance/payout-reservation-release';
+import {
   lockPayoutSource,
   claimPayoutTransfer,
   assertPayoutPosition,
@@ -38,6 +46,7 @@ import {
   describePaystackSecretEnvKeys,
   resolvePaystackSecret,
 } from 'src/common/utils/paystack-secret';
+import { minorUnitsEqual } from 'src/common/utils/money.util';
 import {
   adminUserDisplaySelect,
   mapAdminUserDisplay,
@@ -404,6 +413,38 @@ export class AdminPayoutsService {
           'A transfer is still outstanding at the provider. Verify it before changing or releasing its reservation.',
         );
       }
+      if (
+        params.status === PayoutStatus.FAILED ||
+        params.status === PayoutStatus.REJECTED
+      ) {
+        const providerConfirmedSuccess =
+          this.normalizeProviderStatus(payout.providerTransferStatus) ===
+          'SUCCESS';
+        const lateSuccessEvent = await (tx as any).payoutEvent?.findFirst?.({
+          where: {
+            payoutId: payout.id,
+            type: 'LATE_SUCCESS_AFTER_REJECTION',
+          },
+          select: { id: true },
+        });
+        const lateSuccessResolvedEvent = lateSuccessEvent
+          ? await (tx as any).payoutEvent?.findFirst?.({
+              where: {
+                payoutId: payout.id,
+                type: 'LATE_SUCCESS_RECONCILIATION_RESOLVED',
+              },
+              select: { id: true },
+            })
+          : null;
+        if (
+          providerConfirmedSuccess ||
+          (lateSuccessEvent && !lateSuccessResolvedEvent)
+        ) {
+          throw new ConflictException(
+            'Cannot manually mark a payout as FAILED or REJECTED when provider transfer success has already been confirmed.',
+          );
+        }
+      }
       if (!allowed || !allowed.includes(params.status)) {
         throw new ConflictException(
           `Cannot transition payout from ${payout.status} to ${params.status}`,
@@ -720,7 +761,12 @@ export class AdminPayoutsService {
     const amount = new Prisma.Decimal(payout.amount);
     if (!amount.isFinite() || !amount.isPositive())
       throw new BadRequestException('Payout amount must be positive');
-    await this.assertPayoutSourceReservations(tx, payout.id, amount.toNumber());
+    await this.assertPayoutSourceReservations(
+      tx,
+      payout.id,
+      amount.toNumber(),
+      payout.currency,
+    );
     await assertBrandPayoutSafe(tx, payout.brandId);
     await assertPayoutPosition(tx, payout.brandId, payout.currency);
   }
@@ -1207,6 +1253,60 @@ export class AdminPayoutsService {
     // Signed webhooks and fetch replies may arrive in any order. A terminal
     // result cannot be undone by a delayed nonterminal/failed response, and a
     // reversal cannot pay the same payout a second time.
+    if (payout.status === PayoutStatus.REJECTED) {
+      if (nextStatus === PayoutStatus.PAID) {
+        return reconcileLateSuccessAfterReleaseInTx(tx, {
+          payout,
+          providerPayload,
+          source,
+          providerEventType: providerEventType ?? 'transfer.success',
+          correlationId: correlationId ?? null,
+          ledgerService: this.ledgerService,
+          onAlert: (details) =>
+            this.emitReliabilityAlert('LATE_SUCCESS_AFTER_REJECTION', details),
+        });
+      }
+      await this.createPayoutEvent(tx, {
+        payoutId: payout.id,
+        type: 'STALE_TRANSFER_RESPONSE',
+        source,
+        correlationId: correlationId ?? null,
+        providerEventType: providerEventType ?? null,
+        processedAt: now,
+        payload: providerPayload,
+      });
+      return payout;
+    }
+
+    if (
+      payout.status === PayoutStatus.RECONCILIATION_REVIEW &&
+      nextStatus === PayoutStatus.PAID
+    ) {
+      const reservations = await sumReservedPayoutSourceAmount(tx, payout.id);
+      const hasLateRejectionMarker = Boolean(
+        await (tx as any).payoutEvent?.findFirst?.({
+          where: { payoutId: payout.id, type: 'LATE_SUCCESS_AFTER_REJECTION' },
+          select: { id: true },
+        }),
+      );
+      if (
+        payout.providerTransferReversedAt ||
+        hasLateRejectionMarker ||
+        (reservations.customCount === 0 && reservations.standardCount === 0)
+      ) {
+        await this.createPayoutEvent(tx, {
+          payoutId: payout.id,
+          type: 'STALE_TRANSFER_RESPONSE',
+          source,
+          correlationId: correlationId ?? null,
+          providerEventType: providerEventType ?? null,
+          processedAt: now,
+          payload: providerPayload,
+        });
+        return payout;
+      }
+    }
+
     if (
       (payout.providerTransferReversedAt &&
         nextStatus !== PayoutStatus.RECONCILIATION_REVIEW) ||
@@ -1284,10 +1384,16 @@ export class AdminPayoutsService {
     }
 
     if (nextStatus === PayoutStatus.FAILED) {
-      nextData.status = PayoutStatus.FAILED;
+      const normalizedFailure =
+        this.normalizeProviderStatus(providerPayload?.status) ?? '';
+      const nonRetriable =
+        NON_RETRIABLE_PROVIDER_FAILURE_STATUSES.has(normalizedFailure);
+      nextData.status = nonRetriable ? PayoutStatus.REJECTED : PayoutStatus.FAILED;
       nextData.failureReason =
         failureMessage || 'Paystack reported that the payout failed';
-      nextData.statusReason = nextData.failureReason;
+      nextData.statusReason = nonRetriable
+        ? `Confirmed non-retriable Paystack failure (${normalizedFailure}); source reservations released.`
+        : nextData.failureReason;
     }
 
     if (nextStatus === PayoutStatus.RECONCILIATION_REVIEW) {
@@ -1336,6 +1442,15 @@ export class AdminPayoutsService {
     nextStatus: PayoutStatus,
   ) {
     if (
+      previous.status === PayoutStatus.REJECTED &&
+      nextStatus === PayoutStatus.PAID
+    ) {
+      throw new ConflictException(
+        'A rejected payout cannot transition into ordinary PAID status after reservation release.',
+      );
+    }
+
+    if (
       nextStatus === PayoutStatus.PAID &&
       previous.status !== PayoutStatus.PAID
     ) {
@@ -1357,16 +1472,18 @@ export class AdminPayoutsService {
           }),
         ]);
 
-      const expectedNetAmount = this.roundMoney(
-        Number(linkedAllocationSummary._sum.netBrandAmount ?? 0) +
-          Number(linkedLedgerSourceSummary._sum.amount ?? 0),
-      );
-      const payoutAmount = this.roundMoney(Number(current.amount ?? 0));
+      const expectedNetDecimal = new Prisma.Decimal(
+        linkedAllocationSummary._sum.netBrandAmount ?? 0,
+      ).plus(new Prisma.Decimal(linkedLedgerSourceSummary._sum.amount ?? 0));
+      const payoutAmountDecimal = new Prisma.Decimal(current.amount ?? 0);
+      const payoutCurrency = String(current.currency || 'NGN')
+        .trim()
+        .toUpperCase();
 
       if (
         ((linkedAllocationSummary._count?.id ?? 0) > 0 ||
           (linkedLedgerSourceSummary._count?.id ?? 0) > 0) &&
-        Math.abs(expectedNetAmount - payoutAmount) >= 0.01
+        !minorUnitsEqual(expectedNetDecimal, payoutAmountDecimal, payoutCurrency)
       ) {
         throw new ConflictException(
           'Payout amount no longer matches the linked payout source reservations',
@@ -1406,25 +1523,7 @@ export class AdminPayoutsService {
       nextStatus === PayoutStatus.REJECTED &&
       previous.status !== PayoutStatus.REJECTED
     ) {
-      await tx.customOrderLedgerAllocation.updateMany({
-        where: {
-          payoutId: current.id,
-          status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
-          paidOutAt: null,
-        },
-        data: {
-          payoutId: null,
-        },
-      });
-
-      await (tx as any).payoutLedgerSourceAllocation.updateMany({
-        where: {
-          payoutId: current.id,
-        },
-        data: {
-          payoutId: null,
-        },
-      });
+      await releasePayoutSourceReservations(tx, current.id);
     }
   }
 
@@ -1529,7 +1628,8 @@ export class AdminPayoutsService {
   private async assertPayoutSourceReservations(
     tx: any,
     payoutId: string,
-    payoutAmount: number,
+    payoutAmount: number | Prisma.Decimal,
+    payoutCurrency = 'NGN',
   ) {
     const [customOrderAllocations, standardOrderAllocations] =
       await Promise.all([
@@ -1558,12 +1658,19 @@ export class AdminPayoutsService {
       );
     }
 
-    const linkedSourcesTotal = this.roundMoney(
-      Number(customOrderAllocations?._sum?.netBrandAmount ?? 0) +
-        Number(standardOrderAllocations?._sum?.amount ?? 0),
-    );
-    const expectedAmount = this.roundMoney(Number(payoutAmount ?? 0));
-    if (Math.abs(linkedSourcesTotal - expectedAmount) >= 0.01) {
+    const linkedSourcesTotalDecimal = new Prisma.Decimal(
+      customOrderAllocations?._sum?.netBrandAmount ?? 0,
+    ).plus(new Prisma.Decimal(standardOrderAllocations?._sum?.amount ?? 0));
+    const normalizedCurrency = String(payoutCurrency || 'NGN')
+      .trim()
+      .toUpperCase();
+    if (
+      !minorUnitsEqual(
+        linkedSourcesTotalDecimal,
+        new Prisma.Decimal(payoutAmount ?? 0),
+        normalizedCurrency,
+      )
+    ) {
       throw new ConflictException(
         'Payout amount no longer matches reserved payout source allocations',
       );
@@ -1976,5 +2083,209 @@ export class AdminPayoutsService {
         'Cannot mark payout as PAID until provider transfer status is SUCCESS. Refresh provider status or wait for webhook confirmation.',
       );
     }
+  }
+
+  /**
+   * Release reserved brand earnings on payouts that ended in a confirmed
+   * terminal failure and remained un-retried past the configured retention window.
+   * Authoritatively verifies external Paystack transfer state outside DB locks;
+   * ambiguous, reversed, or active-lease transfers are never released.
+   */
+  async reconcileStaleFailedPayouts(
+    maxAgeHours = Number(process.env.FAILED_PAYOUT_AUTO_RELEASE_HOURS ?? 24),
+    options?: {
+      limit?: number;
+      shouldContinue?: () => Promise<boolean>;
+    },
+  ): Promise<{
+    scanned: number;
+    releasedCount: number;
+    reconciledPaidCount: number;
+    skippedCount: number;
+    failedCount: number;
+    abortedEarly?: boolean;
+  }> {
+    const safeHours =
+      Number.isFinite(maxAgeHours) && maxAgeHours > 0 ? maxAgeHours : 24;
+    const cutoff = new Date(Date.now() - safeHours * 60 * 60 * 1000);
+    const take = Math.min(
+      Math.max(Number(options?.limit ?? 100) || 100, 1),
+      100,
+    );
+    const candidates = await this.prisma.payout.findMany({
+      where: {
+        status: PayoutStatus.FAILED,
+        transferLeaseToken: null,
+        updatedAt: { lte: cutoff },
+      },
+      take,
+      orderBy: { updatedAt: 'asc' },
+    });
+
+    let releasedCount = 0;
+    let reconciledPaidCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+    let abortedEarly = false;
+
+    for (const candidate of candidates) {
+      if (options?.shouldContinue) {
+        const canContinue = await options.shouldContinue();
+        if (!canContinue) {
+          abortedEarly = true;
+          break;
+        }
+      }
+      try {
+        const snapshot =
+          candidate && (candidate as any).currency
+            ? candidate
+            : await this.prisma.payout.findUnique({ where: { id: candidate.id } });
+        if (
+          !snapshot ||
+          snapshot.status !== PayoutStatus.FAILED ||
+          snapshot.transferLeaseToken
+        ) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const verification = await verifyPaystackTransferForRelease(snapshot);
+
+        if (verification.outcome === 'CONFIRMED_SUCCESS') {
+          const reconciled = await withSecurityTransaction(
+            this.prisma,
+            async (tx) => {
+              await this.lockPayoutForUpdate(tx, snapshot.id);
+              const current = await tx.payout.findUnique({
+                where: { id: snapshot.id },
+                include: this.payoutInclude(),
+              });
+              if (
+                !current ||
+                current.status !== PayoutStatus.FAILED ||
+                current.transferLeaseToken
+              ) {
+                return false;
+              }
+              await this.applyProviderTransferSync(
+                tx,
+                current,
+                verification.providerPayload,
+                'provider-fetch',
+                'transfer.success',
+              );
+              return true;
+            },
+          );
+          if (reconciled) {
+            reconciledPaidCount += 1;
+          } else {
+            skippedCount += 1;
+          }
+          continue;
+        }
+
+        if (
+          verification.outcome !== 'NEVER_SUBMITTED' &&
+          verification.outcome !== 'CONFIRMED_FAILED'
+        ) {
+          if (verification.outcome === 'MISMATCH') {
+            this.emitReliabilityAlert('PAYOUT_STALE_RECONCILE_MISMATCH', {
+              payoutId: snapshot.id,
+              reason: verification.reason,
+              providerStatus: verification.providerStatus,
+            });
+          }
+          skippedCount += 1;
+          continue;
+        }
+
+        const released = await withSecurityTransaction(
+          this.prisma,
+          async (tx) => {
+            await this.lockPayoutForUpdate(tx, snapshot.id);
+            const current = await tx.payout.findUnique({
+              where: { id: snapshot.id },
+            });
+            if (
+              !current ||
+              current.status !== PayoutStatus.FAILED ||
+              current.transferLeaseToken
+            ) {
+              return false;
+            }
+            if (
+              Boolean(current.providerTransferInitiatedAt) !==
+                Boolean(snapshot.providerTransferInitiatedAt) ||
+              (current.providerTransferCode ?? null) !==
+                (snapshot.providerTransferCode ?? null) ||
+              (current.providerTransferReference ?? null) !==
+                (snapshot.providerTransferReference ?? null)
+            ) {
+              return false;
+            }
+
+            const reservations = await sumReservedPayoutSourceAmount(
+              tx,
+              current.id,
+            );
+            const now = new Date();
+            const reason =
+              current.failureReason ||
+              'Stale failed payout auto-rejected after provider failure verification';
+            const guard = await tx.payout.updateMany({
+              where: {
+                id: current.id,
+                status: PayoutStatus.FAILED,
+                transferLeaseToken: null,
+              },
+              data: {
+                status: PayoutStatus.REJECTED,
+                statusReason: reason,
+              },
+            });
+            if ((guard?.count ?? 0) !== 1) {
+              return false;
+            }
+
+            await releasePayoutSourceReservations(tx, current.id);
+            await this.createPayoutEvent(tx, {
+              payoutId: current.id,
+              type: 'PAYOUT_AUTO_RELEASED_FROM_FAILED',
+              source: 'failed-payout-auto-release',
+              processedAt: now,
+              payload: {
+                previousStatus: current.status,
+                providerVerificationOutcome: verification.outcome,
+                providerTransferStatus: verification.providerStatus,
+                releasedReservationAmount: reservations.totalAmount,
+                cutoffHours: safeHours,
+              },
+            });
+            return true;
+          },
+        );
+        if (released) {
+          releasedCount += 1;
+        } else {
+          skippedCount += 1;
+        }
+      } catch (error) {
+        failedCount += 1;
+        this.logger.warn(
+          `Stale failed payout reconcile failed for ${candidate?.id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+
+    return {
+      scanned: candidates.length,
+      releasedCount,
+      reconciledPaidCount,
+      skippedCount,
+      failedCount,
+      ...(abortedEarly ? { abortedEarly: true } : {}),
+    };
   }
 }

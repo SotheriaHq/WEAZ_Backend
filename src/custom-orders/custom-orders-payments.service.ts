@@ -23,10 +23,12 @@ import { CustomOrderSideEffectsService } from './custom-order-side-effects.servi
 import { CustomOrdersService } from './custom-orders.service';
 import { FinancialDocumentsService } from 'src/finance/financial-documents.service';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
+import { resolveLateCaptureCustomerNotice } from 'src/finance/late-capture-recovery.service';
 import { CustomOrderThreadBootstrapService } from 'src/messaging/custom-order-thread-bootstrap.service';
 import { VerifyCustomOrderPaymentDto } from './dto/custom-orders.dto';
 import { CustomOrderQueueService } from './queue/custom-order-queue.service';
 import { loadCustomPaymentOrder } from './custom-payment-order-query';
+import { minorUnitsEqual } from 'src/common/utils/money.util';
 
 const ACTIVE_PAYMENT_ATTEMPT_STATUSES = new Set([
   'PENDING',
@@ -103,9 +105,18 @@ export class CustomOrdersPaymentsService {
     const lockedAmount = Number(
       (order.buyerPriceSummaryJson as Record<string, unknown>)?.grandTotal ?? 0,
     );
+    const normalizedAttemptCurrency = String(attempt.currency || '')
+      .trim()
+      .toUpperCase();
+    const normalizedOrderCurrency = String(order.currency || '')
+      .trim()
+      .toUpperCase();
     if (
-      Number(attempt.amount) !== lockedAmount ||
-      attempt.currency !== order.currency
+      !Number.isFinite(lockedAmount) ||
+      lockedAmount <= 0 ||
+      !normalizedAttemptCurrency ||
+      normalizedAttemptCurrency !== normalizedOrderCurrency ||
+      !minorUnitsEqual(attempt.amount, lockedAmount, normalizedOrderCurrency)
     ) {
       throw new BadRequestException(
         'Custom-order payment attempt no longer matches the locked order total',
@@ -459,9 +470,18 @@ export class CustomOrdersPaymentsService {
       (intent.buyerPriceSummaryJson as Record<string, unknown>)?.grandTotal ??
         0,
     );
+    const normalizedAttemptCurrency = String(attempt.currency || '')
+      .trim()
+      .toUpperCase();
+    const normalizedIntentCurrency = String(intent.currency || '')
+      .trim()
+      .toUpperCase();
     if (
-      Number(attempt.amount) !== lockedAmount ||
-      attempt.currency !== intent.currency
+      !Number.isFinite(lockedAmount) ||
+      lockedAmount <= 0 ||
+      !normalizedAttemptCurrency ||
+      normalizedAttemptCurrency !== normalizedIntentCurrency ||
+      !minorUnitsEqual(attempt.amount, lockedAmount, normalizedIntentCurrency)
     ) {
       throw new BadRequestException(
         'Custom-order payment attempt no longer matches the locked order total',
@@ -1176,6 +1196,10 @@ export class CustomOrdersPaymentsService {
     const awaitingProviderConfirmation =
       Boolean(responseSnapshot?.awaitingProviderConfirmation) &&
       attempt.status !== 'PAID';
+    const lateNotice =
+      attempt.status !== 'PAID'
+        ? resolveLateCaptureCustomerNotice(responseSnapshot, null, 'custom order')
+        : null;
 
     return {
       success: attempt.status === 'PAID',
@@ -1189,8 +1213,15 @@ export class CustomOrdersPaymentsService {
       currency: order.currency,
       paidAt: attempt.confirmedAt?.toISOString(),
       channel: attempt.channel ?? undefined,
-      failureMessage: attempt.failureMessage ?? undefined,
+      failureMessage:
+        lateNotice?.failureMessage || attempt.failureMessage || undefined,
       customOrderId: order.id,
+      ...(lateNotice
+        ? {
+            lateRecoveryStatus: lateNotice.recoveryState,
+            recoveryMessage: lateNotice.gatewayResponse,
+          }
+        : {}),
       ...(awaitingProviderConfirmation
         ? {
             awaitingProviderConfirmation: true,
@@ -1223,6 +1254,10 @@ export class CustomOrdersPaymentsService {
     const awaitingProviderConfirmation =
       Boolean(responseSnapshot?.awaitingProviderConfirmation) &&
       attempt.status !== 'PAID';
+    const lateNotice =
+      attempt.status !== 'PAID'
+        ? resolveLateCaptureCustomerNotice(responseSnapshot, null, 'custom order')
+        : null;
 
     return {
       success: attempt.status === 'PAID',
@@ -1233,8 +1268,15 @@ export class CustomOrdersPaymentsService {
       currency: summary.currency,
       paidAt: attempt.confirmedAt?.toISOString(),
       channel: attempt.channel ?? undefined,
-      failureMessage: attempt.failureMessage ?? undefined,
+      failureMessage:
+        lateNotice?.failureMessage || attempt.failureMessage || undefined,
       customOrderId: summary.customOrderId ?? undefined,
+      ...(lateNotice
+        ? {
+            lateRecoveryStatus: lateNotice.recoveryState,
+            recoveryMessage: lateNotice.gatewayResponse,
+          }
+        : {}),
       ...(awaitingProviderConfirmation
         ? {
             awaitingProviderConfirmation: true,
