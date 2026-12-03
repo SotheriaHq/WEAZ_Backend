@@ -55,9 +55,13 @@ describe('AdminPayoutsService', () => {
     headers: { 'user-agent': 'jest' },
   } as any;
 
+  const originalEnv = process.env;
+  afterEach(() => { process.env = originalEnv; });
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_123';
+    process.env = { ...originalEnv, PAYSTACK_DEPLOYMENT:'sit', PAYSTACK_MERCHANT_ID:'fixture',
+      PAYSTACK_SECRET_KEY:['sk','test','a'.repeat(40)].join('_'), PAYSTACK_EXECUTION_SUSPENDED:'false',
+      PAYSTACK_PAYOUT_FINALIZE_ENABLED:'true', PAYSTACK_LEGACY_WEBHOOK_UNTIL:new Date(Date.now()+60000).toISOString() };
     process.env.PAYSTACK_PAYOUT_TRANSFERS_ENABLED = 'true';
     (global as any).fetch = jest.fn();
     prisma.$transaction.mockImplementation(async (callback: any) =>
@@ -213,6 +217,7 @@ describe('AdminPayoutsService', () => {
           storePaymentAccount: {
             findUnique: jest.fn().mockResolvedValue({
               status: 'ACTIVE',
+              paystackMerchantId: 'fixture', paystackEnvironment: 'test', bankCode: '058',
               transferRecipientCode: 'RCP_1',
               transferRecipientActive: true,
             }),

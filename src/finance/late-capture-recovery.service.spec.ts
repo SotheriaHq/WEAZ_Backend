@@ -26,6 +26,8 @@ describe('LateCaptureRecoveryService (CYCLE-B-REV-05)', () => {
       buyerId: '22222222-2222-4222-8222-222222222222',
       provider: 'PAYSTACK',
       providerMode: 'live',
+      paystackMerchantId: 'sandbox-merchant',
+      paystackEnvironment: 'test',
       providerTransactionId: 'pstx-late-1',
       status: 'EXPIRED',
       amount: new Prisma.Decimal('15000.00'),
@@ -50,7 +52,7 @@ describe('LateCaptureRecoveryService (CYCLE-B-REV-05)', () => {
     const providerIdentities = new Map<string, any>();
     if (overrides?.existingProviderIdentity) {
       const id = overrides.existingProviderIdentity;
-      providerIdentities.set(`${id.provider}:${id.providerRefundId}`, id);
+      providerIdentities.set(`${id.provider}:test:sandbox-merchant:${id.providerRefundId}`, id);
     }
 
     const tx: any = {
@@ -105,11 +107,11 @@ describe('LateCaptureRecoveryService (CYCLE-B-REV-05)', () => {
       },
       providerRefundIdentity: {
         findUnique: jest.fn(async ({ where }: any) => {
-          const key = `${where.provider_providerRefundId.provider}:${where.provider_providerRefundId.providerRefundId}`;
+          const key = `${where.provider_origin_providerRefundId.provider}:${where.provider_origin_providerRefundId.origin}:${where.provider_origin_providerRefundId.providerRefundId}`;
           return providerIdentities.get(key) ?? null;
         }),
         create: jest.fn(async ({ data }: any) => {
-          const key = `${data.provider}:${data.providerRefundId}`;
+          const key = `${data.provider}:${data.origin}:${data.providerRefundId}`;
           providerIdentities.set(key, data);
           return data;
         }),
@@ -263,7 +265,9 @@ describe('LateCaptureRecoveryService (CYCLE-B-REV-05)', () => {
       { reason: 'Customer opted for refund' },
     );
 
-    expect(h.provider.verifyCapture).toHaveBeenCalledTimes(1);
+    expect(h.provider.verifyCapture).toHaveBeenCalledWith(expect.objectContaining({
+      paystackMerchantId: 'sandbox-merchant', paystackEnvironment: 'test',
+    }));
     expect(h.provider.submit).toHaveBeenCalledTimes(1);
     expect(h.ledgerService.postLateCaptureRefundSettled).toHaveBeenCalledTimes(1);
     expect(res.status).toBe(LateCaptureRecoveryStatus.REFUNDED);

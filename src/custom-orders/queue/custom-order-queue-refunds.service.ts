@@ -409,19 +409,20 @@ export class CustomOrderQueueRefundsService {
   }
 
   /** Signature-verified webhooks are hints; re-read the stored provider refund. */
-  async handleWebhook(gateway: Gateway, payload: unknown): Promise<boolean> {
+  async handleWebhook(gateway: Gateway, payload: unknown, merchant?: string | null): Promise<boolean> {
     const identity = this.provider.webhookIdentity(gateway, payload);
+    if (gateway === 'PAYSTACK' && !merchant) return false;
     if (!identity) return false;
     const rows = identity.providerRefundId
       ? await loadQueueRefundContexts(this.prisma, {
           gateway,
           providerRefundId: identity.providerRefundId,
-        })
+        }, merchant)
       : identity.transactionReference
         ? await loadQueueRefundContexts(this.prisma, {
             gateway,
             paymentReference: identity.transactionReference,
-          })
+          }, merchant)
         : [];
     for (let offset = 0; offset < rows.length; offset += 4)
       await Promise.all(

@@ -1,3 +1,4 @@
+import { reconcileIdentity } from './identity-reconciliation';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { BrandVerificationStatus, NotificationType } from '@prisma/client';
@@ -15,6 +16,23 @@ export class BrandVerificationCronService {
     private readonly notifications: NotificationsService,
     private readonly emailService: EmailService,
   ) {}
+
+  @Cron(CronExpression.EVERY_MINUTE)
+  async reconcileIdentityResults() {
+    await reconcileIdentity(this.prisma);
+  }
+
+  @Cron(CronExpression.EVERY_HOUR)
+  async expireIdentityEvidence() {
+    await this.prisma.$transaction(async tx => {
+      await tx.$executeRaw`UPDATE "BrandIdentityCheck" SET state='UNKNOWN',reason='DEADLINE'
+        WHERE state IN ('CREATED','PENDING') AND deadline<=now()`;
+      await tx.$executeRaw`DELETE FROM "IdentityEventReceipt" WHERE "deleteAfter"<=now()`;
+      await tx.$executeRaw`DELETE FROM "BrandIdentityCheck" WHERE "deleteAfter"<=now()`;
+      await tx.$executeRaw`DELETE FROM "IdentityCustomer" c WHERE NOT EXISTS
+        (SELECT 1 FROM "BrandIdentityCheck" a WHERE a."customerId"=c.id)`;
+    });
+  }
 
   @Cron(CronExpression.EVERY_HOUR)
   async autoReleaseStaleReviews() {

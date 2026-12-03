@@ -424,13 +424,17 @@ export class StandardOrderRefundsService {
   async handleWebhook(
     gateway: RefundGateway,
     payload: unknown,
+    merchant?: string | null,
   ): Promise<boolean> {
     const identity = this.provider.webhookIdentity(gateway, payload);
+    if (gateway === 'PAYSTACK' && !merchant) return false;
+    const scope = merchant ? { paystackMerchantId: merchant, paystackEnvironment: 'test' } : {};
     if (!identity) return false;
     const rows = identity.providerRefundId
       ? await this.prisma.standardOrderRefund.findMany({
           where: {
             provider: gateway,
+            paymentAttempt: scope,
             providerRefundId: identity.providerRefundId,
           },
           select: { id: true },
@@ -440,7 +444,7 @@ export class StandardOrderRefundsService {
             where: {
               provider: gateway,
               status: 'PROCESSING',
-              paymentAttempt: { reference: identity.transactionReference },
+              paymentAttempt: { ...scope, reference: identity.transactionReference },
             },
             select: { id: true },
             take: BATCH,
@@ -948,6 +952,8 @@ export class StandardOrderRefundsService {
             reference: true,
             provider: true,
             providerMode: true,
+            paystackMerchantId: true,
+            paystackEnvironment: true,
             providerTransactionId: true,
             amount: true,
             currency: true,

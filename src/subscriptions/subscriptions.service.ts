@@ -1,3 +1,4 @@
+import { paystackMerchant, assertActivePaystackOrigin, requirePaystackExecution } from '../common/utils/paystack-secret';
 import {
   consumeSubscriptionQuote,
   loadHeldSubscriptionQuote,
@@ -631,6 +632,7 @@ export class SubscriptionsService {
         },
         data: {
           savedPaymentMethodId: selected.savedPaymentMethodId,
+          paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
           providerAuthorizationCode: encryptSubscriptionAuthorization(
             selected.authorizationCode,
             resolved.brandId,
@@ -1055,6 +1057,8 @@ export class SubscriptionsService {
                 : null),
             ...(quote.kind === 'UPGRADE' && quote.amountNgn === 0
               ? {
+                  paystackMerchantId: selectedCard ? paystackMerchant() : quote.current?.paystackMerchantId,
+                  paystackEnvironment: selectedCard ? 'test' : quote.current?.paystackEnvironment,
                   providerAuthorizationCode: selectedCard
                     ? encryptSubscriptionAuthorization(
                         selectedCard.authorizationCode,
@@ -1073,6 +1077,7 @@ export class SubscriptionsService {
         });
         const invoice = await tx.brandSubscriptionInvoice.create({
           data: {
+            paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
             subscriptionId: subscription.id,
             reference: `wzsub-${randomUUID()}`,
             payerEmail: selectedCard?.authorizationEmail ?? owner.email,
@@ -1337,13 +1342,13 @@ export class SubscriptionsService {
   }
 
   /** Called only after the central webhook signature gate; still verifies provider facts. */
-  async handleProviderCharge(reference: string): Promise<boolean> {
+  async handleProviderCharge(reference: string, merchant?: string | null): Promise<boolean> {
     if (!/^wzsub-[a-f0-9-]+(?:-a[1-4]|-h[a-f0-9-]{36})?$/.test(reference))
       return false;
     const invoice = await loadSubscriptionVerificationInvoice(this.prisma, {
       reference: this.invoiceReference(reference),
     });
-    if (!invoice) return false;
+    if (!invoice || !merchant || invoice.paystackMerchantId !== merchant || invoice.paystackEnvironment !== 'test') return false;
     await this.verifyInvoice(invoice, reference);
     return true;
   }
@@ -1382,7 +1387,7 @@ export class SubscriptionsService {
       if (recordedStatus)
         return recordedStatus === 'APPLIED' ? 'PAID' : 'PAID_REVIEW';
     }
-    const result = await this.paystack.verify(reference);
+    const result = await this.paystack.verify(reference, invoice);
     if (!result) return 'NOT_FOUND';
     if (
       result.reference !== reference ||
@@ -1450,6 +1455,7 @@ export class SubscriptionsService {
       const capture = await tx.brandSubscriptionPaymentCapture.create({
         data: {
           invoiceId,
+          paystackMerchantId: invoice.paystackMerchantId, paystackEnvironment: invoice.paystackEnvironment,
           reference: provider.reference,
           providerTransactionId: String(provider.id ?? provider.reference),
           amount: Number(provider.amount) / 100,
@@ -1590,7 +1596,7 @@ export class SubscriptionsService {
             tx,
             billingOwner.ownerId,
             authorization!,
-            provider.customer!.email,
+            provider.customer!.email, invoice.paystackMerchantId,
           )
         : null;
       await tx.brandSubscription.update({
@@ -1604,6 +1610,7 @@ export class SubscriptionsService {
           ...(savedCard ? { savedPaymentMethodId: savedCard.id } : {}),
           ...(encryptedAuthorization
             ? {
+                paystackMerchantId: invoice.paystackMerchantId, paystackEnvironment: invoice.paystackEnvironment,
                 providerAuthorizationCode: encryptedAuthorization,
                 providerAuthorizationJson:
                   authorizationContext as Prisma.InputJsonValue,
@@ -1939,6 +1946,7 @@ export class SubscriptionsService {
               billingAnchorDay: current.billingAnchorDay,
               recurringConsentAt: current.recurringConsentAt,
               recurringPolicyVersion: current.recurringPolicyVersion,
+              paystackMerchantId: current.paystackMerchantId, paystackEnvironment: current.paystackEnvironment,
               providerAuthorizationCode: current.providerAuthorizationCode,
               providerAuthorizationJson:
                 current.providerAuthorizationJson ?? Prisma.JsonNull,
@@ -1958,6 +1966,7 @@ export class SubscriptionsService {
       if (!existing)
         await tx.brandSubscriptionInvoice.create({
           data: {
+            paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
             subscriptionId: subscription.id,
             reference: `wzsub-${randomUUID()}`,
             amount: subscription.priceSnapshotNgn,
@@ -2093,6 +2102,12 @@ export class SubscriptionsService {
         });
         return;
       }
+      requirePaystackExecution('RENEWAL');
+      assertActivePaystackOrigin(invoice);
+      assertActivePaystackOrigin(subscription);
+      if (!linkedCard) throw new BadRequestException('Reauthorize the subscription card for this merchant.');
+      assertActivePaystackOrigin(linkedCard);
+      requirePaystackExecution('SAVED_CHARGE');
       const count = invoice.attemptCount + 1;
       const reference = subscriptionAttemptReference(invoice.reference, count);
       const identities = this.paymentIdentities(invoice.paymentIdentityJson);
@@ -2230,15 +2245,16 @@ export class SubscriptionsService {
         }
         let refund;
         if (capture.providerRefundId)
-          refund = await this.paystack.verifyRefund(capture.providerRefundId);
+          refund = await this.paystack.verifyRefund(capture.providerRefundId, capture);
         else {
+          requirePaystackExecution('REFUND');
           await this.prisma.brandSubscriptionPaymentCapture.update({
             where: { id: capture.id },
             data: { status: 'REFUND_SUBMITTING', attempts: { increment: 1 } },
           });
           refund = await this.paystack.refund(
             capture.reference,
-            Math.round(Number(capture.amount) * 100),
+            Math.round(Number(capture.amount) * 100), capture,
           );
         }
         if (!refund?.id) throw new Error('Provider refund result is missing.');
@@ -2359,6 +2375,8 @@ export class SubscriptionsService {
         status: string;
         amount: Prisma.Decimal;
         currency: string;
+        paystackMerchantId: string | null;
+        paystackEnvironment: string | null;
         providerRefundId: string | null;
         providerTransactionId: string | null;
         invoiceId: string;
@@ -2367,7 +2385,7 @@ export class SubscriptionsService {
         brandId: string;
       }>
     >(Prisma.sql`
-      SELECT c.id, c.reference, c.status, c.amount, c.currency,
+      SELECT c.id, c.reference, c.status, c.amount, c.currency, c."paystackMerchantId", c."paystackEnvironment",
         c."providerRefundId", c."providerTransactionId", i.id AS "invoiceId",
         i.amount AS "invoiceAmount", i.currency AS "invoiceCurrency", s."brandId"
       FROM "BrandSubscriptionPaymentCapture" c
@@ -2476,7 +2494,7 @@ export class SubscriptionsService {
       throw new BadRequestException(
         'Provide the existing Paystack refund ID. This action verifies it and does not submit another refund.',
       );
-    const refund = await this.paystack.verifyRefund(providerRefundId);
+    const refund = await this.paystack.verifyRefund(providerRefundId, capture);
     const transactionMatches =
       typeof refund?.transaction === 'object'
         ? refund.transaction.reference === capture.reference ||

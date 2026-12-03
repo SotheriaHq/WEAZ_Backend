@@ -45,12 +45,14 @@ export async function loadSubscriptionDebitContext(
         sourceStatus: BrandSubscription['status'] | null;
         sourceCancelAtPeriodEnd: boolean | null;
         linkedCardId: string | null;
+        cardMerchant: string | null;
+        cardEnvironment: string | null;
       }
     >
   >(Prisma.sql`
     SELECT s.*, original.status AS "sourceStatus",
       original."cancelAtPeriodEnd" AS "sourceCancelAtPeriodEnd",
-      card.id AS "linkedCardId"
+      card."paystackMerchantId" AS "cardMerchant", card."paystackEnvironment" AS "cardEnvironment", card.id AS "linkedCardId"
     FROM "BrandSubscription" s
     LEFT JOIN "BrandSubscription" original
       ON original.id = COALESCE(${previousSubscriptionId}::uuid, s.id)
@@ -63,7 +65,7 @@ export async function loadSubscriptionDebitContext(
   const {
     sourceStatus,
     sourceCancelAtPeriodEnd,
-    linkedCardId,
+    linkedCardId, cardMerchant, cardEnvironment,
     ...subscription
   } = rows[0];
   return {
@@ -75,6 +77,6 @@ export async function loadSubscriptionDebitContext(
             status: sourceStatus,
             cancelAtPeriodEnd: sourceCancelAtPeriodEnd,
           },
-    linkedCard: linkedCardId ? { id: linkedCardId } : null,
+    linkedCard: linkedCardId ? { id: linkedCardId, paystackMerchantId: cardMerchant, paystackEnvironment: cardEnvironment } : null,
   };
 }
