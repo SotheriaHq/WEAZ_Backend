@@ -1,0 +1,24 @@
+import { Body, Controller, ForbiddenException, Header, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { JwtAuthGuard } from '../auth/guard/jwt-auth.guard';
+import { PrismaService } from '../prisma/prisma.service';
+import { nominateIdentityApplicant } from './identity-application';
+import { identityControls } from './paystack-identity';
+
+type Actor = { user: { id: string } };
+
+@Controller('brands/:brandId/verification/identity')
+@UseGuards(JwtAuthGuard)
+export class BrandIdentityController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Post('applicant')
+  @Header('Cache-Control','private, no-store')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async nominate(@Param('brandId', ParseUUIDPipe) brandId: string,
+    @Body('subject', ParseUUIDPipe) subject: string, @Body('applicationId', ParseUUIDPipe) applicationId: string, @Req() req: Actor) {
+    if (!identityControls().collection) throw new ForbiddenException('Verification unavailable');
+    await this.prisma.$transaction(tx => nominateIdentityApplicant(tx,brandId,req.user.id,subject,applicationId));
+    return { recorded: true };
+  }
+}

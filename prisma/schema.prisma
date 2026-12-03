@@ -14,6 +14,9 @@ datasource db {
 }
 
 model User {
+  identityCandidates BrandIdentityApplicant[] @relation("IdentityCandidate")
+  identityNominations BrandIdentityApplicant[] @relation("IdentityNominator")
+  identityCustomers IdentityCustomer[]
   mfaRecoveryRequests SecurityMfaRecoveryRequest[]
   mfaRecoveryReviews SecurityMfaRecoveryReview[]
   securityFactors SecurityFactor[]
@@ -2821,6 +2824,7 @@ model ContributionRequest {
 // ===== Brand Dashboard Models =====
 
 model Brand {
+  identityChecks BrandIdentityCheck[]
   id                     String    @id @map("_id") @db.Uuid
   name                   String
   storeNameLastChangedAt DateTime?
@@ -3387,6 +3391,8 @@ model RunwayBrandNotice {
 }
 
 model BrandVerificationAttempt {
+  identityApplicant BrandIdentityApplicant?
+  identityChecks BrandIdentityCheck[]
   id                        String                       @id @map("_id") @db.Uuid
   brandId                   String                       @db.Uuid
   brand                     Brand                        @relation(fields: [brandId], references: [id], onDelete: Cascade)
@@ -3431,6 +3437,7 @@ model BrandVerificationAttempt {
 
   physicalVerification BrandPhysicalVerification?
 
+  @@unique([id, brandId])
   @@unique([brandId, attemptNumber])
   @@index([brandId, submittedAt])
   @@index([submittedAt])
@@ -7570,4 +7577,73 @@ model SecurityStepUpChallenge {
   createdAt DateTime @default(now())
   @@index([userId, sessionId, operationDigest, expiresAt])
   @@index([expiresAt])
+}
+
+model IdentityCustomer {
+  person User @relation(fields:[subject], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  checks BrandIdentityCheck[]
+  events IdentityEventReceipt[]
+  id String @id @db.Uuid
+  subject String @db.Uuid
+  provider String
+  merchant String
+  environment String
+  code String?
+  providerId String?
+  @@unique([subject, provider, merchant, environment])
+  @@unique([provider, merchant, environment, code])
+  @@unique([provider, merchant, environment, providerId])
+}
+
+model BrandIdentityCheck {
+  brand Brand @relation(fields:[brandId], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  application BrandVerificationAttempt @relation(fields:[applicationId,brandId], references:[id,brandId], onDelete:Cascade, onUpdate:NoAction)
+  customer IdentityCustomer @relation(fields:[customerId], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  events IdentityEventReceipt[]
+  id String @id @db.Uuid
+  brandId String @db.Uuid
+  applicationId String @db.Uuid
+  customerId String @db.Uuid
+  capacity String
+  revision String
+  policy String
+  purpose String
+  consentVersion String
+  consentedAt DateTime @default(now()) @db.Timestamptz(6)
+  withdrawnAt DateTime? @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  deadline DateTime @db.Timestamptz(6)
+  expiresAt DateTime? @db.Timestamptz(6)
+  deleteAfter DateTime @db.Timestamptz(6)
+  verifiedAt DateTime? @db.Timestamptz(6)
+  state String
+  reason String?
+  attributes Json @default("{}")
+  inputKey String
+  @@index([deleteAfter], map: "BrandIdentityCheck_expiry")
+}
+
+model IdentityEventReceipt {
+  customer IdentityCustomer? @relation(fields:[customerId], references:[id], onDelete:SetNull, onUpdate:NoAction)
+  attempt BrandIdentityCheck? @relation(fields:[attemptId], references:[id], onDelete:SetNull, onUpdate:NoAction)
+  digest String @id
+  merchant String
+  environment String
+  customerId String? @db.Uuid
+  attemptId String? @db.Uuid
+  outcome String
+  disposition String
+  receivedAt DateTime @default(now()) @db.Timestamptz(6)
+  deleteAfter DateTime @db.Timestamptz(6)
+}
+
+model BrandIdentityApplicant {
+  applicationId String @id @db.Uuid
+  subject String @db.Uuid
+  nominatedBy String @db.Uuid
+  capacity String
+  updatedAt DateTime @default(now()) @db.Timestamptz(6)
+  application BrandVerificationAttempt @relation(fields:[applicationId], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  candidate User @relation("IdentityCandidate", fields:[subject],references:[id],onDelete:Cascade,onUpdate:NoAction)
+  nominator User @relation("IdentityNominator",fields:[nominatedBy],references:[id],onDelete:Cascade,onUpdate:NoAction)
 }
