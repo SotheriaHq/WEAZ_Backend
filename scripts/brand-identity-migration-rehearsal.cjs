@@ -18,7 +18,7 @@ async function rehearse() {
       CREATE TABLE "Brand"("_id" uuid PRIMARY KEY);
       CREATE TABLE "BrandVerificationAttempt" (LIKE public."BrandVerificationAttempt" INCLUDING ALL);
     `);
-    for (const migration of ['20261202190000_verification_reveal','20261202200000_brand_identity','20261202203000_invalidate_brand_identity']) {
+    for (const migration of ['20261203111000_verification_reveal','20261203112000_brand_identity','20261203113000_invalidate_brand_identity']) {
       const sql = fs.readFileSync('prisma/migrations/'+migration+'/migration.sql','utf8');
       await client.query(sql.replace(/^BEGIN;/,'').replace(/COMMIT;\s*$/,''));
     }

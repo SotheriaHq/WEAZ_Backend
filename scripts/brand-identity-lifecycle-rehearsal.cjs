@@ -28,7 +28,7 @@ async function main(){
  await client.query(`CREATE TABLE "User"("_id" uuid PRIMARY KEY,status text);
  CREATE TABLE "Brand"("_id" uuid PRIMARY KEY,"ownerId" uuid,"verificationAttemptNumber" int,"verificationReviewedById" uuid);
  CREATE TABLE "BrandVerificationAttempt" (LIKE public."BrandVerificationAttempt" INCLUDING ALL)`);
- for(const m of ['20261202200000_brand_identity','20261202203000_invalidate_brand_identity']){
+ for(const m of ['20261203112000_brand_identity','20261203113000_invalidate_brand_identity']){
  const file=fs.readFileSync('prisma/migrations/'+m+'/migration.sql','utf8');await client.query(file.replace(/^BEGIN;/,'').replace(/COMMIT;\s*$/,''));
  }
  await client.query('INSERT INTO "User" VALUES ($1,\'ACTIVE\')',[person]);

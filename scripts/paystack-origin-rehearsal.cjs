@@ -9,7 +9,7 @@ async function main() {
   const url = new URL(process.env.P01_REHEARSAL_DATABASE_URL);
   assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
   const baseline = fs.readFileSync(process.argv[2], 'utf8');
-  const migration = fs.readFileSync('prisma/migrations/20261202163000_paystack_origin/migration.sql','utf8');
+  const migration = fs.readFileSync('prisma/migrations/20261203110000_paystack_origin/migration.sql','utf8');
   const inventory = fs.readFileSync('docs/operations/paystack-reconciliation.sql','utf8');
   const client = new Client({ connectionString: url.href, connectionTimeoutMillis: 3000 });
   await client.connect();
@@ -31,7 +31,7 @@ async function main() {
     const registryTriggers = refundBaseline.slice(refundBaseline.indexOf('CREATE FUNCTION wiez_register_provider_refund_identity'), refundBaseline.indexOf('CREATE FUNCTION wiez_refund_settlement_requires_owner'));
     assert.ok(registryTriggers.includes('ProviderRefundIdentity_immutable'));
     await client.query(registryTriggers);
-    const lateMigration = fs.readFileSync('prisma/migrations/20261201160000_late_capture_recovery/migration.sql','utf8');
+    const lateMigration = fs.readFileSync('prisma/migrations/20261203100000_late_capture_recovery/migration.sql','utf8');
     await client.query(lateMigration);
     const insert = 'INSERT INTO "StorePayoutRecipientRetirement" ("recipientCode","brandId","replacementCode","updatedAt") VALUES ($1,$2,$3,now())';
     const brand = randomUUID();
