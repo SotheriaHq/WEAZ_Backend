@@ -62,6 +62,7 @@ describe('AdminFinanceService settlement policy management', () => {
         aggregate: jest.fn().mockResolvedValue({ _sum: { totalAmount: 0 } }),
       },
       commissionRule: {
+        findUnique: jest.fn().mockResolvedValue(null),
         count: jest.fn().mockResolvedValue(0),
       },
       reconciliationItem: {
@@ -90,7 +91,11 @@ describe('AdminFinanceService settlement policy management', () => {
 
     service = new AdminFinanceService(
       prisma,
-      { listRules: jest.fn().mockResolvedValue([]) } as any,
+      {
+        listRules: jest.fn().mockResolvedValue([]),
+        createRule: jest.fn().mockResolvedValue({ id: 'rule_created' }),
+        updateRule: jest.fn().mockResolvedValue({ id: 'rule_updated' }),
+      } as any,
       { getNumber: jest.fn().mockResolvedValue(0) } as any,
       {
         listRuns: jest.fn().mockResolvedValue([]),
@@ -338,5 +343,129 @@ describe('AdminFinanceService settlement policy management', () => {
         paidOutFunds: 80,
       }),
     );
+  });
+
+  it('rejects invalid commission rule bounds on createCommissionRule and partial updateCommissionRule (CYCLE-B-B02-03)', async () => {
+    await expect(
+      service.createCommissionRule('admin_1', req, {
+        name: 'Too high',
+        ratePercent: 120,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      service.createCommissionRule('admin_1', req, {
+        name: 'Inverted min/max',
+        ratePercent: 10,
+        minFeeAmount: 5000,
+        maxFeeAmount: 1000,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    prisma.commissionRule.findUnique.mockResolvedValue({
+      id: 'rule_1',
+      ratePercent: 10,
+      minFeeAmount: 2000,
+      maxFeeAmount: 5000,
+      effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
+      effectiveTo: null,
+    });
+
+    await expect(
+      service.updateCommissionRule('rule_1', 'admin_1', req, {
+        maxFeeAmount: 1000,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('locks custom-order allocation, checks disputes/Paystack chargebacks, and reconciles brand recoveries on releaseEscrowHold (CYCLE-B-B09-02)', async () => {
+    const brandBalance = {
+      lockBrand: jest.fn().mockResolvedValue(new Date()),
+      reconcileRecoveries: jest.fn().mockResolvedValue(undefined),
+    };
+    const tx: any = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      customOrderLedgerAllocation: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce({
+            id: 'alloc_1',
+            customOrderId: 'co_1',
+            allocationType: CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+            amount: 1000,
+            commissionAmount: 100,
+            netBrandAmount: 900,
+            currency: 'NGN',
+            status: CustomOrderLedgerAllocationStatus.HELD,
+            customOrder: {
+              id: 'co_1',
+              brandId: 'brand_1',
+              status: 'COMPLETED',
+              paymentStatus: 'PAID',
+              paymentReference: 'TH-CO-1',
+              cancelledAt: null,
+              disputes: [{ id: 'disp_open_1' }],
+            },
+          })
+          .mockResolvedValueOnce({
+            id: 'alloc_1',
+            customOrderId: 'co_1',
+            allocationType: CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+            amount: 1000,
+            commissionAmount: 100,
+            netBrandAmount: 900,
+            currency: 'NGN',
+            status: CustomOrderLedgerAllocationStatus.HELD,
+            customOrder: {
+              id: 'co_1',
+              brandId: 'brand_1',
+              status: 'COMPLETED',
+              paymentStatus: 'PAID',
+              paymentReference: 'TH-CO-1',
+              cancelledAt: null,
+              disputes: [],
+            },
+          })
+          .mockResolvedValueOnce({
+            id: 'alloc_1',
+            status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+          }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      paymentAttempt: {
+        findUnique: jest.fn().mockResolvedValue({ responseSnapshot: {} }),
+      },
+      customOrderTimelineEvent: { create: jest.fn().mockResolvedValue({}) },
+      adminAuditLog: { create: jest.fn().mockResolvedValue({}) },
+    };
+    prisma.$transaction = jest.fn(async (cb: any) => cb(tx));
+    prisma.adminAuditLog = tx.adminAuditLog;
+
+    const svc = new AdminFinanceService(
+      prisma,
+      { listRules: jest.fn() } as any,
+      { getNumber: jest.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      ledgerService,
+      settlementPolicyService,
+      settlementCalculatorService,
+      {} as any,
+      brandBalance as any,
+    );
+
+    await expect(
+      svc.releaseEscrowHold('alloc_1', 'admin_1', req, { holdType: 'CUSTOM_ORDER' }),
+    ).rejects.toThrow('active dispute is open');
+    expect(tx.customOrderLedgerAllocation.updateMany).not.toHaveBeenCalled();
+
+    const released = await svc.releaseEscrowHold('alloc_1', 'admin_1', req, {
+      holdType: 'CUSTOM_ORDER',
+      note: 'Verified delivery',
+    });
+    expect(released).toMatchObject({ status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE });
+    expect(brandBalance.lockBrand).toHaveBeenCalledWith(tx, 'brand_1');
+    expect(brandBalance.reconcileRecoveries).toHaveBeenCalledWith(tx, 'brand_1', 'NGN');
   });
 });

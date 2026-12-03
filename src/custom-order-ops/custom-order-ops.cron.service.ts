@@ -1,5 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { CustomOrderQueueService } from 'src/custom-orders/queue/custom-order-queue.service';
+import { isPaymentReferencePaystackDisputed } from 'src/finance/brand-financial-safety';
 import {
   CustomOrderActorType,
   CustomOrderCheckoutStatus,
@@ -7,6 +8,7 @@ import {
   CustomOrderLedgerAllocationType,
   CustomOrderStatus,
   NotificationType,
+  PaymentStatus,
   PaymentSubjectType,
   Prisma,
   Role,
@@ -399,6 +401,7 @@ export class CustomOrderOpsCronService {
           id: true,
           buyerId: true,
           brandId: true,
+          paymentReference: true,
         },
         take: 100,
       });
@@ -549,6 +552,7 @@ export class CustomOrderOpsCronService {
       const orders = await this.prisma.customOrder.findMany({
         where: {
           status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
+          paymentStatus: PaymentStatus.PAID,
           buyerAcceptanceWindowEndsAt: { lte: now },
           issues: { none: {} },
           disputes: {
@@ -563,6 +567,7 @@ export class CustomOrderOpsCronService {
           id: true,
           buyerId: true,
           brandId: true,
+          paymentReference: true,
         },
         take: 100,
       });
@@ -581,6 +586,7 @@ export class CustomOrderOpsCronService {
             where: {
               id: order.id,
               status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
+              paymentStatus: PaymentStatus.PAID,
               buyerAcceptanceWindowEndsAt: { lte: now },
               issues: { none: {} },
               disputes: {
@@ -600,11 +606,15 @@ export class CustomOrderOpsCronService {
           if (updated.count === 0) {
             return false;
           }
-          let canRelease = true;
+          let canRelease = !(await isPaymentReferencePaystackDisputed(
+            tx,
+            order.paymentReference,
+          ));
           if (this.queue) {
             await this.queue.drain(tx, order.brandId, now);
-            canRelease = (await this.queue.capacity(tx, order.brandId, now))
-              .safetyAllowed;
+            canRelease =
+              canRelease &&
+              (await this.queue.capacity(tx, order.brandId, now)).safetyAllowed;
           }
 
           await tx.customOrderTimelineEvent.create({

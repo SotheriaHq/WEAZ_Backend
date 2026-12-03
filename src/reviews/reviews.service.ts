@@ -52,6 +52,7 @@ import { FeatureFlagsService } from '../admin/feature-flags/feature-flags.servic
 import { NotificationsService } from '../notifications/notifications.service';
 import { AdminAuditService } from '../admin/services/admin-audit.service';
 import { REVIEW_ERRORS, REVIEW_FEATURE_FLAGS } from './review.constants';
+import { findStaffBrandIds } from './brand-affiliation';
 import { ReviewsObservabilityService } from './reviews-observability.service';
 import { SystemConfigService } from '../admin/system-config/system-config.service';
 import { ReviewEligibilityService } from './review-eligibility.service';
@@ -220,6 +221,20 @@ export class ReviewsService {
 
     // 4. Dispute gate (SizingDispute)
     await this.checkDisputeGate(orderItemId);
+
+    // 4b. OD-FG-2: the owner and staff of the selling brand may not review it.
+    if (orderItem.brandId) {
+      const [brand, staffBrandIds] = await Promise.all([
+        this.prisma.brand.findUnique({
+          where: { id: orderItem.brandId },
+          select: { ownerId: true },
+        }),
+        findStaffBrandIds(this.prisma, userId, [orderItem.brandId]),
+      ]);
+      if (brand?.ownerId === userId || staffBrandIds.size > 0) {
+        throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
+      }
+    }
 
     // 5. Validate media ownership + type
     if (mediaIds?.length) {

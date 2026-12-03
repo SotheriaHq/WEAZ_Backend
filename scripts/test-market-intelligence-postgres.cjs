@@ -55,7 +55,7 @@ async function main() {
       "SET statement_timeout='10s'; SET lock_timeout='500ms'; SET timezone='UTC'",
     );
     await db.query(`
-      CREATE TABLE "User" ("_id" uuid PRIMARY KEY,status text DEFAULT 'ACTIVE',role text DEFAULT 'User',"deactivatedAt" timestamp);
+      CREATE TABLE "User" ("_id" uuid PRIMARY KEY,status text DEFAULT 'ACTIVE',role text DEFAULT 'User',"deactivatedAt" timestamp, "adminSuspendedReason" text);
       CREATE TABLE "Brand" ("_id" uuid PRIMARY KEY,"ownerId" uuid,"isStoreOpen" boolean DEFAULT true);
       CREATE TABLE "BrandMember" ("brandId" uuid,"userId" uuid,status text DEFAULT 'ACTIVE',PRIMARY KEY("brandId","userId"));
       CREATE TABLE "Product" ("_id" uuid PRIMARY KEY,"brandId" uuid,"isActive" boolean DEFAULT true,

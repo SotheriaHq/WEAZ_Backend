@@ -13,10 +13,12 @@ import {
   ToE164Phone,
 } from '../../common/decorators/is-phone-number.decorator';
 import { PHONE_E164_MAX_LENGTH } from '../../common/utils/phone-number';
+import { IsNotReservedName } from '../../common/decorators/is-not-reserved-name.decorator';
 
 export class UpdateProfileDto {
   @IsOptional()
   @IsString()
+  @IsNotReservedName()
   username?: string;
 
   @IsOptional()

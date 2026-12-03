@@ -208,7 +208,11 @@ export class ReconciliationService {
     }));
   }
 
-  private async loadLedgerByReference(type: 'PAYMENT_RECEIVED' | 'PAYOUT_DISBURSED', referenceType: string, ids: string[]) {
+  private async loadLedgerByReference(
+    type: 'PAYMENT_RECEIVED' | 'PAYOUT_DISBURSED' | 'REFUND_ISSUED',
+    referenceType: string,
+    ids: string[],
+  ) {
     const unique = [...new Set(ids)];
     const grouped = new Map<string, Array<{ id: string; totalAmount: Prisma.Decimal }>>();
     for (let offset = 0; offset < unique.length; offset += 500) {
@@ -231,14 +235,60 @@ export class ReconciliationService {
       orderBy: { updatedAt: 'desc' },
       take: 500,
     });
+    const lateRecoveries: any[] =
+      (await (this.prisma as any).lateCaptureRecovery?.findMany?.({
+        where: {
+          status: { not: 'RECONCILED_PAID' },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+      })) ?? [];
 
-    const [customLedger, standardLedger] = await Promise.all([
-      this.loadLedgerByReference('PAYMENT_RECEIVED', 'CustomOrder', attempts.filter((attempt) => attempt.subjectType === 'CUSTOM_ORDER' && attempt.customOrderId).map((attempt) => attempt.customOrderId!)),
-      this.loadLedgerByReference('PAYMENT_RECEIVED', 'Order', attempts.filter((attempt) => !(attempt.subjectType === 'CUSTOM_ORDER' && attempt.customOrderId)).flatMap((attempt) => attempt.orderIds)),
-    ]);
+    const paidAttempts = attempts.filter(
+      (attempt: any) => !attempt.status || attempt.status === 'PAID',
+    );
+    const recoveryIds = lateRecoveries.map((recovery) => recovery.id);
+
+    const [customLedger, standardLedger, recoveryReceivedLedger, recoveryRefundLedger] =
+      await Promise.all([
+        this.loadLedgerByReference(
+          'PAYMENT_RECEIVED',
+          'CustomOrder',
+          paidAttempts
+            .filter(
+              (attempt) =>
+                attempt.subjectType === 'CUSTOM_ORDER' && attempt.customOrderId,
+            )
+            .map((attempt) => attempt.customOrderId!),
+        ),
+        this.loadLedgerByReference(
+          'PAYMENT_RECEIVED',
+          'Order',
+          paidAttempts
+            .filter(
+              (attempt) =>
+                !(attempt.subjectType === 'CUSTOM_ORDER' && attempt.customOrderId),
+            )
+            .flatMap((attempt) => attempt.orderIds),
+        ),
+        recoveryIds.length
+          ? this.loadLedgerByReference(
+              'PAYMENT_RECEIVED',
+              'LateCaptureRecovery',
+              recoveryIds,
+            )
+          : Promise.resolve(new Map()),
+        recoveryIds.length
+          ? this.loadLedgerByReference(
+              'REFUND_ISSUED',
+              'LateCaptureRecovery',
+              recoveryIds,
+            )
+          : Promise.resolve(new Map()),
+      ]);
     const createdStatuses: ReconciliationItemStatus[] = [];
     const items: Record<string, unknown>[] = [];
-    for (const attempt of attempts) {
+    for (const attempt of paidAttempts) {
       const expectedAmount = Number(
         attempt.settlementAmount ?? attempt.amount ?? 0,
       );
@@ -277,6 +327,67 @@ export class ReconciliationService {
           orderIds: attempt.orderIds,
           customOrderId: attempt.customOrderId,
           ledgerTransactionIds: ledgerTransactions.map((tx) => tx.id),
+        },
+      });
+    }
+
+    for (const recovery of lateRecoveries) {
+      const receivedTxs = recoveryReceivedLedger.get(recovery.id) ?? [];
+      const refundTxs = recoveryRefundLedger.get(recovery.id) ?? [];
+      const expectedAmount = this.roundMoney(Number(recovery.captureAmount ?? 0));
+      const receivedAmount = this.roundMoney(
+        receivedTxs.reduce((sum, tx) => sum + Number(tx.totalAmount), 0),
+      );
+      const refundedAmount = this.roundMoney(
+        refundTxs.reduce((sum, tx) => sum + Number(tx.totalAmount), 0),
+      );
+
+      let status: ReconciliationItemStatus;
+      let summary: string;
+      let actualAmount: number;
+      if (recovery.status === 'REFUNDED') {
+        actualAmount = refundedAmount;
+        const balanced =
+          receivedAmount === expectedAmount && refundedAmount === expectedAmount;
+        status = balanced
+          ? RECONCILIATION_ITEM_STATUS.MATCHED
+          : RECONCILIATION_ITEM_STATUS.DISCREPANCY;
+        summary = balanced
+          ? `Late capture ${recovery.paymentReference} unapplied funds and refund settled cleanly.`
+          : `Late capture ${recovery.paymentReference} refund ledger entries do not match captured amount.`;
+      } else {
+        actualAmount = receivedAmount;
+        const missingLiabilityEntry = receivedAmount !== expectedAmount;
+        const attentionRequired =
+          recovery.status === 'REFUND_AMBIGUOUS' ||
+          recovery.status === 'REFUND_FAILED' ||
+          missingLiabilityEntry;
+        status = attentionRequired
+          ? RECONCILIATION_ITEM_STATUS.DISCREPANCY
+          : RECONCILIATION_ITEM_STATUS.UNMATCHED_INTERNAL;
+        summary = missingLiabilityEntry
+          ? `Late capture ${recovery.paymentReference} (${recovery.status}) is missing balanced unapplied customer funds liability entry.`
+          : `Late capture ${recovery.paymentReference} (${recovery.status}) holds unapplied customer funds awaiting refund or reconciliation.`;
+      }
+
+      createdStatuses.push(status);
+      items.push({
+        runId,
+        status,
+        referenceType: 'LateCaptureRecovery',
+        referenceId: recovery.id,
+        expectedAmount: new Prisma.Decimal(expectedAmount.toFixed(2)),
+        actualAmount: new Prisma.Decimal(actualAmount.toFixed(2)),
+        currency: recovery.captureCurrency,
+        summary,
+        detailsJson: {
+          recoveryId: recovery.id,
+          paymentAttemptId: recovery.paymentAttemptId,
+          paymentReference: recovery.paymentReference,
+          recoveryStatus: recovery.status,
+          providerRefundId: recovery.providerRefundId ?? null,
+          receivedLedgerIds: receivedTxs.map((tx) => tx.id),
+          refundLedgerIds: refundTxs.map((tx) => tx.id),
         },
       });
     }

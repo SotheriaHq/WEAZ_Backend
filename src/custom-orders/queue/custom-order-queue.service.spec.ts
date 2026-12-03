@@ -732,4 +732,78 @@ describe('paid custom-order intake entitlement', () => {
       intakeAllowed: true,
     });
   });
+  /*
+    OD-E1 (owner, 3 Dec): an automatic login lockout must not stop custom
+    intake or hold work already in the queue (dispatch, drain, completion
+    release all read safetyAllowed). Admin suspension and deactivation still do.
+  */
+  it.each([
+    ['an active owner', 'ACTIVE', null, true],
+    [
+      'an owner under the automatic login lockout',
+      'SUSPENDED',
+      'Automatic security suspension: too many failed login attempts',
+      true,
+    ],
+    ['an admin-suspended owner', 'SUSPENDED', 'Fraud review', false],
+    ['an admin-suspended owner with no reason', 'SUSPENDED', null, false],
+    [
+      'an admin reason prefixed so it cannot read as a lockout',
+      'SUSPENDED',
+      'Admin suspension: Automatic security suspension',
+      false,
+    ],
+    ['a deactivated owner', 'DEACTIVATED', null, false],
+  ])('capacity for %s: intake and safety %s', async (_label, status, reason, open) => {
+    const h = setup(null, {
+      ownerStatus: status,
+      ownerSuspendedReason: reason,
+    });
+    const cap = await h.service.capacity(h.prisma, 'brand', now);
+    expect(cap.safetyAllowed).toBe(open);
+    expect(cap.intakeAllowed).toBe(open);
+  });
+  it('the intake block still closes intake for a locked-out owner', async () => {
+    const h = setup(null, {
+      ownerStatus: 'SUSPENDED',
+      ownerSuspendedReason:
+        'Automatic security suspension: too many failed login attempts',
+      customOrderIntakeBlockedAt: now,
+    });
+    const cap = await h.service.capacity(h.prisma, 'brand', now);
+    expect(cap.safetyAllowed).toBe(true);
+    expect(cap.intakeAllowed).toBe(false);
+  });
+});
+
+describe('CustomOrderQueueService shared capture ceiling (CYCLE-B-B07-01)', () => {
+  it('blocks custom-order full refund when StandardOrderRefund already consumed the shared capture headroom', async () => {
+    const h = harness([
+      order('co-mix-1', {
+        lane: 'ACTIVE',
+        status: 'IN_PROGRESS',
+        activatedAt: NOW,
+        paymentReference: 'shared-capture',
+        buyerPriceSummaryJson: { grandTotal: 150000, queueJumpFee: 0 },
+      }),
+    ]);
+    (h.tx.customOrderQueueRefund as any).findFirst = jest
+      .fn()
+      .mockResolvedValue(null);
+    (h.tx as any).standardOrderRefund = {
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _sum: { amount: new Prisma.Decimal(140000) } }),
+    };
+
+    await expect(
+      h.service.requestFullRefundInTransaction(
+        h.tx as any,
+        'co-mix-1',
+        'DISPUTE',
+        'ADMIN',
+        'admin-1',
+      ),
+    ).rejects.toThrow('CUSTOM_ORDER_REFUND_EXCEEDS_CAPTURE');
+  });
 });

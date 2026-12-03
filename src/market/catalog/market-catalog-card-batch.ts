@@ -74,7 +74,7 @@ export function marketCatalogCardBatchSql(input: {
     'price',p.price::text,'salePrice',p."salePrice"::text,'saleStartAt',${utc(Prisma.sql`p."saleStartAt"`)},'saleEndAt',${utc(Prisma.sql`p."saleEndAt"`)},'currency',p.currency,
     'thumbnail',p.thumbnail,'images',p.images,'totalStock',p."totalStock",'customOrderEnabled',p."customOrderEnabled",'standardCheckoutEnabled',p."standardCheckoutEnabled",
     'firstPublishedAt',${utc(Prisma.sql`p."firstPublishedAt"`, true)},'viewsCount',p."viewsCount",'threadsCount',p."likesCount",'createdAt',${utc(Prisma.sql`p."createdAt"`)},'updatedAt',${utc(Prisma.sql`p."updatedAt"`)},
-    'brand',jsonb_build_object('id',b."_id",'name',b.name,'logo',b.logo,'isStoreOpen',b."isStoreOpen",'createdAt',${utc(Prisma.sql`b."createdAt"`)},'owner',jsonb_build_object('id',owner."_id",'status',owner.status)),
+    'brand',jsonb_build_object('id',b."_id",'name',b.name,'logo',b.logo,'isStoreOpen',b."isStoreOpen",'createdAt',${utc(Prisma.sql`b."createdAt"`)},'owner',jsonb_build_object('id',owner."_id",'status',owner.status,'adminSuspendedReason',owner."adminSuspendedReason")),
     'category',CASE WHEN category."_id" IS NULL THEN NULL ELSE jsonb_build_object('id',category."_id",'name',category.name,'slug',category.slug,'isActive',category."isActive") END,
     'collections',COALESCE(membership.items,'[]'::jsonb),'media',COALESCE(media.items,'[]'::jsonb)) AS product,
     logo."_id"::text AS "logoFileId",COALESCE(tags.values,ARRAY[]::text[]) AS tags,media."matchingFileId"

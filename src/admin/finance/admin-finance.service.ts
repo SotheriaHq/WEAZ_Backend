@@ -1,8 +1,10 @@
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AdminAuditAction,
@@ -30,6 +32,10 @@ import {
   SettlementPolicyService,
 } from 'src/finance/settlement-policy.service';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
+import { BrandBalanceService } from 'src/finance/brand-balance.service';
+import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
+import { PaymentService } from 'src/payment/payment.service';
+import { assertNoPaystackDisputeForReference } from 'src/finance/brand-financial-safety';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { resolveWebAppBaseUrl } from 'src/common/utils/web-app-url';
@@ -87,6 +93,10 @@ export class AdminFinanceService {
     private readonly settlementPolicyService: SettlementPolicyService,
     private readonly settlementCalculatorService: SettlementCalculatorService,
     private readonly customOrderFinanceSyncService: CustomOrderFinanceSyncService,
+    @Optional() private readonly brandBalance?: BrandBalanceService,
+    @Optional()
+    private readonly lateCaptureRecovery?: LateCaptureRecoveryService,
+    @Optional() private readonly paymentService?: PaymentService,
   ) {}
 
   /**
@@ -456,6 +466,35 @@ export class AdminFinanceService {
     ];
   }
 
+  private parseBoundedCommissionNumber(
+    value: unknown,
+    field: string,
+    min: number,
+    max?: number,
+  ): number {
+    const numeric = typeof value === 'number' ? value : Number(value);
+    if (
+      !Number.isFinite(numeric) ||
+      numeric < min ||
+      (max !== undefined && numeric > max)
+    ) {
+      throw new BadRequestException(
+        max !== undefined
+          ? `${field} must be between ${min} and ${max}`
+          : `${field} must be >= ${min}`,
+      );
+    }
+    return numeric;
+  }
+
+  private parseValidCommissionDate(value: unknown, field: string): Date {
+    const parsed = value instanceof Date ? value : new Date(String(value));
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException(`${field} must be a valid ISO date`);
+    }
+    return parsed;
+  }
+
   async createCommissionRule(
     actorId: string,
     req: Request,
@@ -473,26 +512,71 @@ export class AdminFinanceService {
       effectiveTo?: string | null;
     },
   ) {
+    const name = String(dto.name ?? '').trim();
+    if (!name || name.length > 120) {
+      throw new BadRequestException(
+        'Commission rule name must be between 1 and 120 characters',
+      );
+    }
+    const ratePercent = this.parseBoundedCommissionNumber(
+      dto.ratePercent,
+      'ratePercent',
+      0,
+      100,
+    );
+    const minFeeAmount =
+      dto.minFeeAmount != null
+        ? this.parseBoundedCommissionNumber(dto.minFeeAmount, 'minFeeAmount', 0)
+        : null;
+    const maxFeeAmount =
+      dto.maxFeeAmount != null
+        ? this.parseBoundedCommissionNumber(dto.maxFeeAmount, 'maxFeeAmount', 0)
+        : null;
+    if (
+      minFeeAmount !== null &&
+      maxFeeAmount !== null &&
+      minFeeAmount > maxFeeAmount
+    ) {
+      throw new BadRequestException(
+        'minFeeAmount cannot exceed maxFeeAmount',
+      );
+    }
+    const currency = dto.currency?.trim()
+      ? dto.currency.trim().toUpperCase()
+      : null;
+    if (currency !== null && !/^[A-Z]{3}$/.test(currency)) {
+      throw new BadRequestException(`Invalid currency code: ${dto.currency}`);
+    }
+    const effectiveFrom = dto.effectiveFrom
+      ? this.parseValidCommissionDate(dto.effectiveFrom, 'effectiveFrom')
+      : new Date();
+    const effectiveTo = dto.effectiveTo
+      ? this.parseValidCommissionDate(dto.effectiveTo, 'effectiveTo')
+      : null;
+    if (effectiveTo && effectiveFrom.getTime() > effectiveTo.getTime()) {
+      throw new BadRequestException(
+        'effectiveFrom cannot be later than effectiveTo',
+      );
+    }
+
     const created = await this.commissionService.createRule({
-      name: dto.name.trim(),
+      name,
       scope: dto.scope ?? COMMISSION_RULE_SCOPE.PLATFORM,
       brandId: dto.brandId ?? null,
-      currency: dto.currency?.trim() || null,
-      ratePercent: new Prisma.Decimal(dto.ratePercent.toFixed(2)),
+      currency,
+      ratePercent: new Prisma.Decimal(ratePercent.toFixed(2)),
       minFeeAmount:
-        dto.minFeeAmount != null
-          ? new Prisma.Decimal(dto.minFeeAmount.toFixed(2))
+        minFeeAmount != null
+          ? new Prisma.Decimal(minFeeAmount.toFixed(2))
           : null,
       maxFeeAmount:
-        dto.maxFeeAmount != null
-          ? new Prisma.Decimal(dto.maxFeeAmount.toFixed(2))
+        maxFeeAmount != null
+          ? new Prisma.Decimal(maxFeeAmount.toFixed(2))
           : null,
       isDefault: Boolean(dto.isDefault),
       isActive: dto.isActive !== false,
-      effectiveFrom: dto.effectiveFrom
-        ? new Date(dto.effectiveFrom)
-        : new Date(),
-      effectiveTo: dto.effectiveTo ? new Date(dto.effectiveTo) : null,
+      effectiveFrom,
+      effectiveTo,
       createdById: actorId,
       updatedById: actorId,
     });
@@ -533,38 +617,113 @@ export class AdminFinanceService {
       throw new NotFoundException('Commission rule not found');
     }
 
+    const ratePercent =
+      dto.ratePercent !== undefined
+        ? this.parseBoundedCommissionNumber(dto.ratePercent, 'ratePercent', 0, 100)
+        : undefined;
+    const minFeeAmount =
+      dto.minFeeAmount !== undefined
+        ? dto.minFeeAmount != null
+          ? this.parseBoundedCommissionNumber(dto.minFeeAmount, 'minFeeAmount', 0)
+          : null
+        : undefined;
+    const maxFeeAmount =
+      dto.maxFeeAmount !== undefined
+        ? dto.maxFeeAmount != null
+          ? this.parseBoundedCommissionNumber(dto.maxFeeAmount, 'maxFeeAmount', 0)
+          : null
+        : undefined;
+    const nextMin =
+      minFeeAmount !== undefined
+        ? minFeeAmount
+        : existing.minFeeAmount != null
+          ? Number(existing.minFeeAmount)
+          : null;
+    const nextMax =
+      maxFeeAmount !== undefined
+        ? maxFeeAmount
+        : existing.maxFeeAmount != null
+          ? Number(existing.maxFeeAmount)
+          : null;
+    if (nextMin !== null && nextMax !== null && nextMin > nextMax) {
+      throw new BadRequestException(
+        'minFeeAmount cannot exceed maxFeeAmount',
+      );
+    }
+
+    const currency =
+      dto.currency !== undefined
+        ? dto.currency?.trim()
+          ? dto.currency.trim().toUpperCase()
+          : null
+        : undefined;
+    if (currency !== undefined && currency !== null && !/^[A-Z]{3}$/.test(currency)) {
+      throw new BadRequestException(`Invalid currency code: ${dto.currency}`);
+    }
+
+    const effectiveFrom =
+      dto.effectiveFrom !== undefined
+        ? this.parseValidCommissionDate(dto.effectiveFrom, 'effectiveFrom')
+        : undefined;
+    const effectiveTo =
+      dto.effectiveTo !== undefined
+        ? dto.effectiveTo
+          ? this.parseValidCommissionDate(dto.effectiveTo, 'effectiveTo')
+          : null
+        : undefined;
+    const nextEffectiveFrom =
+      effectiveFrom ?? new Date(existing.effectiveFrom);
+    const nextEffectiveTo =
+      effectiveTo !== undefined
+        ? effectiveTo
+        : existing.effectiveTo
+          ? new Date(existing.effectiveTo)
+          : null;
+    if (
+      nextEffectiveTo &&
+      nextEffectiveFrom.getTime() > nextEffectiveTo.getTime()
+    ) {
+      throw new BadRequestException(
+        'effectiveFrom cannot be later than effectiveTo',
+      );
+    }
+
     const updated = await this.commissionService.updateRule(ruleId, {
-      ...(dto.name ? { name: dto.name.trim() } : {}),
-      ...(dto.currency !== undefined
-        ? { currency: dto.currency?.trim() || null }
+      ...(dto.name !== undefined
+        ? (() => {
+            const normalizedName = String(dto.name ?? '').trim();
+            if (!normalizedName || normalizedName.length > 120) {
+              throw new BadRequestException(
+                'Commission rule name must be between 1 and 120 characters',
+              );
+            }
+            return { name: normalizedName };
+          })()
         : {}),
-      ...(dto.ratePercent !== undefined
-        ? { ratePercent: new Prisma.Decimal(dto.ratePercent.toFixed(2)) }
+      ...(currency !== undefined ? { currency } : {}),
+      ...(ratePercent !== undefined
+        ? { ratePercent: new Prisma.Decimal(ratePercent.toFixed(2)) }
         : {}),
-      ...(dto.minFeeAmount !== undefined
+      ...(minFeeAmount !== undefined
         ? {
             minFeeAmount:
-              dto.minFeeAmount != null
-                ? new Prisma.Decimal(dto.minFeeAmount.toFixed(2))
+              minFeeAmount != null
+                ? new Prisma.Decimal(minFeeAmount.toFixed(2))
                 : null,
           }
         : {}),
-      ...(dto.maxFeeAmount !== undefined
+      ...(maxFeeAmount !== undefined
         ? {
             maxFeeAmount:
-              dto.maxFeeAmount != null
-                ? new Prisma.Decimal(dto.maxFeeAmount.toFixed(2))
+              maxFeeAmount != null
+                ? new Prisma.Decimal(maxFeeAmount.toFixed(2))
                 : null,
           }
         : {}),
       ...(dto.isDefault !== undefined ? { isDefault: dto.isDefault } : {}),
       ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-      ...(dto.effectiveFrom !== undefined
-        ? { effectiveFrom: new Date(dto.effectiveFrom) }
-        : {}),
-      ...(dto.effectiveTo !== undefined
-        ? { effectiveTo: dto.effectiveTo ? new Date(dto.effectiveTo) : null }
-        : {}),
+      ...(effectiveFrom !== undefined ? { effectiveFrom } : {}),
+      ...(effectiveTo !== undefined ? { effectiveTo } : {}),
       updatedById: actorId,
     });
 
@@ -1739,8 +1898,12 @@ export class AdminFinanceService {
       return updated;
     }
 
-    const allocation = await this.prisma.customOrderLedgerAllocation.findUnique(
-      {
+    const updated = await withSecurityTransaction(this.prisma, async (tx) => {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "CustomOrderLedgerAllocation" WHERE "id" = ${id}::uuid FOR UPDATE`;
+      }
+
+      const allocation = await tx.customOrderLedgerAllocation.findUnique({
         where: { id },
         select: {
           id: true,
@@ -1753,30 +1916,100 @@ export class AdminFinanceService {
           status: true,
           customOrder: {
             select: {
+              id: true,
               brandId: true,
+              status: true,
+              paymentStatus: true,
+              paymentReference: true,
+              cancelledAt: true,
+              disputes: {
+                where: {
+                  status: {
+                    in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                  },
+                },
+                select: { id: true },
+                take: 1,
+              },
             },
           },
         },
-      },
-    );
+      });
 
-    if (
-      !allocation ||
-      allocation.allocationType !==
-        CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION ||
-      allocation.status !== CustomOrderLedgerAllocationStatus.HELD
-    ) {
-      throw new NotFoundException('Custom-order held allocation not found');
-    }
+      if (
+        !allocation ||
+        allocation.allocationType !==
+          CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION ||
+        allocation.status !== CustomOrderLedgerAllocationStatus.HELD
+      ) {
+        throw new NotFoundException('Custom-order held allocation not found');
+      }
 
-    const updated = await withSecurityTransaction(this.prisma, async (tx) => {
-      const released = await tx.customOrderLedgerAllocation.update({
-        where: { id },
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id" = ${allocation.customOrderId}::uuid FOR UPDATE`;
+      }
+
+      if (allocation.customOrder.paymentStatus !== 'PAID') {
+        throw new ConflictException('CUSTOM_ORDER_PAYMENT_REQUIRED');
+      }
+
+      if (
+        allocation.customOrder.cancelledAt ||
+        [
+          'CANCELLED',
+          'REFUND_IN_PROGRESS',
+          'REFUNDED',
+          'REFUNDED_AND_CLOSED',
+        ].includes(String(allocation.customOrder.status || '').toUpperCase())
+      ) {
+        throw new ConflictException(
+          'Custom-order escrow cannot be released on a cancelled or refunding order',
+        );
+      }
+
+      if ((allocation.customOrder.disputes?.length ?? 0) > 0) {
+        throw new ConflictException(
+          'Custom-order escrow cannot be released while an active dispute is open',
+        );
+      }
+
+      await assertNoPaystackDisputeForReference(
+        tx,
+        allocation.customOrder.paymentReference,
+      );
+
+      if (this.brandBalance) {
+        await this.brandBalance.lockBrand(tx, allocation.customOrder.brandId);
+      }
+
+      const releaseGuard = await tx.customOrderLedgerAllocation.updateMany({
+        where: {
+          id,
+          status: CustomOrderLedgerAllocationStatus.HELD,
+        },
         data: {
           status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
           eligibleAt: now,
         },
       });
+
+      if ((releaseGuard?.count ?? 0) !== 1) {
+        throw new ConflictException(
+          'Custom-order held allocation was already released or modified',
+        );
+      }
+
+      const released = await tx.customOrderLedgerAllocation.findUnique({
+        where: { id },
+      });
+
+      if (this.brandBalance) {
+        await this.brandBalance.reconcileRecoveries(
+          tx,
+          allocation.customOrder.brandId,
+          allocation.currency,
+        );
+      }
 
       await this.ledgerService.postCustomOrderFinalRelease(tx, {
         customOrderId: allocation.customOrderId,
@@ -2173,6 +2406,76 @@ export class AdminFinanceService {
         userAgent: req.headers['user-agent'] ?? null,
       },
     }));
+  }
+
+  async listLateCaptureRecoveries(params?: {
+    status?: string;
+    gateway?: string;
+    q?: string;
+    take?: number;
+  }) {
+    if (!this.lateCaptureRecovery) {
+      throw new ConflictException('Late-capture recovery service unavailable');
+    }
+    return this.lateCaptureRecovery.listRecoveries(params);
+  }
+
+  async getLateCaptureRecovery(idOrReference: string) {
+    if (!this.lateCaptureRecovery) {
+      throw new ConflictException('Late-capture recovery service unavailable');
+    }
+    return this.lateCaptureRecovery.getRecovery(idOrReference);
+  }
+
+  async refundLateCaptureRecovery(
+    idOrReference: string,
+    actorId: string,
+    req: Request,
+    dto?: { reason?: string; expectedReference?: string },
+  ) {
+    if (!this.lateCaptureRecovery) {
+      throw new ConflictException('Late-capture recovery service unavailable');
+    }
+    return this.lateCaptureRecovery.initiateRefund(
+      idOrReference,
+      actorId,
+      req,
+      dto,
+    );
+  }
+
+  async pollLateCaptureRecoveryRefund(
+    idOrReference: string,
+    actorId: string,
+    req: Request,
+  ) {
+    if (!this.lateCaptureRecovery) {
+      throw new ConflictException('Late-capture recovery service unavailable');
+    }
+    return this.lateCaptureRecovery.pollRefund(idOrReference, actorId, req);
+  }
+
+  async reconcileLateCaptureRecoveryToPaid(
+    idOrReference: string,
+    actorId: string,
+    req: Request,
+    dto?: { note?: string; expectedReference?: string },
+  ) {
+    if (!this.paymentService) {
+      throw new ConflictException(
+        'Payment reconciliation execution service unavailable',
+      );
+    }
+    return this.paymentService.reconcileLateCaptureToPaid(
+      idOrReference,
+      actorId,
+      {
+        note: dto?.note,
+        expectedReference: dto?.expectedReference,
+        ipAddress: req.socket?.remoteAddress ?? null,
+        userAgent: req.headers['user-agent'] ?? null,
+      },
+    );
   }
 
   private roundMoney(value: number) {

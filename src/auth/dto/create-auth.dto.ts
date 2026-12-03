@@ -13,6 +13,7 @@ import { Type } from 'class-transformer';
 import { UserType } from '@prisma/client';
 import { PASSWORD_POLICY_MIN_LENGTH } from '../helper/password-policy.helper';
 import { LegalAcceptanceInputDto } from 'src/legal/dto/legal-acceptance.dto';
+import { IsNotReservedName } from '../../common/decorators/is-not-reserved-name.decorator';
 
 export class CreateUserDto {
   // Owner names are required during signup for both regular and brand users.
@@ -49,6 +50,7 @@ export class CreateUserDto {
 
   @IsOptional()
   @IsString({ message: 'Brand full name must be a string' })
+  @IsNotReservedName()
   brandFullName?: string;
 
   profileImage?: string;

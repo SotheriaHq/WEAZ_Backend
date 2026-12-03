@@ -25,6 +25,10 @@ import {
 import { PrismaService } from 'src/prisma/prisma.service';
 import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
 import { BRAND_PERMISSIONS } from 'src/brands/permissions/brand-permissions';
+import {
+  ownerInGoodStanding,
+  ownerInGoodStandingSqlFor,
+} from 'src/brands/permissions/owner-standing';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
 import { LedgerService } from 'src/finance/ledger.service';
 import {
@@ -131,9 +135,11 @@ export class CustomOrderQueueService {
             0,
             plan.maxActive + (entitled ? context.deltaActive : 0),
           ));
+    // OD-E1: an automatic login lockout neither stops intake nor holds work
+    // already in the queue; an admin suspension or a deactivation does.
     const safetyAllowed =
       brand.verificationStatus === 'APPROVED' &&
-      brand.owner.status === 'ACTIVE';
+      ownerInGoodStanding(brand.owner);
     return {
       brand,
       agreement,
@@ -184,10 +190,11 @@ export class CustomOrderQueueService {
       const batch = ids.slice(offset, offset + 500);
       // Same rule as `capacity`: a free brand takes custom orders too (one
       // Active at a time, enforced at admission), so intake no longer needs a
-      // paid agreement — only verification, an active owner and no block.
+      // paid agreement — only verification, an owner in good standing (OD-E1:
+      // a login lockout does not count against it) and no block.
       const rows = await this.prisma.$queryRaw<Array<{ id: string; ownerId: string; tierConfigured: boolean; intakeAllowed: boolean }>>(Prisma.sql`
         SELECT brand."_id" AS id, brand."ownerId", tier.key IS NOT NULL AS "tierConfigured",
-          COALESCE(brand."verificationStatus" = 'APPROVED' AND owner.status = 'ACTIVE'
+          COALESCE(brand."verificationStatus" = 'APPROVED' AND ${ownerInGoodStandingSqlFor('owner')}
             AND brand."customOrderIntakeBlockedAt" IS NULL, FALSE) AS "intakeAllowed"
         FROM "Brand" brand JOIN "User" owner ON owner."_id" = brand."ownerId"
         LEFT JOIN LATERAL (

@@ -8,6 +8,7 @@ import {
   PRODUCT_ELIGIBILITY_BRAND_FIELDS,
 } from 'src/market/eligibility/market-eligibility';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
+import { ownerInGoodStandingWhere } from 'src/brands/permissions/owner-standing';
 import { draftListPage, draftListCursor, type DraftListOptions } from './draft-list-query';
 import { canViewContent, canViewStoreContent } from 'src/common/content-audience';
 import { rememberReadResource, type AuthorizedDisplayFile } from 'src/auth/access/read-resource-context';
@@ -2968,7 +2969,8 @@ export class CollectionsService {
       status: 'PUBLISHED',
       visibility: CollectionVisibility.PUBLIC,
       deletedAt: null,
-      owner: { status: 'ACTIVE' },
+      // OD-E1: a login lockout does not hide the owner's designs.
+      owner: ownerInGoodStandingWhere(),
       medias: {
         some: readyMediaWhere,
       } as any,

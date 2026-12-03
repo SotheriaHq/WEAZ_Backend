@@ -488,6 +488,10 @@ export class OrderService {
       throw new BadRequestException('ORDER_CANCEL_BLOCKED_SUPER_ADMIN_ONLY');
     }
 
+    if (order.paymentStatus !== PaymentStatus.PAID) {
+      throw new BadRequestException('ORDER_PAYMENT_REQUIRED');
+    }
+
     const allowedNext = this.validTransitions[order.status] ?? [];
     if (!allowedNext.includes(status)) {
       throw new BadRequestException('ORDER_INVALID_STATUS_TRANSITION');
@@ -499,10 +503,14 @@ export class OrderService {
       status === OrderStatus.RETURNED &&
       order.paymentStatus === PaymentStatus.PAID;
     const updated = await this.prisma.$transaction(async (tx) => {
-      // Conditional on the status this command validated: a concurrent
-      // transition makes this one fail instead of overwriting it.
+      // Conditional on the status and PAID payment state this command validated:
+      // a concurrent transition or refund makes this fail instead of overwriting it.
       const moved = await tx.order.updateMany({
-        where: { id: orderId, status: previousStatus },
+        where: {
+          id: orderId,
+          status: previousStatus,
+          paymentStatus: PaymentStatus.PAID,
+        },
         data: {
           status,
           ...(status === OrderStatus.DELIVERED && !order.deliveredAt

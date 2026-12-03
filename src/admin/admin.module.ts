@@ -17,6 +17,7 @@ import { FeatureFlagsService } from './feature-flags/feature-flags.service';
 import { FeatureFlagsBootstrapService } from './feature-flags/feature-flags.bootstrap.service';
 import { AdminSlaService } from './sla/admin-sla.service';
 import { AdminPayoutsService } from './payouts/admin-payouts.service';
+import { AdminPayoutsCronService } from './payouts/admin-payouts.cron.service';
 import { AdminNotificationsService } from './notifications/admin-notifications.service';
 import { AdminAlertsService } from './alerts/admin-alerts.service';
 import { AdminProductsService } from './products/admin-products.service';
@@ -60,6 +61,7 @@ import { AdminEmailChangeService } from './email-change/admin-email-change.servi
 import { AdminEmailChangeController } from './email-change/admin-email-change.controller';
 import { EmailModule } from 'src/email/email.module';
 import { ContentIntegrityModule } from 'src/content-integrity/content-integrity.module';
+import { PaymentModule } from 'src/payment/payment.module';
 
 @Module({
   imports: [
@@ -73,6 +75,7 @@ import { ContentIntegrityModule } from 'src/content-integrity/content-integrity.
     AdminMarketGovernanceModule,
     EmailModule,
     ContentIntegrityModule,
+    PaymentModule,
   ],
   controllers: [
     AdminUsersController,
@@ -111,6 +114,7 @@ import { ContentIntegrityModule } from 'src/content-integrity/content-integrity.
     FeatureFlagsBootstrapService,
     AdminSlaService,
     AdminPayoutsService,
+    AdminPayoutsCronService,
     AdminNotificationsService,
     AdminAlertsService,
     AdminProductsService,

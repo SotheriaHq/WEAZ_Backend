@@ -12,6 +12,7 @@ import { LedgerService } from './ledger.service';
 import { SettlementCalculatorService } from './settlement-calculator.service';
 import { SettlementSnapshotService } from './settlement-snapshot.service';
 import { loadCustomSettlementContext } from './custom-order-settlement-query';
+import { ownerInGoodStanding } from 'src/brands/permissions/owner-standing';
 
 type PaidCustomOrderSnapshot = {
   id: string;
@@ -164,7 +165,7 @@ export class CustomOrderFinanceSyncService {
       currency: params.currency,
     });
 
-    if (this.shouldReleaseCustomOrderUpfront(snapshot) && (!persisted?.brand || persisted.brand.owner.status === 'ACTIVE' && persisted.brand.verificationStatus === 'APPROVED') && !['DISPUTED', 'DELIVERY_ISSUE_REPORTED', 'REFUND_IN_PROGRESS'].includes(persisted?.status ?? '')) {
+    if (this.shouldReleaseCustomOrderUpfront(snapshot) && (!persisted?.brand || ownerInGoodStanding(persisted.brand.owner) && persisted.brand.verificationStatus === 'APPROVED') && !['DISPUTED', 'DELIVERY_ISSUE_REPORTED', 'REFUND_IN_PROGRESS'].includes(persisted?.status ?? '')) {
       const upfront = existingAllocations.find(allocation => allocation.allocationType === 'BRAND_ACCEPTANCE_PORTION');
       await tx.customOrderLedgerAllocation.updateMany({
         where: {

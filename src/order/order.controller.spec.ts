@@ -63,6 +63,7 @@ describe('OrderController', () => {
     expect(orderAccessService.assertOrderBrandUpdate).toHaveBeenCalledWith(
       'staff_1',
       'order_1',
+      'brand_owner_1',
     );
     expect(orderService.updateStatus).toHaveBeenCalledWith(
       'brand_owner_1',

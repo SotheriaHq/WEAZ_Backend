@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { PaymentService } from './payment.service';
 import { PaymentRuntimeHealthService } from './payment-runtime-health.service';
 
@@ -10,6 +11,8 @@ export class PaymentOpsCronService {
   constructor(
     private readonly paymentService: PaymentService,
     private readonly paymentRuntimeHealthService: PaymentRuntimeHealthService,
+    @Optional()
+    private readonly lateCaptureRecovery?: LateCaptureRecoveryService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
@@ -22,10 +25,17 @@ export class PaymentOpsCronService {
         },
         'system-cron',
       );
+      const refundPollResult = this.lateCaptureRecovery
+        ? await this.lateCaptureRecovery.processPendingRefunds()
+        : null;
 
-      if (result.scanned > 0 || result.failed.length > 0) {
+      if (
+        result.scanned > 0 ||
+        result.failed.length > 0 ||
+        (refundPollResult?.scanned ?? 0) > 0
+      ) {
         this.logger.log(
-          `Stale payment reconcile scanned=${result.scanned} updated=${result.updated} failed=${result.failed.length}`,
+          `Stale payment reconcile scanned=${result.scanned} updated=${result.updated} failed=${result.failed.length} lateRefundPolled=${refundPollResult?.scanned ?? 0} lateRefundSettled=${refundPollResult?.settled ?? 0}`,
         );
       }
 
@@ -36,6 +46,8 @@ export class PaymentOpsCronService {
           scanned: result.scanned,
           updated: result.updated,
           failed: result.failed.length,
+          lateRefundPolled: refundPollResult?.scanned ?? 0,
+          lateRefundSettled: refundPollResult?.settled ?? 0,
         },
       );
     } catch (error) {

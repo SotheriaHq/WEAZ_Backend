@@ -404,4 +404,437 @@ describe('AdminPayoutsService', () => {
       correlationId: receipt.correlationId,
     });
   });
+
+  it('auto-rejects non-retriable ABANDONED Paystack transfer failures and reconciles stale confirmed FAILED payouts while skipping ambiguous ones (CYCLE-B-B09-01)', async () => {
+    const customAllocUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const stdAllocDeleteMany = jest.fn().mockResolvedValue({ count: 1 });
+    const tx: any = {
+      payout: {
+        update: jest.fn().mockResolvedValue({
+          id: 'p_abandoned',
+          status: PayoutStatus.REJECTED,
+          currency: 'NGN',
+          amount: 5000,
+        }),
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce({
+            id: 'p_ambiguous',
+            status: PayoutStatus.FAILED,
+            transferLeaseToken: null,
+            providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+            providerTransferStatus: 'OUTCOME_UNKNOWN',
+          })
+          .mockResolvedValueOnce({
+            id: 'p_confirmed_stale',
+            status: PayoutStatus.FAILED,
+            transferLeaseToken: null,
+            providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+            providerTransferStatus: 'FAILED',
+            failureReason: 'Invalid recipient bank',
+          }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      customOrderLedgerAllocation: { updateMany: customAllocUpdateMany },
+      payoutLedgerSourceAllocation: { deleteMany: stdAllocDeleteMany },
+      payoutEvent: { create: jest.fn().mockResolvedValue({}) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    };
+
+    const synced = await (service as any).applyProviderTransferSync(
+      tx,
+      {
+        id: 'p_abandoned',
+        status: PayoutStatus.PROCESSING,
+        currency: 'NGN',
+        amount: 5000,
+        providerTransferReference: 'wiez-payout-p_abandoned',
+        providerTransferCode: 'TRF_abandoned',
+      },
+      {
+        reference: 'wiez-payout-p_abandoned',
+        transfer_code: 'TRF_abandoned',
+        amount: 500000,
+        currency: 'NGN',
+        status: 'abandoned',
+      },
+      'provider-fetch',
+    );
+    expect(synced.status).toBe(PayoutStatus.REJECTED);
+    expect(customAllocUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ payoutId: 'p_abandoned' }),
+        data: { payoutId: null },
+      }),
+    );
+    expect(stdAllocDeleteMany).toHaveBeenCalledWith({
+      where: { payoutId: 'p_abandoned' },
+    });
+
+    (prisma as any).payout.findMany = jest
+      .fn()
+      .mockResolvedValue([
+        {
+          id: 'p_ambiguous',
+          status: PayoutStatus.FAILED,
+          amount: 5000,
+          currency: 'NGN',
+          transferLeaseToken: null,
+          providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+          providerTransferReference: 'wiez-payout-p_ambiguous',
+          providerTransferStatus: 'OUTCOME_UNKNOWN',
+        },
+        {
+          id: 'p_confirmed_stale',
+          status: PayoutStatus.FAILED,
+          amount: 5000,
+          currency: 'NGN',
+          transferLeaseToken: null,
+          providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+          providerTransferCode: 'TRF_stale',
+          providerTransferReference: 'wiez-payout-p_confirmed_stale',
+          providerTransferStatus: 'FAILED',
+          failureReason: 'Invalid recipient bank',
+        },
+      ]);
+    (prisma as any).payout.findUnique = jest
+      .fn()
+      .mockImplementation(async ({ where }: any) => {
+        if (where?.id === 'p_ambiguous') {
+          return {
+            id: 'p_ambiguous',
+            status: PayoutStatus.FAILED,
+            amount: 5000,
+            currency: 'NGN',
+            transferLeaseToken: null,
+            providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+            providerTransferReference: 'wiez-payout-p_ambiguous',
+            providerTransferStatus: 'OUTCOME_UNKNOWN',
+          };
+        }
+        return {
+          id: 'p_confirmed_stale',
+          status: PayoutStatus.FAILED,
+          amount: 5000,
+          currency: 'NGN',
+          transferLeaseToken: null,
+          providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+          providerTransferCode: 'TRF_stale',
+          providerTransferReference: 'wiez-payout-p_confirmed_stale',
+          providerTransferStatus: 'FAILED',
+          failureReason: 'Invalid recipient bank',
+        };
+      });
+    tx.payout.findUnique = (prisma as any).payout.findUnique;
+    prisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+    jest.clearAllMocks();
+    (global as any).fetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: true,
+          data: {
+            reference: 'wiez-payout-p_ambiguous',
+            amount: 500000,
+            currency: 'NGN',
+            status: 'otp',
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: true,
+          data: {
+            reference: 'wiez-payout-p_confirmed_stale',
+            transfer_code: 'TRF_stale',
+            amount: 500000,
+            currency: 'NGN',
+            status: 'failed',
+          },
+        }),
+      });
+
+    const sweep = await service.reconcileStaleFailedPayouts(24);
+    expect(sweep.releasedCount).toBe(1);
+    expect(sweep.skippedCount).toBe(1);
+    expect(customAllocUpdateMany).toHaveBeenCalledTimes(1);
+    expect(customAllocUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ payoutId: 'p_confirmed_stale' }),
+        data: { payoutId: null },
+      }),
+    );
+  });
+
+  it('escalates delayed transfer.success after REJECTED into RECONCILIATION_REVIEW with idempotent ledger recovery and rejects duplicate success (CYCLE-B-REV-01)', async () => {
+    const payoutUpdate = jest.fn().mockResolvedValue({
+      id: 'p_rejected',
+      brandId: 'brand_1',
+      status: PayoutStatus.RECONCILIATION_REVIEW,
+      amount: 7500,
+      currency: 'NGN',
+      providerTransferReference: 'wiez-payout-p_rejected',
+      providerTransferCode: 'TRF_rejected',
+    });
+    const payoutEventCreate = jest.fn().mockResolvedValue({});
+    const operationalAlertUpsert = jest.fn().mockResolvedValue({});
+    const tx: any = {
+      payout: { update: payoutUpdate },
+      payoutEvent: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: payoutEventCreate,
+      },
+      operationalAlert: { upsert: operationalAlertUpsert },
+      customOrderLedgerAllocation: { updateMany: jest.fn(), aggregate: jest.fn().mockResolvedValue({ _sum: { netBrandAmount: 0 }, _count: { id: 0 } }) },
+      payoutLedgerSourceAllocation: { updateMany: jest.fn(), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 }, _count: { id: 0 } }) },
+    };
+
+    const reconciled = await (service as any).applyProviderTransferSync(
+      tx,
+      {
+        id: 'p_rejected',
+        brandId: 'brand_1',
+        status: PayoutStatus.REJECTED,
+        amount: 7500,
+        currency: 'NGN',
+        providerTransferReference: 'wiez-payout-p_rejected',
+        providerTransferCode: 'TRF_rejected',
+        providerRecipientCode: 'RCP_1',
+      },
+      {
+        reference: 'wiez-payout-p_rejected',
+        transfer_code: 'TRF_rejected',
+        recipient: 'RCP_1',
+        amount: 750000,
+        currency: 'NGN',
+        status: 'success',
+      },
+      'provider-webhook',
+      'transfer.success',
+      'corr-rev-01',
+    );
+
+    expect(reconciled.status).toBe(PayoutStatus.RECONCILIATION_REVIEW);
+    expect(payoutUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: PayoutStatus.RECONCILIATION_REVIEW,
+          paidAt: null,
+        }),
+      }),
+    );
+    expect(ledgerService.postPayoutDisbursed).toHaveBeenCalledTimes(1);
+    expect(payoutEventCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          type: 'LATE_SUCCESS_AFTER_REJECTION',
+        }),
+      }),
+    );
+    expect(operationalAlertUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { dedupeKey: 'late-payout-success:p_rejected' },
+      }),
+    );
+
+    // Duplicate success arriving when already in RECONCILIATION_REVIEW with marker must not double-record
+    tx.payoutEvent.findFirst.mockResolvedValueOnce({ id: 'evt_existing' });
+    jest.clearAllMocks();
+    const dup = await (service as any).applyProviderTransferSync(
+      tx,
+      {
+        id: 'p_rejected',
+        brandId: 'brand_1',
+        status: PayoutStatus.RECONCILIATION_REVIEW,
+        amount: 7500,
+        currency: 'NGN',
+        providerTransferReference: 'wiez-payout-p_rejected',
+        providerTransferCode: 'TRF_rejected',
+        providerRecipientCode: 'RCP_1',
+      },
+      {
+        reference: 'wiez-payout-p_rejected',
+        transfer_code: 'TRF_rejected',
+        recipient: 'RCP_1',
+        amount: 750000,
+        currency: 'NGN',
+        status: 'success',
+      },
+      'provider-webhook',
+      'transfer.success',
+      'corr-rev-01-dup',
+    );
+    expect(dup.status).toBe(PayoutStatus.RECONCILIATION_REVIEW);
+    expect(payoutUpdate).not.toHaveBeenCalled();
+    expect(ledgerService.postPayoutDisbursed).not.toHaveBeenCalled();
+    expect(payoutEventCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ type: 'STALE_TRANSFER_RESPONSE' }),
+      }),
+    );
+  });
+
+  it('reconcileStaleFailedPayouts moves Paystack-confirmed SUCCESS to PAID without releasing reservations and isolates per-item failures (CYCLE-B-REV-03)', async () => {
+    const customAllocUpdateMany = jest.fn();
+    (prisma as any).payout.findMany = jest.fn().mockResolvedValue([
+      {
+        id: 'p_throw',
+        status: PayoutStatus.FAILED,
+        amount: 4000,
+        currency: 'NGN',
+        transferLeaseToken: null,
+        providerTransferReference: 'wiez-payout-p_throw',
+      },
+      {
+        id: 'p_paid_at_paystack',
+        brandId: 'brand_1',
+        status: PayoutStatus.FAILED,
+        amount: 4000,
+        currency: 'NGN',
+        transferLeaseToken: null,
+        providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+        providerTransferReference: 'wiez-payout-p_paid',
+        providerTransferCode: 'TRF_paid',
+        providerTransferStatus: 'OUTCOME_UNKNOWN',
+      },
+    ]);
+    (global as any).fetch = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('network blip'))
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: true,
+          data: {
+            reference: 'wiez-payout-p_paid',
+            transfer_code: 'TRF_paid',
+            amount: 400000,
+            currency: 'NGN',
+            status: 'success',
+          },
+        }),
+      });
+    const tx: any = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      payout: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'p_paid_at_paystack',
+          brandId: 'brand_1',
+          status: PayoutStatus.FAILED,
+          amount: 4000,
+          currency: 'NGN',
+          transferLeaseToken: null,
+          providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+          providerTransferReference: 'wiez-payout-p_paid',
+          providerTransferCode: 'TRF_paid',
+        }),
+        update: jest.fn().mockResolvedValue({
+          id: 'p_paid_at_paystack',
+          brandId: 'brand_1',
+          status: PayoutStatus.PAID,
+          amount: 4000,
+          currency: 'NGN',
+        }),
+      },
+      customOrderLedgerAllocation: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { netBrandAmount: 0 }, _count: { id: 0 } }),
+        updateMany: customAllocUpdateMany,
+      },
+      payoutLedgerSourceAllocation: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 }, _count: { id: 0 } }),
+        updateMany: jest.fn(),
+      },
+      payoutEvent: { create: jest.fn().mockResolvedValue({}) },
+    };
+    prisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+
+    const sweep = await service.reconcileStaleFailedPayouts(24);
+    expect(sweep.scanned).toBe(2);
+    expect(sweep.skippedCount).toBe(1);
+    expect(sweep.reconciledPaidCount).toBe(1);
+    expect(sweep.releasedCount).toBe(0);
+    expect(customAllocUpdateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { payoutId: null } }),
+    );
+    expect(ledgerService.postPayoutDisbursed).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks manual RECONCILIATION_REVIEW -> FAILED and FAILED -> REJECTED when confirmed external transfer success exists, while permitting legitimate FAILED -> REJECTED', async () => {
+    prisma.payoutEvent.create.mockResolvedValue({});
+    prisma.payoutLedgerSourceAllocation = {
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    };
+    prisma.escrowHold = { updateMany: jest.fn().mockResolvedValue({ count: 0 }) };
+    prisma.customOrderLedgerAllocation = {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+    };
+
+    prisma.payout.findUnique.mockResolvedValueOnce({
+      id: 'p_rev_1',
+      status: PayoutStatus.RECONCILIATION_REVIEW,
+      assignedAdminId: 'admin_1',
+      transferLeaseToken: null,
+      providerTransferStatus: 'SUCCESS',
+      providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+    });
+    await expect(
+      service.updateStatus(
+        'p_rev_1',
+        { status: PayoutStatus.FAILED, reason: 'Try override' },
+        'admin_1',
+        Role.Admin,
+        req,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    prisma.payout.findUnique.mockResolvedValueOnce({
+      id: 'p_late_ev_1',
+      status: PayoutStatus.FAILED,
+      assignedAdminId: 'admin_1',
+      transferLeaseToken: null,
+      providerTransferStatus: 'FAILED',
+      providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+    });
+    prisma.payoutEvent.findFirst
+      .mockResolvedValueOnce({ id: 'ev-late-1' }) // LATE_SUCCESS_AFTER_REJECTION
+      .mockResolvedValueOnce(null); // LATE_SUCCESS_RECONCILIATION_RESOLVED
+    await expect(
+      service.updateStatus(
+        'p_late_ev_1',
+        { status: PayoutStatus.REJECTED, reason: 'Try reject' },
+        'admin_1',
+        Role.Admin,
+        req,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    prisma.payout.findUnique.mockResolvedValueOnce({
+      id: 'p_legit_failed_1',
+      status: PayoutStatus.FAILED,
+      assignedAdminId: 'admin_1',
+      transferLeaseToken: null,
+      providerTransferStatus: 'FAILED',
+      providerTransferInitiatedAt: new Date('2026-11-28T00:00:00Z'),
+    });
+    prisma.payoutEvent.findFirst.mockResolvedValueOnce(null);
+    prisma.payout.update.mockResolvedValueOnce({
+      id: 'p_legit_failed_1',
+      status: PayoutStatus.REJECTED,
+      brand: { id: 'b1', name: 'B1', email: 'b1@example.com' },
+      ledgerAllocations: [],
+    });
+    const res = await service.updateStatus(
+      'p_legit_failed_1',
+      { status: PayoutStatus.REJECTED, reason: 'Confirmed failed at provider' },
+      'admin_1',
+      Role.Admin,
+      req,
+    );
+    expect(res.status).toBe(PayoutStatus.REJECTED);
+  });
 });

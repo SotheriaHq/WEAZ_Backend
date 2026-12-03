@@ -79,7 +79,7 @@ async function main() {
       "SET statement_timeout='30s'; SET lock_timeout='1s'; SET timezone='UTC'",
     );
     await db.query(`
-      CREATE TABLE "User" ("_id" uuid PRIMARY KEY,status text NOT NULL);
+      CREATE TABLE "User" ("_id" uuid PRIMARY KEY,status text NOT NULL, "adminSuspendedReason" text);
       CREATE TABLE "Brand" ("_id" uuid PRIMARY KEY,"ownerId" uuid REFERENCES "User","isStoreOpen" boolean);
       CREATE TABLE "StoreCollection" ("_id" uuid PRIMARY KEY,status text,"isAvailableInStore" boolean,"deletedAt" timestamp);
       CREATE TABLE "StoreCollectionProduct" ("collectionId" uuid REFERENCES "StoreCollection","productId" uuid);

@@ -7,6 +7,20 @@ import {
 } from './market-catalog-cards';
 import { MarketOrderedRow } from './market-ordered-reader';
 
+// OD-E1 (owner decision, 3 December): Market reads require an owner in good
+// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
+// ACTIVE. Admin suspension and deactivation stay excluded.
+const OWNER_IN_GOOD_STANDING = {
+  OR: [
+    { status: 'ACTIVE' },
+    {
+      status: 'SUSPENDED',
+      adminSuspendedReason: { startsWith: 'Automatic security suspension' },
+    },
+  ],
+};
+
+
 const first = '00000000-0000-0000-0000-000000000001';
 const second = '00000000-0000-0000-0000-000000000002';
 const fileId = '00000000-0000-0000-0000-000000000003';
@@ -50,7 +64,7 @@ function product(id = first, overrides: Partial<Product> = {}): Product {
       logo: null,
       createdAt: new Date(instant),
       isStoreOpen: true,
-      owner: { id: second, status: 'ACTIVE' },
+      owner: { id: second, status: 'ACTIVE', adminSuspendedReason: null },
     },
     category: {
       id: second,
@@ -124,7 +138,7 @@ describe('catalogue card capture inside the ordered transaction', () => {
         publicationStatus: 'PUBLISHED',
         deletedAt: null,
         archivedAt: null,
-        brand: { isStoreOpen: true, owner: { status: 'ACTIVE' } },
+        brand: { isStoreOpen: true, owner: OWNER_IN_GOOD_STANDING },
       },
     });
     expect(input.where.AND).toEqual(

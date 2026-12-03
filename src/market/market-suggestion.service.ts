@@ -10,6 +10,7 @@ import {
   PRODUCT_ELIGIBILITY_BRAND_FIELDS,
 } from './eligibility/market-eligibility';
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { ownerInGoodStandingWhere } from 'src/brands/permissions/owner-standing';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import {
@@ -892,7 +893,7 @@ export class MarketSuggestionService {
     const brands = await this.prisma.brand.findMany({
       where: {
         isStoreOpen: true,
-        owner: { status: 'ACTIVE' },
+        owner: ownerInGoodStandingWhere(),
         ...(options.excludeIds?.length
           ? { id: { notIn: options.excludeIds } }
           : {}),

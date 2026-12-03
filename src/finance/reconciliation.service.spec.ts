@@ -120,4 +120,80 @@ describe('ReconciliationService', () => {
       service.resolveItem('item-1', 'admin-1', Role.Admin, 'resolved'),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
+
+  it('REV-05: surfaces unresolved and settled LateCaptureRecovery rows without marking terminal attempts PAID', async () => {
+    prisma.lateCaptureRecovery = {
+      findMany: jest.fn().mockResolvedValue([
+        {
+          id: 'rec-open',
+          paymentAttemptId: 'attempt-term-1',
+          paymentReference: 'TH-UC-TERM-1',
+          captureAmount: new Prisma.Decimal('12000.00'),
+          captureCurrency: 'NGN',
+          status: 'DETECTED',
+          providerRefundId: null,
+        },
+        {
+          id: 'rec-refunded',
+          paymentAttemptId: 'attempt-term-2',
+          paymentReference: 'TH-UC-TERM-2',
+          captureAmount: new Prisma.Decimal('8000.00'),
+          captureCurrency: 'NGN',
+          status: 'REFUNDED',
+          providerRefundId: 'pr-2',
+        },
+      ]),
+    };
+    prisma.reconciliationRun.create.mockResolvedValue({ id: 'run-late' });
+    prisma.paymentAttempt.findMany.mockResolvedValue([]);
+    prisma.ledgerTransaction.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'ltx-rec-open',
+          referenceId: 'rec-open',
+          totalAmount: new Prisma.Decimal('12000.00'),
+        },
+        {
+          id: 'ltx-rec-ref-in',
+          referenceId: 'rec-refunded',
+          totalAmount: new Prisma.Decimal('8000.00'),
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: 'ltx-rec-ref-out',
+          referenceId: 'rec-refunded',
+          totalAmount: new Prisma.Decimal('8000.00'),
+        },
+      ]);
+    prisma.reconciliationItem.createMany.mockResolvedValue({ count: 2 });
+    prisma.reconciliationRun.update.mockImplementation(async ({ data }: any) => ({
+      id: 'run-late',
+      status: data.status,
+      summaryJson: data.summaryJson,
+    }));
+
+    const result = await service.createRun({
+      scope: 'PAYMENTS',
+      actorId: 'admin-1',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+    expect(prisma.reconciliationItem.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          runId: 'run-late',
+          referenceType: 'LateCaptureRecovery',
+          referenceId: 'rec-open',
+          status: 'UNMATCHED_INTERNAL',
+        }),
+        expect.objectContaining({
+          runId: 'run-late',
+          referenceType: 'LateCaptureRecovery',
+          referenceId: 'rec-refunded',
+          status: 'MATCHED',
+        }),
+      ],
+    });
+  });
 });

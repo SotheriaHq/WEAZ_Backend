@@ -179,6 +179,7 @@ export class BrandsService {
       email: true,
       isEmailVerified: true,
       status: true,
+      adminSuspendedReason: true,
       deactivatedAt: true,
       createdAt: true,
       updatedAt: true,
@@ -647,6 +648,7 @@ export class BrandsService {
       ownerId: brand.id,
       brand: brand.brand,
       ownerStatus: brand.status,
+      ownerSuspendedReason: brand.adminSuspendedReason ?? null,
       ownerDeactivatedAt: brand.deactivatedAt ?? null,
       emailVerified: brand.isEmailVerified,
     });

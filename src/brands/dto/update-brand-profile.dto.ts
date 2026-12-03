@@ -14,6 +14,7 @@ import {
   ToE164Phone,
 } from '../../common/decorators/is-phone-number.decorator';
 import { PHONE_E164_MAX_LENGTH } from '../../common/utils/phone-number';
+import { IsNotReservedName } from '../../common/decorators/is-not-reserved-name.decorator';
 
 // Allow unicode letters (incl. accents), spaces, apostrophes, dots, and hyphens for locations.
 const NAME_REGEX = /^[\p{L}\p{M}\s'.-]+$/u;
@@ -32,6 +33,7 @@ export class UpdateBrandProfileDto {
   @IsOptional()
   @IsString()
   @MaxLength(120)
+  @IsNotReservedName()
   brandFullName?: string;
 
   @ApiPropertyOptional({
@@ -102,28 +104,28 @@ export class UpdateBrandProfileDto {
     description: 'Instagram profile URL',
   })
   @IsOptional()
-  @IsUrl({}, { message: 'Instagram URL must be a valid URL' })
+  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Instagram URL must be a valid URL' })
   socialInstagram?: string;
 
   @ApiPropertyOptional({
     description: 'Facebook page URL',
   })
   @IsOptional()
-  @IsUrl({}, { message: 'Facebook URL must be a valid URL' })
+  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Facebook URL must be a valid URL' })
   socialFacebook?: string;
 
   @ApiPropertyOptional({
     description: 'Twitter/X profile URL',
   })
   @IsOptional()
-  @IsUrl({}, { message: 'Twitter URL must be a valid URL' })
+  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Twitter URL must be a valid URL' })
   socialTwitter?: string;
 
   @ApiPropertyOptional({
     description: 'Website URL',
   })
   @IsOptional()
-  @IsUrl({}, { message: 'Website URL must be a valid URL' })
+  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Website URL must be a valid URL' })
   socialWebsite?: string;
 
   @ApiPropertyOptional({

@@ -254,9 +254,9 @@ export class SubscriptionsService {
     await tx.operationalAlert.upsert({
       where: { dedupeKey: `subscription-capture-${reference}` },
       create: {
-        category: 'FINANCE',
+        category: 'PAYMENT',
         event: 'SUBSCRIPTION_COMPENSATION_REQUIRED',
-        severity: 'HIGH',
+        severity: 'CRITICAL',
         title: 'Subscription capture requires compensation',
         message: reason,
         entityType: 'BrandSubscriptionInvoice',
