@@ -343,6 +343,7 @@ describe('CustomOrderOpsCronService', () => {
       where: {
         id: 'co_1',
         status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
+        paymentStatus: 'PAID',
         buyerAcceptanceWindowEndsAt: { lte: fixedNow },
         issues: { none: {} },
         disputes: { none: { status: { in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'] } } },
@@ -386,6 +387,42 @@ describe('CustomOrderOpsCronService', () => {
       netBrandAmount: 360,
     });
     expect(sideEffects.enqueueNotification).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds final completion allocation when order payment attempt has active/lost Paystack dispute', async () => {
+    prisma.customOrder.findMany.mockResolvedValue([
+      {
+        id: 'co_disp_1',
+        buyerId: 'buyer_1',
+        brandId: 'brand_1',
+        paymentReference: 'TH-CO-disp-1',
+      },
+    ]);
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      customOrder: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      paymentAttempt: {
+        findUnique: jest.fn().mockResolvedValue({
+          responseSnapshot: { hasActivePaystackDispute: true },
+        }),
+      },
+      customOrderTimelineEvent: {
+        create: jest.fn().mockResolvedValue(undefined),
+      },
+      customOrderLedgerAllocation: {
+        findFirst: jest.fn(),
+        update: jest.fn(),
+      },
+    };
+    prisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+
+    await service.autoCompleteExpiredAcceptanceWindows();
+
+    expect(tx.customOrder.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.customOrderLedgerAllocation.update).not.toHaveBeenCalled();
+    expect(ledgerService.postCustomOrderFinalRelease).not.toHaveBeenCalled();
   });
 
   it('does not auto-complete delivered orders that still have open disputes', async () => {

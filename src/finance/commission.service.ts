@@ -1,8 +1,9 @@
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { SystemConfigService } from 'src/admin/system-config/system-config.service';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { roundCurrencyMoney } from 'src/common/utils/money.util';
 
 const COMMISSION_RULE_SCOPE = {
   PLATFORM: 'PLATFORM',
@@ -222,23 +223,176 @@ export class CommissionService {
     amount: number,
     resolved: Awaited<ReturnType<CommissionService['resolveRule']>>,
   ) {
-    let commissionAmount = this.roundMoney(
-      (amount * resolved.ratePercent) / 100,
-    );
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new BadRequestException(
+        'Commission calculation amount must be a finite non-negative number',
+      );
+    }
+    if (
+      !Number.isFinite(resolved.ratePercent) ||
+      resolved.ratePercent < 0 ||
+      resolved.ratePercent > 100
+    ) {
+      throw new BadRequestException(
+        'Commission ratePercent must be between 0 and 100',
+      );
+    }
+    if (
+      resolved.minFeeAmount !== null &&
+      (!Number.isFinite(resolved.minFeeAmount) || resolved.minFeeAmount < 0)
+    ) {
+      throw new BadRequestException(
+        'Commission minFeeAmount must be a finite non-negative number',
+      );
+    }
+    if (
+      resolved.maxFeeAmount !== null &&
+      (!Number.isFinite(resolved.maxFeeAmount) || resolved.maxFeeAmount < 0)
+    ) {
+      throw new BadRequestException(
+        'Commission maxFeeAmount must be a finite non-negative number',
+      );
+    }
+    if (
+      resolved.minFeeAmount !== null &&
+      resolved.maxFeeAmount !== null &&
+      resolved.minFeeAmount > resolved.maxFeeAmount
+    ) {
+      throw new BadRequestException(
+        'Commission minFeeAmount cannot exceed maxFeeAmount',
+      );
+    }
+
+    const grossAmount = this.roundMoney(amount);
+    let commissionAmount = new Prisma.Decimal(grossAmount)
+      .times(new Prisma.Decimal(resolved.ratePercent))
+      .dividedBy(100)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+      .toNumber();
 
     if (resolved.minFeeAmount !== null) {
-      commissionAmount = Math.max(commissionAmount, resolved.minFeeAmount);
+      commissionAmount = Math.max(
+        commissionAmount,
+        this.roundMoney(resolved.minFeeAmount),
+      );
     }
     if (resolved.maxFeeAmount !== null) {
-      commissionAmount = Math.min(commissionAmount, resolved.maxFeeAmount);
+      commissionAmount = Math.min(
+        commissionAmount,
+        this.roundMoney(resolved.maxFeeAmount),
+      );
     }
+
+    commissionAmount = this.roundMoney(commissionAmount);
+    if (commissionAmount > grossAmount) {
+      throw new BadRequestException(
+        'Calculated commission exceeds gross order amount and would create negative brand earnings',
+      );
+    }
+
+    const netAmount = new Prisma.Decimal(grossAmount)
+      .minus(new Prisma.Decimal(commissionAmount))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+      .toNumber();
 
     return {
       ...resolved,
-      grossAmount: this.roundMoney(amount),
-      commissionAmount: this.roundMoney(commissionAmount),
-      netAmount: this.roundMoney(amount - commissionAmount),
+      grossAmount,
+      commissionAmount,
+      netAmount,
     };
+  }
+
+  private validateRulePayload(
+    data: Record<string, unknown>,
+    existing?: Record<string, any> | null,
+  ) {
+    const mergedScope = (data.scope ?? existing?.scope ?? COMMISSION_RULE_SCOPE.PLATFORM) as CommissionRuleScope;
+    if (
+      mergedScope !== COMMISSION_RULE_SCOPE.PLATFORM &&
+      mergedScope !== COMMISSION_RULE_SCOPE.BRAND
+    ) {
+      throw new BadRequestException(`Unsupported commission rule scope: ${String(mergedScope)}`);
+    }
+
+    const mergedBrandId =
+      data.brandId !== undefined ? data.brandId : (existing?.brandId ?? null);
+    if (mergedScope === COMMISSION_RULE_SCOPE.BRAND && !String(mergedBrandId ?? '').trim()) {
+      throw new BadRequestException('Brand-scoped commission rules require a brandId');
+    }
+    if (mergedScope === COMMISSION_RULE_SCOPE.PLATFORM && mergedBrandId != null) {
+      throw new BadRequestException('Platform-scoped commission rules cannot target a specific brandId');
+    }
+
+    if (data.name !== undefined || !existing) {
+      const name = String(data.name ?? '').trim();
+      if (!name || name.length > 120) {
+        throw new BadRequestException('Commission rule name must be between 1 and 120 characters');
+      }
+    }
+
+    if (data.currency !== undefined) {
+      if (data.currency !== null) {
+        const normalizedCurrency = String(data.currency).trim().toUpperCase();
+        if (!/^[A-Z]{3}$/.test(normalizedCurrency)) {
+          throw new BadRequestException(`Invalid commission rule currency: ${String(data.currency)}`);
+        }
+      }
+    }
+
+    const rawRate =
+      data.ratePercent !== undefined ? data.ratePercent : existing?.ratePercent;
+    const ratePercent = Number(rawRate);
+    if (!Number.isFinite(ratePercent) || ratePercent < 0 || ratePercent > 100) {
+      throw new BadRequestException('Commission rule ratePercent must be between 0 and 100');
+    }
+
+    const rawMin =
+      data.minFeeAmount !== undefined ? data.minFeeAmount : (existing?.minFeeAmount ?? null);
+    const minFeeAmount = rawMin == null ? null : Number(rawMin);
+    if (minFeeAmount !== null && (!Number.isFinite(minFeeAmount) || minFeeAmount < 0)) {
+      throw new BadRequestException('Commission rule minFeeAmount must be a finite non-negative number');
+    }
+
+    const rawMax =
+      data.maxFeeAmount !== undefined ? data.maxFeeAmount : (existing?.maxFeeAmount ?? null);
+    const maxFeeAmount = rawMax == null ? null : Number(rawMax);
+    if (maxFeeAmount !== null && (!Number.isFinite(maxFeeAmount) || maxFeeAmount < 0)) {
+      throw new BadRequestException('Commission rule maxFeeAmount must be a finite non-negative number');
+    }
+
+    if (
+      minFeeAmount !== null &&
+      maxFeeAmount !== null &&
+      minFeeAmount > maxFeeAmount
+    ) {
+      throw new BadRequestException('Commission rule minFeeAmount cannot exceed maxFeeAmount');
+    }
+
+    const rawEffectiveFrom =
+      data.effectiveFrom !== undefined ? data.effectiveFrom : existing?.effectiveFrom;
+    const effectiveFrom =
+      rawEffectiveFrom instanceof Date
+        ? rawEffectiveFrom
+        : new Date(String(rawEffectiveFrom ?? ''));
+    if (Number.isNaN(effectiveFrom.getTime())) {
+      throw new BadRequestException('Commission rule effectiveFrom must be a valid date');
+    }
+
+    const rawEffectiveTo =
+      data.effectiveTo !== undefined ? data.effectiveTo : (existing?.effectiveTo ?? null);
+    if (rawEffectiveTo !== null && rawEffectiveTo !== undefined) {
+      const effectiveTo =
+        rawEffectiveTo instanceof Date
+          ? rawEffectiveTo
+          : new Date(String(rawEffectiveTo));
+      if (Number.isNaN(effectiveTo.getTime())) {
+        throw new BadRequestException('Commission rule effectiveTo must be a valid date');
+      }
+      if (effectiveFrom.getTime() > effectiveTo.getTime()) {
+        throw new BadRequestException('Commission rule effectiveFrom cannot be after effectiveTo');
+      }
+    }
   }
 
   private async persistRule(
@@ -246,13 +400,28 @@ export class CommissionService {
     id: string | null,
     data: Record<string, unknown>,
   ) {
-    const normalizedDefault = data.isDefault === true;
-    const normalizedScope =
-      (data.scope as CommissionRuleScope | undefined) ?? undefined;
-    const normalizedBrandId =
-      typeof data.brandId === 'string' ? data.brandId : null;
-
     const performWrite = async (tx: CommissionClient) => {
+      const existing = id
+        ? await (tx as any).commissionRule.findUnique({ where: { id } })
+        : null;
+      if (id && !existing) {
+        throw new NotFoundException('Commission rule not found');
+      }
+
+      this.validateRulePayload(data, existing);
+
+      const normalizedDefault =
+        data.isDefault !== undefined
+          ? data.isDefault === true
+          : existing?.isDefault === true;
+      const normalizedScope =
+        ((data.scope ?? existing?.scope) as CommissionRuleScope | undefined) ??
+        undefined;
+      const resolvedBrandId =
+        data.brandId !== undefined ? data.brandId : existing?.brandId;
+      const normalizedBrandId =
+        typeof resolvedBrandId === 'string' ? resolvedBrandId : null;
+
       if (normalizedDefault) {
         await (tx as any).commissionRule.updateMany({
           where: {
@@ -333,6 +502,6 @@ export class CommissionService {
   }
 
   private roundMoney(value: number) {
-    return Math.round((value + Number.EPSILON) * 100) / 100;
+    return roundCurrencyMoney(value, 'NGN');
   }
 }

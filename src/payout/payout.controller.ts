@@ -164,4 +164,20 @@ export class PayoutController {
     }
     return this.payoutService.confirmPayoutRequest(brandId, code, req.user.id);
   }
+
+  @Post(':payoutId/cancel-failed')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async cancelFailedPayout(
+    @Param('brandId') brandId: string,
+    @Param('payoutId') payoutId: string,
+    @Req() req: any,
+  ) {
+    await this.payoutService.assertBrandOwnership(brandId, req.user.id);
+    return this.payoutService.cancelFailedPayout(
+      brandId,
+      payoutId,
+      req.user.id,
+      req,
+    );
+  }
 }

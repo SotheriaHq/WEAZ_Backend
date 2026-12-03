@@ -15,6 +15,7 @@ import { CustomOrderFinanceSyncService } from './custom-order-finance-sync.servi
 import { BrandBalanceService } from './brand-balance.service';
 import { RefundProviderClient } from './refund-provider.client';
 import { StandardOrderRefundsService } from './standard-order-refunds.service';
+import { LateCaptureRecoveryService } from './late-capture-recovery.service';
 import { NotificationsModule } from 'src/notifications/notifications.module';
 
 @Module({
@@ -24,6 +25,7 @@ import { NotificationsModule } from 'src/notifications/notifications.module';
   providers: [
     RefundProviderClient,
     StandardOrderRefundsService,
+    LateCaptureRecoveryService,
     StandardOrderEscrowService,
     // The brand debt ledger. It was imported into this file and injected in six
     // places across four modules, and listed as a provider by nobody — so the
@@ -45,6 +47,7 @@ import { NotificationsModule } from 'src/notifications/notifications.module';
   exports: [
     RefundProviderClient,
     StandardOrderRefundsService,
+    LateCaptureRecoveryService,
     StandardOrderEscrowService,
     BrandBalanceService,
     LedgerService,
