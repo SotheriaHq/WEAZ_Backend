@@ -1,3 +1,4 @@
+import { startIdentityCheck } from './identity-submission';
 import { Body, Controller, ForbiddenException, Header, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guard/jwt-auth.guard';
@@ -11,6 +12,13 @@ type Actor = { user: { id: string } };
 @UseGuards(JwtAuthGuard)
 export class BrandIdentityController {
   constructor(private readonly prisma: PrismaService) {}
+
+  @Post('attempts')
+  @Header('Cache-Control','private, no-store')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  start(@Param('brandId', ParseUUIDPipe) brandId:string,@Body() input:unknown,@Req() req:Actor) {
+    return startIdentityCheck(this.prisma,brandId,req.user.id,input);
+  }
 
   @Post('withdraw')
   @Header('Cache-Control','private, no-store')

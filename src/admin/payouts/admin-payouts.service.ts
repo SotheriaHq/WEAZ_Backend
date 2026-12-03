@@ -1,3 +1,4 @@
+import { identityEvent } from '../../brand-verification/identity-inbox';
 import { authenticatedPaystackMerchant } from '../../common/utils/paystack-webhook';
 import { UnauthorizedException } from '@nestjs/common';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
@@ -1020,6 +1021,7 @@ export class AdminPayoutsService {
     payload: Record<string, any>,
     context: WebhookContext,
   ) {
+    if (identityEvent(payload?.event)) throw new BadRequestException('Use the canonical identity event ingress');
     const correlationId = this.resolveWebhookCorrelationId(context);
 
     const merchant = this.isAllowedPaystackWebhookIp(context)

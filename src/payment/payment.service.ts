@@ -1,3 +1,5 @@
+import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
+import { identityControls } from '../brand-verification/paystack-identity';
 import { UnauthorizedException } from '@nestjs/common';
 import { authenticatedPaystackMerchant } from '../common/utils/paystack-webhook';
 import {
@@ -2588,6 +2590,13 @@ export class PaymentService implements OnModuleInit {
 
     const merchant = normalizedGateway === 'PAYSTACK' && this.isAllowedPaystackWebhookIp(context)
       ? authenticatedPaystackMerchant(context.headers, context.rawBody) : null;
+    if (normalizedGateway === 'PAYSTACK' && identityEvent(payload.event)) {
+      if (!merchant) throw new UnauthorizedException('Invalid provider webhook.');
+      if (identityControls().execution) {
+        await this.prisma.$transaction(tx => recordIdentityEvent(tx, merchant, payload));
+      }
+      return null;
+    }
     if (normalizedGateway === 'PAYSTACK' ? !merchant : !this.verifyWebhookSignature(normalizedGateway, payload, context)) {
       await this.recordWebhookIngressRejection({
         provider: normalizedGateway,
@@ -2608,7 +2617,6 @@ export class PaymentService implements OnModuleInit {
     // unified capture can carry both kinds, so both stores are consulted; each
     // re-reads its own refunds from the provider before acting.
     const eventType = this.extractWebhookEvent(normalizedGateway, payload);
-    if (merchant && eventType?.toLowerCase().startsWith('customeridentification.')) return null;
     if (
       normalizedGateway === 'PAYSTACK' ||
       normalizedGateway === 'FLUTTERWAVE'
