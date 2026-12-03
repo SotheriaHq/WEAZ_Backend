@@ -986,6 +986,13 @@ async function main() {
     const balance = new BrandBalanceService(prisma);
     const adminFinance = Object.assign(Object.create(CustomOrderAdminService.prototype), { prisma, brandBalance: balance });
     const releaseAllocationIds = (await prisma.customOrderLedgerAllocation.findMany({ where: { customOrderId: { in: releaseIds } }, select: { id: true } })).map(row => row.id);
+    // Payouts are held while the owner is suspended (an earlier section left
+    // this owner SUSPENDED): the release is refused and nothing is paid.
+    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).status, 'SUSPENDED');
+    await assert.rejects(adminFinance.releaseEligibleLedgerAllocations({ allocationIds: releaseAllocationIds }, owner.id), error => error?.response?.code === 'PAYOUT_SAFETY_HOLD');
+    assert.equal(await prisma.payout.count({ where: { brandId: brand.id, status: 'PENDING_APPROVAL' } }), 0);
+    assert.equal(await prisma.customOrderLedgerAllocation.count({ where: { id: { in: releaseAllocationIds }, status: 'PAYOUT_ELIGIBLE' } }), 26);
+    await prisma.user.update({ where: { id: owner.id }, data: { status: 'ACTIVE' } });
     queries.length = 0;
     const releaseResult = await adminFinance.releaseEligibleLedgerAllocations({ allocationIds: releaseAllocationIds }, owner.id);
     evidence.debtReadsFor26Allocations = queries.filter(query => /^\s*SELECT\b/i.test(query) && /BrandBalanceAdjustment/.test(query)).length;

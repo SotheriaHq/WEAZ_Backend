@@ -860,10 +860,14 @@ async function main() {
       queries.length = 0;
       const staleResult = await payments.reconcileStalePaymentAttempts({ olderThanMinutes: 30, limit: 26 }, ownerId);
       evidence.stalePaymentLockedReadsFor26 = queries.filter(query => /^\s*SELECT \* FROM "PaymentAttempt"/.test(query) && /FOR UPDATE/.test(query)).length;
-      evidence.stalePaymentPrismaScansFor26 = queries.filter(query => /^\s*SELECT\b/i.test(query) && /FROM "public"\."PaymentAttempt"/.test(query)).length;
+      const stalePaymentScans = queries.filter(query => /^\s*SELECT\b/i.test(query) && /FROM "public"\."PaymentAttempt"/.test(query));
+      evidence.stalePaymentPrismaScansFor26 = stalePaymentScans.length;
       assert.equal(staleResult.scanned, 26); assert.equal(staleResult.updated, 26); assert.equal(staleResult.failed.length, 0);
       assert.equal(evidence.stalePaymentLockedReadsFor26, 26);
-      assert.equal(evidence.stalePaymentPrismaScansFor26, 1);
+      // One shared stale scan, plus Cycle B's one bounded late-capture sweep
+      // per run (never one per attempt).
+      assert.equal(evidence.stalePaymentPrismaScansFor26, 2);
+      assert.equal(stalePaymentScans.filter(query => /"lateCaptureCheckCount" </.test(query)).length, 1);
       const staleAttempts = await prisma.paymentAttempt.findMany({ where: { reference: { in: staleReferences } } });
       assert(staleAttempts.every(row => row.status === 'EXPIRED' && row.finalizedAt && row.settlementCurrency === 'NGN' && row.settlementAmount.toFixed(2) === '100.00'));
       assert.equal(await prisma.order.count({ where: { id: { in: staleOrders.map(row => row.id) }, paymentStatus: 'FAILED' } }), 26);
