@@ -737,6 +737,162 @@ export class LedgerService {
     });
   }
 
+  async postLateCaptureUnappliedReceived(
+    tx: Prisma.TransactionClient,
+    params: {
+      recoveryId: string;
+      paymentAttemptId: string;
+      paymentReference: string;
+      totalAmount: LedgerAmount;
+      currency: string;
+      metadata?: Prisma.InputJsonValue;
+    },
+  ) {
+    return this.postTransaction(tx, {
+      idempotencyKey: `ledger:late-capture:${params.paymentAttemptId}:unapplied_received`,
+      type: LedgerTransactionType.PAYMENT_RECEIVED,
+      description: `Unapplied late provider capture for ${params.paymentReference}`,
+      referenceType: 'LateCaptureRecovery',
+      referenceId: params.recoveryId,
+      totalAmount: params.totalAmount,
+      currency: params.currency,
+      metadata: {
+        paymentAttemptId: params.paymentAttemptId,
+        paymentReference: params.paymentReference,
+        accountingBucket: 'UNAPPLIED_CUSTOMER_FUNDS',
+        ...(params.metadata && typeof params.metadata === 'object'
+          ? (params.metadata as Record<string, unknown>)
+          : {}),
+      } as Prisma.InputJsonValue,
+      lines: [
+        {
+          code: 'SYSTEM:GATEWAY_RECEIVABLES',
+          name: 'Gateway Receivables',
+          type: LedgerAccountType.ASSET,
+          subType: 'GATEWAY_RECEIVABLES',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.DEBIT,
+          amount: params.totalAmount,
+        },
+        {
+          code: 'SYSTEM:UNAPPLIED_CUSTOMER_FUNDS',
+          name: 'Unapplied Customer Funds Liability',
+          type: LedgerAccountType.LIABILITY,
+          subType: 'UNAPPLIED_CUSTOMER_FUNDS',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.CREDIT,
+          amount: params.totalAmount,
+        },
+      ],
+    });
+  }
+
+  async postLateCaptureRefundSettled(
+    tx: Prisma.TransactionClient,
+    params: {
+      recoveryId: string;
+      paymentAttemptId: string;
+      paymentReference: string;
+      totalAmount: LedgerAmount;
+      currency: string;
+      providerRefundId?: string | null;
+      createdById?: string | null;
+      metadata?: Prisma.InputJsonValue;
+    },
+  ) {
+    return this.postTransaction(tx, {
+      idempotencyKey: `ledger:late-capture:${params.paymentAttemptId}:refund_issued`,
+      type: LedgerTransactionType.REFUND_ISSUED,
+      description: `Refunded unapplied late capture ${params.paymentReference}`,
+      referenceType: 'LateCaptureRecovery',
+      referenceId: params.recoveryId,
+      totalAmount: params.totalAmount,
+      currency: params.currency,
+      createdById: params.createdById ?? null,
+      metadata: {
+        paymentAttemptId: params.paymentAttemptId,
+        paymentReference: params.paymentReference,
+        providerRefundId: params.providerRefundId ?? null,
+        accountingBucket: 'UNAPPLIED_CUSTOMER_FUNDS',
+        ...(params.metadata && typeof params.metadata === 'object'
+          ? (params.metadata as Record<string, unknown>)
+          : {}),
+      } as Prisma.InputJsonValue,
+      lines: [
+        {
+          code: 'SYSTEM:UNAPPLIED_CUSTOMER_FUNDS',
+          name: 'Unapplied Customer Funds Liability',
+          type: LedgerAccountType.LIABILITY,
+          subType: 'UNAPPLIED_CUSTOMER_FUNDS',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.DEBIT,
+          amount: params.totalAmount,
+        },
+        {
+          code: 'SYSTEM:GATEWAY_RECEIVABLES',
+          name: 'Gateway Receivables',
+          type: LedgerAccountType.ASSET,
+          subType: 'GATEWAY_RECEIVABLES',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.CREDIT,
+          amount: params.totalAmount,
+        },
+      ],
+    });
+  }
+
+  async postLateCaptureReconciliationReversal(
+    tx: Prisma.TransactionClient,
+    params: {
+      recoveryId: string;
+      paymentAttemptId: string;
+      paymentReference: string;
+      totalAmount: LedgerAmount;
+      currency: string;
+      createdById?: string | null;
+      metadata?: Prisma.InputJsonValue;
+    },
+  ) {
+    return this.postTransaction(tx, {
+      idempotencyKey: `ledger:late-capture:${params.paymentAttemptId}:reconcile_reversal`,
+      type: LedgerTransactionType.REVERSAL,
+      description: `Reclassified unapplied late capture ${params.paymentReference} upon authorized fulfillment`,
+      referenceType: 'LateCaptureRecovery',
+      referenceId: params.recoveryId,
+      totalAmount: params.totalAmount,
+      currency: params.currency,
+      createdById: params.createdById ?? null,
+      metadata: {
+        paymentAttemptId: params.paymentAttemptId,
+        paymentReference: params.paymentReference,
+        accountingBucket: 'UNAPPLIED_CUSTOMER_FUNDS',
+        ...(params.metadata && typeof params.metadata === 'object'
+          ? (params.metadata as Record<string, unknown>)
+          : {}),
+      } as Prisma.InputJsonValue,
+      lines: [
+        {
+          code: 'SYSTEM:UNAPPLIED_CUSTOMER_FUNDS',
+          name: 'Unapplied Customer Funds Liability',
+          type: LedgerAccountType.LIABILITY,
+          subType: 'UNAPPLIED_CUSTOMER_FUNDS',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.DEBIT,
+          amount: params.totalAmount,
+        },
+        {
+          code: 'SYSTEM:GATEWAY_RECEIVABLES',
+          name: 'Gateway Receivables',
+          type: LedgerAccountType.ASSET,
+          subType: 'GATEWAY_RECEIVABLES',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.CREDIT,
+          amount: params.totalAmount,
+        },
+      ],
+    });
+  }
+
   async postPayoutDisbursed(
     tx: Prisma.TransactionClient,
     payout: {

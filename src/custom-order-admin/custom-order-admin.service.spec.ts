@@ -696,6 +696,15 @@ describe('CustomOrderAdminService', () => {
     ]);
 
     const tx = {
+      brand: {
+        findUnique: jest.fn().mockResolvedValue({
+          verificationStatus: 'APPROVED',
+          owner: { status: 'ACTIVE' },
+        }),
+      },
+      customOrder: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       payout: {
         create: jest.fn().mockResolvedValue(undefined),
       },
@@ -779,6 +788,15 @@ describe('CustomOrderAdminService', () => {
     });
 
     const tx = {
+      brand: {
+        findUnique: jest.fn().mockResolvedValue({
+          verificationStatus: 'APPROVED',
+          owner: { status: 'ACTIVE' },
+        }),
+      },
+      customOrder: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       payout: { create: jest.fn() },
       customOrderLedgerAllocation: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -1044,5 +1062,64 @@ describe('CustomOrderAdminService', () => {
         'admin_1',
       ),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('blocks batch release for unsafe brands and excludes Paystack-disputed custom orders (CYCLE-B-B09-02)', async () => {
+    prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
+      {
+        id: 'alloc_safe',
+        amount: 500,
+        netBrandAmount: 450,
+        currency: 'NGN',
+        customOrderId: 'co_safe',
+        customOrder: { brandId: 'brand_unsafe', paymentReference: 'TH-UC-safe' },
+      },
+      {
+        id: 'alloc_disp',
+        amount: 300,
+        netBrandAmount: 270,
+        currency: 'NGN',
+        customOrderId: 'co_disp',
+        customOrder: { brandId: 'brand_unsafe', paymentReference: 'TH-UC-disp' },
+      },
+    ]);
+    prisma.paymentAttempt.findMany.mockResolvedValue([
+      { reference: 'TH-UC-safe', responseSnapshot: {} },
+      { reference: 'TH-UC-disp', responseSnapshot: { hasActivePaystackDispute: true } },
+    ]);
+
+    const tx = {
+      brand: {
+        findUnique: jest.fn().mockResolvedValue({
+          verificationStatus: 'PENDING',
+          owner: { status: 'ACTIVE' },
+        }),
+      },
+      customOrder: { findMany: jest.fn() },
+      payout: { create: jest.fn() },
+    };
+    prisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+
+    await expect(
+      service.releaseEligibleLedgerAllocations({ brandId: 'brand_unsafe' }, 'admin_1'),
+    ).rejects.toThrow(BadRequestException);
+    expect(tx.payout.create).not.toHaveBeenCalled();
+
+    // Disputed order alone yields zero releasable batches
+    prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
+      {
+        id: 'alloc_disp',
+        amount: 300,
+        netBrandAmount: 270,
+        currency: 'NGN',
+        customOrderId: 'co_disp',
+        customOrder: { brandId: 'brand_1', paymentReference: 'TH-UC-disp' },
+      },
+    ]);
+    const disputedOnly = await service.releaseEligibleLedgerAllocations(
+      { customOrderId: 'co_disp' },
+      'admin_1',
+    );
+    expect(disputedOnly.data.releasedBatches).toBe(0);
   });
 });

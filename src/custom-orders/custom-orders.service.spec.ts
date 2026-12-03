@@ -1646,4 +1646,97 @@ describe('CustomOrdersService', () => {
     await expect(service.updateDisplayChartPreference('buyer_1', { displayChartFamily: 'NIGERIA', updatedAtMs: 12345 })).rejects.toThrow('Account not found');
   });
 
+  it.each([
+    [CustomOrderStatus.DRAFT, PaymentStatus.PENDING],
+    [CustomOrderStatus.PENDING_PAYMENT, PaymentStatus.PENDING],
+    [CustomOrderStatus.PENDING_BRAND_ACCEPTANCE, PaymentStatus.FAILED],
+    [CustomOrderStatus.ACCEPTED, PaymentStatus.REFUNDED],
+  ])(
+    'blocks updateBrandProgressStage for unpaid/refunded order (%s / %s)',
+    async (status, paymentStatus) => {
+      prisma.customOrder.findFirst.mockResolvedValue(
+        buildOrder({ status, paymentStatus }),
+      );
+
+      await expect(
+        service.updateBrandProgressStage('owner_1', 'brand_1', 'co_1', {
+          stage: 'DESIGN_MODE' as any,
+        }),
+      ).rejects.toThrow('CUSTOM_ORDER_PAYMENT_REQUIRED');
+      expect(prisma.customOrder.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects DRAFT or PENDING_PAYMENT progress updates even if marked PAID', async () => {
+    prisma.customOrder.findFirst.mockResolvedValue(
+      buildOrder({
+        status: CustomOrderStatus.PENDING_PAYMENT,
+        paymentStatus: PaymentStatus.PAID,
+      }),
+    );
+
+    await expect(
+      service.updateBrandProgressStage('owner_1', 'brand_1', 'co_1', {
+        stage: 'DESIGN_MODE' as any,
+      }),
+    ).rejects.toThrow('CUSTOM_ORDER_INVALID_STATE');
+    expect(prisma.customOrder.update).not.toHaveBeenCalled();
+  });
+
+  it('blocks updateLifecycleStatus and confirmDelivery when paymentStatus is not PAID', async () => {
+    prisma.customOrder.findFirst.mockResolvedValue(
+      buildOrder({
+        status: CustomOrderStatus.READY_FOR_DISPATCH,
+        paymentStatus: PaymentStatus.PENDING,
+      }),
+    );
+
+    await expect(
+      service.updateLifecycleStatus('owner_1', 'brand_1', 'co_1', {
+        status: CustomOrderStatus.IN_TRANSIT,
+      }),
+    ).rejects.toThrow('CUSTOM_ORDER_PAYMENT_REQUIRED');
+
+    prisma.customOrder.findFirst.mockResolvedValue(
+      buildOrder({
+        status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
+        paymentStatus: PaymentStatus.REFUNDED,
+      }),
+    );
+
+    await expect(
+      service.confirmDelivery('buyer_1', 'co_1', {}),
+    ).rejects.toThrow('CUSTOM_ORDER_PAYMENT_REQUIRED');
+    expect(prisma.customOrder.update).not.toHaveBeenCalled();
+  });
+
+  it('allows PAID accepted custom orders to progress and update lifecycle status', async () => {
+    const paidAccepted = buildOrder({
+      status: CustomOrderStatus.ACCEPTED,
+      paymentStatus: PaymentStatus.PAID,
+      lane: 'ACTIVE',
+    });
+    prisma.customOrder.findFirst.mockResolvedValue(paidAccepted);
+    prisma.customOrder.findUniqueOrThrow = jest
+      .fn()
+      .mockResolvedValue(paidAccepted);
+    prisma.customOrder.update.mockResolvedValue(
+      buildOrder({
+        status: CustomOrderStatus.IN_PRODUCTION,
+        paymentStatus: PaymentStatus.PAID,
+        currentProgressStage: 'DESIGN_MODE',
+      }),
+    );
+
+    const res = await service.updateBrandProgressStage(
+      'owner_1',
+      'brand_1',
+      'co_1',
+      { stage: 'DESIGN_MODE' as any },
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(prisma.customOrder.update).toHaveBeenCalledTimes(1);
+  });
+
 });

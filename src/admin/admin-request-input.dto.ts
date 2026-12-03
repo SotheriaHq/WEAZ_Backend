@@ -51,6 +51,34 @@ export class AdminRequiredReasonDto {
   reason!: string;
 }
 
+/**
+ * Late-capture recovery actions (Cycle B). `expectedReference` guards against
+ * acting on the wrong record; it is the payment reference the admin is looking at.
+ */
+export class LateCaptureRefundDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(TEXT)
+  reason?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  expectedReference?: string;
+}
+
+export class LateCaptureReconcileDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(TEXT)
+  note?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  expectedReference?: string;
+}
+
 export class AdminRequiredNoteDto {
   @IsString()
   @MinLength(1)

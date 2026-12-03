@@ -33,13 +33,20 @@ import {
   timingSafeEqual,
 } from 'crypto';
 import {
+  AdminAuditAction,
+  BrandBalanceAdjustmentType,
   CheckoutSessionLineStatus,
   CheckoutSessionLineType,
   CheckoutSessionStatus,
   CustomOrderCheckoutStatus,
+  CustomOrderLedgerAllocationStatus,
+  CustomOrderLedgerAllocationType,
   CustomOrderProgressStage,
   CustomOrderStatus,
+  EscrowHoldStatus,
   InventoryReservationStatus,
+  LateCaptureRecoveryStatus,
+  LateCaptureResolutionType,
   MessageConversationType,
   MessageContextType,
   MessageKind,
@@ -66,7 +73,20 @@ import { FxRateService } from './fx-rate.service';
 import { MAX_CHECKOUT_TOTAL_NGN, SETTLEMENT_CURRENCY, assertChargeCurrency } from './currency-policy';
 import { lockPaymentAttempt } from './payment-attempt-query';
 import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
+import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
+import { BrandBalanceService } from 'src/finance/brand-balance.service';
+import { LedgerService } from 'src/finance/ledger.service';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
+import {
+  LateCaptureRecoveryService,
+  resolveLateCaptureCustomerNotice,
+  toSnapshotRecoveryState,
+} from 'src/finance/late-capture-recovery.service';
+import {
+  minorUnitsEqual,
+  providerMinorToMajorDecimal,
+  toExactMinorUnits,
+} from 'src/common/utils/money.util';
 import { CustomOrderQueueService } from 'src/custom-orders/queue/custom-order-queue.service';
 import { CustomOrderQueueRefundsService } from 'src/custom-orders/queue/custom-order-queue-refunds.service';
 import { StandardOrderRefundsService } from 'src/finance/standard-order-refunds.service';
@@ -375,6 +395,14 @@ export class PaymentService implements OnModuleInit {
     private readonly paystackVerificationBaseUrl = 'https://api.paystack.co',
     @Optional()
     private readonly standardRefunds?: StandardOrderRefundsService,
+    @Optional()
+    private readonly standardEscrow?: StandardOrderEscrowService,
+    @Optional()
+    private readonly brandBalance?: BrandBalanceService,
+    @Optional()
+    private readonly ledgerService?: LedgerService,
+    @Optional()
+    private readonly lateCaptureRecovery?: LateCaptureRecoveryService,
   ) {}
 
   onModuleInit(): void {
@@ -382,13 +410,35 @@ export class PaymentService implements OnModuleInit {
       .trim()
       .toLowerCase();
     const isProduction = runtimeEnv === 'production';
+    const isHostedNonDev = this.isHostedNonDevEnvironment();
+    const hasLivePaystack = this.hasLivePaystackCredentialConfigured();
 
-    if (!isProduction) {
+    if (hasLivePaystack && (this.isMockMode() || this.allowPaymentSimulationFlagSet())) {
+      throw new Error(
+        'Mock payments and payment simulation cannot be enabled when a live Paystack secret key (sk_live_*) is configured.',
+      );
+    }
+
+    if (!isProduction && !isHostedNonDev) {
       return;
     }
 
     if (this.isMockMode()) {
-      throw new Error('PAYMENTS_MODE must be set to "live" in production.');
+      throw new Error(
+        isProduction
+          ? 'PAYMENTS_MODE must be set to "live" in production.'
+          : 'PAYMENTS_MODE must be set to "live" outside local development and automated test environments.',
+      );
+    }
+
+    if (this.allowPaymentSimulationFlagSet()) {
+      throw new Error(
+        'ALLOW_PAYMENT_SIMULATION cannot be enabled outside local development and automated test environments.',
+      );
+    }
+
+    if (!isProduction) {
+      return;
     }
 
     if (!this.resolvePaystackSecret()) {
@@ -480,6 +530,16 @@ export class PaymentService implements OnModuleInit {
           },
           include: {
             paymentAttempt: true,
+            lines: { orderBy: { lineOrder: 'asc' } },
+            inventoryReservations: {
+              where: { status: InventoryReservationStatus.RESERVED },
+              select: {
+                productId: true,
+                productVariantId: true,
+                reservedSize: true,
+                quantity: true,
+              },
+            },
           },
           orderBy: { createdAt: 'desc' },
         });
@@ -507,6 +567,62 @@ export class PaymentService implements OnModuleInit {
                 },
               },
             );
+          } else if (
+            ACTIVE_UNIFIED_ATTEMPT_STATUSES.includes(
+              existingAttempt.status as PaymentAttemptStatus,
+            )
+          ) {
+            this.assertExistingSessionMatchesRequest(
+              existingSession,
+              existingAttempt,
+              {
+                userId,
+                shippingAddress,
+                shippingState,
+                paymentMethod: dto.paymentMethod,
+                paymentData,
+                gatewayPaymentData,
+                validationSessionId: dto.validationSessionId,
+              },
+            );
+            if (
+              typeof this.prisma.cartItem?.findMany === 'function' &&
+              typeof this.prisma.customOrderCheckoutSession?.findMany ===
+                'function'
+            ) {
+              const reservedAdjustments =
+                this.buildActiveReservedAdjustments(existingSession);
+              const [standardDrafts, customResult] = await Promise.all([
+                this.loadUnifiedStandardLineDrafts(
+                  userId,
+                  reservedAdjustments,
+                ),
+                this.loadUnifiedCustomLineDrafts(userId),
+              ]);
+              const currentSnapshot = this.computeUnifiedCheckoutSnapshot({
+                userId,
+                standardLineDrafts: standardDrafts,
+                customLineDrafts: customResult.lines,
+                shippingAddress,
+                shippingState,
+                paymentMethod: dto.paymentMethod,
+                channel: String(gatewayPaymentData.channel ?? '')
+                  .trim()
+                  .toUpperCase(),
+                savedCardId: this.resolveSavedCardIdForSnapshot(paymentData),
+              });
+              if (
+                !this.doesSessionMatchUnifiedSnapshot(
+                  existingSession,
+                  existingAttempt,
+                  currentSnapshot,
+                )
+              ) {
+                throw new ConflictException(
+                  'Checkout contents, pricing, or shipping details changed since this request was initiated. Please start a fresh checkout.',
+                );
+              }
+            }
           }
 
           this.logger.log(
@@ -525,7 +641,7 @@ export class PaymentService implements OnModuleInit {
           };
         }
 
-        const activeSession = await this.prisma.checkoutSession.findFirst({
+        let activeSession = await this.prisma.checkoutSession.findFirst({
           where: {
             buyerId: userId,
             status: {
@@ -537,53 +653,54 @@ export class PaymentService implements OnModuleInit {
           },
           include: {
             paymentAttempt: true,
+            lines: { orderBy: { lineOrder: 'asc' } },
+            inventoryReservations: {
+              where: { status: InventoryReservationStatus.RESERVED },
+              select: {
+                productId: true,
+                productVariantId: true,
+                reservedSize: true,
+                quantity: true,
+              },
+            },
           },
           orderBy: { createdAt: 'desc' },
         });
 
         if (activeSession?.paymentAttempt) {
-          let activeAttempt = activeSession.paymentAttempt;
+          const activeAttempt = activeSession.paymentAttempt;
           const isActiveStatus = ACTIVE_UNIFIED_ATTEMPT_STATUSES.includes(
             activeAttempt.status as PaymentAttemptStatus,
           );
-
-          if (isActiveStatus) {
-            if (activeAttempt.expiresAt && activeAttempt.expiresAt <= now) {
-              activeAttempt = await this.applyAttemptStatus(
-                activeAttempt.reference,
-                userId,
-                'EXPIRED',
-                'verify',
-                {
-                  eventPayload: {
-                    reason: 'UNIFIED_ATTEMPT_REUSED_AFTER_EXPIRY',
-                  },
-                  responseSnapshotPatch: {
-                    expiredAt: new Date().toISOString(),
-                  },
+          if (
+            isActiveStatus &&
+            activeAttempt.expiresAt &&
+            activeAttempt.expiresAt <= now
+          ) {
+            await this.applyAttemptStatus(
+              activeAttempt.reference,
+              userId,
+              'EXPIRED',
+              'verify',
+              {
+                eventPayload: {
+                  reason: 'UNIFIED_ATTEMPT_REUSED_AFTER_EXPIRY',
                 },
-              );
-            } else {
-              this.logger.log(
-                `Unified checkout reused active session ${activeSession.id} for ${activeAttempt.reference} (corr=${correlationId})`,
-              );
-
-              return {
-                ...this.buildInitResultFromAttempt(activeAttempt),
-                checkoutSessionId: activeSession.id,
-                summary: this.asObject(
-                  activeSession.summaryJson,
-                ) as PaymentInitResult['summary'],
-                blockedLines:
-                  (this.asObject(activeSession.blockedLinesJson)
-                    .items as PaymentInitResult['blockedLines']) ?? [],
-              };
-            }
+                responseSnapshotPatch: {
+                  expiredAt: new Date().toISOString(),
+                },
+              },
+            );
+            activeSession = null;
+          } else if (!isActiveStatus) {
+            activeSession = null;
           }
         }
 
+        const activeReservedAdjustments =
+          this.buildActiveReservedAdjustments(activeSession);
         const [standardLineDrafts, customLineResult] = await Promise.all([
-          this.loadUnifiedStandardLineDrafts(userId),
+          this.loadUnifiedStandardLineDrafts(userId, activeReservedAdjustments),
           this.loadUnifiedCustomLineDrafts(userId),
         ]);
         this.assertUnifiedStandardLineMeasurementSnapshots(standardLineDrafts);
@@ -619,32 +736,91 @@ export class PaymentService implements OnModuleInit {
           );
         }
 
-        const currencies = [
-          ...standardLineDrafts.map((line) => line.currency),
-          ...customLineDrafts.map((line) => line.currency),
-        ];
-        this.ensureSingleCurrency(currencies);
-        // Refused before any rate snapshot or stock reservation is made.
-        const currency = assertChargeCurrency(currencies[0] ?? SETTLEMENT_CURRENCY);
-
-        const subtotalDecimal = [...standardLineDrafts, ...customLineDrafts].reduce(
-          (sum, line) => sum.plus(line.lineTotal), new Prisma.Decimal(0),
-        );
-        const distinctStandardBrands = new Set(
-          standardLineDrafts.map((line) => line.brandId),
-        ).size;
-        const shippingCost =
-          distinctStandardBrands > 0
-            ? this.roundMoney(
-                this.resolveShippingCostForState(shippingState) *
-                  distinctStandardBrands,
-              )
-            : 0;
-        const discountAmount = 0;
-        const subtotal = commerceAmount(subtotalDecimal);
-        const grandTotal = commerceAmount(subtotalDecimal.plus(shippingCost).minus(discountAmount));
+        const currentSnapshot = this.computeUnifiedCheckoutSnapshot({
+          userId,
+          standardLineDrafts,
+          customLineDrafts,
+          shippingAddress,
+          shippingState,
+          paymentMethod: dto.paymentMethod,
+          channel: String(gatewayPaymentData.channel ?? '')
+            .trim()
+            .toUpperCase(),
+          savedCardId: this.resolveSavedCardIdForSnapshot(paymentData),
+        });
+        const {
+          currency,
+          standardSubtotal,
+          customSubtotal,
+          shippingCost,
+          discountAmount,
+          subtotal,
+          grandTotal,
+          snapshotDigest,
+        } = currentSnapshot;
+        void standardSubtotal;
+        void customSubtotal;
+        // Cycle A ceiling (owner-approved NGN 5,000,000 including shipping),
+        // checked before session reuse, any rate snapshot or stock reservation.
         if (grandTotal > MAX_CHECKOUT_TOTAL_NGN) {
           throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
+        }
+
+        if (activeSession?.paymentAttempt) {
+          const activeAttempt = activeSession.paymentAttempt;
+          const validationSessionChanged = Boolean(
+            dto.validationSessionId &&
+              activeAttempt.cardValidationSessionId &&
+              String(dto.validationSessionId).trim() !==
+                String(activeAttempt.cardValidationSessionId).trim(),
+          );
+          if (
+            !validationSessionChanged &&
+            this.doesSessionMatchUnifiedSnapshot(
+              activeSession,
+              activeAttempt,
+              currentSnapshot,
+            )
+          ) {
+            this.logger.log(
+              `Unified checkout reused matching active session ${activeSession.id} for ${activeAttempt.reference} (corr=${correlationId})`,
+            );
+
+            return {
+              ...this.buildInitResultFromAttempt(activeAttempt),
+              checkoutSessionId: activeSession.id,
+              summary: this.asObject(
+                activeSession.summaryJson,
+              ) as PaymentInitResult['summary'],
+              blockedLines:
+                (this.asObject(activeSession.blockedLinesJson)
+                  .items as PaymentInitResult['blockedLines']) ?? [],
+            };
+          }
+
+          await this.applyAttemptStatus(
+            activeAttempt.reference,
+            userId,
+            'CANCELLED',
+            'initialize',
+            {
+              correlationId,
+              eventPayload: {
+                reason: 'CHECKOUT_SESSION_SUPERSEDED',
+                supersededByIdempotencyKey: idempotencyKey,
+                supersededByCorrelationId: correlationId,
+                previousDigest:
+                  this.asObject(activeSession.summaryJson).snapshotDigest ??
+                  null,
+                nextDigest: snapshotDigest,
+              },
+              responseSnapshotPatch: {
+                supersededAt: new Date().toISOString(),
+                supersededByCorrelationId: correlationId,
+                supersededReason: 'CHECKOUT_STATE_CHANGED',
+              },
+            },
+          );
         }
 
         const validatedCardSession =
@@ -706,6 +882,7 @@ export class PaymentService implements OnModuleInit {
                 shippingName: customerName,
                 shippingCity: String(shippingAddress.city ?? ''),
                 shippingState,
+                snapshotDigest,
               } as Prisma.InputJsonValue,
               blockedLinesJson: {
                 items: blockedCustomLines,
@@ -1750,6 +1927,57 @@ export class PaymentService implements OnModuleInit {
 
       try {
         if (attempt.expiresAt && attempt.expiresAt <= now) {
+          let paidAtProvider: Awaited<
+            ReturnType<PaymentService['resolveAttemptVerification']>
+          > | null = null;
+          try {
+            paidAtProvider = await this.resolveAttemptVerification(attempt, {
+              reference: attempt.reference,
+              gateway,
+            });
+          } catch {
+            paidAtProvider = null;
+          }
+
+          if (paidAtProvider?.nextStatus === 'PAID') {
+            const canStillFulfill =
+              await this.canExpiredAttemptStillFulfillSafely(attempt, now);
+            if (canStillFulfill) {
+              const reconciled = await this.applyAttemptStatus(
+                attempt.reference,
+                '',
+                'PAID',
+                'reconcile',
+                {
+                  ...paidAtProvider,
+                  eventPayload: {
+                    ...(paidAtProvider.eventPayload ?? {}),
+                    reason: 'STALE_EXPIRED_WINDOW_RECOVERED_AS_PAID',
+                  },
+                  responseSnapshotPatch: {
+                    ...(paidAtProvider.responseSnapshotPatch ?? {}),
+                    staleReconciledAt: new Date().toISOString(),
+                    staleReconcileReason: 'PROVIDER_CONFIRMED_PAID',
+                  },
+                },
+              );
+              if (
+                reconciled.status === 'PAID' &&
+                reconciled.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT
+              ) {
+                await this.finalizeUnifiedCheckoutAttempt(
+                  reconciled.reference,
+                  String(reconciled.buyerId ?? ''),
+                );
+              }
+              result.updated += 1;
+              result.reconciled.push(
+                `${reconciled.reference}:${attempt.status}->${reconciled.status}`,
+              );
+              continue;
+            }
+          }
+
           const expired = await this.applyAttemptStatus(
             attempt.reference,
             '',
@@ -1763,9 +1991,36 @@ export class PaymentService implements OnModuleInit {
                 ...(this.asObject(attempt.responseSnapshot) ?? {}),
                 staleReconciledAt: new Date().toISOString(),
                 staleReconcileReason: 'EXPIRED_BEFORE_PROVIDER_CONFIRMATION',
+                lateCaptureCheckedAt: new Date().toISOString(),
               },
             },
           );
+          await this.prisma.paymentAttempt
+            .update({
+              where: { id: expired.id },
+              data: {
+                lateCaptureNextCheckAt: new Date(
+                  now.getTime() + 15 * 60 * 1000,
+                ),
+              },
+            })
+            .catch(() => undefined);
+
+          if (paidAtProvider?.nextStatus === 'PAID') {
+            await this.recordLatePaymentOnTerminalAttempt(
+              expired,
+              gateway,
+              this.asObject(paidAtProvider.eventPayload),
+              paidAtProvider.responseSnapshotPatch?.providerVerificationAmount ??
+                Number(expired.amount ?? 0),
+              paidAtProvider.responseSnapshotPatch?.providerVerificationCurrency ??
+                expired.currency,
+              paidAtProvider.providerTransactionId ?? null,
+              `reconcile:${expired.reference}:${paidAtProvider.providerTransactionId ?? 'paid'}`,
+              expired.correlationId ?? `reconcile-${expired.reference}`,
+              'cron-reconcile',
+            );
+          }
 
           result.updated += 1;
           result.reconciled.push(
@@ -1821,7 +2076,456 @@ export class PaymentService implements OnModuleInit {
       }
     }
 
+    const terminalSweep = await this.reconcileTerminalLateCaptures(limit, now);
+    result.scanned += terminalSweep.scanned;
+    result.updated += terminalSweep.updated;
+    result.reconciled.push(...terminalSweep.reconciled);
+
     return result;
+  }
+
+  private async canExpiredAttemptStillFulfillSafely(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    now: Date,
+  ): Promise<boolean> {
+    return this.canAttemptStillFulfillSafely(attempt, now, {
+      requireUnexpiredTarget: false,
+    });
+  }
+
+  private async canAttemptStillFulfillSafely(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    now: Date,
+    options?: {
+      tx?: Prisma.TransactionClient;
+      requireUnexpiredTarget?: boolean;
+    },
+  ): Promise<boolean> {
+    const db = (options?.tx ?? this.prisma) as any;
+    const snap = this.asObject(attempt.responseSnapshot);
+    if (
+      snap.supersededAt ||
+      snap.hasActivePaystackDispute === true ||
+      snap.hasLostPaystackChargeback === true
+    ) {
+      return false;
+    }
+
+    if (attempt.subjectType === PaymentSubjectType.CUSTOM_ORDER) {
+      if (attempt.checkoutIntentId && !attempt.customOrderId) {
+        if (!db.customOrderCheckoutIntent?.findUnique) {
+          return true;
+        }
+        const intent = await db.customOrderCheckoutIntent.findUnique({
+          where: { id: attempt.checkoutIntentId },
+          select: {
+            id: true,
+            buyerId: true,
+            expiresAt: true,
+            consumedAt: true,
+          },
+        });
+        if (!intent) return false;
+        if (attempt.buyerId && intent.buyerId !== attempt.buyerId) return false;
+        if (intent.consumedAt) return false;
+        if (intent.expiresAt && new Date(intent.expiresAt) <= now) return false;
+        const existing = await db.customOrder?.findFirst?.({
+          where: { checkoutIntentId: intent.id },
+          select: { id: true },
+        });
+        return !existing;
+      }
+      if (attempt.customOrderId && db.customOrder?.findUnique) {
+        const order = await db.customOrder.findUnique({
+          where: { id: attempt.customOrderId },
+          select: {
+            id: true,
+            buyerId: true,
+            status: true,
+            paymentStatus: true,
+            cancelledAt: true,
+          },
+        });
+        if (!order) return false;
+        if (attempt.buyerId && order.buyerId !== attempt.buyerId) return false;
+        if (
+          order.paymentStatus === PaymentStatus.PAID ||
+          order.paymentStatus === PaymentStatus.REFUNDED ||
+          order.cancelledAt ||
+          ['CANCELLED', 'REFUND_IN_PROGRESS', 'REFUNDED', 'REFUNDED_AND_CLOSED'].includes(
+            String(order.status || '').toUpperCase(),
+          )
+        ) {
+          return false;
+        }
+        return true;
+      }
+      return !options?.requireUnexpiredTarget;
+    }
+
+    if (attempt.subjectType === PaymentSubjectType.STANDARD_ORDER) {
+      const orderIds = Array.isArray(attempt.orderIds) ? attempt.orderIds : [];
+      if (!orderIds.length || !db.order?.findMany) {
+        return !options?.requireUnexpiredTarget;
+      }
+      const orders = await db.order.findMany({
+        where: { id: { in: orderIds } },
+        select: {
+          id: true,
+          buyerId: true,
+          status: true,
+          paymentStatus: true,
+        },
+      });
+      if (orders.length !== new Set(orderIds).size) return false;
+      for (const order of orders) {
+        if (attempt.buyerId && order.buyerId && order.buyerId !== attempt.buyerId) {
+          return false;
+        }
+        if (
+          order.paymentStatus === PaymentStatus.PAID ||
+          order.paymentStatus === PaymentStatus.REFUNDED ||
+          order.status === 'CANCELLED'
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (
+      attempt.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT ||
+      !attempt.checkoutSessionId
+    ) {
+      return !options?.requireUnexpiredTarget;
+    }
+
+    if (!db.checkoutSession?.findUnique) {
+      return true;
+    }
+
+    const session = await db.checkoutSession.findUnique({
+      where: { id: attempt.checkoutSessionId },
+      include: {
+        inventoryReservations: {
+          select: { status: true, expiresAt: true, quantity: true },
+        },
+        lines: {
+          select: {
+            id: true,
+            lineType: true,
+            status: true,
+            quantity: true,
+            orderId: true,
+            customOrderId: true,
+            checkoutIntentId: true,
+          },
+        },
+      },
+    });
+    if (!session) return false;
+
+    const activeSessionStatuses: CheckoutSessionStatus[] = [
+      CheckoutSessionStatus.PENDING_PAYMENT,
+      CheckoutSessionStatus.PAYMENT_PROCESSING,
+    ];
+    if (!activeSessionStatuses.includes(session.status)) {
+      return false;
+    }
+    if (
+      options?.requireUnexpiredTarget &&
+      session.expiresAt &&
+      new Date(session.expiresAt) <= now
+    ) {
+      return false;
+    }
+
+    const lines = Array.isArray(session.lines) ? session.lines : [];
+    const activeStandardLines = lines.filter(
+      (line: any) =>
+        line.lineType === CheckoutSessionLineType.STANDARD_ITEM &&
+        !line.orderId &&
+        line.status !== CheckoutSessionLineStatus.CANCELLED,
+    );
+    const activeCustomLines = lines.filter(
+      (line: any) =>
+        line.lineType === CheckoutSessionLineType.CUSTOM_ORDER &&
+        !line.customOrderId &&
+        line.status !== CheckoutSessionLineStatus.CANCELLED,
+    );
+
+    const reservations = Array.isArray(session.inventoryReservations)
+      ? session.inventoryReservations
+      : [];
+    const invalidReservation = reservations.some(
+      (res: any) =>
+        res.status !== InventoryReservationStatus.RESERVED ||
+        (res.expiresAt && new Date(res.expiresAt) <= now),
+    );
+    if (invalidReservation) {
+      return false;
+    }
+    if (activeStandardLines.length > 0) {
+      if (reservations.length === 0) {
+        return false;
+      }
+      const requiredQty = activeStandardLines.reduce(
+        (sum: number, line: any) => sum + Math.max(1, Number(line.quantity ?? 1)),
+        0,
+      );
+      const reservedQty = reservations.reduce(
+        (sum: number, res: any) => sum + Math.max(0, Number(res.quantity ?? 1)),
+        0,
+      );
+      if (reservedQty < requiredQty) {
+        return false;
+      }
+    }
+
+    for (const line of activeCustomLines) {
+      if (!String(line.checkoutIntentId ?? '').trim()) {
+        return false;
+      }
+    }
+
+    const linkedIntentRows: any[] =
+      (await db.paymentAttemptCheckoutIntentLink?.findMany?.({
+        where: { paymentAttemptId: attempt.id },
+        select: { checkoutIntentId: true },
+      })) ?? [];
+
+    const intentIds = Array.from(
+      new Set(
+        [
+          ...activeCustomLines.map((line: any) =>
+            String(line.checkoutIntentId ?? '').trim(),
+          ),
+          ...linkedIntentRows.map((row: any) =>
+            String(row.checkoutIntentId ?? '').trim(),
+          ),
+        ].filter(Boolean),
+      ),
+    );
+
+    if (intentIds.length > 0 && db.customOrderCheckoutIntent?.findMany) {
+      const intents: any[] = await db.customOrderCheckoutIntent.findMany({
+        where: { id: { in: intentIds } },
+        select: {
+          id: true,
+          buyerId: true,
+          configurationId: true,
+          expiresAt: true,
+          consumedAt: true,
+        },
+      });
+      if (intents.length !== intentIds.length) {
+        return false;
+      }
+      for (const intent of intents) {
+        if (attempt.buyerId && intent.buyerId !== attempt.buyerId) {
+          return false;
+        }
+        if (intent.consumedAt) {
+          return false;
+        }
+        if (intent.expiresAt && new Date(intent.expiresAt) <= now) {
+          return false;
+        }
+      }
+
+      if (db.customOrderConfiguration?.findMany) {
+        const configIds = Array.from(
+          new Set(intents.map((intent) => intent.configurationId).filter(Boolean)),
+        );
+        const configs: any[] = configIds.length
+          ? await db.customOrderConfiguration.findMany({
+              where: { id: { in: configIds } },
+              select: { id: true, isActive: true },
+            })
+          : [];
+        if (configs.length !== configIds.length) {
+          return false;
+        }
+        if (configs.some((cfg) => cfg.isActive === false)) {
+          return false;
+        }
+      }
+
+      if (db.customOrder?.findMany) {
+        const committedOrders: any[] = await db.customOrder.findMany({
+          where: { checkoutIntentId: { in: intentIds } },
+          select: { id: true },
+        });
+        if (committedOrders.length > 0) {
+          return false;
+        }
+      }
+
+      if (db.customOrderCheckoutSession?.findMany) {
+        const customSessions: any[] = await db.customOrderCheckoutSession.findMany({
+          where: { checkoutIntentId: { in: intentIds } },
+          select: {
+            checkoutIntentId: true,
+            customOrderId: true,
+            status: true,
+          },
+        });
+        if (
+          customSessions.some(
+            (cs) =>
+              cs.customOrderId ||
+              cs.status === CustomOrderCheckoutStatus.PAID_CONFIRMED ||
+              cs.status === CustomOrderCheckoutStatus.ABANDONED,
+          )
+        ) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  private async reconcileTerminalLateCaptures(
+    limit: number,
+    now: Date,
+  ): Promise<{ scanned: number; updated: number; reconciled: string[] }> {
+    const maxChecks = 6;
+    const pageSize = Math.max(20, Math.min(100, Math.trunc(limit) || 60));
+    const candidates = await this.prisma.paymentAttempt.findMany({
+      where: {
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        status: { in: ['CANCELLED', 'EXPIRED', 'FAILED'] },
+        lateCaptureCheckCount: { lt: maxChecks },
+        OR: [
+          { lateCaptureNextCheckAt: null },
+          { lateCaptureNextCheckAt: { lte: now } },
+        ],
+      },
+      orderBy: [{ lateCaptureNextCheckAt: 'asc' }, { updatedAt: 'asc' }],
+      take: pageSize,
+    });
+
+    let scanned = 0;
+    let updated = 0;
+    const reconciled: string[] = [];
+
+    for (const attempt of candidates) {
+      const snap = this.asObject(attempt.responseSnapshot);
+      const checkCount = Number((attempt as any).lateCaptureCheckCount ?? 0);
+      const nextCheckAt = (attempt as any).lateCaptureNextCheckAt
+        ? new Date((attempt as any).lateCaptureNextCheckAt)
+        : null;
+      if (
+        snap.lateProviderCaptureDetectedAt ||
+        checkCount >= maxChecks ||
+        (nextCheckAt && nextCheckAt > now)
+      ) {
+        continue;
+      }
+      scanned += 1;
+      const checked = await this.inspectTerminalAttemptWithProvider(
+        attempt,
+        'cron-reconcile',
+        true,
+      );
+      if (
+        this.asObject(checked.responseSnapshot).lateProviderCaptureDetectedAt
+      ) {
+        updated += 1;
+        reconciled.push(`${attempt.reference}:LATE_CAPTURE_FLAGGED`);
+      }
+    }
+
+    return { scanned, updated, reconciled };
+  }
+
+  private async inspectTerminalAttemptWithProvider(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    source: string,
+    markCheckedWhenNotPaid = false,
+  ): Promise<NonNullable<PaymentAttemptRecord>> {
+    const gateway = String(attempt.provider || '')
+      .trim()
+      .toUpperCase();
+    if (
+      gateway !== 'PAYSTACK' ||
+      this.getProviderModeForAttempt(attempt) !== 'live'
+    ) {
+      return attempt;
+    }
+    const existingSnap = this.asObject(attempt.responseSnapshot);
+    if (existingSnap.lateProviderCaptureDetectedAt) {
+      return attempt;
+    }
+
+    let verification: Awaited<
+      ReturnType<PaymentService['verifyPaystackAttempt']>
+    > | null = null;
+    try {
+      verification = await this.verifyPaystackAttempt(attempt);
+    } catch {
+      return attempt;
+    }
+
+    if (verification.status === 'PAID') {
+      await this.recordLatePaymentOnTerminalAttempt(
+        attempt,
+        gateway,
+        {
+          status: verification.rawStatus,
+          reference: verification.reference,
+          transactionId: verification.transactionId,
+          amount: verification.amount,
+          currency: verification.currency,
+          channel: verification.channel,
+          paidAt: verification.paidAt,
+        },
+        verification.amount,
+        verification.currency,
+        verification.transactionId,
+        `${source}:${attempt.reference}:${verification.transactionId ?? 'paid'}`,
+        attempt.correlationId ?? `${source}-${attempt.reference}`,
+        source,
+      );
+      const refreshed = await this.prisma.paymentAttempt.findUnique({
+        where: { reference: attempt.reference },
+      });
+      return refreshed ?? attempt;
+    }
+
+    if (markCheckedWhenNotPaid) {
+      const backoffMinutes = [15, 60, 240, 720, 1440, 2880];
+      const maxChecks = backoffMinutes.length;
+      const nextCount =
+        Number((attempt as any).lateCaptureCheckCount ?? 0) + 1;
+      const delayMinutes =
+        backoffMinutes[Math.min(nextCount - 1, backoffMinutes.length - 1)];
+      const nextCheckAt =
+        nextCount < maxChecks
+          ? new Date(Date.now() + delayMinutes * 60 * 1000)
+          : null;
+      await this.prisma.paymentAttempt
+        .update({
+          where: { id: attempt.id },
+          data: {
+            lateCaptureCheckCount: nextCount,
+            lateCaptureNextCheckAt: nextCheckAt,
+            responseSnapshot: {
+              ...existingSnap,
+              lateCaptureCheckedAt: new Date().toISOString(),
+              lateCaptureCheckCount: nextCount,
+              lateCaptureNextCheckAt: nextCheckAt
+                ? nextCheckAt.toISOString()
+                : null,
+            } as Prisma.InputJsonValue,
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    return attempt;
   }
 
   async reconcilePaidUnifiedCheckoutFinalization(limit = 80): Promise<{
@@ -2094,7 +2798,11 @@ export class PaymentService implements OnModuleInit {
       }
 
       if (this.isTerminalStatus(attempt.status as PaymentAttemptStatus)) {
-        return this.buildUnifiedVerifyResult(attempt, false);
+        const checkedAttempt = await this.inspectTerminalAttemptWithProvider(
+          attempt,
+          'verify-explicit',
+        );
+        return this.buildUnifiedVerifyResult(checkedAttempt, false);
       }
 
       const resolvedVerification = await this.resolveAttemptVerification(
@@ -2133,7 +2841,11 @@ export class PaymentService implements OnModuleInit {
     }
 
     if (this.isTerminalStatus(attempt.status as PaymentAttemptStatus)) {
-      return this.buildVerifyResult(attempt, orders, false);
+      const checkedAttempt = await this.inspectTerminalAttemptWithProvider(
+        attempt,
+        'verify-explicit',
+      );
+      return this.buildVerifyResult(checkedAttempt, orders, false);
     }
 
     const resolvedVerification = await this.resolveAttemptVerification(
@@ -2600,7 +3312,13 @@ export class PaymentService implements OnModuleInit {
       ]);
       if (custom || standard) return null;
     }
-    const reference = this.extractWebhookReference(normalizedGateway, payload);
+    const isPaystackDispute =
+      normalizedGateway === 'PAYSTACK' &&
+      String(eventType || '')
+        .trim()
+        .toLowerCase()
+        .startsWith('charge.dispute.');
+    let reference = this.extractWebhookReference(normalizedGateway, payload);
     if (
       normalizedGateway === 'PAYSTACK' &&
       reference?.startsWith('wzsub-') &&
@@ -2610,27 +3328,53 @@ export class PaymentService implements OnModuleInit {
       await this.subscriptions.handleProviderCharge(reference);
       return null;
     }
-    if (!reference) {
+
+    const disputeTransactionId = isPaystackDispute
+      ? this.extractDisputeTransactionId(payload)
+      : null;
+
+    if (!reference && !disputeTransactionId) {
       await this.recordWebhookIngressRejection({
         provider: normalizedGateway,
         rejectionReason: 'MALFORMED_PAYLOAD',
         payloadSnapshot: payload,
         context,
         correlationId,
-        providerEventType: this.extractWebhookEvent(normalizedGateway, payload),
+        providerEventType: eventType,
       });
+      if (isPaystackDispute) {
+        await this.recordUnknownDisputeOperationalAlert(
+          payload,
+          null,
+          correlationId,
+        );
+      }
       this.logger.warn(`Webhook from ${normalizedGateway}: missing reference`);
       return null;
     }
 
-    const attempt = await this.prisma.paymentAttempt.findUnique({
-      where: { reference },
-    });
+    let attempt = reference
+      ? await this.prisma.paymentAttempt.findUnique({
+          where: { reference },
+        })
+      : null;
+
+    if (!attempt && disputeTransactionId) {
+      attempt = await this.prisma.paymentAttempt.findFirst({
+        where: {
+          provider: normalizedGateway,
+          providerTransactionId: disputeTransactionId,
+        },
+      });
+      if (attempt) {
+        reference = attempt.reference;
+      }
+    }
 
     if (attempt && String(eventType).toLowerCase().includes('refund')) {
       const queuedCapture = await this.prisma.customOrder.findFirst({
         where: {
-          paymentReference: reference,
+          paymentReference: attempt.reference,
           queuePolicyVersion: { not: null },
         },
         select: { id: true },
@@ -2643,18 +3387,25 @@ export class PaymentService implements OnModuleInit {
       }
     }
 
-    if (!attempt) {
+    if (!attempt || !reference) {
       await this.recordWebhookIngressRejection({
         provider: normalizedGateway,
         rejectionReason: 'UNKNOWN_REFERENCE',
         payloadSnapshot: payload,
         context,
         correlationId,
-        reference,
-        providerEventType: this.extractWebhookEvent(normalizedGateway, payload),
+        reference: reference ?? disputeTransactionId,
+        providerEventType: eventType,
       });
+      if (isPaystackDispute) {
+        await this.recordUnknownDisputeOperationalAlert(
+          payload,
+          reference ?? disputeTransactionId,
+          correlationId,
+        );
+      }
       this.logger.warn(
-        `Webhook from ${normalizedGateway}: unknown reference ${reference}`,
+        `Webhook from ${normalizedGateway}: unknown reference ${reference ?? disputeTransactionId}`,
       );
       return null;
     }
@@ -2810,6 +3561,26 @@ export class PaymentService implements OnModuleInit {
     }
 
     try {
+      const eventType = this.extractWebhookEvent(normalizedGateway, payload);
+      const isPaystackDispute =
+        normalizedGateway === 'PAYSTACK' &&
+        String(eventType || '')
+          .trim()
+          .toLowerCase()
+          .startsWith('charge.dispute.');
+
+      if (isPaystackDispute) {
+        await this.processPaystackDisputeWebhook(
+          attempt,
+          payload,
+          String(eventType),
+          providerEventKey,
+          correlationId,
+        );
+        await this.markProviderEventProcessed(providerEventKey);
+        return;
+      }
+
       if (this.isTerminalStatus(attempt.status as PaymentAttemptStatus)) {
         if (
           attempt.status === 'PAID' &&
@@ -2819,6 +3590,37 @@ export class PaymentService implements OnModuleInit {
             attempt.reference,
             String(attempt.buyerId ?? ''),
           );
+        } else if (attempt.status !== 'PAID') {
+          const lateStatus = this.resolveWebhookStatus(
+            normalizedGateway,
+            payload,
+          );
+          if (lateStatus === 'PAID') {
+            const lateAmount = this.extractWebhookAmount(
+              normalizedGateway,
+              payload,
+            );
+            const lateCurrency = this.extractWebhookCurrency(payload);
+            if (
+              this.webhookAmountsMatch(
+                Number(attempt.amount ?? 0),
+                attempt.currency,
+                lateAmount,
+                lateCurrency,
+              )
+            ) {
+              await this.recordLatePaymentOnTerminalAttempt(
+                attempt,
+                normalizedGateway,
+                storedPayload,
+                lateAmount,
+                lateCurrency,
+                this.extractWebhookTransactionId(normalizedGateway, payload),
+                providerEventKey,
+                correlationId,
+              );
+            }
+          }
         }
 
         await this.markProviderEventProcessed(providerEventKey);
@@ -2997,6 +3799,11 @@ export class PaymentService implements OnModuleInit {
           callbackBaseUrl,
         );
       case PaymentMethod.BANK_TRANSFER:
+        if (!this.isMockMode()) {
+          throw new BadRequestException(
+            'Bank transfer checkout is only available in mock test mode. Use Paystack for live checkout.',
+          );
+        }
         return this.initBankTransfer(
           reference,
           paymentData,
@@ -3600,6 +4407,11 @@ export class PaymentService implements OnModuleInit {
     currency: string,
     callbackBaseUrl: string,
   ): Promise<GatewayInitializationResult> {
+    if (!this.isMockMode()) {
+      throw new BadRequestException(
+        'Bank transfer checkout is only available in mock test mode. Use Paystack for live checkout.',
+      );
+    }
     return this.buildVirtualAccountResult(
       reference,
       'BANK_TRANSFER',
@@ -4403,6 +5215,13 @@ export class PaymentService implements OnModuleInit {
       0,
     );
 
+    const lateNotice = !success
+      ? resolveLateCaptureCustomerNotice(
+          this.asObject(attempt.responseSnapshot),
+          null,
+          'checkout',
+        )
+      : null;
     return {
       success,
       status: attempt.status as PaymentAttemptStatus,
@@ -4420,10 +5239,15 @@ export class PaymentService implements OnModuleInit {
         ? this.getProviderModeForAttempt(attempt) === 'mock'
           ? 'Mock payment verified successfully'
           : 'Payment verified successfully'
-        : this.getProviderModeForAttempt(attempt) === 'mock'
-          ? 'Mock payment remains unresolved or failed'
-          : 'Payment remains unresolved or failed',
-      failureMessage: attempt.failureMessage ?? undefined,
+        : lateNotice
+          ? lateNotice.gatewayResponse
+          : this.getProviderModeForAttempt(attempt) === 'mock'
+            ? 'Mock payment remains unresolved or failed'
+            : 'Payment remains unresolved or failed',
+      failureMessage: lateNotice
+        ? lateNotice.failureMessage
+        : (attempt.failureMessage ?? undefined),
+      ...(lateNotice ? { lateRecoveryStatus: lateNotice.recoveryState } : {}),
       orderIds: orders.map((order) => order.id),
     };
   }
@@ -4437,6 +5261,13 @@ export class PaymentService implements OnModuleInit {
     const amount = this.roundMoney(
       Number(summary?.grandTotal ?? attempt.amount ?? 0),
     );
+    const lateNotice = !success
+      ? resolveLateCaptureCustomerNotice(
+          this.asObject(attempt.responseSnapshot),
+          null,
+          'checkout session',
+        )
+      : null;
 
     return {
       success,
@@ -4457,10 +5288,15 @@ export class PaymentService implements OnModuleInit {
         ? this.getProviderModeForAttempt(attempt) === 'mock'
           ? 'Mock payment verified successfully'
           : 'Payment verified successfully'
-        : this.getProviderModeForAttempt(attempt) === 'mock'
-          ? 'Mock payment remains unresolved or failed'
-          : 'Payment remains unresolved or failed',
-      failureMessage: attempt.failureMessage ?? undefined,
+        : lateNotice
+          ? lateNotice.gatewayResponse
+          : this.getProviderModeForAttempt(attempt) === 'mock'
+            ? 'Mock payment remains unresolved or failed'
+            : 'Payment remains unresolved or failed',
+      failureMessage: lateNotice
+        ? lateNotice.failureMessage
+        : (attempt.failureMessage ?? undefined),
+      ...(lateNotice ? { lateRecoveryStatus: lateNotice.recoveryState } : {}),
       orderIds: finalized?.orderIds ?? [],
       customOrderIds: finalized?.customOrderIds ?? [],
       checkoutSessionId:
@@ -5862,8 +6698,17 @@ export class PaymentService implements OnModuleInit {
   ): PaymentAttemptStatus {
     const authoritative = this.extractAttemptAuthoritativeStatus(attempt);
     const requested = this.normalizeStatusHint(dto.statusHint);
+    const attemptProvider = String(attempt.provider || '')
+      .trim()
+      .toUpperCase();
 
-    if (this.getProviderModeForAttempt(attempt) === 'live') {
+    if (
+      this.getProviderModeForAttempt(attempt) === 'live' ||
+      this.getProviderMode() === 'live' ||
+      this.isHostedNonDevEnvironment() ||
+      this.hasLivePaystackCredentialConfigured() ||
+      attemptProvider === 'PAYSTACK'
+    ) {
       if (requested && authoritative && requested !== authoritative) {
         throw new BadRequestException(
           'Payment verification payload does not match the provider-confirmed attempt status',
@@ -6104,11 +6949,51 @@ export class PaymentService implements OnModuleInit {
     return false;
   }
 
-  private allowPaymentSimulation(): boolean {
-    // Default is false. Simulation must be explicitly enabled for dev/staging only.
+  private allowPaymentSimulationFlagSet(): boolean {
     return (
       (process.env.ALLOW_PAYMENT_SIMULATION ?? 'false').trim().toLowerCase() ===
       'true'
+    );
+  }
+
+  private hasLivePaystackCredentialConfigured(): boolean {
+    const secret = String(this.resolvePaystackSecret() ?? '')
+      .trim()
+      .toLowerCase();
+    return secret.startsWith('sk_live_');
+  }
+
+  private isHostedNonDevEnvironment(): boolean {
+    const nodeEnv = String(process.env.NODE_ENV ?? '')
+      .trim()
+      .toLowerCase();
+    const appEnv = String(
+      process.env.APP_ENV ??
+        process.env.DEPLOYMENT_ENV ??
+        process.env.VERCEL_ENV ??
+        '',
+    )
+      .trim()
+      .toLowerCase();
+
+    if (
+      ['production', 'prod', 'staging', 'stage', 'sit', 'uat', 'preview'].includes(
+        appEnv,
+      )
+    ) {
+      return true;
+    }
+
+    // Only local development and automated tests may opt into simulated/mock modes.
+    return nodeEnv !== 'test' && nodeEnv !== 'development';
+  }
+
+  private allowPaymentSimulation(): boolean {
+    return (
+      this.allowPaymentSimulationFlagSet() &&
+      this.isMockMode() &&
+      !this.isHostedNonDevEnvironment() &&
+      !this.hasLivePaystackCredentialConfigured()
     );
   }
 
@@ -6330,7 +7215,13 @@ export class PaymentService implements OnModuleInit {
     payload: Record<string, any>,
   ) {
     if (gateway === 'PAYSTACK') {
-      return String(payload?.data?.reference ?? '').trim() || null;
+      return (
+        String(
+          payload?.data?.reference ??
+            payload?.data?.transaction?.reference ??
+            '',
+        ).trim() || null
+      );
     }
 
     if (gateway === 'FLUTTERWAVE') {
@@ -6348,6 +7239,12 @@ export class PaymentService implements OnModuleInit {
     return null;
   }
 
+  private extractDisputeTransactionId(payload: Record<string, any>) {
+    const value =
+      payload?.data?.transaction?.id ?? payload?.data?.transaction_id ?? null;
+    return value != null ? String(value).trim() || null : null;
+  }
+
   private resolveWebhookStatus(
     gateway: string,
     payload: Record<string, any>,
@@ -6361,11 +7258,20 @@ export class PaymentService implements OnModuleInit {
   }
 
   private extractWebhookAmount(gateway: string, payload: Record<string, any>) {
-    const rawAmount =
-      gateway === 'PAYSTACK'
-        ? Number(payload?.data?.amount ?? 0) / 100
-        : Number(payload?.data?.amount ?? payload?.amount ?? 0);
+    if (gateway === 'PAYSTACK') {
+      const rawMinor = Number(payload?.data?.amount);
+      if (!Number.isSafeInteger(rawMinor) || rawMinor <= 0) {
+        return null;
+      }
+      const currency = this.extractWebhookCurrency(payload) || 'NGN';
+      try {
+        return providerMinorToMajorDecimal(rawMinor, currency).toNumber();
+      } catch {
+        return null;
+      }
+    }
 
+    const rawAmount = Number(payload?.data?.amount ?? payload?.amount ?? 0);
     return Number.isFinite(rawAmount) && rawAmount > 0
       ? this.roundMoney(rawAmount)
       : null;
@@ -6443,11 +7349,7 @@ export class PaymentService implements OnModuleInit {
       return false;
     }
 
-    return (
-      Math.abs(
-        this.roundMoney(attemptAmount) - this.roundMoney(payloadAmount),
-      ) < 0.01
-    );
+    return minorUnitsEqual(attemptAmount, payloadAmount, expectedCurrency);
   }
 
   private getHeader(
@@ -6478,6 +7380,29 @@ export class PaymentService implements OnModuleInit {
   ) {
     const event = this.extractWebhookEvent(gateway, payload);
     const transactionId = this.extractWebhookTransactionId(gateway, payload);
+    const isPaystackDispute =
+      gateway === 'PAYSTACK' &&
+      String(event || '')
+        .trim()
+        .toLowerCase()
+        .startsWith('charge.dispute.');
+    if (isPaystackDispute) {
+      const disputeParts = [
+        gateway,
+        event,
+        reference,
+        payload?.data?.id,
+        payload?.data?.status,
+        payload?.data?.resolution,
+        payload?.data?.updated_at ??
+          payload?.data?.updatedAt ??
+          payload?.data?.created_at ??
+          payload?.created_at,
+      ]
+        .map((value) => String(value ?? '').trim())
+        .filter(Boolean);
+      return disputeParts.length > 0 ? disputeParts.join(':') : null;
+    }
     const paidAt =
       payload?.data?.paid_at ??
       payload?.data?.created_at ??
@@ -7332,37 +8257,31 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
+    const attemptCurrency = String(attempt.currency || '')
+      .trim()
+      .toUpperCase();
+    const currency =
+      String(payload.data.currency || '')
+        .trim()
+        .toUpperCase() || null;
+    if (!currency || (attemptCurrency && currency !== attemptCurrency)) {
+      throw new BadRequestException(
+        'Provider verification currency does not match the payment attempt',
+      );
+    }
+
     const amountMinor = Number(rawAmount);
-    if (!Number.isFinite(amountMinor) || amountMinor <= 0) {
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
       throw new BadRequestException(
         'Provider verification payload returned an invalid amount',
       );
     }
 
-    const amount = amountMinor / 100;
-    const currency =
-      String(payload.data.currency || '')
-        .trim()
-        .toUpperCase() || null;
-    if (
-      Math.abs(
-        this.roundMoney(amount) - this.roundMoney(Number(attempt.amount ?? 0)),
-      ) >= 0.01
-    ) {
+    const amountDecimal = providerMinorToMajorDecimal(amountMinor, currency);
+    const amount = amountDecimal.toNumber();
+    if (!minorUnitsEqual(amountDecimal, attempt.amount ?? 0, currency)) {
       throw new BadRequestException(
         'Provider verification amount does not match the payment attempt',
-      );
-    }
-
-    if (
-      currency &&
-      currency !==
-        String(attempt.currency || '')
-          .trim()
-          .toUpperCase()
-    ) {
-      throw new BadRequestException(
-        'Provider verification currency does not match the payment attempt',
       );
     }
 
@@ -7468,6 +8387,11 @@ export class PaymentService implements OnModuleInit {
 
   private async loadUnifiedStandardLineDrafts(
     userId: string,
+    reservedAdjustments?: {
+      byVariantId: Map<string, number>;
+      byProductSize: Map<string, number>;
+      byProductId: Map<string, number>;
+    } | null,
   ): Promise<UnifiedCheckoutStandardLineDraft[]> {
     const cartItems = await this.prisma.cartItem.findMany({
       where: { userId },
@@ -7641,7 +8565,9 @@ export class PaymentService implements OnModuleInit {
         Boolean(product.trackInventory) && !product.allowBackorders;
       if (reserveInventory) {
         if (selectedVariant) {
-          if (Number(selectedVariant.stock ?? 0) < quantity) {
+          const heldByCurrentSession =
+            reservedAdjustments?.byVariantId.get(selectedVariant.id) ?? 0;
+          if (Number(selectedVariant.stock ?? 0) + heldByCurrentSession < quantity) {
             throw new BadRequestException(
               `Insufficient stock for ${product.name} (${item.selectedSize || ''} ${item.selectedColor || ''})`,
             );
@@ -7653,15 +8579,29 @@ export class PaymentService implements OnModuleInit {
             sizeStock &&
             sizeStock[item.selectedSize] !== undefined
           ) {
-            if (Number(sizeStock[item.selectedSize] ?? 0) < quantity) {
+            const heldByCurrentSession =
+              reservedAdjustments?.byProductSize.get(
+                `${product.id}:${item.selectedSize}`,
+              ) ?? 0;
+            if (
+              Number(sizeStock[item.selectedSize] ?? 0) + heldByCurrentSession <
+              quantity
+            ) {
               throw new BadRequestException(
                 `Only ${sizeStock[item.selectedSize] || 0} left for ${product.name} (${item.selectedSize})`,
               );
             }
-          } else if (Number(product.totalStock ?? 0) < quantity) {
-            throw new BadRequestException(
-              `Only ${product.totalStock} left for ${product.name}`,
-            );
+          } else {
+            const heldByCurrentSession =
+              reservedAdjustments?.byProductId.get(product.id) ?? 0;
+            if (
+              Number(product.totalStock ?? 0) + heldByCurrentSession <
+              quantity
+            ) {
+              throw new BadRequestException(
+                `Only ${product.totalStock} left for ${product.name}`,
+              );
+            }
           }
         }
       }
@@ -8335,12 +9275,34 @@ export class PaymentService implements OnModuleInit {
     reference: string,
     userId: string,
   ): Promise<UnifiedCheckoutFinalizeResult | null> {
-    const now = new Date();
-
     let finalized: UnifiedCheckoutFinalizeResult | null;
     try {
-      finalized = await this.prisma.$transaction(async (tx) => {
-        const attempt = await lockPaymentAttempt(tx, reference);
+      finalized = await this.prisma.$transaction(
+        async (tx) => this.finalizeUnifiedCheckoutInTx(tx, reference, userId),
+        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+      );
+    } catch (error) {
+      await this.recordUnifiedFinalizationFailure(reference, userId, error);
+      throw error;
+    }
+
+    if (finalized) {
+      await this.postUnifiedCheckoutFinalizationSideEffects(
+        reference,
+        userId,
+        finalized,
+      );
+    }
+    return finalized;
+  }
+
+  private async finalizeUnifiedCheckoutInTx(
+    tx: Prisma.TransactionClient,
+    reference: string,
+    userId: string,
+  ): Promise<UnifiedCheckoutFinalizeResult | null> {
+    const now = new Date();
+    const attempt = await lockPaymentAttempt(tx, reference);
 
         if (
           !attempt ||
@@ -8935,21 +9897,20 @@ export class PaymentService implements OnModuleInit {
           },
         });
 
-        return {
-          checkoutSessionId: checkoutSession.id,
-          orderIds: finalOrderIds,
-          customOrderIds: finalCustomOrderIds,
-          summary,
-        } satisfies UnifiedCheckoutFinalizeResult;
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-    } catch (error) {
-      await this.recordUnifiedFinalizationFailure(reference, userId, error);
-      throw error;
-    }
+    return {
+      checkoutSessionId: checkoutSession.id,
+      orderIds: finalOrderIds,
+      customOrderIds: finalCustomOrderIds,
+      summary,
+    } satisfies UnifiedCheckoutFinalizeResult;
+  }
 
-    if (finalized) {
-      await this.markUnifiedFinalizationRecovered(reference);
-    }
+  private async postUnifiedCheckoutFinalizationSideEffects(
+    reference: string,
+    userId: string,
+    finalized: UnifiedCheckoutFinalizeResult,
+  ): Promise<void> {
+    await this.markUnifiedFinalizationRecovered(reference);
 
     let checkoutBrandNames: string[] = [];
     if (finalized && finalized.orderIds.length > 0) {
@@ -8983,26 +9944,6 @@ export class PaymentService implements OnModuleInit {
     // Custom lines in the same checkout need their own announcement — the
     // standard-order block above only covers `Order` rows.
     if (finalized && finalized.customOrderIds.length > 0) {
-      /**
-       * And their own SETTLEMENT. The standard block above calls
-       * `syncPaidOrdersByReferences`; this one called nothing, so a custom
-       * order paid through unified checkout got no settlement snapshot and no
-       * `CustomOrderLedgerAllocation` — and since the admin Escrow tab lists
-       * custom money as FINAL_COMPLETION_PORTION allocations in HELD, the
-       * order's money was simply absent from Escrow while the order itself sat
-       * there PAID. Two paid custom orders, one escrow row.
-       *
-       * Same shape of omission as the notifications fix on this path: the
-       * unified branch commits the `CustomOrder` rows and skips the work the
-       * dedicated `custom-orders-payments` path does around them. Settlement
-       * is idempotent (it checks existing allocation types before writing), so
-       * a later admin repair scan or payout-time backfill stays safe.
-       *
-       * Deliberately not fatal: the payment is already captured and the orders
-       * are already committed. A settlement that fails here is repairable from
-       * the admin scan, whereas throwing would fail a finalize that actually
-       * succeeded.
-       */
       try {
         await this.customOrderFinanceSyncService.ensureSettlementForCustomOrderIds(
           finalized.customOrderIds,
@@ -9045,8 +9986,6 @@ export class PaymentService implements OnModuleInit {
         }),
       );
     }
-
-    return finalized;
   }
 
   private resolveFinalizationCompensationStatus(
@@ -9649,5 +10588,1871 @@ export class PaymentService implements OnModuleInit {
 
   private asOrderItems(value: unknown): Array<Record<string, any>> {
     return Array.isArray(value) ? (value as Array<Record<string, any>>) : [];
+  }
+
+  private stableJsonSerialize(value: unknown): string {
+    if (value === null || value === undefined) return 'null';
+    if (typeof value !== 'object') return JSON.stringify(value);
+    if (Array.isArray(value)) {
+      return `[${value.map((entry) => this.stableJsonSerialize(entry)).join(',')}]`;
+    }
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entryValue]) => entryValue !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right));
+    return `{${entries
+      .map(
+        ([key, entryValue]) =>
+          `${JSON.stringify(key)}:${this.stableJsonSerialize(entryValue)}`,
+      )
+      .join(',')}}`;
+  }
+
+  private buildActiveReservedAdjustments(
+    session?: {
+      inventoryReservations?: Array<{
+        productId?: string | null;
+        productVariantId?: string | null;
+        reservedSize?: string | null;
+        quantity?: number | null;
+      }> | null;
+    } | null,
+  ) {
+    const byVariantId = new Map<string, number>();
+    const byProductSize = new Map<string, number>();
+    const byProductId = new Map<string, number>();
+    const reservations = Array.isArray(session?.inventoryReservations)
+      ? session.inventoryReservations
+      : [];
+    for (const reservation of reservations) {
+      const qty = Number(reservation?.quantity ?? 0);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      if (reservation?.productVariantId) {
+        byVariantId.set(
+          reservation.productVariantId,
+          (byVariantId.get(reservation.productVariantId) ?? 0) + qty,
+        );
+      }
+      if (reservation?.productId && reservation?.reservedSize) {
+        const key = `${reservation.productId}:${reservation.reservedSize}`;
+        byProductSize.set(key, (byProductSize.get(key) ?? 0) + qty);
+      }
+      if (reservation?.productId) {
+        byProductId.set(
+          reservation.productId,
+          (byProductId.get(reservation.productId) ?? 0) + qty,
+        );
+      }
+    }
+    return { byVariantId, byProductSize, byProductId };
+  }
+
+  private resolveSavedCardIdForSnapshot(
+    paymentData: Record<string, any>,
+  ): string | null {
+    if (!paymentData?.useSavedCard) return null;
+    const raw = String(paymentData.savedCardId ?? '').trim();
+    return raw || null;
+  }
+
+  private normalizeShippingSnapshotForDigest(
+    shippingAddress: Record<string, any>,
+    shippingState: string,
+  ) {
+    return {
+      firstName: String(shippingAddress.firstName ?? '').trim().toLowerCase(),
+      lastName: String(shippingAddress.lastName ?? '').trim().toLowerCase(),
+      street: String(shippingAddress.street ?? '').trim().toLowerCase(),
+      apartment: String(shippingAddress.apartment ?? '').trim().toLowerCase(),
+      city: String(shippingAddress.city ?? '').trim().toLowerCase(),
+      state: String(shippingState || shippingAddress.state || '')
+        .trim()
+        .toLowerCase(),
+      postalCode: String(shippingAddress.postalCode ?? '')
+        .trim()
+        .toLowerCase(),
+      country: String(shippingAddress.country ?? '').trim().toLowerCase(),
+      phone: String(shippingAddress.phone ?? '').trim(),
+    };
+  }
+
+  private computeUnifiedCheckoutSnapshot(params: {
+    userId: string;
+    standardLineDrafts: UnifiedCheckoutStandardLineDraft[];
+    customLineDrafts: UnifiedCheckoutCustomLineDraft[];
+    shippingAddress: Record<string, any>;
+    shippingState: string;
+    paymentMethod: PaymentMethod;
+    channel: string;
+    savedCardId: string | null;
+  }) {
+    const currencies = [
+      ...params.standardLineDrafts.map((line) => line.currency),
+      ...params.customLineDrafts.map((line) => line.currency),
+    ];
+    this.ensureSingleCurrency(currencies);
+    const currency = assertChargeCurrency(
+      currencies[0] ?? SETTLEMENT_CURRENCY,
+    );
+
+    // Cycle A: exact decimal sums, bounded by the commerce amount range.
+    const sumLines = (lines: Array<{ lineTotal: number }>) =>
+      lines.reduce(
+        (sum, line) => sum.plus(line.lineTotal),
+        new Prisma.Decimal(0),
+      );
+    const standardDecimal = sumLines(params.standardLineDrafts);
+    const customDecimal = sumLines(params.customLineDrafts);
+    const standardSubtotal = commerceAmount(standardDecimal);
+    const customSubtotal = commerceAmount(customDecimal);
+    const distinctStandardBrands = new Set(
+      params.standardLineDrafts.map((line) => line.brandId),
+    ).size;
+    const shippingCost =
+      distinctStandardBrands > 0
+        ? this.roundMoney(
+            this.resolveShippingCostForState(params.shippingState) *
+              distinctStandardBrands,
+          )
+        : 0;
+    const discountAmount = 0;
+    const subtotalDecimal = standardDecimal.plus(customDecimal);
+    const subtotal = commerceAmount(subtotalDecimal);
+    const grandTotal = commerceAmount(
+      subtotalDecimal.plus(shippingCost).minus(discountAmount),
+    );
+
+    const normalizedStandardLines = params.standardLineDrafts
+      .map((line) => ({
+        lineType: CheckoutSessionLineType.STANDARD_ITEM,
+        productId: line.productId,
+        variantId: line.variantId ?? null,
+        selectedSize: line.selectedSize ?? null,
+        selectedColor: line.selectedColor ?? null,
+        quantity: line.quantity,
+        unitPriceMinor: Number(toExactMinorUnits(line.unitPrice, line.currency)),
+        lineTotalMinor: Number(toExactMinorUnits(line.lineTotal, line.currency)),
+        currency: String(line.currency || currency).toUpperCase(),
+      }))
+      .sort((a, b) =>
+        this.stableJsonSerialize(a).localeCompare(this.stableJsonSerialize(b)),
+      );
+
+    const normalizedCustomLines = params.customLineDrafts
+      .map((line) => ({
+        lineType: CheckoutSessionLineType.CUSTOM_ORDER,
+        checkoutIntentId: line.checkoutIntentId,
+        quantity: 1,
+        unitPriceMinor: Number(toExactMinorUnits(line.unitPrice, line.currency)),
+        lineTotalMinor: Number(toExactMinorUnits(line.lineTotal, line.currency)),
+        currency: String(line.currency || currency).toUpperCase(),
+      }))
+      .sort((a, b) =>
+        this.stableJsonSerialize(a).localeCompare(this.stableJsonSerialize(b)),
+      );
+
+    const normalizedShipping = this.normalizeShippingSnapshotForDigest(
+      params.shippingAddress,
+      params.shippingState,
+    );
+
+    const snapshotDigest = createHash('sha256')
+      .update(
+        this.stableJsonSerialize({
+          buyerId: params.userId,
+          currency,
+          subtotalMinor: Number(
+            toExactMinorUnits(subtotal, currency, { allowZero: true }),
+          ),
+          shippingCostMinor: Number(
+            toExactMinorUnits(shippingCost, currency, { allowZero: true }),
+          ),
+          discountMinor: 0,
+          grandTotalMinor: Number(toExactMinorUnits(grandTotal, currency)),
+          shipping: normalizedShipping,
+          paymentMethod: params.paymentMethod,
+          channel: params.channel || null,
+          savedCardId: params.savedCardId,
+          standardLines: normalizedStandardLines,
+          customLines: normalizedCustomLines,
+        }),
+      )
+      .digest('hex');
+
+    return {
+      currency,
+      standardSubtotal,
+      customSubtotal,
+      shippingCost,
+      discountAmount,
+      subtotal,
+      grandTotal,
+      normalizedShipping,
+      normalizedStandardLines,
+      normalizedCustomLines,
+      channel: params.channel,
+      paymentMethod: params.paymentMethod,
+      savedCardId: params.savedCardId,
+      snapshotDigest,
+    };
+  }
+
+  private assertExistingSessionMatchesRequest(
+    session: any,
+    attempt: any,
+    params: {
+      userId: string;
+      shippingAddress: Record<string, any>;
+      shippingState: string;
+      paymentMethod: PaymentMethod;
+      paymentData: Record<string, any>;
+      gatewayPaymentData: Record<string, any>;
+      validationSessionId?: string | null;
+    },
+  ) {
+    if (
+      session.buyerId &&
+      String(session.buyerId) !== String(params.userId)
+    ) {
+      throw new NotFoundException('Checkout session not found');
+    }
+    if (
+      session.paymentMethod &&
+      session.paymentMethod !== PaymentMethod.PENDING_SELECTION &&
+      session.paymentMethod !== params.paymentMethod
+    ) {
+      throw new ConflictException(
+        'Payment method changed for an existing idempotency key. Start a fresh checkout session.',
+      );
+    }
+    const existingState = String(
+      this.asObject(session.summaryJson).shippingState ??
+        this.asObject(session.shippingAddressJson).state ??
+        '',
+    )
+      .trim()
+      .toLowerCase();
+    const requestedState = String(params.shippingState ?? '')
+      .trim()
+      .toLowerCase();
+    if (existingState && requestedState && existingState !== requestedState) {
+      throw new ConflictException(
+        'Shipping state changed for an existing idempotency key. Start a fresh checkout session.',
+      );
+    }
+    const requestedChannel = String(params.gatewayPaymentData.channel ?? '')
+      .trim()
+      .toUpperCase();
+    const attemptChannel = String(attempt?.channel ?? '')
+      .trim()
+      .toUpperCase();
+    if (
+      attemptChannel &&
+      requestedChannel &&
+      attemptChannel !== requestedChannel
+    ) {
+      throw new ConflictException(
+        'Payment channel changed for an existing idempotency key. Start a fresh checkout session.',
+      );
+    }
+    const requestedSavedCardId = this.resolveSavedCardIdForSnapshot(
+      params.paymentData,
+    );
+    if (
+      requestedSavedCardId &&
+      attempt?.savedPaymentMethodId &&
+      attempt.savedPaymentMethodId !== requestedSavedCardId
+    ) {
+      throw new ConflictException(
+        'Saved payment card changed for an existing idempotency key. Start a fresh checkout session.',
+      );
+    }
+    const requestedValidationId = String(
+      params.validationSessionId ?? '',
+    ).trim();
+    const attemptValidationId = String(
+      attempt?.cardValidationSessionId ?? '',
+    ).trim();
+    if (
+      requestedValidationId &&
+      attemptValidationId &&
+      requestedValidationId !== attemptValidationId
+    ) {
+      throw new ConflictException(
+        'Card validation session changed for an existing idempotency key. Start a fresh checkout session.',
+      );
+    }
+  }
+
+  private doesSessionMatchUnifiedSnapshot(
+    session: any,
+    attempt: any,
+    snapshot: ReturnType<PaymentService['computeUnifiedCheckoutSnapshot']>,
+  ): boolean {
+    if (!session || !attempt) return false;
+    if (session.buyerId && session.buyerId !== attempt.buyerId) return false;
+    if (
+      String(session.currency || '')
+        .trim()
+        .toUpperCase() !== snapshot.currency
+    ) {
+      return false;
+    }
+    if (
+      session.paymentMethod &&
+      session.paymentMethod !== PaymentMethod.PENDING_SELECTION &&
+      session.paymentMethod !== snapshot.paymentMethod
+    ) {
+      return false;
+    }
+    // Compare what the client asked for at initialization. The gateway may
+    // fill in a channel the client never sent (bank transfer stores
+    // BANK_TRANSFER), so the stored attempt channel alone would make every
+    // retry of such a checkout look changed. Attempts from before the request
+    // snapshot carried a channel still match on the gateway's channel.
+    const requestedChannel = (snapshot.channel || '').trim().toUpperCase();
+    const channelAtInit = String(
+      this.asObject(attempt.requestSnapshot).channel ?? '',
+    )
+      .trim()
+      .toUpperCase();
+    const attemptChannel = String(attempt.channel ?? '')
+      .trim()
+      .toUpperCase();
+    if (
+      channelAtInit !== requestedChannel &&
+      attemptChannel !== requestedChannel
+    ) {
+      return false;
+    }
+    const attemptReqSavedCard = this.resolveSavedCardIdForSnapshot(
+      this.asObject(attempt.requestSnapshot),
+    );
+    const attemptSavedCard =
+      attempt.savedPaymentMethodId ?? attemptReqSavedCard ?? null;
+    if ((attemptSavedCard ?? null) !== (snapshot.savedCardId ?? null)) {
+      return false;
+    }
+
+    const summarySnapshot = this.asObject(session.summaryJson);
+    if (typeof summarySnapshot.snapshotDigest === 'string') {
+      return summarySnapshot.snapshotDigest === snapshot.snapshotDigest;
+    }
+
+    // Legacy fallback when snapshotDigest was not stored at initialization:
+    // require explicit lines array and exact amounts + shipping + lines match.
+    const sessionLines = Array.isArray(session.lines) ? session.lines : null;
+    if (!sessionLines) return false;
+    if (
+      !minorUnitsEqual(
+        Number(session.grandTotal ?? attempt.amount ?? 0),
+        snapshot.grandTotal,
+        snapshot.currency,
+      ) ||
+      !minorUnitsEqual(
+        Number(session.shippingCost ?? 0),
+        snapshot.shippingCost,
+        snapshot.currency,
+      )
+    ) {
+      return false;
+    }
+
+    const sessionShipping = this.normalizeShippingSnapshotForDigest(
+      this.asObject(session.shippingAddressJson),
+      String(summarySnapshot.shippingState ?? ''),
+    );
+    if (
+      this.stableJsonSerialize(sessionShipping) !==
+      this.stableJsonSerialize(snapshot.normalizedShipping)
+    ) {
+      return false;
+    }
+
+    const activeLines = sessionLines.filter(
+      (line: any) => line.status !== CheckoutSessionLineStatus.CANCELLED,
+    );
+    const expectedLineCount =
+      snapshot.normalizedStandardLines.length +
+      snapshot.normalizedCustomLines.length;
+    if (activeLines.length !== expectedLineCount) return false;
+
+    const existingStd = activeLines
+      .filter(
+        (line: any) => line.lineType === CheckoutSessionLineType.STANDARD_ITEM,
+      )
+      .map((line: any) => ({
+        productId: String(line.productId ?? ''),
+        selectedSize: line.selectedSize ?? null,
+        selectedColor: line.selectedColor ?? null,
+        quantity: Number(line.quantity ?? 0),
+        lineTotalMinor: Number(
+          toExactMinorUnits(line.lineTotal ?? 0, line.currency ?? snapshot.currency, {
+            allowZero: true,
+          }),
+        ),
+        currency: String(line.currency ?? snapshot.currency).toUpperCase(),
+      }))
+      .sort((a, b) =>
+        this.stableJsonSerialize(a).localeCompare(this.stableJsonSerialize(b)),
+      );
+    const expectedStd = snapshot.normalizedStandardLines
+      .map((line) => ({
+        productId: line.productId,
+        selectedSize: line.selectedSize,
+        selectedColor: line.selectedColor,
+        quantity: line.quantity,
+        lineTotalMinor: line.lineTotalMinor,
+        currency: line.currency,
+      }))
+      .sort((a, b) =>
+        this.stableJsonSerialize(a).localeCompare(this.stableJsonSerialize(b)),
+      );
+    if (
+      this.stableJsonSerialize(existingStd) !==
+      this.stableJsonSerialize(expectedStd)
+    ) {
+      return false;
+    }
+
+    const existingCustom = activeLines
+      .filter(
+        (line: any) => line.lineType === CheckoutSessionLineType.CUSTOM_ORDER,
+      )
+      .map((line: any) => ({
+        checkoutIntentId: String(line.checkoutIntentId ?? ''),
+        lineTotalMinor: Number(
+          toExactMinorUnits(line.lineTotal ?? 0, line.currency ?? snapshot.currency, {
+            allowZero: true,
+          }),
+        ),
+        currency: String(line.currency ?? snapshot.currency).toUpperCase(),
+      }))
+      .sort((a, b) =>
+        this.stableJsonSerialize(a).localeCompare(this.stableJsonSerialize(b)),
+      );
+    const expectedCustom = snapshot.normalizedCustomLines
+      .map((line) => ({
+        checkoutIntentId: line.checkoutIntentId,
+        lineTotalMinor: line.lineTotalMinor,
+        currency: line.currency,
+      }))
+      .sort((a, b) =>
+        this.stableJsonSerialize(a).localeCompare(this.stableJsonSerialize(b)),
+      );
+
+    return (
+      this.stableJsonSerialize(existingCustom) ===
+      this.stableJsonSerialize(expectedCustom)
+    );
+  }
+
+  private async recordLatePaymentOnTerminalAttempt(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    gateway: string,
+    payload: Record<string, any>,
+    payloadAmount: number | null,
+    payloadCurrency: string | null,
+    providerTransactionId: string | null,
+    providerEventKey: string,
+    correlationId: string,
+    discoverySource = 'webhook-reconcile',
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    let recordedNewCapture = false;
+    await this.prisma.$transaction(async (tx) => {
+      const locked = await lockPaymentAttempt(tx, attempt.reference);
+      if (!locked || locked.status === 'PAID') return;
+
+      const snapshot = this.asObject(locked.responseSnapshot);
+      const alreadySameEvent = Boolean(
+        snapshot.lateProviderCaptureDetectedAt &&
+          (snapshot.lateProviderEventKey === providerEventKey ||
+            discoverySource !== 'webhook-reconcile'),
+      );
+      if (alreadySameEvent) {
+        return;
+      }
+      recordedNewCapture = true;
+      const disposition = snapshot.supersededAt
+        ? 'SUPERSEDED_REFUND_OR_RECONCILE'
+        : 'TERMINAL_REFUND_OR_RECONCILE';
+
+      const recoveryRow = await this.lateCaptureRecovery?.recordConfirmedLateCapture(
+        tx,
+        {
+          attempt: {
+            id: locked.id,
+            reference: locked.reference,
+            buyerId: locked.buyerId,
+            provider: locked.provider,
+            providerMode: locked.providerMode,
+            providerTransactionId: locked.providerTransactionId,
+            amount: locked.amount,
+            currency: locked.currency,
+          },
+          payloadAmount,
+          payloadCurrency,
+          providerTransactionId,
+          providerEventKey,
+          disposition,
+          discoverySource,
+        },
+      );
+
+      await tx.paymentAttempt.update({
+        where: { id: locked.id },
+        data: {
+          providerTransactionId:
+            providerTransactionId ?? locked.providerTransactionId,
+          lateCaptureNextCheckAt: null,
+          responseSnapshot: {
+            ...snapshot,
+            lateProviderCaptureDetectedAt:
+              snapshot.lateProviderCaptureDetectedAt ?? nowIso,
+            lateProviderCaptureAmount: payloadAmount,
+            lateProviderCaptureCurrency: payloadCurrency,
+            lateProviderTransactionId: providerTransactionId,
+            lateProviderEventKey: providerEventKey,
+            lateCaptureCheckedAt: nowIso,
+            lateCaptureRecoveryState: recoveryRow
+              ? toSnapshotRecoveryState(recoveryRow.status)
+              : (snapshot.lateCaptureRecoveryState ?? 'PENDING_RECOVERY_REVIEW'),
+            lateCaptureRecoveryId:
+              recoveryRow?.id ?? snapshot.lateCaptureRecoveryId ?? null,
+            lateCaptureDisposition: disposition,
+            requiresRefundOrManualReconciliation: true,
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      await tx.paymentEvent.create({
+        data: {
+          paymentAttemptId: locked.id,
+          type: 'LATE_PAYMENT_ON_TERMINAL_ATTEMPT',
+          source: discoverySource,
+          correlationId,
+          providerEventType: 'charge.success',
+          providerEventReceivedAt: new Date(),
+          processedAt: new Date(),
+          payload: {
+            previousStatus: locked.status,
+            reference: locked.reference,
+            checkoutSessionId: locked.checkoutSessionId ?? null,
+            amount: payloadAmount,
+            currency: payloadCurrency,
+            providerTransactionId,
+            providerEventKey,
+            superseded: Boolean(snapshot.supersededAt),
+            disposition,
+            recoveryId: recoveryRow?.id ?? null,
+            rawPayload: payload,
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      await tx.operationalAlert?.upsert?.({
+        where: { dedupeKey: `late-payment-terminal:${locked.id}` },
+        create: {
+          category: 'PAYMENT',
+          severity: 'CRITICAL',
+          event: 'LATE_PAYMENT_ON_TERMINAL_ATTEMPT',
+          title: `Late provider capture on ${locked.status} attempt`,
+          message: `${gateway} reported PAID (${payloadCurrency ?? locked.currency} ${payloadAmount ?? locked.amount}) for ${locked.status} attempt ${locked.reference}. Do not auto-fulfill; refund or reconcile manually.`,
+          userId: locked.buyerId,
+          entityType: 'PaymentAttempt',
+          entityId: locked.id,
+          correlationId,
+          dedupeKey: `late-payment-terminal:${locked.id}`,
+          metadata: {
+            reference: locked.reference,
+            checkoutSessionId: locked.checkoutSessionId ?? null,
+            previousStatus: locked.status,
+            disposition,
+            discoverySource,
+            recoveryId: recoveryRow?.id ?? null,
+            amount: payloadAmount,
+            currency: payloadCurrency,
+            providerTransactionId,
+          } as Prisma.InputJsonValue,
+        },
+        update: {
+          severity: 'CRITICAL',
+          lastSeenAt: new Date(),
+          occurrenceCount: { increment: 1 },
+          correlationId,
+        },
+      });
+    });
+
+    if (recordedNewCapture) {
+      this.emitReliabilityAlert('LATE_PAYMENT_ON_TERMINAL_ATTEMPT', {
+        gateway,
+        reference: attempt.reference,
+        paymentAttemptId: attempt.id,
+        previousStatus: attempt.status,
+        discoverySource,
+        amount: payloadAmount,
+        currency: payloadCurrency,
+        providerTransactionId,
+        correlationId,
+      });
+    }
+  }
+
+  async reconcileLateCaptureToPaid(
+    idOrReference: string,
+    actorId: string,
+    options?: {
+      note?: string;
+      expectedReference?: string;
+      ipAddress?: string | null;
+      userAgent?: string | null;
+    },
+  ) {
+    if (!this.lateCaptureRecovery) {
+      throw new ConflictException('Late-capture recovery service unavailable');
+    }
+
+    const now = new Date();
+    const note =
+      String(options?.note ?? '')
+        .trim()
+        .slice(0, 500) ||
+      'Authorized late-capture reconciliation against valid original transaction';
+
+    const outcome = await this.prisma.$transaction(
+      async (tx) => {
+        const { recovery, attempt } =
+          await this.lateCaptureRecovery!.loadAndLockTarget(
+            tx,
+            idOrReference,
+            options?.expectedReference,
+          );
+
+        if (attempt.status === 'PAID') {
+          throw new ConflictException('LATE_CAPTURE_ALREADY_APPLIED_AS_PAID');
+        }
+        if (
+          recovery.status !== LateCaptureRecoveryStatus.DETECTED &&
+          recovery.status !== LateCaptureRecoveryStatus.REFUND_FAILED
+        ) {
+          throw new ConflictException(
+            `LATE_CAPTURE_RECONCILE_BLOCKED_IN_STATE_${recovery.status}`,
+          );
+        }
+
+        const [stdRefunds, customRefunds] = await Promise.all([
+          (tx as any).standardOrderRefund?.count?.({
+            where: {
+              paymentAttemptId: attempt.id,
+              status: { notIn: ['FAILED', 'CANCELLED', 'REJECTED'] },
+            },
+          }) ?? 0,
+          (tx as any).customOrderQueueRefund?.count?.({
+            where: {
+              paymentAttemptId: attempt.id,
+              status: { notIn: ['FAILED', 'CANCELLED', 'REJECTED'] },
+            },
+          }) ?? 0,
+        ]);
+        if (stdRefunds > 0 || customRefunds > 0) {
+          throw new ConflictException(
+            'LATE_CAPTURE_HAS_ACTIVE_OR_SETTLED_REFUNDS',
+          );
+        }
+
+        const fulfillable = await this.canAttemptStillFulfillSafely(
+          attempt,
+          now,
+          {
+            tx,
+            requireUnexpiredTarget: true,
+          },
+        );
+        if (!fulfillable) {
+          throw new ConflictException(
+            'LATE_CAPTURE_TARGET_NO_LONGER_FULFILLABLE',
+          );
+        }
+
+        const ensured =
+          await this.lateCaptureRecovery!.ensureUnappliedLedgerPostedInTx(
+            tx,
+            recovery,
+            attempt,
+          );
+
+        let reversalTx: any = null;
+        if (
+          this.ledgerService &&
+          new Prisma.Decimal(ensured.captureAmount ?? 0).greaterThan(0)
+        ) {
+          reversalTx =
+            await this.ledgerService.postLateCaptureReconciliationReversal(tx, {
+              recoveryId: ensured.id,
+              paymentAttemptId: attempt.id,
+              paymentReference: attempt.reference,
+              totalAmount: ensured.captureAmount,
+              currency: String(ensured.captureCurrency || attempt.currency),
+              createdById: actorId,
+              metadata: { note },
+            });
+        }
+
+        const settlement = await this.fxRateService.resolveSettlement({
+          attempt,
+          gateway: attempt.provider,
+          payload: this.asObject(attempt.responseSnapshot),
+        });
+
+        const snap = this.asObject(attempt.responseSnapshot);
+        const updatedAttempt = await tx.paymentAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: 'PAID',
+            confirmedAt: attempt.confirmedAt ?? now,
+            finalizedAt: now,
+            lastVerifiedAt: now,
+            settlementCurrency: settlement.settlementCurrency,
+            settlementAmount: settlement.settlementAmount,
+            exchangeRateSnapshotId: settlement.exchangeRateSnapshotId,
+            failureCode: null,
+            failureMessage: null,
+            responseSnapshot: {
+              ...snap,
+              lateCaptureRecoveryState: toSnapshotRecoveryState(
+                LateCaptureRecoveryStatus.RECONCILED_PAID,
+              ),
+              lateCaptureResolvedAt: now.toISOString(),
+              lateCaptureReconciledById: actorId,
+              requiresRefundOrManualReconciliation: false,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        let finalizedUnified: UnifiedCheckoutFinalizeResult | null = null;
+        if (attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT) {
+          finalizedUnified = await this.finalizeUnifiedCheckoutInTx(
+            tx,
+            updatedAttempt.reference,
+            updatedAttempt.buyerId ?? '',
+          );
+        } else if (
+          attempt.subjectType === PaymentSubjectType.STANDARD_ORDER &&
+          attempt.orderIds?.length
+        ) {
+          await tx.order.updateMany({
+            where: {
+              id: { in: attempt.orderIds },
+              paymentReference: updatedAttempt.reference,
+            },
+            data: {
+              paymentStatus: PaymentStatus.PAID,
+              paidAt: now,
+            },
+          });
+          if (
+            this.standardOrderFinanceSyncService
+              ?.ensureHoldsForReferenceInTransaction
+          ) {
+            await this.standardOrderFinanceSyncService.ensureHoldsForReferenceInTransaction(
+              tx,
+              updatedAttempt.reference,
+            );
+          }
+        } else if (
+          attempt.subjectType === PaymentSubjectType.CUSTOM_ORDER &&
+          attempt.customOrderId
+        ) {
+          await tx.customOrder.updateMany({
+            where: { id: attempt.customOrderId },
+            data: {
+              paymentStatus: PaymentStatus.PAID,
+              status: CustomOrderStatus.ACCEPTED,
+              acceptedAt: now,
+            },
+          });
+        }
+
+        const updatedRecovery = await (tx as any).lateCaptureRecovery.update({
+          where: { id: ensured.id },
+          data: {
+            status: LateCaptureRecoveryStatus.RECONCILED_PAID,
+            resolutionType: LateCaptureResolutionType.RECONCILED_TO_PAID,
+            settlementLedgerTxId:
+              reversalTx?.id ?? ensured.settlementLedgerTxId,
+            resolvedById: actorId,
+            resolvedAt: now,
+            resolutionNote: note,
+            lastError: null,
+          },
+        });
+
+        await tx.paymentEvent.create({
+          data: {
+            paymentAttemptId: attempt.id,
+            type: 'LATE_CAPTURE_RECONCILED_TO_PAID',
+            source: 'admin-finance',
+            correlationId:
+              attempt.correlationId ?? `late-reconcile-${ensured.id}`,
+            payload: {
+              recoveryId: ensured.id,
+              actorId,
+              note,
+              reversalLedgerTxId: reversalTx?.id ?? null,
+              orderIds: finalizedUnified?.orderIds ?? attempt.orderIds,
+              customOrderIds:
+                finalizedUnified?.customOrderIds ??
+                (attempt.customOrderId ? [attempt.customOrderId] : []),
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.operationalAlert?.updateMany?.({
+          where: {
+            dedupeKey: {
+              in: [
+                `late-payment-terminal:${attempt.id}`,
+                `late-capture-refund:${ensured.id}:attention`,
+              ],
+            },
+            status: { in: ['OPEN', 'ACKNOWLEDGED'] },
+          },
+          data: { status: 'RESOLVED', resolvedAt: now },
+        });
+
+        if ((tx as any).adminAuditLog?.create) {
+          await (tx as any).adminAuditLog.create({
+            data: {
+              id: uuidv4(),
+              actorUserId: actorId,
+              action: AdminAuditAction.ADMIN_FINANCE_LATE_PAYMENT_RECONCILE,
+              targetType: 'LateCaptureRecovery',
+              targetId: ensured.id,
+              previousState: {
+                status: recovery.status,
+                attemptStatus: attempt.status,
+              },
+              newState: {
+                status: LateCaptureRecoveryStatus.RECONCILED_PAID,
+                attemptStatus: 'PAID',
+                reversalLedgerTxId: reversalTx?.id ?? null,
+              },
+              ipAddress: options?.ipAddress ?? null,
+              userAgent: options?.userAgent ?? null,
+            },
+          });
+        }
+
+        return { updatedRecovery, updatedAttempt, finalizedUnified };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+    );
+
+    if (outcome.finalizedUnified) {
+      await this.postUnifiedCheckoutFinalizationSideEffects(
+        outcome.updatedAttempt.reference,
+        outcome.updatedAttempt.buyerId ?? '',
+        outcome.finalizedUnified,
+      );
+    } else if (
+      outcome.updatedAttempt.subjectType === PaymentSubjectType.STANDARD_ORDER
+    ) {
+      await this.standardOrderFinanceSyncService
+        .syncPaidOrdersByReferences?.([outcome.updatedAttempt.reference])
+        .catch(() => undefined);
+    } else if (
+      outcome.updatedAttempt.subjectType === PaymentSubjectType.CUSTOM_ORDER &&
+      outcome.updatedAttempt.customOrderId
+    ) {
+      await this.customOrderFinanceSyncService
+        .ensureSettlementForCustomOrderIds?.([
+          outcome.updatedAttempt.customOrderId,
+        ])
+        .catch(() => undefined);
+    }
+
+    return this.lateCaptureRecovery.getRecovery(outcome.updatedRecovery.id);
+  }
+
+  private async recordUnknownDisputeOperationalAlert(
+    payload: Record<string, any>,
+    reference: string | null,
+    correlationId: string,
+  ): Promise<void> {
+    const data = this.asObject(payload?.data);
+    const disputeId = String(data.id ?? reference ?? correlationId).trim();
+    const dedupeKey = `paystack-dispute-unknown:${disputeId}`;
+    await (this.prisma as any).operationalAlert
+      ?.upsert?.({
+        where: { dedupeKey },
+        create: {
+          category: 'PAYMENT',
+          severity: 'ERROR',
+          event: 'PAYSTACK_DISPUTE_UNKNOWN_REFERENCE',
+          title: 'Unmatched Paystack dispute webhook',
+          message: `Paystack sent ${String(payload?.event ?? 'charge.dispute')} for unknown reference ${reference ?? 'missing'}. Immediate manual investigation required.`,
+          entityType: 'PaymentAttempt',
+          entityId: reference ?? disputeId,
+          correlationId,
+          dedupeKey,
+          metadata: {
+            disputeId,
+            event: payload?.event ?? null,
+            reference,
+            transactionId: this.extractDisputeTransactionId(payload),
+          } as Prisma.InputJsonValue,
+        },
+        update: {
+          lastSeenAt: new Date(),
+          occurrenceCount: { increment: 1 },
+          correlationId,
+        },
+      })
+      .catch(() => undefined);
+  }
+
+  private async processPaystackDisputeWebhook(
+    attemptInput: NonNullable<PaymentAttemptRecord>,
+    payload: Record<string, any>,
+    eventType: string,
+    providerEventKey: string,
+    correlationId: string,
+  ): Promise<void> {
+    const normalizedEvent = eventType.trim().toLowerCase();
+    const data = this.asObject(payload?.data);
+    const disputeId = String(data.id ?? '').trim() || providerEventKey;
+    const rawDisputeStatus = String(data.status ?? '').trim().toLowerCase();
+    const rawResolution = String(data.resolution ?? '').trim().toLowerCase();
+    const rawMinorAmount =
+      data.refund_amount ?? data.amount ?? data.transaction?.amount ?? null;
+    const disputeCurrency = String(
+      data.currency ?? data.transaction?.currency ?? attemptInput.currency,
+    )
+      .trim()
+      .toUpperCase();
+
+    const wonResolutions = new Set(['declined', 'won', 'merchant-won', 'reversed']);
+    const lostResolutions = new Set([
+      'merchant-lost',
+      'merchant-accepted',
+      'customer-won',
+      'lost',
+      'accepted',
+      'chargeback',
+    ]);
+    const isOpenEvent =
+      normalizedEvent === 'charge.dispute.create' ||
+      normalizedEvent === 'charge.dispute.remind';
+    const isResolve = normalizedEvent === 'charge.dispute.resolve';
+    const isWon = isResolve && wonResolutions.has(rawResolution);
+    const isLost = isResolve && !isWon && lostResolutions.has(rawResolution);
+    const isUnrecognizedDisputeOutcome =
+      (!isOpenEvent && !isResolve) || (isResolve && !isWon && !isLost);
+
+    let unrecognizedError: ConflictException | null = null;
+
+    await this.prisma.$transaction(async (tx) => {
+      const attempt = await lockPaymentAttempt(tx, attemptInput.reference);
+      if (!attempt) return;
+
+      const snapshot = this.asObject(attempt.responseSnapshot);
+      const disputesMap = {
+        ...this.asObject(snapshot.paystackDisputes),
+      } as Record<string, any>;
+      const priorRecord = this.asObject(disputesMap[disputeId]);
+      const priorOutcome = String(priorRecord.outcome ?? '').trim().toUpperCase();
+
+      // Out-of-order protection: once finalized (WON or LOST), never revert on
+      // delayed create/remind or conflicting non-terminal/unrecognized events.
+      if (priorOutcome === 'LOST' || priorOutcome === 'WON') {
+        await tx.paymentEvent.create({
+          data: {
+            paymentAttemptId: attempt.id,
+            type: 'PAYSTACK_DISPUTE_STALE_EVENT',
+            source: 'webhook-dispute',
+            correlationId,
+            providerEventType: eventType,
+            providerEventReceivedAt: new Date(),
+            processedAt: new Date(),
+            payload: {
+              disputeId,
+              ignoredEvent: eventType,
+              priorOutcome,
+            } as Prisma.InputJsonValue,
+          },
+        });
+        return;
+      }
+
+      const [standardOrders, customOrders] = await Promise.all([
+        tx.order.findMany({
+          where: { paymentReference: attempt.reference },
+          select: { id: true, brandId: true, totalAmount: true, currency: true },
+          orderBy: { createdAt: 'asc' },
+        }),
+        tx.customOrder.findMany({
+          where: { paymentReference: attempt.reference },
+          select: {
+            id: true,
+            brandId: true,
+            buyerPriceSummaryJson: true,
+            currency: true,
+          },
+          orderBy: { createdAt: 'asc' },
+        }),
+      ]);
+
+      const attemptCurrency = String(
+        attempt.settlementCurrency || attempt.currency || 'NGN',
+      )
+        .trim()
+        .toUpperCase();
+      const validDisputeMinor =
+        rawMinorAmount != null &&
+        Number.isSafeInteger(Number(rawMinorAmount)) &&
+        Number(rawMinorAmount) > 0 &&
+        disputeCurrency === String(attempt.currency || '').toUpperCase();
+      const rawDisputeMajor = validDisputeMinor
+        ? new Prisma.Decimal(Number(rawMinorAmount)).dividedBy(100)
+        : new Prisma.Decimal(attempt.settlementAmount ?? attempt.amount ?? 0);
+      const attemptGross = new Prisma.Decimal(
+        attempt.settlementAmount ?? attempt.amount ?? 0,
+      );
+      const boundedDisputeMajor = Prisma.Decimal.min(
+        attemptGross,
+        Prisma.Decimal.max(0, rawDisputeMajor),
+      );
+
+      if (isUnrecognizedDisputeOutcome) {
+        for (const order of standardOrders) {
+          if (this.standardEscrow?.freezeHold) {
+            await this.standardEscrow.freezeHold(
+              tx,
+              order.id,
+              'system-paystack-dispute',
+              `PAYSTACK_DISPUTE:${disputeId}`,
+            );
+          }
+        }
+
+        disputesMap[disputeId] = {
+          disputeId,
+          outcome: 'OPEN',
+          status: rawDisputeStatus || 'unknown',
+          resolution: rawResolution || null,
+          amount: boundedDisputeMajor.toFixed(2),
+          currency: attemptCurrency,
+          updatedAt: new Date().toISOString(),
+        };
+
+        await tx.paymentAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            responseSnapshot: {
+              ...snapshot,
+              hasActivePaystackDispute: true,
+              paystackDisputes: disputesMap,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.paymentEvent.create({
+          data: {
+            paymentAttemptId: attempt.id,
+            type: 'PAYSTACK_DISPUTE_UNRECOGNIZED_OUTCOME',
+            source: 'webhook-dispute',
+            correlationId,
+            providerEventType: eventType,
+            providerEventReceivedAt: new Date(),
+            processedAt: null,
+            payload: {
+              disputeId,
+              status: rawDisputeStatus || null,
+              resolution: rawResolution || null,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.operationalAlert?.upsert?.({
+          where: { dedupeKey: `paystack-dispute-unrecognized:${disputeId}` },
+          create: {
+            category: 'PAYMENT',
+            severity: 'ERROR',
+            event: 'PAYSTACK_DISPUTE_UNRECOGNIZED_OUTCOME',
+            title: `Unrecognized Paystack dispute event (${disputeId})`,
+            message: `Received ${eventType} with status="${rawDisputeStatus || 'missing'}" resolution="${rawResolution || 'missing'}" for ${attempt.reference}. Funds remain frozen pending manual review.`,
+            userId: attempt.buyerId,
+            entityType: 'PaymentAttempt',
+            entityId: attempt.id,
+            correlationId,
+            dedupeKey: `paystack-dispute-unrecognized:${disputeId}`,
+            metadata: {
+              disputeId,
+              eventType,
+              status: rawDisputeStatus || null,
+              resolution: rawResolution || null,
+              reference: attempt.reference,
+            } as Prisma.InputJsonValue,
+          },
+          update: {
+            lastSeenAt: new Date(),
+            occurrenceCount: { increment: 1 },
+            correlationId,
+          },
+        });
+
+        this.emitReliabilityAlert('PAYSTACK_DISPUTE_UNRECOGNIZED_OUTCOME', {
+          disputeId,
+          eventType,
+          status: rawDisputeStatus || null,
+          resolution: rawResolution || null,
+          reference: attempt.reference,
+          correlationId,
+        });
+
+        unrecognizedError = new ConflictException(
+          `Unrecognized or malformed Paystack dispute outcome for ${eventType} (resolution="${rawResolution || 'empty'}")`,
+        );
+        return;
+      }
+
+      if (isOpenEvent) {
+        // Active dispute opened or reminded: freeze unreleased escrow holds, no
+        // premature chargeback debit until finalized against ARU.
+        for (const order of standardOrders) {
+          if (this.standardEscrow?.freezeHold) {
+            await this.standardEscrow.freezeHold(
+              tx,
+              order.id,
+              'system-paystack-dispute',
+              `PAYSTACK_DISPUTE:${disputeId}`,
+            );
+          } else {
+            await tx.escrowHold?.updateMany?.({
+              where: {
+                orderId: order.id,
+                status: {
+                  in: [EscrowHoldStatus.HELD, EscrowHoldStatus.PARTIALLY_RELEASED],
+                },
+              },
+              data: {
+                status: EscrowHoldStatus.FROZEN,
+                frozenAt: new Date(),
+                frozenReason: `PAYSTACK_DISPUTE:${disputeId}`,
+              },
+            });
+          }
+        }
+
+        disputesMap[disputeId] = {
+          disputeId,
+          outcome: 'OPEN',
+          status: rawDisputeStatus || 'open',
+          amount: boundedDisputeMajor.toFixed(2),
+          currency: attemptCurrency,
+          updatedAt: new Date().toISOString(),
+        };
+
+        await tx.paymentAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            responseSnapshot: {
+              ...snapshot,
+              hasActivePaystackDispute: true,
+              paystackDisputes: disputesMap,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.paymentEvent.create({
+          data: {
+            paymentAttemptId: attempt.id,
+            type:
+              normalizedEvent === 'charge.dispute.remind'
+                ? 'PAYSTACK_DISPUTE_REMINDER'
+                : 'PAYSTACK_DISPUTE_OPENED',
+            source: 'webhook-dispute',
+            correlationId,
+            providerEventType: eventType,
+            providerEventReceivedAt: new Date(),
+            processedAt: new Date(),
+            payload: {
+              disputeId,
+              status: rawDisputeStatus,
+              amount: boundedDisputeMajor.toFixed(2),
+              currency: attemptCurrency,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.operationalAlert?.upsert?.({
+          where: { dedupeKey: `paystack-dispute:${disputeId}` },
+          create: {
+            category: 'PAYMENT',
+            severity: 'ERROR',
+            event: 'PAYSTACK_DISPUTE_OPENED',
+            title: `Paystack dispute opened (${disputeId})`,
+            message: `Dispute ${disputeId} (${attemptCurrency} ${boundedDisputeMajor.toFixed(2)}) opened for payment ${attempt.reference}. Releasable escrow/payouts are frozen.`,
+            userId: attempt.buyerId,
+            entityType: 'PaymentAttempt',
+            entityId: attempt.id,
+            correlationId,
+            dedupeKey: `paystack-dispute:${disputeId}`,
+            metadata: {
+              disputeId,
+              reference: attempt.reference,
+              amount: boundedDisputeMajor.toFixed(2),
+              currency: attemptCurrency,
+            } as Prisma.InputJsonValue,
+          },
+          update: {
+            lastSeenAt: new Date(),
+            occurrenceCount: { increment: 1 },
+            correlationId,
+          },
+        });
+        return;
+      }
+
+      if (isWon) {
+        disputesMap[disputeId] = {
+          disputeId,
+          outcome: 'WON',
+          status: rawDisputeStatus || 'resolved',
+          resolution: rawResolution,
+          resolvedAt: new Date().toISOString(),
+        };
+        const stillOpen = Object.values(disputesMap).some(
+          (entry: any) => String(entry?.outcome ?? '').toUpperCase() === 'OPEN',
+        );
+
+        await tx.paymentAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            responseSnapshot: {
+              ...snapshot,
+              hasActivePaystackDispute: stillOpen,
+              paystackDisputes: disputesMap,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        if (!stillOpen) {
+          for (const order of standardOrders) {
+            const hold = await tx.escrowHold?.findUnique?.({
+              where: { orderId: order.id },
+              select: { status: true, frozenReason: true },
+            });
+            if (
+              hold?.status === EscrowHoldStatus.FROZEN &&
+              String(hold.frozenReason ?? '').startsWith('PAYSTACK_DISPUTE:')
+            ) {
+              if (this.standardEscrow?.unfreezeHold) {
+                await this.standardEscrow.unfreezeHold(tx, order.id);
+              }
+            }
+          }
+
+          if (snapshot.hasLostPaystackChargeback !== true) {
+            const restoredAt = new Date();
+            for (const customOrder of customOrders) {
+              const liveCustom = await (tx as any).customOrder?.findUnique?.({
+                where: { id: customOrder.id },
+                select: {
+                  id: true,
+                  brandId: true,
+                  currency: true,
+                  status: true,
+                  paymentStatus: true,
+                  cancelledAt: true,
+                  disputes: {
+                    where: {
+                      status: {
+                        in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                      },
+                    },
+                    select: { id: true },
+                    take: 1,
+                  },
+                },
+              });
+              if (
+                !liveCustom ||
+                liveCustom.paymentStatus !== 'PAID' ||
+                liveCustom.cancelledAt ||
+                (liveCustom.disputes?.length ?? 0) > 0 ||
+                [
+                  'CANCELLED',
+                  'REFUND_IN_PROGRESS',
+                  'REFUNDED',
+                  'REFUNDED_AND_CLOSED',
+                ].includes(String(liveCustom.status || '').toUpperCase())
+              ) {
+                continue;
+              }
+
+              const eligibleTypes: string[] =
+                liveCustom.status === CustomOrderStatus.COMPLETED
+                  ? ['BRAND_ACCEPTANCE_PORTION', 'FINAL_COMPLETION_PORTION']
+                  : [
+                        CustomOrderStatus.ACCEPTED,
+                        CustomOrderStatus.IN_PRODUCTION,
+                        CustomOrderStatus.READY_FOR_DISPATCH,
+                        CustomOrderStatus.IN_TRANSIT,
+                        CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
+                      ].includes(liveCustom.status)
+                    ? ['BRAND_ACCEPTANCE_PORTION']
+                    : [];
+
+              if (eligibleTypes.length === 0) {
+                continue;
+              }
+
+              const heldAllocations =
+                (await tx.customOrderLedgerAllocation?.findMany?.({
+                  where: {
+                    customOrderId: liveCustom.id,
+                    status: CustomOrderLedgerAllocationStatus.HELD,
+                    allocationType: { in: eligibleTypes as any },
+                  },
+                })) ?? [];
+              if (heldAllocations.length === 0) {
+                continue;
+              }
+
+              const promoted =
+                await tx.customOrderLedgerAllocation?.updateMany?.({
+                  where: {
+                    id: { in: heldAllocations.map((a: any) => a.id) },
+                    status: CustomOrderLedgerAllocationStatus.HELD,
+                  },
+                  data: {
+                    status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+                    eligibleAt: restoredAt,
+                  },
+                });
+              if ((promoted?.count ?? 0) <= 0) {
+                continue;
+              }
+
+              const acceptanceRestored = heldAllocations.find(
+                (a: any) =>
+                  a.allocationType ===
+                  CustomOrderLedgerAllocationType.BRAND_ACCEPTANCE_PORTION,
+              );
+              if (
+                acceptanceRestored &&
+                this.ledgerService?.postCustomOrderImmediateRelease
+              ) {
+                const existingAcceptanceTx =
+                  await (tx as any).ledgerTransaction?.findUnique?.({
+                    where: {
+                      idempotencyKey: `ledger:custom-order:${liveCustom.id}:acceptance_release`,
+                    },
+                    select: { id: true },
+                  });
+                if (!existingAcceptanceTx) {
+                  await this.ledgerService.postCustomOrderImmediateRelease(tx, {
+                    customOrderId: liveCustom.id,
+                    brandId: liveCustom.brandId,
+                    currency: acceptanceRestored.currency ?? liveCustom.currency,
+                    amount: Number(acceptanceRestored.amount ?? 0),
+                    commissionAmount: Number(
+                      acceptanceRestored.commissionAmount ?? 0,
+                    ),
+                    netBrandAmount: Number(
+                      acceptanceRestored.netBrandAmount ?? 0,
+                    ),
+                  });
+                }
+              }
+
+              const finalRestored = heldAllocations.find(
+                (a: any) => a.allocationType === 'FINAL_COMPLETION_PORTION',
+              );
+              if (
+                finalRestored &&
+                this.ledgerService?.postCustomOrderFinalRelease
+              ) {
+                const existingFinalTx =
+                  await (tx as any).ledgerTransaction?.findUnique?.({
+                    where: {
+                      idempotencyKey: `ledger:custom-order:${liveCustom.id}:final_release`,
+                    },
+                    select: { id: true },
+                  });
+                if (!existingFinalTx) {
+                  await this.ledgerService.postCustomOrderFinalRelease(tx, {
+                    customOrderId: liveCustom.id,
+                    brandId: liveCustom.brandId,
+                    currency: finalRestored.currency ?? liveCustom.currency,
+                    amount: Number(finalRestored.amount ?? 0),
+                    commissionAmount: Number(
+                      finalRestored.commissionAmount ?? 0,
+                    ),
+                    netBrandAmount: Number(finalRestored.netBrandAmount ?? 0),
+                  });
+                }
+              }
+
+              if (this.brandBalance) {
+                await this.brandBalance.lockBrand?.(tx, liveCustom.brandId);
+                await this.brandBalance.reconcileRecoveries?.(
+                  tx,
+                  liveCustom.brandId,
+                  liveCustom.currency,
+                );
+              }
+            }
+          }
+        }
+
+        await tx.paymentEvent.create({
+          data: {
+            paymentAttemptId: attempt.id,
+            type: 'PAYSTACK_DISPUTE_RESOLVED_WON',
+            source: 'webhook-dispute',
+            correlationId,
+            providerEventType: eventType,
+            providerEventReceivedAt: new Date(),
+            processedAt: new Date(),
+            payload: {
+              disputeId,
+              resolution: rawResolution,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.operationalAlert?.updateMany?.({
+          where: { dedupeKey: `paystack-dispute:${disputeId}`, status: 'OPEN' },
+          data: { status: 'RESOLVED', resolvedAt: new Date() },
+        });
+        await tx.operationalAlert?.updateMany?.({
+          where: {
+            dedupeKey: `paystack-dispute-unrecognized:${disputeId}`,
+            status: 'OPEN',
+          },
+          data: { status: 'RESOLVED', resolvedAt: new Date() },
+        });
+        return;
+      }
+
+      if (isLost) {
+        // Finalized chargeback against ARU: lock holds/allocations permanently,
+        // reverse only active/non-failed exposure, and raise CHARGEBACK debt +
+        // balanced REVERSAL ledger entries across BOTH standard and custom orders.
+        let remainingDisputeExposure = boundedDisputeMajor;
+
+        for (const order of standardOrders) {
+          if (remainingDisputeExposure.lessThanOrEqualTo(0)) break;
+          const hold = this.standardEscrow?.lockHoldByOrderId
+            ? await this.standardEscrow.lockHoldByOrderId(tx, order.id)
+            : await tx.escrowHold?.findUnique?.({ where: { orderId: order.id } });
+          if (
+            !hold ||
+            hold.status === EscrowHoldStatus.REFUNDED ||
+            hold.status === EscrowHoldStatus.REFUND_PENDING
+          ) {
+            continue;
+          }
+
+          const existingRefund = await tx.standardOrderRefund?.findUnique?.({
+            where: { orderId: order.id },
+            select: { status: true, settlementAmount: true },
+          });
+          const refundStatus = String(existingRefund?.status ?? '')
+            .trim()
+            .toUpperCase();
+          const refundIsActive =
+            Boolean(existingRefund) &&
+            !['FAILED', 'CANCELLED', 'REJECTED'].includes(refundStatus);
+          const alreadyRefunded = refundIsActive
+            ? new Prisma.Decimal(existingRefund!.settlementAmount ?? 0)
+            : new Prisma.Decimal(0);
+          const orderNetExposure = Prisma.Decimal.min(
+            remainingDisputeExposure,
+            Prisma.Decimal.max(0, hold.totalAmount.minus(alreadyRefunded)),
+          );
+          if (orderNetExposure.lessThanOrEqualTo(0)) continue;
+          remainingDisputeExposure =
+            remainingDisputeExposure.minus(orderNetExposure);
+
+          await tx.escrowHold?.updateMany?.({
+            where: { id: hold.id },
+            data: {
+              status: EscrowHoldStatus.FROZEN,
+              frozenAt: hold.frozenAt ?? new Date(),
+              frozenById: hold.frozenById ?? 'system-paystack-chargeback',
+              frozenReason: `PAYSTACK_CHARGEBACK:${disputeId}`,
+            },
+          });
+
+          const zero = new Prisma.Decimal(0);
+          const releasedGross = (
+            hold.firstReleasedAt ? hold.firstReleaseAmount : zero
+          ).plus(hold.secondReleasedAt ? hold.secondReleaseAmount : zero);
+          const releasedCommission = (
+            hold.firstReleasedAt ? hold.firstReleaseCommissionAmount : zero
+          ).plus(
+            hold.secondReleasedAt ? hold.secondReleaseCommissionAmount : zero,
+          );
+          const releasedNet = (
+            hold.firstReleasedAt ? hold.firstReleaseNetAmount : zero
+          ).plus(hold.secondReleasedAt ? hold.secondReleaseNetAmount : zero);
+          const unreleasedGross = Prisma.Decimal.max(
+            0,
+            hold.totalAmount.minus(releasedGross),
+          );
+
+          const unreleasedDebit =
+            releasedGross.lte(0)
+              ? orderNetExposure
+              : Prisma.Decimal.min(unreleasedGross, orderNetExposure);
+          const releasedDebitTotal = orderNetExposure.minus(unreleasedDebit);
+          const releasedNetDebit =
+            releasedDebitTotal.greaterThan(0) && releasedGross.greaterThan(0)
+              ? Prisma.Decimal.min(
+                  releasedNet,
+                  releasedNet
+                    .times(releasedDebitTotal)
+                    .dividedBy(releasedGross)
+                    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+                )
+              : zero;
+          const releasedCommissionDebit =
+            releasedDebitTotal.minus(releasedNetDebit);
+
+          if (releasedNetDebit.greaterThan(0) && this.brandBalance) {
+            await this.brandBalance.raiseAdjustment(tx, {
+              brandId: hold.brandId,
+              type: BrandBalanceAdjustmentType.CHARGEBACK,
+              amount: releasedNetDebit,
+              currency: hold.currency,
+              reason: `Paystack chargeback (${disputeId}) finalized on order ${order.id}`,
+              orderId: order.id,
+              sourceKey: `paystack-chargeback:${disputeId}:order:${order.id}`,
+            });
+          }
+
+          if (this.ledgerService) {
+            await this.ledgerService.postTransaction(tx, {
+              idempotencyKey: `ledger:chargeback:${disputeId}:order:${order.id}`,
+              type: 'REVERSAL' as any,
+              description: `Paystack chargeback (${disputeId}) on order ${order.id}`,
+              referenceType: 'Order',
+              referenceId: order.id,
+              totalAmount: orderNetExposure,
+              currency: hold.currency,
+              metadata: {
+                disputeId,
+                paymentReference: attempt.reference,
+                resolution: rawResolution,
+              } as Prisma.InputJsonValue,
+              lines: [
+                {
+                  code: 'SYSTEM:STANDARD_ORDER_ESCROW',
+                  name: 'Standard Order Escrow',
+                  type: 'LIABILITY',
+                  subType: 'STANDARD_ORDER_ESCROW',
+                  isSystemAccount: true,
+                  direction: 'DEBIT',
+                  amount: unreleasedDebit,
+                },
+                {
+                  code: 'SYSTEM:PLATFORM_COMMISSION_REVENUE',
+                  name: 'Platform Commission Revenue',
+                  type: 'REVENUE',
+                  subType: 'PLATFORM_COMMISSION',
+                  isSystemAccount: true,
+                  direction: 'DEBIT',
+                  amount: releasedCommissionDebit,
+                },
+                {
+                  code: `BRAND_WALLET:${hold.brandId}`,
+                  name: `Brand Wallet ${hold.brandId}`,
+                  type: 'LIABILITY',
+                  subType: 'BRAND_AVAILABLE',
+                  entityType: 'BRAND',
+                  entityId: hold.brandId,
+                  direction: 'DEBIT',
+                  amount: releasedNetDebit,
+                },
+                {
+                  code: 'SYSTEM:GATEWAY_RECEIVABLES',
+                  name: 'Gateway Receivables',
+                  type: 'ASSET',
+                  subType: 'GATEWAY_RECEIVABLES',
+                  isSystemAccount: true,
+                  direction: 'CREDIT',
+                  amount: orderNetExposure,
+                },
+              ],
+            });
+          }
+        }
+
+        for (const customOrder of customOrders) {
+          if (remainingDisputeExposure.lessThanOrEqualTo(0)) break;
+          const allocations =
+            (await tx.customOrderLedgerAllocation?.findMany?.({
+              where: {
+                customOrderId: customOrder.id,
+                status: {
+                  in: [
+                    CustomOrderLedgerAllocationStatus.HELD,
+                    CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+                    CustomOrderLedgerAllocationStatus.PAID_OUT,
+                  ],
+                },
+              },
+            })) ?? [];
+          if (allocations.length === 0) continue;
+
+          const refundAgg = await tx.customOrderQueueRefund?.aggregate?.({
+            where: {
+              customOrderId: customOrder.id,
+              status: { notIn: ['FAILED', 'CANCELLED', 'REJECTED'] },
+            },
+            _sum: { amount: true },
+          });
+          const alreadyRefunded = new Prisma.Decimal(
+            refundAgg?._sum?.amount ?? 0,
+          );
+          const splitAllocations = allocations.filter(
+            (row: any) =>
+              row.allocationType !==
+              CustomOrderLedgerAllocationType.PLACEMENT_CAPTURE,
+          );
+          const accountingAllocations =
+            splitAllocations.length > 0 ? splitAllocations : allocations;
+
+          const customSummary = this.asObject(customOrder.buyerPriceSummaryJson);
+          const customTotal = new Prisma.Decimal(
+            customSummary.grandTotal ??
+              accountingAllocations.reduce(
+                (sum: Prisma.Decimal, row: any) => sum.plus(row.amount ?? 0),
+                new Prisma.Decimal(0),
+              ),
+          );
+          const customExposure = Prisma.Decimal.min(
+            remainingDisputeExposure,
+            Prisma.Decimal.max(0, customTotal.minus(alreadyRefunded)),
+          );
+          if (customExposure.lessThanOrEqualTo(0)) continue;
+          remainingDisputeExposure =
+            remainingDisputeExposure.minus(customExposure);
+
+          // Reverse unreserved HELD/PAYOUT_ELIGIBLE allocations so they stop
+          // counting in loadBrandPosition and cannot be paid out.
+          await tx.customOrderLedgerAllocation?.updateMany?.({
+            where: {
+              customOrderId: customOrder.id,
+              OR: [
+                { status: CustomOrderLedgerAllocationStatus.HELD },
+                {
+                  status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+                  payoutId: null,
+                  paidOutAt: null,
+                },
+              ],
+            },
+            data: { status: CustomOrderLedgerAllocationStatus.REVERSED },
+          });
+
+          const unreleasedAllocations = accountingAllocations.filter(
+            (row: any) =>
+              row.status === CustomOrderLedgerAllocationStatus.HELD ||
+              (row.status ===
+                CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE &&
+                row.payoutId == null &&
+                row.paidOutAt == null),
+          );
+          const paidOutOrReserved = accountingAllocations.filter(
+            (row: any) =>
+              row.status === CustomOrderLedgerAllocationStatus.PAID_OUT ||
+              (row.status ===
+                CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE &&
+                row.payoutId != null),
+          );
+
+          const zero = new Prisma.Decimal(0);
+          const unreleasedGross = unreleasedAllocations.reduce(
+            (sum: Prisma.Decimal, row: any) => sum.plus(row.amount ?? 0),
+            zero,
+          );
+          const releasedGross = paidOutOrReserved.reduce(
+            (sum: Prisma.Decimal, row: any) => sum.plus(row.amount ?? 0),
+            zero,
+          );
+          const releasedNet = paidOutOrReserved.reduce(
+            (sum: Prisma.Decimal, row: any) =>
+              sum.plus(row.netBrandAmount ?? 0),
+            zero,
+          );
+
+          const unreleasedDebit =
+            releasedGross.lte(0)
+              ? customExposure
+              : Prisma.Decimal.min(unreleasedGross, customExposure);
+          const releasedDebitTotal = customExposure.minus(unreleasedDebit);
+          const releasedNetDebit =
+            releasedDebitTotal.greaterThan(0) && releasedGross.greaterThan(0)
+              ? Prisma.Decimal.min(
+                  releasedNet,
+                  releasedNet
+                    .times(releasedDebitTotal)
+                    .dividedBy(releasedGross)
+                    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+                )
+              : zero;
+          const releasedCommissionDebit =
+            releasedDebitTotal.minus(releasedNetDebit);
+
+          if (releasedNetDebit.greaterThan(0) && this.brandBalance) {
+            await this.brandBalance.raiseAdjustment(tx, {
+              brandId: customOrder.brandId,
+              type: BrandBalanceAdjustmentType.CHARGEBACK,
+              amount: releasedNetDebit,
+              currency: customOrder.currency,
+              reason: `Paystack chargeback (${disputeId}) finalized on custom order ${customOrder.id}`,
+              customOrderId: customOrder.id,
+              sourceKey: `paystack-chargeback:${disputeId}:custom:${customOrder.id}`,
+            });
+          }
+
+          if (this.ledgerService) {
+            await this.ledgerService.postTransaction(tx, {
+              idempotencyKey: `ledger:chargeback:${disputeId}:custom:${customOrder.id}`,
+              type: 'REVERSAL' as any,
+              description: `Paystack chargeback (${disputeId}) on custom order ${customOrder.id}`,
+              referenceType: 'CustomOrder',
+              referenceId: customOrder.id,
+              totalAmount: customExposure,
+              currency: customOrder.currency,
+              metadata: {
+                disputeId,
+                paymentReference: attempt.reference,
+                resolution: rawResolution,
+              } as Prisma.InputJsonValue,
+              lines: [
+                {
+                  code: 'SYSTEM:CUSTOM_ORDER_ESCROW',
+                  name: 'Custom Order Escrow',
+                  type: 'LIABILITY',
+                  subType: 'CUSTOM_ORDER_ESCROW',
+                  isSystemAccount: true,
+                  direction: 'DEBIT',
+                  amount: unreleasedDebit,
+                },
+                {
+                  code: 'SYSTEM:PLATFORM_COMMISSION_REVENUE',
+                  name: 'Platform Commission Revenue',
+                  type: 'REVENUE',
+                  subType: 'PLATFORM_COMMISSION',
+                  isSystemAccount: true,
+                  direction: 'DEBIT',
+                  amount: releasedCommissionDebit,
+                },
+                {
+                  code: `BRAND_WALLET:${customOrder.brandId}`,
+                  name: `Brand Wallet ${customOrder.brandId}`,
+                  type: 'LIABILITY',
+                  subType: 'BRAND_AVAILABLE',
+                  entityType: 'BRAND',
+                  entityId: customOrder.brandId,
+                  direction: 'DEBIT',
+                  amount: releasedNetDebit,
+                },
+                {
+                  code: 'SYSTEM:GATEWAY_RECEIVABLES',
+                  name: 'Gateway Receivables',
+                  type: 'ASSET',
+                  subType: 'GATEWAY_RECEIVABLES',
+                  isSystemAccount: true,
+                  direction: 'CREDIT',
+                  amount: customExposure,
+                },
+              ],
+            });
+          }
+        }
+
+        disputesMap[disputeId] = {
+          disputeId,
+          outcome: 'LOST',
+          status: rawDisputeStatus || 'resolved',
+          resolution: rawResolution,
+          amount: boundedDisputeMajor.toFixed(2),
+          currency: attemptCurrency,
+          resolvedAt: new Date().toISOString(),
+        };
+        const stillOpen = Object.values(disputesMap).some(
+          (entry: any) => String(entry?.outcome ?? '').toUpperCase() === 'OPEN',
+        );
+
+        await tx.paymentAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            responseSnapshot: {
+              ...snapshot,
+              hasActivePaystackDispute: stillOpen,
+              hasLostPaystackChargeback: true,
+              paystackDisputes: disputesMap,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.paymentEvent.create({
+          data: {
+            paymentAttemptId: attempt.id,
+            type: 'PAYSTACK_CHARGEBACK_FINALIZED',
+            source: 'webhook-dispute',
+            correlationId,
+            providerEventType: eventType,
+            providerEventReceivedAt: new Date(),
+            processedAt: new Date(),
+            payload: {
+              disputeId,
+              resolution: rawResolution,
+              amount: boundedDisputeMajor.toFixed(2),
+              currency: attemptCurrency,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.operationalAlert?.upsert?.({
+          where: { dedupeKey: `paystack-dispute:${disputeId}` },
+          create: {
+            category: 'PAYMENT',
+            severity: 'CRITICAL',
+            event: 'PAYSTACK_CHARGEBACK_FINALIZED',
+            title: `Paystack chargeback finalized (${disputeId})`,
+            message: `Chargeback ${disputeId} (${attemptCurrency} ${boundedDisputeMajor.toFixed(2)}) lost on payment ${attempt.reference}.`,
+            userId: attempt.buyerId,
+            entityType: 'PaymentAttempt',
+            entityId: attempt.id,
+            correlationId,
+            dedupeKey: `paystack-dispute:${disputeId}`,
+            metadata: {
+              disputeId,
+              reference: attempt.reference,
+              resolution: rawResolution,
+            } as Prisma.InputJsonValue,
+          },
+          update: {
+            severity: 'CRITICAL',
+            event: 'PAYSTACK_CHARGEBACK_FINALIZED',
+            lastSeenAt: new Date(),
+            occurrenceCount: { increment: 1 },
+            correlationId,
+          },
+        });
+      }
+    });
+
+    if (unrecognizedError) {
+      throw unrecognizedError;
+    }
   }
 }

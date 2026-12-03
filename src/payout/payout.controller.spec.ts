@@ -79,4 +79,24 @@ describe('PayoutController', () => {
     );
     expect(brandPermissionService.assertPermission).not.toHaveBeenCalled();
   });
+
+  it('keeps failed-payout cancellation owner-only and forwards request context', async () => {
+    payoutService.cancelFailedPayout = jest
+      .fn()
+      .mockResolvedValue({ id: 'payout_1', status: 'REJECTED' });
+    const req = { user: { id: 'owner_1' }, headers: {}, socket: {} };
+
+    await controller.cancelFailedPayout('brand_1', 'payout_1', req);
+
+    expect(payoutService.assertBrandOwnership).toHaveBeenCalledWith(
+      'brand_1',
+      'owner_1',
+    );
+    expect(payoutService.cancelFailedPayout).toHaveBeenCalledWith(
+      'brand_1',
+      'payout_1',
+      'owner_1',
+      req,
+    );
+  });
 });

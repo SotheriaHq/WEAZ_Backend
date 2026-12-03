@@ -96,11 +96,24 @@ describe('AdminAlertsService', () => {
     expect(result.status).toBe('ACKNOWLEDGED');
   });
 
-  it('rejects unsupported filter values', async () => {
-    const { service } = buildService();
+  it('rejects unsupported filter values and supports ERROR + CRITICAL severities for PAYMENT alerts', async () => {
+    const { prisma, service } = buildService();
 
     await expect(service.list({ severity: 'severe' })).rejects.toBeInstanceOf(
       BadRequestException,
+    );
+    await expect(
+      service.list({ category: 'payment', severity: 'error' }),
+    ).resolves.toMatchObject({
+      items: expect.any(Array),
+    });
+    expect(prisma.operationalAlert.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          category: 'PAYMENT',
+          severity: 'ERROR',
+        }),
+      }),
     );
   });
 

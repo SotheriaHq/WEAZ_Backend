@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { OrderService } from './order.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, PaymentStatus } from '@prisma/client';
 import { OrderRefundService } from './order-refund.service';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
 import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
@@ -180,10 +180,14 @@ describe('OrderService', () => {
       OrderStatus.SHIPPED,
     );
 
-    // Conditional on the status the command validated.
+    // Conditional on the status and PAID state the command validated.
     expect(prisma.order.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'order_1', status: OrderStatus.PROCESSING },
+        where: {
+          id: 'order_1',
+          status: OrderStatus.PROCESSING,
+          paymentStatus: PaymentStatus.PAID,
+        },
         data: expect.objectContaining({ status: OrderStatus.SHIPPED }),
       }),
     );
@@ -251,4 +255,30 @@ describe('OrderService', () => {
       }),
     );
   });
+
+  it.each([
+    PaymentStatus.PENDING,
+    PaymentStatus.FAILED,
+    PaymentStatus.REFUNDED,
+  ])(
+    'blocks fulfillment transitions when order paymentStatus is %s',
+    async (paymentStatus) => {
+      prisma.brand.findFirst.mockResolvedValue({ id: 'brand_1' });
+      prisma.order.findFirst.mockResolvedValue({
+        id: 'order_1',
+        status: OrderStatus.PROCESSING,
+        paymentStatus,
+        brandId: 'brand_1',
+        buyerId: 'buyer_1',
+        brand: { name: 'Brand' },
+        deliveredAt: null,
+      });
+
+      await expect(
+        service.updateStatus('owner_1', 'order_1', OrderStatus.SHIPPED),
+      ).rejects.toThrow('ORDER_PAYMENT_REQUIRED');
+      expect(prisma.order.updateMany).not.toHaveBeenCalled();
+      expect(escrowService.releaseShipmentPortion).not.toHaveBeenCalled();
+    },
+  );
 });

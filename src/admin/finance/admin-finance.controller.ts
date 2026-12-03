@@ -40,6 +40,8 @@ import {
   AdminRequiredNoteDto,
   AdminRequiredReasonDto,
   EscrowReleaseDto,
+  LateCaptureReconcileDto,
+  LateCaptureRefundDto,
   ReconciliationRunDto,
   SettlementPreviewDto,
   SettlementRepairDto,
@@ -382,5 +384,65 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   getDocument(@Param('id') id: string) {
     return this.financeService.getDocument(id);
+  }
+
+  @Get('late-captures')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
+  @Throttle({ default: { limit: 40, ttl: 60000 } })
+  listLateCaptures(
+    @Query('status') status?: string,
+    @Query('gateway') gateway?: string,
+    @Query('q') q?: string,
+    @Query('take') take?: string,
+  ) {
+    return this.financeService.listLateCaptureRecoveries({
+      status,
+      gateway,
+      q,
+      take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
+    });
+  }
+
+  @Get('late-captures/:id')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
+  getLateCapture(@Param('id') id: string) {
+    return this.financeService.getLateCaptureRecovery(id);
+  }
+
+  @Post('late-captures/:id/refund')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  refundLateCapture(
+    @Param('id') id: string,
+    @Body() dto: LateCaptureRefundDto,
+    @Req() req: Request,
+  ) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.refundLateCaptureRecovery(id, actorId, req, dto);
+  }
+
+  @Post('late-captures/:id/poll-refund')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  pollLateCaptureRefund(@Param('id') id: string, @Req() req: Request) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.pollLateCaptureRecoveryRefund(id, actorId, req);
+  }
+
+  @Post('late-captures/:id/reconcile')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  reconcileLateCapture(
+    @Param('id') id: string,
+    @Body() dto: LateCaptureReconcileDto,
+    @Req() req: Request,
+  ) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.reconcileLateCaptureRecoveryToPaid(
+      id,
+      actorId,
+      req,
+      dto,
+    );
   }
 }

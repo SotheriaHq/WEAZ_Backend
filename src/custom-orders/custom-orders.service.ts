@@ -37,6 +37,7 @@ import {
   BRAND_ORDER_VERIFICATION_NUDGE_MESSAGE,
   isBrandStoreVerified,
 } from 'src/brand-verification/verification-truth.util';
+import { isPaymentReferencePaystackDisputed } from 'src/finance/brand-financial-safety';
 import { CustomOrderPricingService } from 'src/custom-order-pricing/custom-order-pricing.service';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { LedgerService } from 'src/finance/ledger.service';
@@ -2137,11 +2138,17 @@ export class CustomOrdersService {
     ) {
       throw new BadRequestException('CUSTOM_ORDER_INVALID_STATE');
     }
+    if (order.paymentStatus !== PaymentStatus.PAID) {
+      throw new BadRequestException('CUSTOM_ORDER_PAYMENT_REQUIRED');
+    }
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const confirmedAt = this.queue
         ? await this.queue.lockBrand(tx, order.brandId)
         : new Date();
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id" = ${customOrderId}::uuid FOR UPDATE`;
+      }
       const current = await tx.customOrder.findUniqueOrThrow({
         where: { id: customOrderId },
       });
@@ -2150,10 +2157,18 @@ export class CustomOrdersService {
         CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION
       )
         throw new BadRequestException('CUSTOM_ORDER_INVALID_STATE');
+      if (current.paymentStatus !== PaymentStatus.PAID) {
+        throw new BadRequestException('CUSTOM_ORDER_PAYMENT_REQUIRED');
+      }
+      const paystackDisputed = await isPaymentReferencePaystackDisputed(
+        tx,
+        current.paymentReference,
+      );
       const canRelease =
-        !this.queue ||
-        (await this.queue.capacity(tx, order.brandId, confirmedAt))
-          .safetyAllowed;
+        !paystackDisputed &&
+        (!this.queue ||
+          (await this.queue.capacity(tx, order.brandId, confirmedAt))
+            .safetyAllowed);
       const next = await tx.customOrder.update({
         where: { id: customOrderId },
         data: {
@@ -3656,18 +3671,74 @@ export class CustomOrdersService {
         include: this.detailIncludes,
       });
 
-      await tx.customOrderLedgerAllocation.updateMany({
-        where: {
-          customOrderId,
-          allocationType:
-            CustomOrderLedgerAllocationType.BRAND_ACCEPTANCE_PORTION,
-          status: CustomOrderLedgerAllocationStatus.HELD,
-        },
-        data: {
-          status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
-          eligibleAt: now,
-        },
-      });
+      const canReleaseAcceptance = !(await isPaymentReferencePaystackDisputed(
+        tx,
+        order.paymentReference,
+      ));
+      if (canReleaseAcceptance) {
+        if (typeof tx.customOrderLedgerAllocation?.findMany === 'function') {
+          const heldAcceptance =
+            (await tx.customOrderLedgerAllocation.findMany({
+              where: {
+                customOrderId,
+                allocationType:
+                  CustomOrderLedgerAllocationType.BRAND_ACCEPTANCE_PORTION,
+                status: CustomOrderLedgerAllocationStatus.HELD,
+              },
+            })) ?? [];
+          if (heldAcceptance.length > 0) {
+            const promotedAcceptance =
+              await tx.customOrderLedgerAllocation.updateMany({
+                where: {
+                  id: { in: heldAcceptance.map((row) => row.id) },
+                  status: CustomOrderLedgerAllocationStatus.HELD,
+                },
+                data: {
+                  status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+                  eligibleAt: now,
+                },
+              });
+            if (
+              promotedAcceptance.count > 0 &&
+              this.ledgerService?.postCustomOrderImmediateRelease
+            ) {
+              const firstAcceptance = heldAcceptance[0];
+              const existingAcceptanceTx =
+                await (tx as any).ledgerTransaction?.findUnique?.({
+                  where: {
+                    idempotencyKey: `ledger:custom-order:${customOrderId}:acceptance_release`,
+                  },
+                  select: { id: true },
+                });
+              if (!existingAcceptanceTx) {
+                await this.ledgerService.postCustomOrderImmediateRelease(tx, {
+                  customOrderId,
+                  brandId: order.brandId,
+                  currency: firstAcceptance.currency ?? order.currency,
+                  amount: Number(firstAcceptance.amount ?? 0),
+                  commissionAmount: Number(
+                    firstAcceptance.commissionAmount ?? 0,
+                  ),
+                  netBrandAmount: Number(firstAcceptance.netBrandAmount ?? 0),
+                });
+              }
+            }
+          }
+        } else {
+          await tx.customOrderLedgerAllocation.updateMany({
+            where: {
+              customOrderId,
+              allocationType:
+                CustomOrderLedgerAllocationType.BRAND_ACCEPTANCE_PORTION,
+              status: CustomOrderLedgerAllocationStatus.HELD,
+            },
+            data: {
+              status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+              eligibleAt: now,
+            },
+          });
+        }
+      }
 
       return next;
     });
@@ -3710,11 +3781,9 @@ export class CustomOrdersService {
     if (!order) {
       throw new NotFoundException('Custom order not found');
     }
-    const preAcceptanceStatuses = new Set<CustomOrderStatus>([
-      CustomOrderStatus.DRAFT,
-      CustomOrderStatus.PENDING_PAYMENT,
-      CustomOrderStatus.PENDING_BRAND_ACCEPTANCE,
-    ]);
+    if (order.paymentStatus !== PaymentStatus.PAID) {
+      throw new BadRequestException('CUSTOM_ORDER_PAYMENT_REQUIRED');
+    }
     const productionStatuses = new Set<CustomOrderStatus>([
       CustomOrderStatus.ACCEPTED,
       CustomOrderStatus.IN_PRODUCTION,
@@ -3728,7 +3797,7 @@ export class CustomOrdersService {
     ]);
 
     if (
-      !preAcceptanceStatuses.has(order.status) &&
+      order.status !== CustomOrderStatus.PENDING_BRAND_ACCEPTANCE &&
       !productionStatuses.has(order.status)
     ) {
       throw new BadRequestException('CUSTOM_ORDER_INVALID_STATE');
@@ -3745,34 +3814,51 @@ export class CustomOrdersService {
         ? CustomOrderStatus.READY_FOR_DISPATCH
         : CustomOrderStatus.IN_PRODUCTION;
 
-    const updated = await this.prisma.customOrder.update({
-      where: { id: customOrderId },
-      data: {
-        status: nextStatus,
-        currentProgressStage: dto.stage,
-        currentProgressStageEnteredAt: now,
-        lastBrandProgressUpdateAt: now,
-        progressEvents: {
-          create: {
-            stage: dto.stage,
-            note: dto.note?.trim() || null,
-            changedById: ownerUserId,
-            staleThresholdAt: this.resolveStageThreshold(dto.stage, now),
-          },
-        },
-        timelineEvents: {
-          create: {
-            actorType: CustomOrderActorType.BRAND,
-            actorId: ownerUserId,
-            eventType: 'PROGRESS_STAGE_CHANGED',
-            payloadJson: {
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id" = ${customOrderId}::uuid FOR UPDATE`;
+      }
+      const current = await tx.customOrder.findUniqueOrThrow({
+        where: { id: customOrderId },
+      });
+      if (current.paymentStatus !== PaymentStatus.PAID) {
+        throw new BadRequestException('CUSTOM_ORDER_PAYMENT_REQUIRED');
+      }
+      if (
+        current.status !== CustomOrderStatus.PENDING_BRAND_ACCEPTANCE &&
+        !productionStatuses.has(current.status)
+      ) {
+        throw new BadRequestException('CUSTOM_ORDER_INVALID_STATE');
+      }
+      return tx.customOrder.update({
+        where: { id: customOrderId },
+        data: {
+          status: nextStatus,
+          currentProgressStage: dto.stage,
+          currentProgressStageEnteredAt: now,
+          lastBrandProgressUpdateAt: now,
+          progressEvents: {
+            create: {
               stage: dto.stage,
-              note: dto.note ?? null,
+              note: dto.note?.trim() || null,
+              changedById: ownerUserId,
+              staleThresholdAt: this.resolveStageThreshold(dto.stage, now),
+            },
+          },
+          timelineEvents: {
+            create: {
+              actorType: CustomOrderActorType.BRAND,
+              actorId: ownerUserId,
+              eventType: 'PROGRESS_STAGE_CHANGED',
+              payloadJson: {
+                stage: dto.stage,
+                note: dto.note ?? null,
+              },
             },
           },
         },
-      },
-      include: this.detailIncludes,
+        include: this.detailIncludes,
+      });
     });
 
     await this.queueBuyerNotification(
@@ -3954,6 +4040,9 @@ export class CustomOrdersService {
         'Unsupported custom-order lifecycle transition',
       );
     }
+    if (order.paymentStatus !== PaymentStatus.PAID) {
+      throw new BadRequestException('CUSTOM_ORDER_PAYMENT_REQUIRED');
+    }
     if (!this.isLifecycleTransitionAllowed(order.status, dto.status)) {
       throw new BadRequestException('CUSTOM_ORDER_INVALID_STATE_TRANSITION');
     }
@@ -3962,9 +4051,15 @@ export class CustomOrdersService {
       const now = this.queue
         ? await this.queue.lockBrand(tx, resolvedBrandId)
         : new Date();
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id" = ${customOrderId}::uuid FOR UPDATE`;
+      }
       const current = await tx.customOrder.findUniqueOrThrow({
         where: { id: customOrderId },
       });
+      if (current.paymentStatus !== PaymentStatus.PAID) {
+        throw new BadRequestException('CUSTOM_ORDER_PAYMENT_REQUIRED');
+      }
       if (!this.isLifecycleTransitionAllowed(current.status, dto.status))
         throw new BadRequestException('CUSTOM_ORDER_INVALID_STATE_TRANSITION');
       const dispatching =

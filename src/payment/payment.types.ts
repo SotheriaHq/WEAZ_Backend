@@ -370,6 +370,7 @@ export interface PaymentVerifyResult {
   channel?: string;
   gatewayResponse?: string;
   failureMessage?: string;
+  lateRecoveryStatus?: string;
   orderIds?: string[];
   customOrderIds?: string[];
   checkoutSessionId?: string;
@@ -433,6 +434,7 @@ export interface PaymentAttemptSummary {
   finalizationLastFailedAt?: string;
   finalizationLastFailureReason?: string;
   finalizationCompensationStatus?: string;
+  lateRecoveryStatus?: string;
   orderIds: string[];
   summary: {
     items: PaymentAttemptOrderSummaryItem[];

@@ -130,6 +130,7 @@ jobs:
           node scripts/verify-checkout-redis-lock.cjs
           node scripts/verify-market-eligibility-flags.cjs
           node scripts/verify-cycle-e-commerce-concurrency.cjs
+          node scripts/verify-checkpoint-01-combined.cjs
       - name: Adaptive access real database and Redis verification
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
