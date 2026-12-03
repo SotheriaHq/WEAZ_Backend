@@ -156,7 +156,7 @@ Web
 - `src/pages/studio/store/StoreVerificationPage.tsx`
 - `src/pages/studio/store/VerificationWizardPage.tsx`
 
-Mobile used the existing shared Studio routes. The corresponding operational records are the workspace audit copy, project-memory/INDEX.md, KNOWN_ISSUES.md, WORK_QUEUE.md and SESSION_ARCHIVE/2026-12-03_pay-p02-imp.md.
+Mobile used the existing shared Studio routes.
 
 ## Integration verification checkpoint
 
