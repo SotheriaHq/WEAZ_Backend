@@ -12,6 +12,18 @@ type Actor = { user: { id: string } };
 export class BrandIdentityController {
   constructor(private readonly prisma: PrismaService) {}
 
+  @Post('withdraw')
+  @Header('Cache-Control','private, no-store')
+  async withdraw(@Param('brandId',ParseUUIDPipe) brandId:string,@Req() req:Actor) {
+    await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id"=${brandId}::uuid FOR UPDATE`;
+      await tx.$executeRaw`UPDATE "BrandIdentityCheck" a SET "withdrawnAt"=now(),state='SUPERSEDED',
+        attributes='{}',reason='CONSENT_WITHDRAWN',"inputKey"='' FROM "IdentityCustomer" c
+        WHERE a."customerId"=c.id AND a."brandId"=${brandId}::uuid AND c.subject=${req.user.id}::uuid AND a."withdrawnAt" IS NULL`;
+    });
+    return {recorded:true};
+  }
+
   @Post('applicant')
   @Header('Cache-Control','private, no-store')
   @Throttle({ default: { limit: 5, ttl: 60000 } })

@@ -1,3 +1,4 @@
+import { projectDraft } from './identity-privacy';
 import {
   BadRequestException,
   ConflictException,
@@ -354,8 +355,9 @@ export class BrandVerificationService {
 
   async saveDraft(ownerId: string, dto: SaveVerificationDraftDto) {
     const brand = await this.getBrandByOwnerOrThrow(ownerId);
+    const draft = projectDraft(dto.draftData);
     const payload = JSON.stringify({
-      ...dto.draftData,
+      ...draft,
       currentStep: dto.currentStep ?? null,
     });
     if (Buffer.byteLength(payload, 'utf8') > 50_000) {
@@ -369,7 +371,7 @@ export class BrandVerificationService {
       where: { id: brand.id },
       data: {
         verificationDraftData: this.encryptDraft({
-          ...dto.draftData,
+          ...draft,
           currentStep: dto.currentStep ?? null,
         }),
         verificationDraftUpdatedAt: new Date(),
