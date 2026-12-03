@@ -102,28 +102,28 @@ export class UpdateBrandProfileDto {
     description: 'Instagram profile URL',
   })
   @IsOptional()
-  @IsUrl({}, { message: 'Instagram URL must be a valid URL' })
+  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Instagram URL must be a valid URL' })
   socialInstagram?: string;
 
   @ApiPropertyOptional({
     description: 'Facebook page URL',
   })
   @IsOptional()
-  @IsUrl({}, { message: 'Facebook URL must be a valid URL' })
+  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Facebook URL must be a valid URL' })
   socialFacebook?: string;
 
   @ApiPropertyOptional({
     description: 'Twitter/X profile URL',
   })
   @IsOptional()
-  @IsUrl({}, { message: 'Twitter URL must be a valid URL' })
+  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Twitter URL must be a valid URL' })
   socialTwitter?: string;
 
   @ApiPropertyOptional({
     description: 'Website URL',
   })
   @IsOptional()
-  @IsUrl({}, { message: 'Website URL must be a valid URL' })
+  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Website URL must be a valid URL' })
   socialWebsite?: string;
 
   @ApiPropertyOptional({

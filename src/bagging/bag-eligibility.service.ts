@@ -5,6 +5,7 @@ import {
   CustomOrderSourceType,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { resolveProductPrice } from 'src/common/pricing/product-price';
 import {
   BRAND_ORDER_VERIFICATION_MESSAGE,
   isBrandStoreVerified,
@@ -1002,15 +1003,19 @@ export class BagEligibilityService {
     );
   }
 
+  /**
+   * The bag shows the price checkout will charge. A sale only counts when it
+   * is above zero, below the list price and inside its window, which is the
+   * canonical rule in `resolveProductPrice`.
+   */
   private effectiveProductPrice(product: any): number {
-    const now = new Date();
-    const salePrice =
-      product.salePrice &&
-      (!product.saleStartAt || product.saleStartAt <= now) &&
-      (!product.saleEndAt || product.saleEndAt >= now)
-        ? Number(product.salePrice)
-        : null;
-    return Number(salePrice ?? product.price ?? 0);
+    const resolved = resolveProductPrice({
+      price: product.price ?? 0,
+      salePrice: product.salePrice,
+      saleStartAt: product.saleStartAt,
+      saleEndAt: product.saleEndAt,
+    });
+    return resolved ? resolved.effectivePrice.toNumber() : 0;
   }
 
   private resolveProductMedia(
