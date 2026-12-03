@@ -5,9 +5,9 @@ CREATE TABLE "IdentityCustomer" (
  environment text NOT NULL CHECK(environment='test'), code text, "providerId" text,
  UNIQUE(subject, provider, merchant, environment), UNIQUE(provider, merchant, environment, code), UNIQUE(provider, merchant, environment, "providerId")
 );
-CREATE UNIQUE INDEX "BrandVerificationAttempt_id_brandId_key" ON "BrandVerificationAttempt"(id,"brandId");
+CREATE UNIQUE INDEX "BrandVerificationAttempt_id_brandId_key" ON "BrandVerificationAttempt"("_id","brandId");
 CREATE TABLE "BrandIdentityApplicant" (
- "applicationId" uuid PRIMARY KEY REFERENCES "BrandVerificationAttempt"(id) ON DELETE CASCADE,
+ "applicationId" uuid PRIMARY KEY REFERENCES "BrandVerificationAttempt"("_id") ON DELETE CASCADE,
  subject uuid NOT NULL REFERENCES "User"("_id") ON DELETE CASCADE,
  "nominatedBy" uuid NOT NULL REFERENCES "User"("_id") ON DELETE CASCADE,
  capacity text NOT NULL CHECK(capacity IN ('LEGAL_OWNER','DIRECTOR','AUTHORIZED_REPRESENTATIVE')),
@@ -23,7 +23,7 @@ CREATE TABLE "BrandIdentityCheck" (
  "expiresAt" timestamptz, "deleteAfter" timestamptz NOT NULL, "verifiedAt" timestamptz,
  state text NOT NULL CHECK(state IN ('CREATED','PENDING','VERIFIED','FAILED','UNKNOWN','REVIEW','SUPERSEDED')),
  reason text, attributes jsonb NOT NULL DEFAULT '{}', "inputKey" text NOT NULL,
- FOREIGN KEY ("applicationId","brandId") REFERENCES "BrandVerificationAttempt"(id,"brandId") ON DELETE CASCADE
+ FOREIGN KEY ("applicationId","brandId") REFERENCES "BrandVerificationAttempt"("_id","brandId") ON DELETE CASCADE
 );
 CREATE UNIQUE INDEX "BrandIdentityCheck_current" ON "BrandIdentityCheck"("applicationId","customerId") WHERE state <> 'SUPERSEDED';
 CREATE UNIQUE INDEX "BrandIdentityCheck_submitting" ON "BrandIdentityCheck"("customerId") WHERE state IN ('CREATED','PENDING','UNKNOWN');

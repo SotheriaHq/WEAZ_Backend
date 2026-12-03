@@ -1,3 +1,4 @@
+import { reconcileIdentity } from './identity-reconciliation';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { BrandVerificationStatus, NotificationType } from '@prisma/client';
@@ -15,6 +16,11 @@ export class BrandVerificationCronService {
     private readonly notifications: NotificationsService,
     private readonly emailService: EmailService,
   ) {}
+
+  @Cron(CronExpression.EVERY_MINUTE)
+  async reconcileIdentityResults() {
+    await reconcileIdentity(this.prisma);
+  }
 
   @Cron(CronExpression.EVERY_HOUR)
   async expireIdentityEvidence() {

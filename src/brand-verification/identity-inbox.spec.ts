@@ -5,7 +5,7 @@ describe('merchant-scoped identity inbox',()=>{
  KYC_CONSENT_VERSION:'v1',KYC_PROCESSING_APPROVAL:'fixture',KYC_ACTIVE_KEY_ID:'v1',KYC_HMAC_KEY_v1:'a'.repeat(64),KYC_RETENTION_HOURS:'1'};});
  afterEach(()=>{process.env=saved;});
  it.each(['customeridentification.failed','customeridentification.success'])('quarantines %s with no financial or verification update',async event=>{
- const tx={$queryRaw:jest.fn().mockResolvedValue([{id:'fixture'}]),$executeRaw:jest.fn()};
+ const tx={$queryRaw:jest.fn().mockResolvedValueOnce([{id:'fixture'}]).mockResolvedValueOnce([]),$executeRaw:jest.fn()};
  const data={customer_code:'CUS_fixture',customer_id:'1',identification:{bvn:'SENSITIVE_INPUT'}};
  await recordIdentityEvent(tx as never,'sandbox',{event,data});
  const sql=JSON.stringify(tx.$executeRaw.mock.calls);

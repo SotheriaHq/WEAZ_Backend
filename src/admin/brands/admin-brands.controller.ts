@@ -1,6 +1,7 @@
 import {
   Controller,
   Header,
+  ParseUUIDPipe,
   Get,
   Post,
   Patch,
@@ -135,6 +136,19 @@ export class AdminBrandsController {
   @Header('Cache-Control', 'private, no-store')
   async getVerificationDetails(@Param('id') id: string, @Req() req: Request & { user: { id: string } }) {
     return this.brandVerificationService.getDetails(id, req.user.id);
+  }
+
+  @Get(':id/verification/identity')
+  @Header('Cache-Control','private, no-store')
+  @RequirePermissions(ADMIN_PERMISSIONS.BRANDS_VERIFY)
+  identityHistory(@Param('id',ParseUUIDPipe) id:string,@Req() req:Request & {user:{id:string}}) {
+    return this.brandVerificationService.identityHistory(id,req.user.id);
+  }
+
+  @Post(':id/verification/identity/:attemptId/reverify')
+  @RequirePermissions(ADMIN_PERMISSIONS.BRANDS_VERIFY)
+  reverify(@Param('id',ParseUUIDPipe) id:string,@Param('attemptId',ParseUUIDPipe) attempt:string,@Req() req:Request & {user:{id:string}}) {
+    return this.brandVerificationService.requestIdentityReverification(id,req.user.id,attempt);
   }
 
   @Post(':id/verification/reveal-nin')

@@ -16,16 +16,16 @@ async function rehearse() {
     await client.query(`CREATE TYPE "AdminAuditAction" AS ENUM ('ADMIN_VERIFICATION_CLAIM');
       CREATE TABLE "User"("_id" uuid PRIMARY KEY);
       CREATE TABLE "Brand"("_id" uuid PRIMARY KEY);
-      CREATE TABLE "BrandVerificationAttempt"(id uuid PRIMARY KEY,"brandId" uuid NOT NULL);
+      CREATE TABLE "BrandVerificationAttempt" (LIKE public."BrandVerificationAttempt" INCLUDING ALL);
     `);
-    for (const migration of ['20261202190000_verification_reveal','20261202200000_brand_identity']) {
+    for (const migration of ['20261202190000_verification_reveal','20261202200000_brand_identity','20261202203000_invalidate_brand_identity']) {
       const sql = fs.readFileSync('prisma/migrations/'+migration+'/migration.sql','utf8');
       await client.query(sql.replace(/^BEGIN;/,'').replace(/COMMIT;\s*$/,''));
     }
     const [person,brand,application,customer] = Array.from({length:4},() => randomUUID());
     await client.query('INSERT INTO "User" VALUES ($1)',[person]);
     await client.query('INSERT INTO "Brand" VALUES ($1)',[brand]);
-    await client.query('INSERT INTO "BrandVerificationAttempt" VALUES ($1,$2)',[application,brand]);
+    await client.query('INSERT INTO "BrandVerificationAttempt"("_id","brandId","attemptNumber",status,"updatedAt") VALUES ($1,$2,1,\'PENDING\',now())',[application,brand]);
     assert.equal((await client.query('SELECT count(*) n FROM "BrandIdentityCheck"')).rows[0].n,'0');
     await client.query(`INSERT INTO "IdentityCustomer"(id,subject,provider,merchant,environment)
       VALUES($1,$2,'PAYSTACK','fixture','test')`,[customer,person]);
@@ -43,7 +43,9 @@ async function rehearse() {
     await client.query('ROLLBACK TO SAVEPOINT duplicate');
     await client.query(`UPDATE "BrandIdentityCheck" SET state='SUPERSEDED'`);
     await submit();
-    console.log('PASS: both migrations, historical application, duplicate guard and superseding');
+    await client.query('INSERT INTO "BrandVerificationAttempt"("_id","brandId","attemptNumber",status,"updatedAt") VALUES ($1,$2,2,\'PENDING\',now())',[randomUUID(),brand]);
+    assert.equal((await client.query(`SELECT count(*) n FROM "BrandIdentityCheck" WHERE state<>'SUPERSEDED'`)).rows[0].n,'0');
+    console.log('PASS: migration chain, historical application, duplicate guard and superseding');
   } finally { await client.query('ROLLBACK'); await client.end(); }
 }
 rehearse().catch(e=>{console.error(e.code || e.name);process.exitCode=1;});

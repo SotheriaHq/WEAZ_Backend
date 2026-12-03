@@ -1,10 +1,10 @@
 import { startIdentityCheck } from './identity-submission';
-import { Body, Controller, ForbiddenException, Header, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, ForbiddenException, Header, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guard/jwt-auth.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { nominateIdentityApplicant } from './identity-application';
-import { identityControls } from './paystack-identity';
+import { identityStatus, collectionReady } from './identity-status';
 
 type Actor = { user: { id: string } };
 
@@ -12,6 +12,22 @@ type Actor = { user: { id: string } };
 @UseGuards(JwtAuthGuard)
 export class BrandIdentityController {
   constructor(private readonly prisma: PrismaService) {}
+
+  @Get('status')
+  @Header('Cache-Control','private, no-store')
+  status(@Param('brandId',ParseUUIDPipe) brandId:string,@Req() req:Actor) {
+    return identityStatus(this.prisma,brandId,req.user.id);
+  }
+
+  @Post('retry')
+  @Header('Cache-Control','private, no-store')
+  async retry(@Param('brandId',ParseUUIDPipe) brandId:string,@Req() req:Actor) {
+    if(!collectionReady()) throw new ForbiddenException('Verification unavailable');
+    await this.prisma.$executeRaw`UPDATE "BrandIdentityCheck" a SET state='SUPERSEDED', reason='APPLICANT_CORRECTION'
+      FROM "IdentityCustomer" c WHERE a."customerId"=c.id AND c.subject=${req.user.id}::uuid
+      AND a."brandId"=${brandId}::uuid AND a.state='FAILED'`;
+    return {recorded:true};
+  }
 
   @Post('attempts')
   @Header('Cache-Control','private, no-store')
@@ -37,7 +53,7 @@ export class BrandIdentityController {
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   async nominate(@Param('brandId', ParseUUIDPipe) brandId: string,
     @Body('subject', ParseUUIDPipe) subject: string, @Body('applicationId', ParseUUIDPipe) applicationId: string, @Req() req: Actor) {
-    if (!identityControls().collection) throw new ForbiddenException('Verification unavailable');
+    if (!collectionReady()) throw new ForbiddenException('Verification unavailable');
     await this.prisma.$transaction(tx => nominateIdentityApplicant(tx,brandId,req.user.id,subject,applicationId));
     return { recorded: true };
   }

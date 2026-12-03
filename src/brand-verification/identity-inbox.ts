@@ -24,7 +24,12 @@ export async function recordIdentityEvent(tx: Prisma.TransactionClient, merchant
     AND merchant=${merchant} AND environment='test' AND code=${data.customer_code} AND "providerId"=${id}`;
   // The published event has no reliable attempt ID. Even a single currently open application
   // cannot prove causation. Leave attemptId NULL and never advance any application from this receipt.
-  const disposition=rows.length===1?'CORRELATION_REQUIRED':'UNKNOWN_CUSTOMER';
+  if (rows.length) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'kyc:event:'+rows[0].id},0))`;
+  }
+  const opposite=rows.length ? await tx.$queryRaw<{digest:string}[]>`SELECT digest FROM "IdentityEventReceipt"
+    WHERE "customerId"=${rows[0].id}::uuid AND merchant=${merchant} AND outcome<>${outcome} LIMIT 1` : [];
+  const disposition=opposite.length?'CONFLICTING_EVENTS':rows.length===1?'CORRELATION_REQUIRED':'UNKNOWN_CUSTOMER';
   await tx.$executeRaw`INSERT INTO "IdentityEventReceipt"(digest,merchant,environment,"customerId",outcome,disposition,"deleteAfter")
     SELECT ${digest},${merchant},'test',${rows[0]?.id??null}::uuid,${outcome},${disposition},
     now()+${policyNumber('KYC_RETENTION_HOURS')}*interval '1 hour'

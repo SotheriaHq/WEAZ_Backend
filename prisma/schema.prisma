@@ -3437,7 +3437,7 @@ model BrandVerificationAttempt {
 
   physicalVerification BrandPhysicalVerification?
 
-  @@unique([id, brandId])
+  @@unique([id, brandId], map: "BrandVerificationAttempt_id_brandId_key")
   @@unique([brandId, attemptNumber])
   @@index([brandId, submittedAt])
   @@index([submittedAt])

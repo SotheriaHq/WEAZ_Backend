@@ -1,3 +1,5 @@
+import { identityHistory, requestIdentityReverification } from './identity-review';
+import { guardIdentityApproval } from './identity-approval';
 import { projectDraft } from './identity-privacy';
 import {
   BadRequestException,
@@ -1018,6 +1020,14 @@ export class BrandVerificationService {
     };
   }
 
+  identityHistory(brandId:string,reviewer:string) {
+    return identityHistory(this.prisma,brandId,reviewer);
+  }
+
+  requestIdentityReverification(brandId:string,reviewer:string,id:string) {
+    return requestIdentityReverification(this.prisma,brandId,reviewer,id);
+  }
+
   async revealNin(brandId: string, adminId: string) {
     return this.prisma.$transaction(async tx => {
       const rows = await tx.$queryRaw<{ id: string }[]>`
@@ -1350,6 +1360,7 @@ export class BrandVerificationService {
         : null;
 
     await this.prisma.$transaction(async (tx) => {
+      if (decision === 'APPROVED') await guardIdentityApproval(tx, brandId, latestAttempt.id);
       const result = await tx.brand.updateMany({
         where: {
           id: brandId,
