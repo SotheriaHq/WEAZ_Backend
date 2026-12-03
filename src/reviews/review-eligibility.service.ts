@@ -18,6 +18,7 @@ import { FeatureFlagsService } from 'src/admin/feature-flags/feature-flags.servi
 import { PrismaService } from 'src/prisma/prisma.service';
 import { CreateReviewDto } from './dto';
 import { REVIEW_ERRORS, REVIEW_FEATURE_FLAGS } from './review.constants';
+import { findStaffBrandIds } from './brand-affiliation';
 
 type ReviewPromptClient = PrismaService | Prisma.TransactionClient;
 
@@ -80,9 +81,17 @@ export class ReviewEligibilityService {
       return [];
     }
 
+    const staffBrandIds = await findStaffBrandIds(this.prisma, order.buyerId, [
+      order.brandId,
+      ...order.orderItems.map((item) => item.brandId),
+    ]);
     const prompts = [];
     for (const item of order.orderItems) {
-      if (!item.productId || item.product?.brand?.ownerId === order.buyerId) {
+      if (
+        !item.productId ||
+        item.product?.brand?.ownerId === order.buyerId ||
+        staffBrandIds.has(item.brandId)
+      ) {
         continue;
       }
 
@@ -113,7 +122,10 @@ export class ReviewEligibilityService {
       }
     }
 
-    if (order.brand.ownerId !== order.buyerId) {
+    if (
+      order.brand.ownerId !== order.buyerId &&
+      !staffBrandIds.has(order.brandId)
+    ) {
       prompts.push(
         await this.upsertBrandOrderPrompt(this.prisma, {
           buyerId: order.buyerId,
@@ -149,7 +161,11 @@ export class ReviewEligibilityService {
       return [];
     }
 
-    if (order.brand.ownerId === order.buyerId) {
+    if (
+      order.brand.ownerId === order.buyerId ||
+      (await findStaffBrandIds(this.prisma, order.buyerId, [order.brandId]))
+        .size > 0
+    ) {
       return [];
     }
 
@@ -219,6 +235,10 @@ export class ReviewEligibilityService {
     }
 
     const completed = this.isCompletedPaidStandardOrder(order);
+    const staffBrandIds = await findStaffBrandIds(this.prisma, userId, [
+      order.brandId,
+      ...order.orderItems.map((item) => item.brandId),
+    ]);
     const reviews = await this.prisma.review.findMany({
       where: { reviewerId: userId, OR: [
         { orderItemId: { in: order.orderItems.map((item) => item.id) }, targetType: { in: [ReviewTargetType.PRODUCT, ReviewTargetType.COLLECTION] } },
@@ -249,6 +269,7 @@ export class ReviewEligibilityService {
           completed &&
           Boolean(item.productId) &&
           item.product?.brand?.ownerId !== userId &&
+          !staffBrandIds.has(item.brandId) &&
           !reviewed.has(`${ReviewTargetType.PRODUCT}:${item.id}`),
         reason: completed ? undefined : REVIEW_ERRORS.NOT_ELIGIBLE,
       });
@@ -260,6 +281,7 @@ export class ReviewEligibilityService {
           eligible:
             completed &&
             item.product?.brand?.ownerId !== userId &&
+            !staffBrandIds.has(item.brandId) &&
             !reviewed.has(`${ReviewTargetType.COLLECTION}:${item.id}`),
           reason: completed ? undefined : REVIEW_ERRORS.NOT_ELIGIBLE,
         });
@@ -274,6 +296,7 @@ export class ReviewEligibilityService {
       eligible:
         completed &&
         order.brand.ownerId !== userId &&
+        !staffBrandIds.has(order.brandId) &&
         !reviews.some((review) => review.targetType === ReviewTargetType.BRAND),
       reason: completed ? undefined : REVIEW_ERRORS.NOT_ELIGIBLE,
     });
@@ -305,6 +328,9 @@ export class ReviewEligibilityService {
     }
 
     const completed = this.isCompletedPaidCustomOrder(order);
+    const affiliated =
+      order.brand.ownerId === userId ||
+      (await findStaffBrandIds(this.prisma, userId, [order.brandId])).size > 0;
     const targetType =
       order.sourceType === CustomOrderSourceType.DESIGN
         ? ReviewTargetType.DESIGN
@@ -331,7 +357,7 @@ export class ReviewEligibilityService {
           ...base,
           eligible:
             completed &&
-            order.brand.ownerId !== userId &&
+            !affiliated &&
             !(await this.hasDuplicateReview(userId, base)),
           reason: completed ? undefined : REVIEW_ERRORS.NOT_ELIGIBLE,
         },
@@ -342,7 +368,7 @@ export class ReviewEligibilityService {
           targetType: ReviewTargetType.BRAND,
           eligible:
             completed &&
-            order.brand.ownerId !== userId &&
+            !affiliated &&
             !(await this.hasDuplicateReview(userId, {
               brandId: order.brandId,
               customOrderId: order.id,
@@ -559,6 +585,11 @@ export class ReviewEligibilityService {
     }
 
     if (brand.ownerId === userId) {
+      throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
+    }
+
+    // OD-FG-2: staff of the brand may buy from it but not review it.
+    if ((await findStaffBrandIds(this.prisma, userId, [brandId])).size > 0) {
       throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
     }
   }
