@@ -12,6 +12,7 @@ import {
 import { LoginCodePurpose, UserType } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { LegalAcceptanceInputDto } from 'src/legal/dto/legal-acceptance.dto';
+import { IsNotReservedName } from '../../common/decorators/is-not-reserved-name.decorator';
 
 const trimString = (value: unknown) =>
   typeof value === 'string' ? value.trim() : value;
@@ -36,6 +37,7 @@ export class GoogleAuthDto {
   @IsOptional()
   @IsString()
   @Transform(({ value }) => trimString(value))
+  @IsNotReservedName()
   brandFullName?: string;
 
   @IsOptional()

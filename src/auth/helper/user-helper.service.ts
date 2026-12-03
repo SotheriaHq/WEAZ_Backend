@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { isReservedName } from '../../common/decorators/is-not-reserved-name.decorator';
 
 // Helper service for generating usernames and Industri numbers
 @Injectable()
@@ -26,7 +27,9 @@ export class UserHelperService {
     // Base candidate: first initial + last name, trimmed to max 12 chars
     const baseRaw = `${f.slice(0, 1)}${l}`;
     const MAX = 12;
-    const base = baseRaw.slice(0, MAX) || f || l || 'user';
+    const candidateBase = baseRaw.slice(0, MAX) || f || l || 'user';
+    // OD-FG-1: never hand out a name that poses as the platform.
+    const base = isReservedName(candidateBase) ? 'user' : candidateBase;
 
     // Try base, then append numbers; avoid hyphens unless necessary
     if (await this.isUsernameAvailable(base)) return base;
@@ -52,7 +55,10 @@ export class UserHelperService {
         .replace(/[^a-z0-9]/g, '');
 
     const raw = clean(brandFullName);
-    const base = raw.slice(0, 14) || 'brand';
+    // OD-FG-1: truncation can turn an allowed brand name into a reserved one
+    // ("The Aru Official Store" -> "thearuofficial"), so check the slug too.
+    const slug = raw.slice(0, 14) || 'brand';
+    const base = isReservedName(slug) ? 'brand' : slug;
     if (await this.isUsernameAvailable(base)) return base;
 
     for (let i = 1; i <= 9999; i++) {
