@@ -98,7 +98,9 @@ export function serializeJsonLdForHtml(value: unknown): string {
  * qualify: store setup also stores bare handles, and no other scheme belongs
  * in `sameAs`.
  */
-export function toPublicHttpUrl(value: string | null | undefined): string | null {
+export function toPublicHttpUrl(
+  value: string | null | undefined,
+): string | null {
   const trimmed = value?.trim();
   if (!trimmed) return null;
   try {

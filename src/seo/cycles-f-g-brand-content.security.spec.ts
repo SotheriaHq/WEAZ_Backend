@@ -129,6 +129,8 @@ describe('CYCLE-G-G10-02 brand social links accept only handles, domains and htt
     ['socialInstagram', 'vbscript:msgbox'],
     ['socialFacebook', '<img src=x>'],
     ['socialTwitter', 'aru com'],
+    ['socialWebsite', '\u0001javascript:alert(1)'],
+    ['socialWebsite', 'https://aru.com/\u0000x'],
   ])('store setup rejects %s = %s', (field, value) => {
     expect(storeErrors(field, value)).not.toHaveLength(0);
   });
