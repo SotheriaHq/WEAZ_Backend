@@ -1,63 +1,165 @@
-# PAY-P02-IMP — implementation checkpoint
+# PAY-P02-IMP — Brand identity verification
+3 December 2026 · SIT preparation · implementation/pay-p02-brand-identity-verification
 
 ## A. Executive summary
 
-Group A backend privacy checks passed. Group B transport checks passed. Group C binding and migration rehearsal is active. The local backend and web branches are both named implementation/pay-p02-brand-identity-verification. Backend implementation 81946af descends from audit 98c5671 and Phase 1 b1414f4, including current backend SIT ee4ba5f009656c0f9e9f29ac8e4ba7bbaf439745. Web implementation eeed3d9 starts at SIT 21e7a21d30c185078a5d202787f37f7bf9814273. Mobile baseline is 91d5e080ef321ef2ee4d10c683086e6f09965d04. All three SIT refs were fetched. Only local branches received changes.
+The implementation adds personal identity evidence to ARU's brand application and preserves the existing documentary, administrative and physical or video decisions. Collection, provider execution and mandatory approval enforcement default to disabled. Development used synthetic fixtures. No real identity information was submitted, no merchant was switched and no deployment was performed.
+
+The backend retains Phase 1 b1414f4 and Phase 2 audit 98c5671. Initial SIT revisions were backend ee4ba5f, web 21e7a21 and mobile 91d5e08. The final integration fetched backend 8fdfd63, web b04ad5d and mobile c3478b1. The newer backend SIT included the financial security implementation. The integration preserves the merchant-bound refund checks and adopts SIT's migration identity for its identical late-capture SQL. The owner subsequently authorized merging the implementation into local SIT.
 
 ## B. Finding resolution
 
-F004 and F005 are partial. Administrative detail now has an explicit response projection, restricted evidence, server-side masking, an assigned-reviewer reveal endpoint and transactional audit. Raw attempt records were removed from the owner status response. The generic admin brand detail now selects allowed fields. F001 is partial (guarded transport and synthetic coverage); F002 is in progress. F003 and F006–F009 are pending subsequent groups.
+|Finding|Status|Files and implementation|Validation and limits|
+|---|---|---|---|
+|F001|Partial|paystack-identity.ts and identity-reconciliation.ts provide a closed sandbox adapter and attributable-result handling.|Synthetic transport and reconciliation tests. Marketplace eligibility, fixture, name provenance and genuine terminal results await Paystack.|
+|F002|Fixed locally|schema.prisma, identity-application.ts and identity-submission.ts bind an active nominated natural person, capacity, scoped customer, brand and current application.|PostgreSQL checked the composite foreign key, revision invalidation and unique current attempt.|
+|F003|Partial|payment.service.ts, admin-payouts.service.ts and identity-inbox.ts isolate signed events. Customer codes alone produce quarantined receipts.|Inbox, payment migration and PostgreSQL checks. A trusted per-attempt correlation method is an external dependency.|
+|F004|Fixed locally|Brand administrative services and review page whitelist fields, mask NIN server-side, restrict document access and audit assigned-reviewer reveal.|Backend privacy, verification regression and web reveal tests.|
+|F005|Partial|identity-privacy.ts, identity-submission.ts, identity controller, expiry job and Studio form protect raw inputs and evidence.|Draft projection, key rotation, withdrawal, deletion and transient-input checks. Consent and retention terms await approval.|
+|F006|Fixed locally|identity-approval.ts guards document approval and final physical/video approval inside their transactions.|Approval tests, document and physical regression suites and a PostgreSQL proof. Historical transition policy is outstanding.|
+|F007|Partial|identity-names.ts and identity-policy.ts separate named components, natural persons and corporate review.|Synthetic name and capacity tests. Authoritative provider attributes still require acceptance.|
+|F008|Partial|PersonalIdentityCheck.tsx, IdentityReviewHistory.tsx and the existing Studio and review pages support status, consent, correction and review.|Web tests and mobile contracts. Physical device validation remains outstanding.|
+|F009|Fixed locally|identity-result.ts offers a purpose- and scope-bound internal version 1 read.|Synthetic scoped-read and PostgreSQL checks. Future payout destination ownership requires its own evidence.|
 
-Changed backend files:
-- prisma/migrations/20261202190000_verification_reveal/migration.sql
-- prisma/schema.prisma
-- src/admin/brands/admin-brands.controller.ts
-- src/admin/brands/admin-brands.service.ts
-- src/brand-verification/brand-verification.service.spec.ts
-- src/brand-verification/brand-verification.service.ts
-- src/brand-verification/verification-privacy.spec.ts
+## C. Identity lifecycle
 
-Changed web files:
-- src/api/AdminApi.ts
-- src/pages/admin/AdminBrandVerificationReviewPage.tsx
-## C–E. Identity, privacy and activation
+Group A restricted the administrative and applicant response projections. Group B added four scoped Paystack operations. POST /customer creates the mapping, GET /customer/:customer_code retrieves an explicitly bound profile, POST /customer/:customer_code/identification submits a linked personal account and GET /bank/resolve resolves an account name. The adapter uses a fixed HTTPS host, rejects redirects, times out at five seconds, retries a transient read once and treats uncertain writes as requiring reconciliation. A 429 produces a sanitized reason. Customer creation and HTTP 202 provide no positive identity evidence.
 
-No BVN collection, provider request, identity consent workflow or verification enforcement was introduced. A full NIN can be requested only through the review endpoint, which checks BRANDS_VERIFY, locks the assigned active review and records access before returning evidence. The page requests it on explicit confirmation. Standard responses omit full NIN. Complete the remaining response and consumer checks before classifying this fix as verified. Transport configuration is documented in the Group B checkpoint below.
+Groups C–E bind each attempt to an explicitly nominated active user. The same person may represent multiple brands. The brand owner can nominate a director or representative separately. Admission establishes consent and the attempt before external dispatch. A keyed fingerprint binds the names, identity inputs and application. Repeat submissions with matching inputs return the existing attempt. Durable deadlines move stalled requests to UNKNOWN. New application revisions, material changes, withdrawal or controlled reverification supersede the previous result.
 
-## F. Migration
+Authenticated success and failure callbacks use a dedicated, merchant-scoped digest inbox before financial processing. The stored receipt excludes the raw body. Missing customer bindings, ambiguous correlation and conflicting outcomes go to review. A callback may arrive before the submission response. Even then a customer code cannot identify which attempt it concerns. Only an independently attributed attempt can enter reconciliation. There is no public or admin operation to mark an event correlated. The successful rehearsal uses a synthetic database fixture for that step.
 
-20261202190000_verification_reveal adds an audit action enum value after Phase 1. It requires no historical changes. Rehearsal remains pending. No migration was applied to SIT.
+Groups F–H compare the separately named first and last components of a post-success profile against the frozen application. Comparison normalizes Unicode, case, whitespace and equivalent typography. Initials, swapped names, ambiguous compound components and conflicting middle names require review. Material first/last mismatches fail. Missing authoritative middle names remain unavailable. A correlated success concerns the submitted personal account. The provider's ordinary customer profile still requires confirmation as a source of authoritative names before activation.
 
-## G–H. Client and validation
+Personal and corporate policies preserve NIN, CAC, documentary evidence, representative authority and the visit or video decision. A personal success cannot establish company ownership, directorship or authority. Both approval transitions reacquire locks, check the current revision, applicant, active subject, merchant, consent, policy, mandatory attributes and expiry when enforcement is enabled.
 
-Web review code was edited. Mobile work and the Android build are pending. Backend and web git diff --check passed. The machine-wide resource guard declined two requests to launch the focused privacy suite at 83% RAM, above its 82% starting ceiling. Those launch attempts started no tests. Subsequent runs are recorded below.
+## D. Privacy and access
 
-Resume Group A on these existing branches. After checking for other heavy jobs and physical memory, run each command separately from the backend implementation checkout:
+Assigned reviewers with verification permission can explicitly reveal the NIN. The backend records the reveal before responding. Standard history and general administrative projections omit the raw NIN. Full BVN and linked account inputs exist transiently for dispatch. Drafts use an allowlist. The form clears raw fields on submission, page hide, backgrounding and unmount. Backend limits apply to the subject, brand, merchant and request route. The hourly cleanup enforces configured deadlines, removes expired receipts and attempts, and removes orphaned customer mappings. Withdrawal clears fingerprints and attributes and invalidates downstream use. Legacy documentary evidence remains governed by its existing policies.
 
-    node --max-old-space-size=640 node_modules/jest/bin/jest.js --config scripts/jest-paystack.config.cjs --runInBand --runTestsByPath src/brand-verification/verification-privacy.spec.ts
-    node --max-old-space-size=640 node_modules/jest/bin/jest.js --config scripts/jest-paystack.config.cjs --runInBand --runTestsByPath src/brand-verification/brand-verification.service.spec.ts
+**Proposed applicant wording for owner and privacy review.** “I agree that ARU may send my legal name, BVN and linked personal bank account details to Paystack to check my identity for this brand application. ARU will keep the outcome and verification evidence for the period stated in the Privacy Policy. I can withdraw my consent in verification settings. Withdrawal stops ARU using this result for verification.” Approve exact wording, purpose, processor terms, lawful basis, retention, withdrawal consequences and matching Privacy Policy and Terms before displaying it.
 
-Validate the web reveal flow, owner status consumers and generic administrative response consumers, check other evidence/history/export paths, rehearse the audit migration and run targeted types. Complete the Group A checkpoint before beginning B. Continue B through L in the assignment order.
+## E. Configuration and activation
 
-## I. External dependencies
+|Setting|Default and accepted values|
+|---|---|
+|KYC_PROVIDER_ENABLED, KYC_COLLECTION_ENABLED, KYC_ENFORCEMENT_ENABLED|Unset is off. Exact lowercase true or false only. Malformed flags prevent activation. Collection requires provider execution. Malformed enforcement blocks the guarded decision.|
+|PAYSTACK_DEPLOYMENT|Identity accepts local, test or sit with a validated Phase 1 test credential and distinct merchant identity.|
+|KYC_POLICY_VERSION, KYC_CONSENT_VERSION, KYC_PROCESSING_APPROVAL|Required approval identifiers for enabled controls. Each is 1–80 ASCII letters, digits, periods or hyphens.|
+|KYC_APPROVED_DISCLOSURE|Nonblank owner-approved text required for collection. No default.|
+|KYC_ACTIVE_KEY_ID, KYC_HMAC_KEY_<id>|Key ID is 1–24 letters, digits or underscores. Secret is 64 hex characters. Provision through secret management.|
+|KYC_PREVIOUS_KEY_IDS|Optional comma-separated previous IDs. Retain previous keys while corresponding fingerprints or receipts are valid. Provision the replacement first, then rotate the active ID and retain old IDs for deduplication. Retire after associated records expire.|
+|KYC_SUBJECT_HOURLY_LIMIT, KYC_BRAND_HOURLY_LIMIT, KYC_MERCHANT_HOURLY_ATTEMPTS|Required positive integer counts, 1–9,999,999 without leading zero. No runtime defaults. Applicant nomination and submission also have a route limit of five requests per minute.|
+|KYC_PENDING_MINUTES, KYC_RETENTION_HOURS, KYC_RESULT_VALID_HOURS|Required positive integers in the same range. Retention must exceed the pending deadline. Result expiry is bounded by deletion. The assignment sets no retention period.|
 
-Marketplace eligibility, approved fixture, signed terminal events, positive attempt correlation, authoritative names, processing terms, consent, retention and historical-brand transition policy remain open. Phase 1 still requires both merchant dashboards, signed deliveries, historical reads and business sandbox destination recreation.
+## F. Database migration results
 
-## J. Phase 3 and readiness
+Apply SIT's 20261203100000_late_capture_recovery, then 20261203110000_paystack_origin, 20261203111000_verification_reveal, 20261203112000_brand_identity and 20261203113000_invalidate_brand_identity. The earlier private Phase 1 precursor contained the same late-capture SQL under a different name. Only the SIT copy belongs in the integrated chain. Check the deployed migration ledger before release, especially on any database used to rehearse private branches. Affected tables use the existing physical "_id" key. Existing approved applications acquire no verification result or status change.
 
-No reusable Phase 3 contract has been delivered. Engineering incomplete. Code review and SIT deployment readiness pending. Genuine provider acceptance unproven. Collection and automatic verification disabled. Live payments outside scope.
-3 December: privacy scope (A) passed 3/3 focused checks and 14/14 existing verification checks, one Jest process at a time. Assigned correction fields retained in 9d2f2d8. Group B adapter e631896 passed 5/5 synthetic tests covering closed defaults, scope, 202, unknown outcome and 429. Group C schema rehearsal pending. No provider traffic.
+The three KYC migrations add a reveal audit enum value, subject/customer/attempt/receipt structures, relational and partial uniqueness constraints, and a material-change invalidation trigger. Apply migrations before starting the updated API workers. Disable execution and enforcement to roll back application functionality. Preserve audit records and evidence according to approved retention policy. Schema removal would require a separately reviewed data migration.
 
-### Provider transport checkpoint
+## G. Studio, administration and mobile
 
-The adapter uses the current sandbox merchant and provider environment, the Phase 1 credential resolver, the fixed official host, TLS, blocked redirects and a five-second request timeout. Customer create, customer fetch by bound code, linked personal account identification and bank resolution have separate result shapes. HTTP 202 means pending. Writes with uncertain results require reconciliation. Only read operations retry once on transient failure. Rate limits return a bounded-action reason and provider reset interval to the caller.
+Group I extends the existing owner-information and store verification screens and gives a separately nominated applicant an authenticated entry point. The server supplies status and disclosure. Submission is explicit. Group J displays the assigned reviewer's submitted and provider names, capacity, applicant, per-attribute status, timestamps, outstanding checks and controlled reverification. Document and physical review remain separate actions.
 
-KYC_PROVIDER_ENABLED, KYC_COLLECTION_ENABLED and KYC_ENFORCEMENT_ENABLED default to disabled. Only exact lowercase true/false values are accepted. Any malformed flag closes all controls. KYC_POLICY_VERSION, KYC_CONSENT_VERSION and KYC_PROCESSING_APPROVAL require explicit nonempty approved tokens; the approved sandbox deployment label is required. Collection also depends on execution. No settings were changed in any runtime.
+Group K uses the existing native Studio WebView. Android preview build b2a8b258-d8e3-4eaf-b066-6201fd6a8bff finished from 91d5e08. The build packages the native shell. Rendering the new web surface on a device also requires a matching web/backend environment. No attached device was available for session restoration, Android back, expired-session recovery, background/resume or interrupted-network interaction.
 
-Executed serially with the pre-existing scripts/jest-paystack.config.cjs and --runInBand --runTestsByPath:
+## H. Executed checks
 
-- src/brand-verification/verification-privacy.spec.ts: 3 passed.
-- src/brand-verification/brand-verification.service.spec.ts: 14 passed.
-- src/brand-verification/paystack-identity.spec.ts: 5 passed with mocked fetch only.
+Each Jest invocation used one process. The command prefix was `node --max-old-space-size=640 node_modules/jest/bin/jest.js --config scripts/jest-paystack.config.cjs --runInBand --runTestsByPath`. Append the paths below, one suite per run unless paired as documented. The physical suite used a 768 MB heap.
 
-All three commands used node --max-old-space-size=640 node_modules/jest/bin/jest.js --config scripts/jest-paystack.config.cjs. Zero skipped tests in these suites.
+|Suite path under src/brand-verification unless indicated|Passing tests|
+|---|---:|
+|verification-privacy.spec.ts|3|
+|brand-verification.service.spec.ts|14|
+|paystack-identity.spec.ts|5|
+|identity-privacy.spec.ts|3|
+|identity-inbox.spec.ts|2|
+|src/payment/paystack-migration.spec.ts|10|
+|identity-names.spec.ts|7|
+|identity-policy.spec.ts|3|
+|identity-approval.spec.ts|3|
+|identity-reconciliation.spec.ts|6|
+|physical-verification.service.spec.ts|30|
+
+The inbox and reconciliation pair passed 8 tests together. Counts above list distinct tests. Targeted web command: `node node_modules/vitest/vitest.mjs run --maxWorkers=1 src/__tests__/PersonalIdentityCheck.test.tsx src/__tests__/VerificationIdentityReveal.test.tsx`. The first 3-test group passed after correcting a test fixture for the review page. Subsequent results are listed below.
+
+With IDENTITY_REHEARSAL_URL bound to loopback PostgreSQL, execute `node scripts/brand-identity-migration-rehearsal.cjs` and `node -r ts-node/register/transpile-only -r tsconfig-paths/register scripts/brand-identity-lifecycle-rehearsal.cjs`. The private launch wrappers only read the local URL and reject remote hosts. The migration check rolls back all data. The lifecycle check uses a randomly named disposable schema and synthetic cases. The independent-session lock proof uses a temporary committed fixture that the script removes on completion.
+
+Targeted compiler command in each app: `node --max-old-space-size=1536 node_modules/typescript/bin/tsc -p scripts/tsconfig.brand-identity.json --pretty false`. Schema command: `node node_modules/prisma/build/index.js validate`. Mobile contracts: `node scripts/test-studio-warm-entry-contract.cjs` and `node scripts/test-studio-nav-latency-contract.js`. Android command: `eas build --platform android --profile preview --non-interactive --no-wait`. The device-only scenarios and approved Paystack acceptance cases were outside the available fixtures.
+
+## I. Acceptance blockers and readiness
+
+The business account needs confirmation of standalone marketplace eligibility, an approved non-personal sandbox fixture, genuine signed terminal events, dependable per-attempt correlation, and confirmation of authoritative profile names. The prior HTTP 400 fixture was not repeated. Provider processing terms, lawful basis, versioned consent, retention and a transition policy for already-approved brands also await approval. Phase 1 still requires old and business merchant dashboard reconciliation, signed sandbox deliveries and recreation and checking of business-sandbox destinations. SIT is the only deployment environment.
+
+Engineering and code review status follow the final integration results below. SIT rollout requires separate owner authorization and a migration ledger check. Genuine Paystack acceptance is outstanding. Collection and automatic identity verification remain disabled. Live payments are outside the assignment.
+
+## J. Phase 3 handover
+
+Group L provides readPersonalIdentityResult(tx, actor, binding). The internal caller supplies the authenticated subject separately. A version 1 result requires matching person, brand, current application and revision, attempt, payout-independent purpose brand-kyc, active merchant, sandbox environment, policy and consent versions, and fresh, unwithdrawn evidence. Eligible results expose the evidence ID, subject, verification and expiry timestamps, personal identity VERIFIED and payoutDestinationOwnership UNAVAILABLE. Other inputs return null. A bank destination change requires a fresh ownership check in the future payout phase. The contract creates no bank account, recipient, subaccount, transfer or eligibility grant.
+
+## Files changed for PAY-P02-IMP
+
+Backend
+
+- `docs/audits/PAY-P02-IMP.md`
+- `prisma/migrations/20261203110000_paystack_origin/migration.sql`
+- `prisma/migrations/20261203111000_verification_reveal/migration.sql`
+- `prisma/migrations/20261203112000_brand_identity/migration.sql`
+- `prisma/migrations/20261203113000_invalidate_brand_identity/migration.sql`
+- `prisma/schema.prisma`
+- `scripts/brand-identity-lifecycle-rehearsal.cjs`
+- `scripts/brand-identity-migration-rehearsal.cjs`
+- `scripts/paystack-origin-rehearsal.cjs`
+- `scripts/tsconfig.brand-identity.json`
+- `src/admin/brands/admin-brands.controller.ts`
+- `src/admin/brands/admin-brands.service.ts`
+- `src/admin/payouts/admin-payouts.service.ts`
+- `src/brand-verification/brand-identity.controller.ts`
+- `src/brand-verification/brand-verification-cron.service.ts`
+- `src/brand-verification/brand-verification.module.ts`
+- `src/brand-verification/brand-verification.service.spec.ts`
+- `src/brand-verification/brand-verification.service.ts`
+- `src/brand-verification/identity-application.ts`
+- `src/brand-verification/identity-approval.spec.ts`
+- `src/brand-verification/identity-approval.ts`
+- `src/brand-verification/identity-inbox.spec.ts`
+- `src/brand-verification/identity-inbox.ts`
+- `src/brand-verification/identity-names.spec.ts`
+- `src/brand-verification/identity-names.ts`
+- `src/brand-verification/identity-policy.spec.ts`
+- `src/brand-verification/identity-policy.ts`
+- `src/brand-verification/identity-privacy.spec.ts`
+- `src/brand-verification/identity-privacy.ts`
+- `src/brand-verification/identity-reconciliation.spec.ts`
+- `src/brand-verification/identity-reconciliation.ts`
+- `src/brand-verification/identity-result.ts`
+- `src/brand-verification/identity-review.ts`
+- `src/brand-verification/identity-status.ts`
+- `src/brand-verification/identity-submission.ts`
+- `src/brand-verification/paystack-identity.spec.ts`
+- `src/brand-verification/paystack-identity.ts`
+- `src/brand-verification/physical-verification.service.ts`
+- `src/brand-verification/verification-privacy.spec.ts`
+- `src/payment/payment.service.ts`
+
+Web
+
+- `scripts/tsconfig.brand-identity.json`
+- `src/App.tsx`
+- `src/__tests__/PersonalIdentityCheck.test.tsx`
+- `src/__tests__/VerificationIdentityReveal.test.tsx`
+- `src/api/AdminApi.ts`
+- `src/components/admin/IdentityReviewHistory.tsx`
+- `src/components/studio/verification/PersonalIdentityCheck.tsx`
+- `src/pages/admin/AdminBrandVerificationReviewPage.tsx`
+- `src/pages/studio/store/StoreVerificationPage.tsx`
+- `src/pages/studio/store/VerificationWizardPage.tsx`
+
+Mobile used the existing shared Studio routes. The corresponding operational records are the workspace audit copy, project-memory/INDEX.md, KNOWN_ISSUES.md, WORK_QUEUE.md and SESSION_ARCHIVE/2026-12-03_pay-p02-imp.md.
+
+## Integration verification checkpoint
+
+The initial 86 distinct backend tests and initial targeted backend/web type checks, schema validation and the two loopback rehearsals passed on the Paystack branch. The physical suite ran independently. On integrated local SIT the updated web suite passed 5/5, and the PostgreSQL lifecycle rehearsal passed, including overlapping submission, expiry, withdrawal, key rotation, retention and two independent sessions contending on the approval lock. A repeat backend compiler run was stopped by the memory guard at 88% system RAM. Treat final integrated type checks as pending until their results below.
+
+Local branch cleanup integrated older work and preserved pre-cleanup tips under refs/archive/sit-cleanup-20261203. The local primary repositories contain only SIT. The GitHub defaults and remote branches are separate. No GitHub push or deployment was made as part of this checkpoint.
