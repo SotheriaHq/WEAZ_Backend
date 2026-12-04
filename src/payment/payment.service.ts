@@ -124,7 +124,7 @@ import {
   VerifyPaymentDto,
 } from './payment.types';
 import {
-  describePaystackSecretEnvKeys,
+  describePaystackSecretEnvKeys, hasLivePaystackSecret,
   resolvePaystackSecret as resolvePaystackSecretFromEnv,
   assertActivePaystackOrigin, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
 } from 'src/common/utils/paystack-secret';
@@ -417,7 +417,7 @@ export class PaymentService implements OnModuleInit {
     const isHostedNonDev = this.isHostedNonDevEnvironment();
     const hasLivePaystack = this.hasLivePaystackCredentialConfigured();
 
-    if (hasLivePaystack && (this.isMockMode() || this.allowPaymentSimulationFlagSet())) {
+    if (hasLivePaystack && (process.env.PAYMENTS_MODE?.trim().toLowerCase() === 'mock' || this.allowPaymentSimulationFlagSet())) {
       throw new Error(
         'Mock payments and payment simulation cannot be enabled when a live Paystack secret key (sk_live_*) is configured.',
       );
@@ -6996,10 +6996,7 @@ export class PaymentService implements OnModuleInit {
   }
 
   private hasLivePaystackCredentialConfigured(): boolean {
-    const secret = String(this.resolvePaystackSecret() ?? '')
-      .trim()
-      .toLowerCase();
-    return secret.startsWith('sk_live_');
+    return hasLivePaystackSecret();
   }
 
   private isHostedNonDevEnvironment(): boolean {

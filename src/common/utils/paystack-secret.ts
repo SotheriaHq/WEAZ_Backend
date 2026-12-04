@@ -42,6 +42,10 @@ export function originatingPaystackSecret(merchant: string | null | undefined, e
   return historical;
 }
 
+export function hasLivePaystackSecret(env: Environment = process.env): boolean {
+  return PAYSTACK_SECRET_ENV_KEYS.some(key => env[key]?.trim().toLowerCase().startsWith('sk_live_'));
+}
+
 export function describePaystackSecretEnvKeys(): string {
   return PAYSTACK_SECRET_ENV_KEYS.join(', ');
 }
