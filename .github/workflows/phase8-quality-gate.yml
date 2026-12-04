@@ -69,6 +69,8 @@ jobs:
         run: npm test -- src/common/middleware/security-headers.spec.ts --runInBand
       - name: Brand content, social links, bag price, reserved names and staff reviews (Cycles F and G)
         run: npm test -- src/seo/cycles-f-g-brand-content.security.spec.ts src/common/decorators/od-fg-1-reserved-names.security.spec.ts src/reviews/od-fg-2-staff-review.security.spec.ts --runInBand
+      - name: Origin policy, realtime handshake, email subject and signup limits (Cycle H)
+        run: npm test -- src/common/http/cycle-h-traditional.security.spec.ts --runInBand
       - name: Security runtime configuration preflight contracts
         run: node --test scripts/check-adaptive-runtime.test.cjs
       - name: Checkout lock, owner standing and commerce races (real PostgreSQL and Redis)
