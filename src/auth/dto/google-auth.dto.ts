@@ -7,6 +7,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 import { LoginCodePurpose, UserType } from '@prisma/client';
@@ -37,6 +38,8 @@ export class GoogleAuthDto {
   @IsOptional()
   @IsString()
   @Transform(({ value }) => trimString(value))
+  // Same ceiling as the brand profile name (UpdateBrandProfileDto).
+  @MaxLength(120)
   @IsNotReservedName()
   brandFullName?: string;
 

@@ -30,6 +30,7 @@ import { ConfigService } from '@nestjs/config';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { requestLoggerMiddleware } from './common/middleware/request-logger.middleware';
 import { securityHeadersFor } from './common/middleware/security-headers';
+import { createOriginPolicy } from './common/http/origin-policy';
 import { createGlobalValidationPipes } from './common/pipes/global-validation.pipe';
 import { sanitizeErrorForLog } from './common/utils/sensitive-log';
 import { MonitoringService } from './monitoring/monitoring.service';
@@ -164,74 +165,6 @@ const applyTrustProxy = (
   setTrustProxy(value);
 };
 
-const parseOrigin = (origin: string) => {
-  try {
-    return new URL(origin);
-  } catch {
-    return null;
-  }
-};
-
-const isLoopbackHostname = (hostname: string) => {
-  const normalized = hostname.trim().toLowerCase();
-  return (
-    normalized === 'localhost' ||
-    normalized === '127.0.0.1' ||
-    normalized === '::1' ||
-    normalized === '[::1]'
-  );
-};
-
-const isPrivateNetworkHostname = (hostname: string) => {
-  const normalized = hostname.trim().toLowerCase();
-  if (!normalized) return false;
-  if (isLoopbackHostname(normalized)) return true;
-  if (normalized === 'host.docker.internal') return true;
-
-  // Private IPv4 ranges:
-  // 10.0.0.0/8
-  // 172.16.0.0/12
-  // 192.168.0.0/16
-  // Link-local 169.254.0.0/16
-  if (/^10\./.test(normalized)) return true;
-  if (/^192\.168\./.test(normalized)) return true;
-  if (/^169\.254\./.test(normalized)) return true;
-
-  const octets = normalized.split('.');
-  if (octets.length === 4 && octets.every((part) => /^\d+$/.test(part))) {
-    const first = Number(octets[0]);
-    const second = Number(octets[1]);
-    if (first === 172 && second >= 16 && second <= 31) {
-      return true;
-    }
-  }
-
-  return false;
-};
-
-const isSameLoopbackOrigin = (
-  incomingOrigin: string,
-  allowedOrigin: string,
-) => {
-  const incoming = parseOrigin(incomingOrigin);
-  const allowed = parseOrigin(allowedOrigin);
-  if (!incoming || !allowed) return false;
-
-  if (
-    !isLoopbackHostname(incoming.hostname) ||
-    !isLoopbackHostname(allowed.hostname)
-  ) {
-    return false;
-  }
-
-  const incomingPort =
-    incoming.port || (incoming.protocol === 'https:' ? '443' : '80');
-  const allowedPort =
-    allowed.port || (allowed.protocol === 'https:' ? '443' : '80');
-
-  return incoming.protocol === allowed.protocol && incomingPort === allowedPort;
-};
-
 const disablePoweredByHeader = (
   app: Awaited<ReturnType<typeof NestFactory.create>>,
 ) => {
@@ -289,35 +222,16 @@ async function bootstrap() {
     );
     app.useGlobalInterceptors(new TransformInterceptor());
 
-    const corsOriginsRaw = configService.get<string>(
-      'CORS_ALLOWED_ORIGINS',
-      '',
-    );
-    const allowedOrigins = corsOriginsRaw
-      .split(',')
-      .map((origin) => origin.trim())
-      .filter((origin) => origin.length > 0);
-
-    const nodeEnv = String(configService.get<string>('NODE_ENV', ''))
-      .trim()
-      .toLowerCase();
-    const isProductionRuntime = nodeEnv === 'production';
-
-    // Only widen CORS to local dev origins during non-production runtime.
-    if (!isProductionRuntime) {
-      const defaultDevOrigins = [
-        'http://localhost:3000',
-        'http://localhost:5173',
-        'http://localhost:4173', // Vite preview default
-        'http://localhost:4174', // Vite alt preview
-      ];
-
-      defaultDevOrigins.forEach((origin) => {
-        if (!allowedOrigins.includes(origin)) {
-          allowedOrigins.push(origin);
-        }
-      });
-    }
+    // One origin policy for HTTP CORS and the realtime socket (EventsGateway).
+    // Local dev origins are added only outside production.
+    const originPolicy = createOriginPolicy({
+      configuredOrigins: configService.get<string>('CORS_ALLOWED_ORIGINS', ''),
+      nodeEnv: configService.get<string>('NODE_ENV', ''),
+      allowPrivateNetwork: toBoolean(
+        configService.get<string>('CORS_ALLOW_PRIVATE_NETWORK'),
+        false,
+      ),
+    });
 
     const exposedHeaders = configService
       .get<string>('CORS_EXPOSED_HEADERS', '')
@@ -369,36 +283,11 @@ async function bootstrap() {
     ].forEach((h) => allowedHeadersSet.add(h));
     const allowedHeaders = Array.from(allowedHeadersSet).join(', ');
 
-    const allowPrivateNetworkCors = toBoolean(
-      configService.get<string>('CORS_ALLOW_PRIVATE_NETWORK'),
-      false,
-    );
-
     app.enableCors({
       origin: (origin, callback) => {
-        if (!origin) {
-          callback(null, true);
-          return;
-        }
-
-        const incoming = parseOrigin(origin);
-        const incomingHost = incoming?.hostname ?? '';
-        const isPrivateHost =
-          incomingHost && isPrivateNetworkHostname(incomingHost);
-
-        // Allow private/loopback origins by default so local preview builds
-        // (which often set NODE_ENV=production) keep working.
-        if (allowPrivateNetworkCors && isPrivateHost) {
-          callback(null, true);
-          return;
-        }
-
-        const exactMatch = allowedOrigins.includes(origin);
-        const loopbackAliasMatch = allowedOrigins.some((allowedOrigin) =>
-          isSameLoopbackOrigin(origin, allowedOrigin),
-        );
-
-        if (exactMatch || loopbackAliasMatch) {
+        // No Origin: native and server clients. Private/loopback origins pass
+        // only with CORS_ALLOW_PRIVATE_NETWORK, for local preview builds.
+        if (!origin || originPolicy.isAllowed(origin)) {
           callback(null, true);
           return;
         }
