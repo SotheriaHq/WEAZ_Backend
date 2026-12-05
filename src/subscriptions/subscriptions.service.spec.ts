@@ -7,6 +7,11 @@ describe('SubscriptionsService boundary and payment invariants', () => {
   let prisma: any;
   let access: any;
   let paystack: any;
+  // Synthetic sandbox merchant. Origin-bound invoices are processed only for the
+  // merchant whose webhook signature was verified (Phase 1/2 merchant isolation).
+  const merchant = 'fixture';
+  const origin = { paystackMerchantId: merchant, paystackEnvironment: 'test' };
+  const initialEnvironment = process.env;
   const current = () => ({
     id: 'sub-current',
     brandId: 'brand-one',
@@ -41,6 +46,12 @@ describe('SubscriptionsService boundary and payment invariants', () => {
   };
 
   beforeEach(() => {
+    process.env = {
+      ...initialEnvironment,
+      PAYSTACK_DEPLOYMENT: 'test',
+      PAYSTACK_MERCHANT_ID: merchant,
+      PAYSTACK_SECRET_KEY: `sk_test_${'a'.repeat(32)}`,
+    };
     jest.useFakeTimers().setSystemTime(now);
     prisma = {
       $transaction: jest.fn((callback) => callback(prisma)),
@@ -119,7 +130,10 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       paystack,
     );
   });
-  afterEach(() => jest.useRealTimers());
+  afterEach(() => {
+    jest.useRealTimers();
+    process.env = initialEnvironment;
+  });
 
   it('authorizes ownership before exposing any invoice or tier context', async () => {
     access.assertBrandOwnerAndResolve.mockRejectedValue(
@@ -219,12 +233,15 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       currency: 'NGN',
       status: 'PAID',
       subscription: current(),
+      ...origin,
     };
     prisma.brandSubscriptionInvoice.findUnique.mockResolvedValue(invoice);
     prisma.brandSubscriptionPaymentCapture.findUnique.mockResolvedValue({
       status: 'APPLIED',
     });
-    expect(await service.handleProviderCharge(invoice.reference)).toBe(true);
+    expect(await service.handleProviderCharge(invoice.reference, merchant)).toBe(
+      true,
+    );
     expect(paystack.verify).not.toHaveBeenCalled();
     expect(prisma.brandSubscription.update).not.toHaveBeenCalled();
   });
@@ -303,6 +320,45 @@ describe('SubscriptionsService boundary and payment invariants', () => {
     expect(paystack.charge).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['another merchant signed the event', origin, 'other-merchant'],
+    ['the event carries no verified merchant', origin, null],
+    ['the invoice has no recorded origin', {}, merchant],
+    [
+      'the invoice belongs to a live environment',
+      { ...origin, paystackEnvironment: 'live' },
+      merchant,
+    ],
+  ])(
+    'changes nothing when %s',
+    async (_case, invoiceOrigin, eventMerchant) => {
+      const invoice = {
+        id: 'invoice-one',
+        subscriptionId: 'sub-current',
+        reference: 'wzsub-abc',
+        amount: 10000,
+        currency: 'NGN',
+        status: 'PENDING',
+        subscription: current(),
+        purpose: 'RENEWAL',
+        periodStart: now,
+        periodEnd: new Date('2026-11-18T12:00:00Z'),
+        ...invoiceOrigin,
+      };
+      prisma.brandSubscriptionInvoice.findUnique.mockResolvedValue(invoice);
+      prisma.brandSubscriptionInvoice.findUniqueOrThrow.mockResolvedValue(
+        invoice,
+      );
+      expect(
+        await service.handleProviderCharge(invoice.reference, eventMerchant),
+      ).toBe(false);
+      expect(paystack.verify).not.toHaveBeenCalled();
+      expect(prisma.brandSubscriptionPaymentCapture.create).not.toHaveBeenCalled();
+      expect(prisma.brandSubscriptionInvoice.update).not.toHaveBeenCalled();
+      expect(prisma.brandSubscription.update).not.toHaveBeenCalled();
+    },
+  );
+
   it('routes unrelated payment references back to ordinary checkout', async () => {
     expect(await service.handleProviderCharge('order-payment-one')).toBe(false);
     expect(prisma.brandSubscriptionInvoice.findUnique).not.toHaveBeenCalled();
@@ -317,6 +373,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       currency: 'NGN',
       status: 'PAID',
       subscription: current(),
+      ...origin,
       purpose: 'RENEWAL',
       periodStart: now,
       periodEnd: new Date('2026-11-18T12:00:00Z'),
@@ -335,7 +392,9 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       paid_at: now.toISOString(),
       customer: { email: 'brand@example.com' },
     });
-    expect(await service.handleProviderCharge('wzsub-abc-a2')).toBe(true);
+    expect(await service.handleProviderCharge('wzsub-abc-a2', merchant)).toBe(
+      true,
+    );
     expect(prisma.brandSubscriptionPaymentCapture.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -364,6 +423,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       currency: 'NGN',
       status: 'PENDING',
       subscription: current(),
+      ...origin,
       purpose: 'RENEWAL',
       periodStart: new Date('2026-10-01T00:00:00Z'),
       periodEnd: new Date('2026-11-01T00:00:00Z'),
@@ -381,7 +441,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       paid_at: now.toISOString(),
       customer: { email: 'brand@example.com' },
     });
-    await service.handleProviderCharge(invoice.reference);
+    await service.handleProviderCharge(invoice.reference, merchant);
     expect(prisma.brandSubscriptionInvoice.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ status: 'PAID_REVIEW' }),
@@ -412,6 +472,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       currency: 'NGN',
       status: 'PENDING',
       subscription: current(),
+      ...origin,
       purpose: 'RENEWAL',
       periodStart: now,
       periodEnd: new Date('2026-11-18T12:00:00Z'),
@@ -433,7 +494,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       paid_at: now.toISOString(),
       customer: { email: 'brand@example.com' },
     });
-    await service.handleProviderCharge(invoice.reference);
+    await service.handleProviderCharge(invoice.reference, merchant);
     expect(prisma.notification.createMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: [
@@ -592,6 +653,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       currency: 'NGN',
       status: 'FAILED',
       subscription: current(),
+      ...origin,
       purpose: 'RENEWAL',
       attemptCount: 1,
       hostedReference: null,
@@ -639,6 +701,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       currency: 'NGN',
       status: 'FAILED',
       subscription: current(),
+      ...origin,
       purpose: 'RENEWAL',
       attemptCount: 1,
       hostedReference: null,
@@ -665,6 +728,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       currency: 'NGN',
       status: 'PENDING',
       subscription: current(),
+      ...origin,
       purpose: 'RENEWAL',
       periodStart: now,
       periodEnd: new Date('2026-11-18T12:00:00Z'),
@@ -704,8 +768,8 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       customer: { email: 'brand@example.com' },
     });
     await Promise.all([
-      service.handleProviderCharge(invoice.reference),
-      service.handleProviderCharge(invoice.reference),
+      service.handleProviderCharge(invoice.reference, merchant),
+      service.handleProviderCharge(invoice.reference, merchant),
     ]);
     expect(prisma.brandSubscriptionPaymentCapture.create).toHaveBeenCalledTimes(
       1,

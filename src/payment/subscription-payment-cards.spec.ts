@@ -1,10 +1,24 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { PaymentService } from './payment.service';
 
+// Synthetic sandbox merchant that captured the card (Phase 1/2 merchant isolation).
+const MERCHANT = 'fixture';
+const origin = { paystackMerchantId: MERCHANT, paystackEnvironment: 'test' };
+const initialEnvironment = process.env;
+const useSandboxMerchant = () => {
+  process.env = {
+    ...initialEnvironment,
+    PAYSTACK_DEPLOYMENT: 'test',
+    PAYSTACK_MERCHANT_ID: MERCHANT,
+    PAYSTACK_SECRET_KEY: `sk_test_${'a'.repeat(32)}`,
+  };
+};
+
 describe('subscription card storage and deletion boundaries', () => {
   let service: PaymentService, prisma: any;
   const secret = process.env.PAYMENT_SAVED_METHODS_SECRET;
   beforeEach(() => {
+    useSandboxMerchant();
     process.env.PAYMENT_SAVED_METHODS_SECRET = 'isolated-unit-test-key';
     prisma = {
       $queryRaw: jest.fn(),
@@ -30,6 +44,7 @@ describe('subscription card storage and deletion boundaries', () => {
     Object.assign(service, { prisma, logger: { warn: jest.fn() } });
   });
   afterEach(() => {
+    process.env = initialEnvironment;
     if (secret === undefined) delete process.env.PAYMENT_SAVED_METHODS_SECRET;
     else process.env.PAYMENT_SAVED_METHODS_SECRET = secret;
   });
@@ -46,7 +61,9 @@ describe('subscription card storage and deletion boundaries', () => {
         exp_year: '2030',
       },
       'payer@example.com',
+      MERCHANT,
     );
+    expect(row).toMatchObject(origin);
     expect(row.providerAuthorizationCodeEncrypted).not.toContain(
       'AUTH_private_test_value',
     );
@@ -146,10 +163,12 @@ describe('checkout card saving', () => {
     channel: 'CARD',
     providerChannel: 'CARD',
     requestSnapshot: { email: 'payer@example.com', saveNewCard: true },
+    ...origin,
   };
   // No paymentAttempt or paymentEvent delegate: any read of attempt history
   // fails these tests with a TypeError.
   beforeEach(() => {
+    useSandboxMerchant();
     process.env.PAYMENT_SAVED_METHODS_SECRET = 'isolated-unit-test-key';
     prisma = {
       $executeRaw: jest.fn(),
@@ -166,6 +185,7 @@ describe('checkout card saving', () => {
   });
   afterEach(() => {
     jest.restoreAllMocks();
+    process.env = initialEnvironment;
     if (secret === undefined) delete process.env.PAYMENT_SAVED_METHODS_SECRET;
     else process.env.PAYMENT_SAVED_METHODS_SECRET = secret;
   });
@@ -180,7 +200,7 @@ describe('checkout card saving', () => {
     expect(args.where).toEqual({
       buyerId_providerAuthorizationSignature: {
         buyerId: 'buyer',
-        providerAuthorizationSignature: 'sig:provider-signature',
+        providerAuthorizationSignature: `test:${MERCHANT}:sig:provider-signature`,
       },
     });
     expect(args.create).toMatchObject({
@@ -189,6 +209,7 @@ describe('checkout card saving', () => {
       last4: '4081',
       isDefault: true,
       sourcePaymentAttemptId: 'attempt-1',
+      ...origin,
       providerAuthorizationMeta: {
         reusable: true,
         authorizationEmail: 'payer@example.com',
@@ -304,6 +325,7 @@ describe('checkout card saving', () => {
         authorizationEmail: 'payer@example.com',
       },
       sourcePaymentAttemptId: 'attempt-1',
+      ...origin,
     });
     await expect(
       (service as any).resolveSavedPaystackAuthorization('buyer', 'card-one'),
@@ -311,6 +333,36 @@ describe('checkout card saving', () => {
       authorizationCode: 'AUTH_private_test_value',
       authorizationEmail: 'payer@example.com',
     });
+  });
+
+  it.each([
+    ['a legacy card with no recorded merchant', {}],
+    ['a card captured by another merchant', { ...origin, paystackMerchantId: 'other-merchant' }],
+    ['a card from a live environment', { ...origin, paystackEnvironment: 'live' }],
+  ])('never charges %s', async (_why, cardOrigin) => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const card = {
+      id, buyerId: 'buyer', status: 'ACTIVE', expMonth: '12', expYear: '2040',
+      providerAuthorizationCodeEncrypted: (service as any).encryptSavedPaymentMethodAuthorizationCode('AUTH_fixture'),
+      providerAuthorizationMeta: { reusable: true, authorizationEmail: 'bound@example.invalid' },
+      sourcePaymentAttemptId: 'attempt-1',
+      ...cardOrigin,
+    };
+    prisma.savedPaymentMethod.findFirst.mockResolvedValue(card);
+    await expect(service.getSubscriptionSavedCard('buyer', id)).rejects.toThrow('another or unknown merchant');
+    await expect(
+      (service as any).resolveSavedPaystackAuthorization('buyer', id),
+    ).rejects.toThrow('another or unknown merchant');
+  });
+
+  it('saves nothing from a checkout capture with no recorded merchant', async () => {
+    await expect(
+      service.rememberVerifiedCheckoutCard(
+        { ...paidAttempt, paystackMerchantId: null, paystackEnvironment: null },
+        verifiedAuthorization,
+      ),
+    ).resolves.toBeNull();
+    expect(prisma.savedPaymentMethod.upsert).not.toHaveBeenCalled();
   });
 
   it('does not treat an old payment attempt id as a saved card', async () => {
@@ -324,7 +376,7 @@ describe('checkout card saving', () => {
     const id = '11111111-1111-4111-8111-111111111111';
     const card = { id, buyerId: 'buyer', status: 'ACTIVE', expMonth: '12', expYear: '2040',
       providerAuthorizationCodeEncrypted: (service as any).encryptSavedPaymentMethodAuthorizationCode('AUTH_fixture'),
-      providerAuthorizationMeta: { reusable: true, authorizationEmail: 'bound@example.invalid' } };
+      providerAuthorizationMeta: { reusable: true, authorizationEmail: 'bound@example.invalid' }, ...origin };
     prisma.savedPaymentMethod.findFirst.mockResolvedValue(card);
     const resolved = await service.getSubscriptionSavedCard('buyer', id);
     expect(resolved).toEqual({ authorizationCode: 'AUTH_fixture', authorizationEmail: 'bound@example.invalid',
