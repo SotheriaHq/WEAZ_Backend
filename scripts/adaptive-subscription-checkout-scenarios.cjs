@@ -12,6 +12,11 @@ const { BrandAccessService } = require('../src/brands/brand-access.service');
 
 // Real HTTP and real PostgreSQL, using only the parent harness's disposable database.
 module.exports = async ({ prisma, createAdmitted, record }) => {
+  const previousScope = process.env;
+  process.env = { ...previousScope, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
+    PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40), PAYSTACK_EXECUTION_SUSPENDED: 'false',
+    PAYSTACK_INITIALIZE_ENABLED: 'true', PAYSTACK_SAVED_CHARGE_ENABLED: 'true', PAYSTACK_RENEWAL_ENABLED: 'true' };
+  try {
   const [db] = await prisma.$queryRaw`SELECT current_database() AS name`;
   assert(/^wiez_adaptive_test_[a-f0-9]{32}$/.test(db.name));
   const saved = {
@@ -19,7 +24,7 @@ module.exports = async ({ prisma, createAdmitted, record }) => {
     secret: process.env.PAYSTACK_SECRET_KEY,
   };
   process.env.PAYMENTS_MODE = 'live';
-  process.env.PAYSTACK_SECRET_KEY = 'sk_test_disposable_http_fixture';
+  process.env.PAYSTACK_SECRET_KEY = 'sk_test_' + 'a'.repeat(40);
   const transactions = new Map(),
     calls = [],
     controls = new Map();
@@ -274,4 +279,5 @@ module.exports = async ({ prisma, createAdmitted, record }) => {
       else process.env[name] = value;
     }
   }
+  } finally { process.env = previousScope; }
 };

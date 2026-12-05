@@ -16,6 +16,11 @@ const {
 } = require('../src/payment/saved-payment-method-version');
 
 module.exports = async ({ prisma, makeUser, tokenService, record }) => {
+  const previousScope = process.env;
+  process.env = { ...previousScope, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
+    PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40), PAYSTACK_EXECUTION_SUSPENDED: 'false',
+    PAYSTACK_INITIALIZE_ENABLED: 'true', PAYSTACK_SAVED_CHARGE_ENABLED: 'true', PAYSTACK_RENEWAL_ENABLED: 'true' };
+  try {
   const originalSecret = process.env.PAYMENT_SAVED_METHODS_SECRET;
   process.env.PAYMENT_SAVED_METHODS_SECRET = randomBytes(32).toString('base64');
   const provider = new Proxy(
@@ -89,7 +94,7 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
     );
   const createAgreement = (owner) =>
     prisma.brandSubscription.create({
-      data: {
+      data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test',
         brandId: owner.brandId,
         tierKey: 'THREAD',
         priceSnapshotNgn: 10000,
@@ -204,7 +209,7 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
       cardAgreement = await createAgreement(cardOwner),
       outsider = await makeUser();
     const foreignCard = await prisma.savedPaymentMethod.create({
-      data: {
+      data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test',
         buyerId: outsider.actor.id,
         provider: 'PAYSTACK',
         paymentMethod: 'PAYSTACK',
@@ -263,7 +268,7 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
       'a renewal-card ownership conflict rolls back both the approval and subscription change',
     );
     const ownCard = await prisma.savedPaymentMethod.create({
-      data: {
+      data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test',
         buyerId: cardOwner.actor.id,
         provider: 'PAYSTACK',
         paymentMethod: 'PAYSTACK',
@@ -346,4 +351,5 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
       delete process.env.PAYMENT_SAVED_METHODS_SECRET;
     else process.env.PAYMENT_SAVED_METHODS_SECRET = originalSecret;
   }
+  } finally { process.env = previousScope; }
 };
