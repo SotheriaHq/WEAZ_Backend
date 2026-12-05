@@ -1,3 +1,4 @@
+import { BrandIdentityController } from './brand-identity.controller';
 import { Module } from '@nestjs/common';
 import { UploadModule } from 'src/upload/upload.module';
 import { NotificationsModule } from 'src/notifications/notifications.module';
@@ -16,6 +17,7 @@ import { AdminPermissionGuard } from 'src/admin/guards/admin-permission.guard';
 @Module({
   imports: [UploadModule, NotificationsModule],
   controllers: [
+    BrandIdentityController,
     PhysicalVerificationAdminController,
     PhysicalVerificationBrandController,
   ],

@@ -1,3 +1,4 @@
+import { guardIdentityApproval } from './identity-approval';
 import {
   BadRequestException,
   ConflictException,
@@ -840,6 +841,7 @@ export class PhysicalVerificationService {
             brand: { select: { id: true, name: true, ownerId: true } },
           },
         });
+        if (passed) await guardIdentityApproval(tx, row.brandId, row.attemptId);
         const now = new Date();
         await tx.brandPhysicalVerification.update({
           where: { id },

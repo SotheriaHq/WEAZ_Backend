@@ -658,7 +658,7 @@ export class TokenService {
       if (firstLook.kind === 'invalid') throw rejected();
 
       if (snapshot.sessionVersion !== 1)
-        throw new UnauthorizedException('Sign in again to secure this session');
+        throw new UnauthorizedException({ message: 'Sign in again to secure this session', code: 'AUTH_REAUTH_REQUIRED' });
       const outcome = await withSecurityTransaction(this.prisma, async (tx) => {
         // Account row lock first (the established order): every refresh,
         // rotation, logout and revocation for this account queues here, across
@@ -704,17 +704,17 @@ export class TokenService {
           };
         }
         if (storedToken.issuedAuthVersion !== user.authVersion)
-          throw new UnauthorizedException('Account security changed. Please sign in again.');
-        if (user.mustResetPassword && this.isAdminRole(user.role)) throw new UnauthorizedException('Password reset required');
+          throw new UnauthorizedException({ message: 'Account security changed. Please sign in again.', code: 'AUTH_REAUTH_REQUIRED' });
+        if (user.mustResetPassword && this.isAdminRole(user.role)) throw new UnauthorizedException({ message: 'Password reset required', code: 'AUTH_REAUTH_REQUIRED' });
         let parent: RefreshToken | null = null;
         if (storedToken.parentSessionId) {
           parent = await tx.refreshToken.findFirst({ where: { id: storedToken.parentSessionId, userId: storedToken.userId,
             sessionVersion: 1, issuedAuthVersion: user.authVersion, riskState: { not: 'REVOKED' }, expiresAt: { gt: new Date() } } });
-          if (!parent) throw new UnauthorizedException('Parent session is no longer valid');
+          if (!parent) throw new UnauthorizedException({ message: 'Parent session is no longer valid', code: 'AUTH_SESSION_REVOKED' });
         }
         const origin = parent ?? storedToken;
         if (this.isAdminRole(user.role) && Date.now() - origin.createdAt.getTime() > ADMIN_ABSOLUTE_SESSION_TTL_MS) {
-          throw new UnauthorizedException('Admin session expired. Please log in again');
+          throw new UnauthorizedException({ message: 'Admin session expired. Please log in again', code: 'AUTH_REAUTH_REQUIRED' });
         }
         const refreshTtl = Math.min(
           this.getRefreshTtlForUser(user),

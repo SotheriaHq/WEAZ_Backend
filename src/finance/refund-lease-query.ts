@@ -51,18 +51,18 @@ export async function linkRefundProvider(
   // must see the winner's committed identity in a fresh statement snapshot.
   const standard = table === 'StandardOrderRefund';
   await db.$executeRaw(Prisma.sql`
-    INSERT INTO "ProviderRefundIdentity"(provider,"providerRefundId","paymentAttemptId","standardRefundId","customRefundId")
-    SELECT upper(p.provider),${providerId},r."paymentAttemptId",
+    INSERT INTO "ProviderRefundIdentity"(origin,provider,"providerRefundId","paymentAttemptId","standardRefundId","customRefundId")
+    SELECT aru_refund_origin(p),upper(p.provider),${providerId},r."paymentAttemptId",
       ${standard ? Prisma.sql`r.id` : Prisma.sql`NULL::uuid`},${standard ? Prisma.sql`NULL::uuid` : Prisma.sql`r.id`}
     FROM ${tableName(table)} r JOIN "PaymentAttempt" p ON p.id=r."paymentAttemptId"
     WHERE r.id=${id}::uuid
-    ON CONFLICT(provider,"providerRefundId") DO NOTHING
+    ON CONFLICT(provider,origin,"providerRefundId") DO NOTHING
   `);
   const identities = await db.$queryRaw<Array<{ owned: boolean }>>(Prisma.sql`
     SELECT EXISTS(SELECT 1 FROM "ProviderRefundIdentity" i
       JOIN ${tableName(table)} r ON r.id=${id}::uuid
       JOIN "PaymentAttempt" p ON p.id=r."paymentAttemptId"
-      WHERE i.provider=upper(p.provider) AND i."providerRefundId"=${providerId}
+      WHERE i.origin=aru_refund_origin(p) AND i.provider=upper(p.provider) AND i."providerRefundId"=${providerId}
         AND i."paymentAttemptId"=r."paymentAttemptId"
         AND ${standard ? Prisma.sql`i."standardRefundId"` : Prisma.sql`i."customRefundId"`}=r.id) AS owned
   `);

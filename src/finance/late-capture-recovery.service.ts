@@ -26,6 +26,12 @@ import {
   RefundTarget,
 } from './refund-provider.client';
 
+type RefundCaptureOrigin = {
+  provider: string;
+  paystackMerchantId: string | null;
+  paystackEnvironment: string | null;
+};
+
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CURRENCY_CODE = /^[A-Z]{3}$/;
@@ -467,7 +473,9 @@ export class LateCaptureRecoveryService {
           reason,
           capture: {
             reference: attempt.reference,
-            provider: ensured.provider,
+            provider: attempt.provider,
+            paystackMerchantId: attempt.paystackMerchantId,
+            paystackEnvironment: attempt.paystackEnvironment,
             providerMode: ensured.providerMode,
             providerTransactionId:
               ensured.providerTransactionId ?? attempt.providerTransactionId,
@@ -553,7 +561,9 @@ export class LateCaptureRecoveryService {
             'Late payment refund status verification',
           capture: {
             reference: attempt.reference,
-            provider: recovery.provider,
+            provider: attempt.provider,
+            paystackMerchantId: attempt.paystackMerchantId,
+            paystackEnvironment: attempt.paystackEnvironment,
             providerMode: recovery.providerMode,
             providerTransactionId:
               recovery.providerTransactionId ?? attempt.providerTransactionId,
@@ -810,6 +820,7 @@ export class LateCaptureRecoveryService {
         tx,
         recovery,
         refund.id,
+        attempt,
       );
 
       if (refund.state === 'PROCESSED') {
@@ -1009,13 +1020,19 @@ export class LateCaptureRecoveryService {
     tx: Prisma.TransactionClient,
     recovery: any,
     providerRefundId: string,
+    attempt: RefundCaptureOrigin,
   ) {
-    const model = (tx as any).providerRefundIdentity;
-    if (!model?.findUnique || !model?.create) return;
+    const model = tx.providerRefundIdentity;
     const provider = String(recovery.provider || '').trim().toUpperCase();
+    if (provider !== attempt.provider.toUpperCase() ||
+        (provider === 'PAYSTACK' && (!attempt.paystackMerchantId || attempt.paystackEnvironment !== 'test'))) {
+      throw new ConflictException('REFUND_CAPTURE_ORIGIN_MISMATCH');
+    }
+    const origin = provider === 'PAYSTACK' ? `test:${attempt.paystackMerchantId}` : 'legacy';
     const existing = await model.findUnique({
       where: {
-        provider_providerRefundId: {
+        provider_origin_providerRefundId: {
+          origin,
           provider,
           providerRefundId,
         },
@@ -1039,6 +1056,7 @@ export class LateCaptureRecoveryService {
     }
     await model.create({
       data: {
+        origin,
         provider,
         providerRefundId,
         paymentAttemptId: recovery.paymentAttemptId,
@@ -1339,6 +1357,11 @@ export class LateCaptureRecoveryService {
       throw new NotFoundException('Late-capture recovery record not found');
     }
 
+    if (recovery.paymentAttemptId !== attempt.id ||
+        recovery.provider.toUpperCase() !== attempt.provider.toUpperCase() ||
+        recovery.providerMode !== attempt.providerMode) {
+      throw new ConflictException('REFUND_CAPTURE_ORIGIN_MISMATCH');
+    }
     const expectedRef = String(expectedReference ?? '').trim();
     if (
       expectedRef &&

@@ -18,7 +18,7 @@ require('ts-node').register({ transpileOnly: true });
 require('tsconfig-paths/register');
 
 for (const key of Object.keys(process.env)) if (/PAYSTACK|FLUTTERWAVE/i.test(key)) delete process.env[key];
-process.env.PAYMENTS_MODE = 'mock';
+Object.assign(process.env, { PAYMENTS_MODE: 'mock', PAYSTACK_DEPLOYMENT: 'test', ALLOW_PAYMENT_SIMULATION: 'true' });
 
 const { Logger } = require('@nestjs/common');
 const { Client } = require('pg');

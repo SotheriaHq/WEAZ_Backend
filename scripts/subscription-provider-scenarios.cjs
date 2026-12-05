@@ -7,6 +7,11 @@ const { encryptSubscriptionAuthorization } = require('../src/subscriptions/subsc
 
 // Called only by the loopback-only, randomly named disposable-database harness.
 module.exports = async function verifySubscriptionProvider(prisma, queries, simulationUrl) {
+  const previousScope = process.env;
+  process.env = { ...previousScope, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
+    PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40), PAYSTACK_EXECUTION_SUSPENDED: 'false',
+    PAYSTACK_INITIALIZE_ENABLED: 'true', PAYSTACK_SAVED_CHARGE_ENABLED: 'true', PAYSTACK_RENEWAL_ENABLED: 'true' };
+  try {
   const [database] = await prisma.$queryRaw`SELECT current_database() AS name`;
   assert(/^wiez_ledger_race_[a-f0-9]{32}$/.test(database.name), 'Disposable regression database required');
   const base = new URL(simulationUrl);
@@ -15,7 +20,7 @@ module.exports = async function verifySubscriptionProvider(prisma, queries, simu
   assert.equal(base.pathname, '/paystack');
   const saved = Object.fromEntries(['PAYMENTS_MODE', 'PAYSTACK_SECRET_KEY', 'PAYMENT_SAVED_METHODS_SECRET'].map(key => [key, process.env[key]]));
   process.env.PAYMENTS_MODE = 'live';
-  process.env.PAYSTACK_SECRET_KEY = 'sk_test_fixture_only_not_a_real_key';
+  process.env.PAYSTACK_SECRET_KEY = 'sk_test_' + 'a'.repeat(40);
   process.env.PAYMENT_SAVED_METHODS_SECRET = 'fixture-only-key-with-no-actual-card-data';
   const cases = [];
   const seed = async transactions => {
@@ -32,14 +37,14 @@ module.exports = async function verifySubscriptionProvider(prisma, queries, simu
     const owner = await prisma.user.create({ data: { id: randomUUID(), username: `billing-http-${randomUUID()}`, email: `${randomUUID()}@example.invalid` } });
     const brand = await prisma.brand.create({ data: { id: randomUUID(), ownerId: owner.id, name: 'HTTP billing fixture' } });
     const periodStart = purpose === 'RENEWAL' ? new Date(+now - 3600000) : now;
-    const agreement = await prisma.brandSubscription.create({ data: {
+    const agreement = await prisma.brandSubscription.create({ data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test',
       brandId: brand.id, tierKey: 'THREAD', priceSnapshotNgn: 10000,
       status: purpose === 'RENEWAL' ? 'PAST_DUE' : 'PENDING',
       currentPeriodStart: new Date(+periodStart - 30 * 86400000), currentPeriodEnd: periodStart,
       providerCustomerEmail: owner.email, recurringConsentAt: now,
       recurringPolicyVersion: 'fixture', providerAuthorizationCode: encryptSubscriptionAuthorization('AUTH_fixture_renewal', brand.id),
     } });
-    const invoice = await prisma.brandSubscriptionInvoice.create({ data: { subscriptionId: agreement.id, reference: `wzsub-${randomUUID()}`, purpose, amount: 10000, currency: 'NGN', status: 'PENDING', periodStart, periodEnd: new Date(+periodStart + 30 * 86400000), payerEmail: owner.email, nextAttemptAt: now, ...overrides } });
+    const invoice = await prisma.brandSubscriptionInvoice.create({ data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test', subscriptionId: agreement.id, reference: `wzsub-${randomUUID()}`, purpose, amount: 10000, currency: 'NGN', status: 'PENDING', periodStart, periodEnd: new Date(+periodStart + 30 * 86400000), payerEmail: owner.email, nextAttemptAt: now, ...overrides } });
     return { owner, brand, agreement, invoice };
   };
   const providerRow = (row, reference = row.invoice.reference, status = 'failed', extra = {}) => ({ reference, status, amount: 1000000, currency: 'NGN', email: row.owner.email, paid_at: now.toISOString(), ...extra });
@@ -115,7 +120,7 @@ module.exports = async function verifySubscriptionProvider(prisma, queries, simu
     cases.push('real billing cron processes26 renewals with26 fresh agreement/source/card JOINs and78 HTTP requests, records one confirmed capture per invoice and repeats without another provider call or entitlement extension');
 
     const blocked = await create('RENEWAL');
-    const wrongOwnerCard = await prisma.savedPaymentMethod.create({ data: { buyerId: automatic[0].owner.id, provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', last4: '4242', status: 'ACTIVE' } });
+    const wrongOwnerCard = await prisma.savedPaymentMethod.create({ data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test', buyerId: automatic[0].owner.id, provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', last4: '4242', status: 'ACTIVE' } });
     await prisma.brandSubscription.update({ where: { id: blocked.agreement.id }, data: { savedPaymentMethodId: wrongOwnerCard.id } });
     await seed([]);
     await billing.processInvoice(blocked.invoice.id, now);
@@ -135,4 +140,5 @@ module.exports = async function verifySubscriptionProvider(prisma, queries, simu
       else process.env[key] = value;
     }
   }
+  } finally { process.env = previousScope; }
 };

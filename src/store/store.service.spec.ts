@@ -57,10 +57,23 @@ describe('StoreService', () => {
     'PAYSTACK_SECRET',
     'PAYSTACK_SECRET_API',
     'PAYSTACK_TEST_SECRET_API',
+    'PAYSTACK_DEPLOYMENT', 'PAYSTACK_MERCHANT_ID', 'STORE_PAYMENT_ALLOW_TEST_ACCOUNT_IN_DEV', 'PAYSTACK_TEST_BANK_001_UNTIL',
   ];
   const originalPaystackSecrets = paystackSecretEnvKeys.map(
     (key) => process.env[key],
   );
+
+  function configureSandbox() {
+    process.env.PAYSTACK_DEPLOYMENT = 'test';
+    process.env.PAYSTACK_MERCHANT_ID = 'fixture';
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test_' + 'a'.repeat(40);
+  }
+
+  function allowTestBank() {
+    configureSandbox();
+    process.env.STORE_PAYMENT_ALLOW_TEST_ACCOUNT_IN_DEV = 'true';
+    process.env.PAYSTACK_TEST_BANK_001_UNTIL = new Date(Date.now() + 60_000).toISOString();
+  }
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -125,8 +138,8 @@ describe('StoreService', () => {
     expect(firstBanks).toHaveLength(2);
   });
 
-  it('offers the synthetic 001 test bank when a Paystack test key is configured', async () => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_example';
+  it('offers the synthetic 001 test bank for an explicitly allowed sandbox', async () => {
+    allowTestBank();
     jest.spyOn(service as any, 'callPaystack').mockResolvedValue([
       {
         id: 1,
@@ -161,8 +174,8 @@ describe('StoreService', () => {
     expect(banks.some((bank: any) => bank.code === '001')).toBe(false);
   });
 
-  it('bypasses provider sync for the 001 test bank under a test key regardless of runtime', () => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_example';
+  it('bypasses provider sync for the 001 test bank only for the approved sandbox exception', () => {
+    allowTestBank();
     const originalAppEnv = process.env.APP_ENV;
     process.env.APP_ENV = 'production';
 
@@ -367,6 +380,7 @@ describe('StoreService', () => {
   });
 
   it('leaves the current account intact when the durable synchronizer reports an uncertain update', async () => {
+    configureSandbox();
     const originalIdentity = process.env.STORE_PAYOUT_IDENTITY_SECRET;
     process.env.STORE_PAYOUT_IDENTITY_SECRET = randomBytes(32).toString('base64');
     const syncSpy = jest.spyOn(StorePaymentAccountSynchronizer.prototype, 'synchronize')
@@ -377,7 +391,7 @@ describe('StoreService', () => {
       prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1', name: 'Brand One' });
       prisma.user.findUnique.mockResolvedValue({ id: 'owner_1', email: 'fixture@example.invalid', isEmailVerified: true });
       prisma.storePaymentAccount.findUnique.mockResolvedValue({ id: 'account_1', brandId: 'brand_1', status: 'ACTIVE',
-        bankCode: '058', accountNumberEncrypted: (service as any).encryptStorePaymentValue('1234567890'),
+        paystackMerchantId: 'fixture', paystackEnvironment: 'test', bankCode: '058', accountNumberEncrypted: (service as any).encryptStorePaymentValue('1234567890'),
         updatedAt: new Date('2026-03-01T00:00:00Z'), transferRecipientCode: 'RCP_OLD', subaccountCode: 'ACCT_OLD', bankClaimFingerprint: 'fixture' });
       await expect(service.updateStorePaymentAccount('owner_1', { bankCode: '058', accountNumber: '1234567890' }))
         .rejects.toMatchObject({ status: 409 });

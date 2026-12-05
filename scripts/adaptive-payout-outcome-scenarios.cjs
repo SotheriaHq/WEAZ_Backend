@@ -11,6 +11,10 @@ const deferred = () => {
 
 /** Real database, committed-intent fixture, synthetic provider only. */
 module.exports = async ({ prisma, tokenService, makeUser, record }) => {
+  const previousEnvironment = process.env;
+  process.env = { ...previousEnvironment, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
+    PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40) };
+  const scope = { paystackMerchantId: 'fixture', paystackEnvironment: 'test' };
   const originalFetch = global.fetch;
   global.fetch = async () => { throw new Error('External networking is forbidden in payout recovery verification'); };
   const active = [], gates = [];
@@ -18,8 +22,11 @@ module.exports = async ({ prisma, tokenService, makeUser, record }) => {
     const fixture = async () => {
       const actor = await makeUser('SuperAdmin');
       const id = randomUUID(), token = randomUUID(), reference = `wiez-fixture-${id}`;
-      await prisma.payout.create({ data: { id, brandId: actor.brandId, amount: 100, currency: 'NGN', status: 'PROCESSING',
-        approvedById: actor.actor.id, approvedAt: new Date(), providerRecipientCode: 'RCP_fixture', providerTransferReference: reference,
+      const recipient = 'RCP_' + id.replaceAll('-', '');
+      await prisma.storePaymentAccount.create({ data: { ...scope, brandId: actor.brandId, status: 'ACTIVE',
+        bankCode: '058', transferRecipientActive: true, transferRecipientCode: recipient } });
+      await prisma.payout.create({ data: { ...scope, id, brandId: actor.brandId, amount: 100, currency: 'NGN', status: 'PROCESSING',
+        approvedById: actor.actor.id, approvedAt: new Date(), providerRecipientCode: recipient, providerTransferReference: reference,
         providerTransferStatus: 'SUBMITTING', providerTransferInitiatedAt: new Date(), transferLeaseToken: token, transferLockedAt: new Date() } });
       const ready = deferred(), response = deferred(); gates.push(response);
       const service = new AdminPayoutsService(prisma, {}, {}, {});
@@ -29,7 +36,7 @@ module.exports = async ({ prisma, tokenService, makeUser, record }) => {
       const operation = { actor: actor.actor, policy: { sensitivity: 'CRITICAL_CHANGE', action: 'fixture.admitted-payout', scope: 'ADMIN' },
         method: 'POST', path: `/admin/payouts/${id}/transfer`, route: '/admin/payouts/:id/transfer', body: {},
         requiredAdminPermissions: [], proof: 'already-consumed-at-admission', operationDigest: 'fixture-admission', requestId: randomUUID() };
-      const command = { method: 'POST', bodyJson: { source: 'balance', amount: 10000, currency: 'NGN', recipient: 'RCP_fixture', reference } };
+      const command = { method: 'POST', bodyJson: { source: 'balance', amount: 10000, currency: 'NGN', recipient: recipient, reference } };
       const run = () => {
         const pending = securityRequestContext.run({ operation, request }, () => service.executeTransferIntent(id, token, '/transfer', command, 'provider-initiate'));
         active.push(pending); return pending;
@@ -40,7 +47,7 @@ module.exports = async ({ prisma, tokenService, makeUser, record }) => {
           new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Provider gate timed out')), 10000); })]); }
         finally { clearTimeout(timer); }
       };
-      const payload = { status: 'pending', amount: 10000, currency: 'NGN', recipient: { recipient_code: 'RCP_fixture' },
+      const payload = { status: 'pending', amount: 10000, currency: 'NGN', recipient: { recipient_code: recipient },
         reference, transfer_code: `TRF_${id}`, id: 9001 };
       const revoke = async () => { request.close(); await tokenService.revokeCurrentSession(actor.actor.id, actor.actor.sid); };
       return { id, token, run, response, waitForProvider, payload, revoke, calls: () => calls };
@@ -79,5 +86,6 @@ module.exports = async ({ prisma, tokenService, makeUser, record }) => {
     for (const gate of gates) gate.resolve({ status: 'pending' });
     await Promise.allSettled(active);
     global.fetch = originalFetch;
+    process.env = previousEnvironment;
   }
 };

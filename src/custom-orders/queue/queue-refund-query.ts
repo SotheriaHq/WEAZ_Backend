@@ -11,6 +11,8 @@ type Capture = Pick<
   | 'reference'
   | 'provider'
   | 'providerMode'
+  | 'paystackMerchantId'
+  | 'paystackEnvironment'
   | 'providerTransactionId'
   | 'amount'
   | 'currency'
@@ -37,6 +39,7 @@ type Lookup =
 export async function loadQueueRefundContexts(
   tx: Prisma.TransactionClient,
   lookup: Lookup,
+  merchant?: string | null,
 ): Promise<QueueRefundContext[]> {
   const predicate =
     'id' in lookup
@@ -51,6 +54,8 @@ export async function loadQueueRefundContexts(
         captureReference: string;
         captureProvider: string;
         captureMode: string;
+        paystackMerchantId: string | null;
+        paystackEnvironment: string | null;
         captureTransactionId: string | null;
         captureAmount: Prisma.Decimal;
         captureCurrency: string;
@@ -65,7 +70,7 @@ export async function loadQueueRefundContexts(
     >
   >(Prisma.sql`
     SELECT r.*, p.reference AS "captureReference", p.provider AS "captureProvider",
-      p."providerMode" AS "captureMode", p."providerTransactionId" AS "captureTransactionId",
+      p."paystackMerchantId", p."paystackEnvironment", p."providerMode" AS "captureMode", p."providerTransactionId" AS "captureTransactionId",
       p.amount AS "captureAmount", p.currency AS "captureCurrency",
       p."settlementAmount" AS "captureSettlementAmount", p."settlementCurrency" AS "captureSettlementCurrency",
       p.status AS "captureStatus", o."buyerId" AS "orderBuyerId",
@@ -73,7 +78,7 @@ export async function loadQueueRefundContexts(
     FROM "CustomOrderQueueRefund" r
     JOIN "PaymentAttempt" p ON p.id = r."paymentAttemptId"
     JOIN "CustomOrder" o ON o.id = r."customOrderId"
-    WHERE ${predicate} ORDER BY r."createdAt", r.id
+    WHERE ${predicate} ${merchant ? Prisma.sql`AND p."paystackMerchantId"=${merchant} AND p."paystackEnvironment"='test'` : Prisma.empty} ORDER BY r."createdAt", r.id
     LIMIT ${'paymentReference' in lookup ? 20 : 1}
   `);
   return rows.map((row) => {
@@ -81,6 +86,7 @@ export async function loadQueueRefundContexts(
       captureReference,
       captureProvider,
       captureMode,
+      paystackMerchantId, paystackEnvironment,
       captureTransactionId,
       captureAmount,
       captureCurrency,
@@ -100,6 +106,7 @@ export async function loadQueueRefundContexts(
         reference: captureReference,
         provider: captureProvider,
         providerMode: captureMode,
+        paystackMerchantId, paystackEnvironment,
         providerTransactionId: captureTransactionId,
         amount: captureAmount,
         currency: captureCurrency,

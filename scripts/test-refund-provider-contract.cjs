@@ -5,17 +5,18 @@ const { Prisma } = require('@prisma/client');
 require('ts-node').register({ transpileOnly: true });
 const { RefundProviderClient } = require('../src/finance/refund-provider.client');
 
-const capture = { reference: 'charge-reference', provider: 'PAYSTACK', providerMode: 'test', providerTransactionId: '12345', amount: new Prisma.Decimal(100), currency: 'NGN', settlementAmount: null, settlementCurrency: null };
+const capture = { reference: 'charge-reference', provider: 'PAYSTACK', paystackMerchantId: 'fixture', paystackEnvironment: 'test', providerMode: 'test', providerTransactionId: '12345', amount: new Prisma.Decimal(100), currency: 'NGN', settlementAmount: null, settlementCurrency: null };
 const target = { amount: new Prisma.Decimal(10), currency: 'NGN' };
 const marker = 'ARU standard refund 90000000-0000-4000-8000-000000000001';
 const refund = (overrides = {}) => ({ id: 7, transaction: 12345, currency: 'NGN', amount: 1000, status: 'processed', merchant_note: marker, ...overrides });
 async function fixture(run, handler) {
-  const previous = process.env.PAYSTACK_SECRET_KEY;
-  process.env.PAYSTACK_SECRET_KEY = 'sk_test_refund_contract_fixture';
+  const previous = process.env;
+  process.env = { ...previous, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
+    PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40), PAYSTACK_EXECUTION_SUSPENDED: 'false', PAYSTACK_REFUND_ENABLED: 'true' };
   const requests = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost'); requests.push(url);
-    assert.equal(req.headers.authorization, 'Bearer sk_test_refund_contract_fixture');
+    assert.equal(req.headers.authorization, 'Bearer ' + process.env.PAYSTACK_SECRET_KEY);
     const reply = handler(url);
     res.writeHead(reply.status || 200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(reply.body));
@@ -24,7 +25,7 @@ async function fixture(run, handler) {
   try { return await run(new RefundProviderClient({ PAYSTACK: `http://127.0.0.1:${server.address().port}` }), requests); }
   finally {
     await new Promise(resolve => server.close(resolve));
-    if (previous === undefined) delete process.env.PAYSTACK_SECRET_KEY; else process.env.PAYSTACK_SECRET_KEY = previous;
+    process.env = previous;
   }
 }
 

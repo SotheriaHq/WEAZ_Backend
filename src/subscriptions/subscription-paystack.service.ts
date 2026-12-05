@@ -1,3 +1,4 @@
+import { originatingPaystackSecret, type PaystackOrigin, resolvePaystackSecret, requirePaystackExecution } from '../common/utils/paystack-secret';
 import {
   BadGatewayException,
   Injectable,
@@ -44,12 +45,20 @@ export class SubscriptionPaystackService {
     route: string,
     body?: Record<string, unknown>,
     allowMissing = false,
+    origin?: PaystackOrigin,
   ): Promise<T | null> {
     if ((process.env.PAYMENTS_MODE ?? 'live').trim().toLowerCase() !== 'live')
       throw new ServiceUnavailableException(
         'Subscription provider requests are disabled in simulated payment mode. No charge has been initiated.',
       );
-    const secret = process.env.PAYSTACK_SECRET_KEY?.trim();
+    if (body) {
+      if (route === '/transaction/initialize') requirePaystackExecution('INITIALIZE');
+      else if (route === '/transaction/charge_authorization') {
+        requirePaystackExecution('SAVED_CHARGE');
+      } else if (route === '/refund') requirePaystackExecution('REFUND');
+      else throw new ServiceUnavailableException('Unsupported billing operation.');
+    }
+    const secret = origin ? originatingPaystackSecret(origin.paystackMerchantId, origin.paystackEnvironment) : resolvePaystackSecret();
     if (!secret)
       throw new ServiceUnavailableException(
         'Subscription billing is temporarily unavailable. No payment has been initiated.',
@@ -119,11 +128,11 @@ export class SubscriptionPaystackService {
     });
   }
 
-  verify(reference: string) {
+  verify(reference: string, origin: PaystackOrigin) {
     return this.request<SubscriptionProviderTransaction>(
       `/transaction/verify/${encodeURIComponent(reference)}`,
       undefined,
-      true,
+      true, origin,
     );
   }
 
@@ -149,19 +158,19 @@ export class SubscriptionPaystackService {
     );
   }
 
-  refund(reference: string, amountKobo: number) {
+  refund(reference: string, amountKobo: number, origin: PaystackOrigin) {
     return this.request<SubscriptionProviderRefund>('/refund', {
       transaction: reference,
       amount: amountKobo,
       currency: 'NGN',
       merchant_note:
         'ARU subscription duplicate or unapplied capture compensation',
-    });
+    }, false, origin);
   }
 
-  verifyRefund(refundId: string) {
+  verifyRefund(refundId: string, origin: PaystackOrigin) {
     return this.request<SubscriptionProviderRefund>(
-      `/refund/${encodeURIComponent(refundId)}`,
+      `/refund/${encodeURIComponent(refundId)}`, undefined, false, origin,
     );
   }
 }

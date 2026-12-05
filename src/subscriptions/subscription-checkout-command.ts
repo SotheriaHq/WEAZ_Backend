@@ -1,3 +1,4 @@
+import { assertActivePaystackOrigin, paystackMerchant, requirePaystackExecution } from '../common/utils/paystack-secret';
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma, type BrandSubscriptionCheckoutCommand } from '@prisma/client';
 import { randomUUID } from 'crypto';
@@ -315,7 +316,7 @@ export class SubscriptionCheckoutCommands {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'wiez-payment-methods-' + cmd.actorId}))`;
         const card = await tx.savedPaymentMethod.findFirst({
           where: {
-            id: cmd.savedCardId,
+            id: cmd.savedCardId, paystackEnvironment: 'test', paystackMerchantId: paystackMerchant(),
             buyerId: cmd.actorId,
             status: 'ACTIVE',
           },
@@ -445,6 +446,9 @@ export class SubscriptionCheckoutCommands {
       }
       // Card removal and committed dispatch are ordered by the same account lock.
       // Once marked, the provider instruction is in flight and can only be reconciled.
+      assertActivePaystackOrigin(invoice);
+      requirePaystackExecution('INITIALIZE');
+      if (cmd.savedCardId) requirePaystackExecution('SAVED_CHARGE');
       const marked = await this.markDispatched(id, leaseToken, cmd);
       if (marked === 'CARD_CHANGED') {
         await this.finish(

@@ -24,7 +24,12 @@ function setup(owned = true) {
     expect(securityRequestContext.getStore()).toBeUndefined();
     return work(tx);
   });
-  const service = new AdminPayoutsService({ $transaction: transaction } as any, {} as any, {} as any, {} as any);
+  const scope = { paystackMerchantId: 'fixture', paystackEnvironment: 'test' };
+  const service = new AdminPayoutsService({ $transaction: transaction,
+    payout: { findUniqueOrThrow: async () => ({ ...payout, ...scope }) },
+    storePaymentAccount: { findUnique: async () => ({ ...scope, bankCode: '058', status: 'ACTIVE',
+      transferRecipientActive: true, transferRecipientCode: payout.providerRecipientCode }) },
+  } as any, {} as any, {} as any, {} as any);
   jest.spyOn(service as any, 'lockPayoutForUpdate').mockResolvedValue(undefined);
   const apply = jest.spyOn(service as any, 'applyProviderTransferSync').mockResolvedValue(payout);
   const event = jest.spyOn(service as any, 'createPayoutEvent').mockResolvedValue(undefined);
@@ -38,6 +43,12 @@ function setup(owned = true) {
 }
 
 describe('committed payout provider outcome authority', () => {
+  const environment = process.env;
+  beforeEach(() => {
+    process.env = { ...environment, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
+      PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40) };
+  });
+  afterEach(() => { process.env = environment; });
   it('records a delayed provider result after its initiating request has ended', async () => {
     const fixture = setup(); const request = createSecurityLease();
     const result = securityRequestContext.run({ operation: operation(), request }, () =>

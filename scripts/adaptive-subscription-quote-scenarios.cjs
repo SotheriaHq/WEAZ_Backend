@@ -18,6 +18,11 @@ const { PaymentService } = require('../src/payment/payment.service');
 
 // Admission only: actual provider execution has its own protocol/recovery scenarios.
 module.exports = async ({ prisma, makeUser, record }) => {
+  const previousScope = process.env;
+  process.env = { ...previousScope, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
+    PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40), PAYSTACK_EXECUTION_SUSPENDED: 'false',
+    PAYSTACK_INITIALIZE_ENABLED: 'true', PAYSTACK_SAVED_CHARGE_ENABLED: 'true', PAYSTACK_RENEWAL_ENABLED: 'true' };
+  try {
   const originalSecret = process.env.PAYMENT_SAVED_METHODS_SECRET;
   process.env.PAYMENT_SAVED_METHODS_SECRET = randomBytes(32).toString('base64');
   const provider = new Proxy(
@@ -52,7 +57,7 @@ module.exports = async ({ prisma, makeUser, record }) => {
     await prisma.brand.update({ where: { id: owner.brandId }, data: { verificationStatus: 'APPROVED' } });
     const card = withCard
       ? await prisma.savedPaymentMethod.create({
-          data: {
+          data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test',
             buyerId: owner.actor.id,
             provider: 'PAYSTACK',
             paymentMethod: 'PAYSTACK',
@@ -72,7 +77,7 @@ module.exports = async ({ prisma, makeUser, record }) => {
         })
       : null;
     const agreement = await prisma.brandSubscription.create({
-      data: {
+      data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test',
         brandId: owner.brandId,
         tierKey: 'THREAD',
         status: 'ACTIVE',
@@ -377,7 +382,7 @@ module.exports = async ({ prisma, makeUser, record }) => {
     const downgradeOwner = await makeUser();
     await prisma.brand.update({ where: { id: downgradeOwner.brandId }, data: { verificationStatus: 'APPROVED' } });
     const downgradeAgreement = await prisma.brandSubscription.create({
-      data: {
+      data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test',
         brandId: downgradeOwner.brandId,
         tierKey: 'ARU',
         status: 'ACTIVE',
@@ -500,4 +505,5 @@ module.exports = async ({ prisma, makeUser, record }) => {
       delete process.env.PAYMENT_SAVED_METHODS_SECRET;
     else process.env.PAYMENT_SAVED_METHODS_SECRET = originalSecret;
   }
+  } finally { process.env = previousScope; }
 };

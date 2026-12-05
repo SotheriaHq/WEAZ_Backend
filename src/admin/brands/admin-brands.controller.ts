@@ -1,5 +1,7 @@
 import {
   Controller,
+  Header,
+  ParseUUIDPipe,
   Get,
   Post,
   Patch,
@@ -131,8 +133,29 @@ export class AdminBrandsController {
   @Get(':id/verification')
   @RequirePermissions(ADMIN_PERMISSIONS.BRANDS_VERIFY)
   @ApiOperation({ summary: 'Get brand verification details' })
-  async getVerificationDetails(@Param('id') id: string) {
-    return this.brandVerificationService.getDetails(id);
+  @Header('Cache-Control', 'private, no-store')
+  async getVerificationDetails(@Param('id') id: string, @Req() req: Request & { user: { id: string } }) {
+    return this.brandVerificationService.getDetails(id, req.user.id);
+  }
+
+  @Get(':id/verification/identity')
+  @Header('Cache-Control','private, no-store')
+  @RequirePermissions(ADMIN_PERMISSIONS.BRANDS_VERIFY)
+  identityHistory(@Param('id',ParseUUIDPipe) id:string,@Req() req:Request & {user:{id:string}}) {
+    return this.brandVerificationService.identityHistory(id,req.user.id);
+  }
+
+  @Post(':id/verification/identity/:attemptId/reverify')
+  @RequirePermissions(ADMIN_PERMISSIONS.BRANDS_VERIFY)
+  reverify(@Param('id',ParseUUIDPipe) id:string,@Param('attemptId',ParseUUIDPipe) attempt:string,@Req() req:Request & {user:{id:string}}) {
+    return this.brandVerificationService.requestIdentityReverification(id,req.user.id,attempt);
+  }
+
+  @Post(':id/verification/reveal-nin')
+  @Header('Cache-Control', 'private, no-store')
+  @RequirePermissions(ADMIN_PERMISSIONS.BRANDS_VERIFY)
+  revealNin(@Param('id') id: string, @Req() req: Request & { user: { id: string } }) {
+    return this.brandVerificationService.revealNin(id, req.user.id);
   }
 
   @Patch(':id/verification/claim')
@@ -217,8 +240,8 @@ export class AdminBrandsController {
   @Get(':id/verification/notes')
   @RequirePermissions(ADMIN_PERMISSIONS.BRANDS_VERIFY)
   @ApiOperation({ summary: 'Get verification review notes' })
-  async getVerificationNotes(@Param('id') id: string) {
-    return this.brandVerificationService.getNotes(id);
+  async getVerificationNotes(@Param('id') id: string, @Req() req: Request & { user: { id: string } }) {
+    return this.brandVerificationService.getNotes(id, req.user.id);
   }
 
   @Get(':id/verification/history')
@@ -227,8 +250,8 @@ export class AdminBrandsController {
     summary:
       'Audit trail of information requests and brand submissions for this verification',
   })
-  async getVerificationHistory(@Param('id') id: string) {
-    return this.brandVerificationService.getInfoRequestHistory(id);
+  async getVerificationHistory(@Param('id') id: string, @Req() req: Request & { user: { id: string } }) {
+    return this.brandVerificationService.getInfoRequestHistory(id, req.user.id);
   }
 
   @Post(':id/verification/notes')
