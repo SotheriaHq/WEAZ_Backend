@@ -1,4 +1,14 @@
 import {
+import {
+  destinationConfirmationKey,
+  issueDestinationConfirmation,
+  verifyDestinationConfirmation,
+} from './payment-destination-confirmation';
+import {
+  evaluateDestinationOwnership,
+  presentOwnership,
+  readDestinationState,
+} from 'src/payout/destination-ownership/destination-ownership.store';
   resolveProductPrice,
   type ProductPriceInput,
 } from 'src/common/pricing/product-price';
@@ -62,6 +72,7 @@ import {
   InternalServerErrorException,
   Logger,
   Optional,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
@@ -8936,7 +8947,44 @@ export class StoreService {
           owner?.userProfile?.phoneNumber ??
           null,
       },
-      account: this.summarizePaymentAccount(account),
+      account: account
+        ? {
+            ...this.summarizePaymentAccount(account),
+            ...(await this.presentDestinationStates(brand.id, account)),
+          }
+        : this.summarizePaymentAccount(account),
+    };
+  }
+
+  /** Separate resolution, ownership, synchronization and payout-eligibility states. */
+  private async presentDestinationStates(
+    brandId: string,
+    account: {
+      destinationRevision: number;
+      bankCode: string | null;
+      bankName: string | null;
+      accountNumberLast4: string | null;
+      isAccountResolved: boolean;
+      bankClaimFingerprint: string | null;
+      status: string;
+    },
+  ) {
+    const state = await readDestinationState(this.prisma, brandId, account.destinationRevision);
+    const synthetic = state.ownership?.reasonCode === 'SYNTHETIC_RESOLUTION_NOT_AUTHORITATIVE';
+    return {
+      destination: account.bankClaimFingerprint
+        ? {
+            revision: account.destinationRevision,
+            bankCode: account.bankCode,
+            bankName: account.bankName,
+            maskedAccountNumber: account.accountNumberLast4 ? `******${account.accountNumberLast4}` : null,
+          }
+        : null,
+      resolution: {
+        status: synthetic ? 'SYNTHETIC' : account.isAccountResolved ? 'RESOLVED' : 'UNKNOWN',
+      },
+      ...presentOwnership(state),
+      synchronization: { status: account.status },
     };
   }
 
@@ -8984,17 +9032,9 @@ export class StoreService {
     }
 
     if (this.shouldBypassPaystackSyncForDevTestAccount(bankCode)) {
-      const verifiedAt = new Date().toISOString();
-      return {
-        bankCode: selectedBank.code,
-        bankName: selectedBank.name,
-        paystackBankId: null,
-        accountNumber,
-        maskedAccountNumber: this.maskAccountNumber(accountNumber),
-        accountName: brand.name,
-        message: 'Development test bank account verified successfully',
-        verifiedAt,
-      };
+      // Development test bank: the name is synthesized, so this result is never
+      // authoritative and can never become ownership evidence.
+      return this.presentAccountLookup(brand.id, selectedBank!, accountNumber, brand.name, null, true);
     }
 
     const resolved = await this.callPaystack<{
@@ -9006,24 +9046,70 @@ export class StoreService {
       { method: 'GET' },
     );
 
-    const resolvedAccountNumber = String(resolved.account_number ?? '').trim();
+    const resolvedAccountNumber = String(resolved?.account_number ?? '').trim();
+    const holderName = String(resolved?.account_name ?? '').trim();
     if (resolvedAccountNumber && resolvedAccountNumber !== accountNumber) {
       throw new BadRequestException(
         'Verified account number does not match the submitted value',
       );
     }
+    // A lookup succeeds only when the provider names this exact account.
+    if (!resolvedAccountNumber || !holderName) {
+      throw new UnprocessableEntityException({
+        code: 'PAYMENT_ACCOUNT_UNRESOLVED',
+        message:
+          "We couldn't confirm the account name for this account. Check the number and bank, then try again.",
+      });
+    }
 
+    return this.presentAccountLookup(
+      brand.id,
+      selectedBank!,
+      accountNumber,
+      holderName,
+      resolved.bank_id ?? null,
+      false,
+    );
+  }
+
+  /** Account lookup result. Resolution only: it never claims the brand owns the account. */
+  private presentAccountLookup(
+    brandId: string,
+    bank: { code: string; name: string },
+    accountNumber: string,
+    holderName: string,
+    paystackBankId: number | null,
+    synthetic: boolean,
+  ) {
+    const now = Date.now();
+    const confirmation = issueDestinationConfirmation(
+      destinationConfirmationKey(this.getStorePaymentAccountEncryptionKey()),
+      { brandId, bankCode: bank.code, accountNumber, holderName },
+      now,
+    );
+    const resolvedAt = new Date(now).toISOString();
     return {
-      bankCode: selectedBank.code,
-      bankName: selectedBank.name,
-      paystackBankId: resolved.bank_id ?? null,
-      accountNumber: resolvedAccountNumber || accountNumber,
-      maskedAccountNumber: this.maskAccountNumber(
-        resolvedAccountNumber || accountNumber,
-      ),
-      accountName: String(resolved.account_name ?? '').trim() || null,
-      message: 'Bank account verified successfully',
-      verifiedAt: new Date().toISOString(),
+      bankCode: bank.code,
+      bankName: bank.name,
+      paystackBankId,
+      maskedAccountNumber: this.maskAccountNumber(accountNumber),
+      accountName: holderName,
+      /** @deprecated Retained for one release for older clients; never render it. */
+      accountNumber,
+      resolution: {
+        status: synthetic ? ('SYNTHETIC' as const) : ('RESOLVED' as const),
+        authoritative: !synthetic,
+      },
+      ownership: {
+        status: 'UNVERIFIED' as const,
+        reasonCode: 'LOOKUP_IS_NOT_OWNERSHIP',
+      },
+      confirmationToken: confirmation.token,
+      confirmationExpiresAt: confirmation.expiresAt.toISOString(),
+      message: 'Account name found. Confirm this is your payout account.',
+      resolvedAt,
+      /** @deprecated Alias of resolvedAt. */
+      verifiedAt: resolvedAt,
     };
   }
 
@@ -9076,6 +9162,7 @@ export class StoreService {
     const banks = await this.listSupportedPaymentBanks();
     const selectedBank = banks.find((bank) => bank.code === bankCode);
     if (!selectedBank) this.throwUnsupportedBankCode(bankCode);
+    this.assertDestinationConfirmed(brand.id, existingAccount, bankCode, accountNumber, dto.confirmationToken);
     const synchronizer = new StorePaymentAccountSynchronizer(this.prisma,
       (path, options) => this.callPaystack(path, options),
       [this.getStorePaymentAccountEncryptionKey(), ...this.getStorePaymentAccountDecryptionKeys()]);
@@ -9096,7 +9183,47 @@ export class StoreService {
       await lockCurrentSecurityActor(tx, context.operation.actor);
       await assertMandatoryAdaptiveScope(tx, context.operation);
     }));
+    // Ownership evaluation never fails the saved account: the destination stays unverified
+    // and the brand sees the next action. Evaluation is fenced by destination revision.
+    await evaluateDestinationOwnership(this.prisma, {
+      brandId: brand.id,
+      actorId: ownerId,
+      synthetic: this.shouldBypassPaystackSyncForDevTestAccount(bankCode),
+    }).catch((error) =>
+      this.logger.warn(`Payout destination evaluation deferred for brand ${brand.id}: ${error?.name ?? 'Error'}`),
+    );
     return this.getStorePaymentAccount(ownerId);
+  }
+
+  /**
+   * A new or changed destination must carry the confirmation token from the lookup the brand
+   * saw. Mandatory once PAYMENT_DESTINATION_CONFIRMATION_REQUIRED=true; a supplied token is
+   * always checked. Unchanged destinations (contact edits, resync) need no token.
+   */
+  private assertDestinationConfirmed(
+    brandId: string,
+    existing: { bankCode: string | null; accountNumberEncrypted: string | null } | null,
+    bankCode: string,
+    accountNumber: string,
+    token: string | undefined,
+  ) {
+    const unchanged =
+      existing?.bankCode === bankCode &&
+      this.decryptStorePaymentValue(existing?.accountNumberEncrypted) === accountNumber;
+    if (unchanged && !token) return;
+    const required = process.env.PAYMENT_DESTINATION_CONFIRMATION_REQUIRED === 'true';
+    if (!token && !required) return;
+    const confirmed = verifyDestinationConfirmation(
+      destinationConfirmationKey(this.getStorePaymentAccountEncryptionKey()),
+      token,
+      { brandId, bankCode, accountNumber },
+      Date.now(),
+    );
+    if (!confirmed)
+      throw new BadRequestException({
+        code: 'PAYMENT_DESTINATION_CONFIRMATION_REQUIRED',
+        message: 'Look up this account again and confirm it before saving.',
+      });
   }
 
   private toMoney(value: unknown) {

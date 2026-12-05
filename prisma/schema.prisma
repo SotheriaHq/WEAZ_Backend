@@ -2825,6 +2825,7 @@ model ContributionRequest {
 
 model Brand {
   identityChecks BrandIdentityCheck[]
+  payoutDestinationOwnerships PayoutDestinationOwnership[]
   id                     String    @id @map("_id") @db.Uuid
   name                   String
   storeNameLastChangedAt DateTime?
@@ -3643,6 +3644,8 @@ model StorePaymentAccount {
   transferRecipientLastSyncAt DateTime?
   lastSyncError               String?
   metadata                    Json?
+  /// Increments whenever the bank destination (fingerprint) changes. Ownership evidence and payouts bind to it.
+  destinationRevision         Int                       @default(1)
   createdAt                   DateTime                  @default(now())
   updatedAt                   DateTime                  @updatedAt
 
@@ -3665,6 +3668,57 @@ model PaystackDestinationHistory {
   archivedAt DateTime @default(now())
 
   @@id([brandId, merchantId, providerEnvironment, accountUpdatedAt])
+}
+
+enum DestinationOwnershipStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  FAILED
+  REVIEW_REQUIRED
+  EXPIRED
+  SUPERSEDED
+}
+
+enum DestinationOwnershipSubject {
+  PERSON
+  LEGAL_ENTITY
+  UNDETERMINED
+}
+
+/// Proof that one exact payout destination revision belongs to the authorised person or legal entity.
+/// One row per brand destination revision; a new bank destination opens a new revision and supersedes the old row.
+/// Holds no bank number, provider payload or identity evidence, only references and outcomes.
+model PayoutDestinationOwnership {
+  id                  String                      @id @default(uuid()) @db.Uuid
+  brandId             String                      @db.Uuid
+  brand               Brand                       @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  destinationRevision Int
+  bankFingerprint     String
+  countryCode         String                      @default("NG")
+  currency            String                      @default("NGN")
+  paystackMerchantId  String
+  paystackEnvironment String
+  subjectKind         DestinationOwnershipSubject @default(UNDETERMINED)
+  subjectUserId       String?                     @db.Uuid
+  reviewedLegalName   String?                     @db.VarChar(200)
+  status              DestinationOwnershipStatus  @default(UNVERIFIED)
+  reasonCode          String?                     @db.VarChar(64)
+  provenance          String                      @default("NONE") @db.VarChar(40)
+  policyVersion       String                      @db.VarChar(40)
+  evidenceRef         String?                     @db.Uuid
+  evidenceVersion     Int                         @default(1)
+  assignedReviewerId  String?                     @db.Uuid
+  decidedById         String?                     @db.Uuid
+  decisionReason      String?                     @db.VarChar(500)
+  decidedAt           DateTime?
+  expiresAt           DateTime?
+  supersededAt        DateTime?
+  createdAt           DateTime                    @default(now())
+  updatedAt           DateTime                    @updatedAt
+
+  @@unique([brandId, destinationRevision], map: "PayoutDestinationOwnership_brand_revision_key")
+  @@index([status, updatedAt], map: "PayoutDestinationOwnership_review_idx")
 }
 
 model StorePayoutBankClaim {
@@ -5178,6 +5232,9 @@ model SizingDispute {
 model Payout {
   paystackMerchantId String?
   paystackEnvironment String?
+  /// Destination revision and ownership evidence the payout was authorised against. Null on historical payouts.
+  destinationRevision    Int?
+  destinationOwnershipId String? @db.Uuid
   id                      String                         @id @map("_id") @db.Uuid
   brandId                 String                         @db.Uuid
   brand                   Brand                          @relation(fields: [brandId], references: [id])
@@ -6171,6 +6228,8 @@ enum VerificationSignatureMethod {
 
 enum AdminAuditAction {
   ADMIN_USER_CREATE
+  ADMIN_PAYOUT_DESTINATION_DECISION
+  ADMIN_PAYOUT_DESTINATION_ASSIGN
   ADMIN_USER_ROLE_UPDATE
   ADMIN_USER_PERMISSION_UPDATE
   ADMIN_USER_STATUS_UPDATE

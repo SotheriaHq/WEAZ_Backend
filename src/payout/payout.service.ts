@@ -36,6 +36,7 @@ import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-fina
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
 import { assertBrandPayoutSafe } from 'src/finance/brand-financial-safety';
+import { assertDestinationEligible } from 'src/payout/destination-ownership/destination-ownership.store';
 import {
   reconcileLateSuccessAfterReleaseInTx,
   releasePayoutSourceReservations,
@@ -162,6 +163,8 @@ export class PayoutService {
 
     await this.assertBrandExists(brandId);
     await this.assertPayoutAccountReadyForRequest(brandId);
+    // The code authorises one exact destination revision, not "whatever account is saved later".
+    const destination = await assertDestinationEligible(this.prisma, brandId, null);
     await this.syncFinanceSources(brandId);
     const balance = await this.calculateAvailableBalance(brandId);
 
@@ -171,7 +174,7 @@ export class PayoutService {
       );
     }
 
-    return this.issuePayoutChallenge(brandId, amount, userId);
+    return this.issuePayoutChallenge(brandId, amount, userId, destination.revision);
   }
 
   /**
@@ -261,7 +264,13 @@ export class PayoutService {
       );
     }
 
-    return this.createPayoutRecord(brandId, amount, userId, activeCode.id);
+    return this.createPayoutRecord(
+      brandId,
+      amount,
+      userId,
+      activeCode.id,
+      authorised.destinationRevision,
+    );
   }
 
   private async createPayoutRecord(
@@ -269,6 +278,7 @@ export class PayoutService {
     amount: number,
     actorUserId: string,
     challengeCodeId: string,
+    destinationRevision: number | null,
   ) {
     return withSecurityTransaction(this.prisma, async (tx) => {
       /*
@@ -289,7 +299,7 @@ export class PayoutService {
         throw new BadRequestException(PAYOUT_CODE_REJECTED_MESSAGE);
       }
 
-      return this.writePayoutRow(tx, brandId, amount, actorUserId);
+      return this.writePayoutRow(tx, brandId, amount, actorUserId, destinationRevision);
     });
   }
 
@@ -298,10 +308,14 @@ export class PayoutService {
     brandId: string,
     amount: number,
     actorUserId?: string | null,
+    authorisedRevision: number | null = null,
   ) {
     // Brand rows are keyed by "_id"; this lock serializes every payout and
     // debt-recovery command for the brand.
     await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id" = ${brandId}::uuid FOR UPDATE`;
+    // Recheck the destination under the same lock the payout-account sync takes: a destination
+    // changed after the code was issued needs a fresh authorisation for the new account.
+    const destination = await assertDestinationEligible(tx, brandId, authorisedRevision);
     const refreshedBalance = await this.calculateAvailableBalance(brandId, tx);
     if (amount > refreshedBalance) {
       throw new BadRequestException(
@@ -317,6 +331,8 @@ export class PayoutService {
         amount,
         currency: 'NGN',
         status: PayoutStatus.PENDING_APPROVAL,
+        destinationRevision: destination.revision,
+        destinationOwnershipId: destination.ownershipId,
       },
     });
 
@@ -362,6 +378,7 @@ export class PayoutService {
     brandId: string,
     amount: number,
     userId: string,
+    destinationRevision: number,
   ): Promise<PayoutChallengeResult> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -437,7 +454,7 @@ export class PayoutService {
           userId,
           purpose: LoginCodePurpose.PAYOUT_REQUEST,
           codeHash,
-          pendingValue: this.buildPayoutChallengeValue(brandId, amount),
+          pendingValue: this.buildPayoutChallengeValue(brandId, amount, destinationRevision),
           expiresAt,
         },
       });
@@ -494,17 +511,25 @@ export class PayoutService {
    * written at issue and the value compared at confirmation cannot differ by
    * float formatting.
    */
-  private buildPayoutChallengeValue(brandId: string, amount: number): string {
-    return `${brandId}|${amount.toFixed(2)}`;
+  private buildPayoutChallengeValue(
+    brandId: string,
+    amount: number,
+    destinationRevision: number,
+  ): string {
+    return `${brandId}|${amount.toFixed(2)}|r${destinationRevision}`;
   }
 
+  /** Codes issued before destination binding (brand|amount) stay valid for their 10 minutes. */
   private parsePayoutChallengeValue(
     value: string,
-  ): { brandId: string; amount: number } | null {
-    const [brandId, rawAmount] = String(value ?? '').split('|');
+  ): { brandId: string; amount: number; destinationRevision: number | null } | null {
+    const [brandId, rawAmount, rawRevision, extra] = String(value ?? '').split('|');
     const amount = Number(rawAmount);
-    if (!brandId || !Number.isFinite(amount) || amount <= 0) return null;
-    return { brandId, amount };
+    if (!brandId || !Number.isFinite(amount) || amount <= 0 || extra !== undefined) return null;
+    if (rawRevision === undefined) return { brandId, amount, destinationRevision: null };
+    const match = /^r([1-9][0-9]{0,8})$/.exec(rawRevision);
+    if (!match) return null;
+    return { brandId, amount, destinationRevision: Number(match[1]) };
   }
 
   private formatPayoutAmount(amount: number): string {

@@ -37,6 +37,7 @@ import { BreakGlassController } from './break-glass/break-glass.controller';
 import { FeatureFlagsController } from './feature-flags/feature-flags.controller';
 import { AdminSlaController } from './sla/admin-sla.controller';
 import { AdminPayoutsController } from './payouts/admin-payouts.controller';
+import { AdminPayoutDestinationsController } from './payouts/admin-payout-destinations.controller';
 import { AdminPayoutsWebhookController } from './payouts/admin-payouts-webhook.controller';
 import { AdminNotificationsController } from './notifications/admin-notifications.controller';
 import { AdminAlertsController } from './alerts/admin-alerts.controller';
@@ -86,6 +87,7 @@ import { PaymentModule } from 'src/payment/payment.module';
     FeatureFlagsController,
     AdminSlaController,
     AdminPayoutsController,
+    AdminPayoutDestinationsController,
     AdminPayoutsWebhookController,
     AdminNotificationsController,
     AdminAlertsController,
