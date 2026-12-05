@@ -13,6 +13,11 @@ const {
 const { secretDigest } = require('../src/auth/access/security-factor-crypto');
 
 module.exports = async ({ prisma, makeUser, tokenService, record }) => {
+  const savedEnvironment = process.env;
+  process.env = { ...savedEnvironment, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
+    PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40), PAYSTACK_EXECUTION_SUSPENDED: 'false',
+    PAYSTACK_DESTINATION_ENABLED: 'true' };
+  try {
   const actors = new Map();
   const owner = async () => {
     const value = await makeUser();
@@ -586,4 +591,5 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
   record(
     'brand deletion cascades its account and bank claim without foreign-key ordering failures',
   );
+  } finally { process.env = savedEnvironment; }
 };
