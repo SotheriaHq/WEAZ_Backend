@@ -878,12 +878,21 @@ async function main() {
       await assert.rejects(payments.applyAttemptStatus(staleReferences[0], ownerId, 'PAID', 'verify'), /not found/);
       evidence.cases.push('real stale-payment reconciliation26 expirations uses one shared scan plus26 atomic locked current-row reads and zero separate per-attempt reloads, retains NGN settlement/order/event transitions and terminal/ownership guards on concurrent replay without provider transport');
 
-      const webhookKeys = staleAttempts.map(() => `fixture-webhook-${randomUUID()}`);
+      // Stored receipts belong to the merchant whose signature verified them (`test:<merchant>:<event>`),
+      // and so do their attempts. Origin is stamped after the stale-expiry proof above.
+      await prisma.paymentAttempt.updateMany({ where: { reference: { in: staleReferences } }, data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test' } });
+      const webhookKeys = staleAttempts.map(() => `test:fixture:fixture-webhook-${randomUUID()}`);
       await prisma.paymentEvent.createMany({ data: staleAttempts.map((attempt,index) => ({ paymentAttemptId: attempt.id, type: 'WEBHOOK_RECEIVED', source: 'query-fixture', providerEventKey: webhookKeys[index], providerEventReceivedAt: new Date(), payload: { event: 'charge.failed', data: { reference: attempt.reference } } })) });
       const reprocessed = await payments.reprocessPendingWebhookReceipts(26);
       assert.deepEqual(reprocessed, { scanned: 26, processed: 26, skipped: 0, failed: 0 });
       assert.equal(await prisma.paymentEvent.count({ where: { providerEventKey: { in: webhookKeys }, processedAt: { not: null } } }), 26);
       assert.deepEqual(await payments.reprocessPendingWebhookReceipts(26), { scanned: 0, processed: 0, skipped: 0, failed: 0 });
+      // A receipt verified by another merchant never acts on this merchant's attempt.
+      const foreignKey = `test:other-merchant:fixture-webhook-${randomUUID()}`;
+      await prisma.paymentEvent.create({ data: { paymentAttemptId: staleAttempts[0].id, type: 'WEBHOOK_RECEIVED', source: 'query-fixture', providerEventKey: foreignKey, providerEventReceivedAt: new Date(), payload: { event: 'charge.failed', data: { reference: staleAttempts[0].reference } } } });
+      assert.equal((await payments.reprocessPendingWebhookReceipts(26)).processed, 0);
+      assert.equal((await prisma.paymentEvent.findFirstOrThrow({ where: { providerEventKey: foreignKey } })).processedAt, null);
+      await prisma.paymentEvent.deleteMany({ where: { providerEventKey: foreignKey } });
       assert.equal(await prisma.paymentEvent.count({ where: { paymentAttemptId: { in: staleAttempts.map(row => row.id) }, type: 'STATUS_EXPIRED' } }), 26);
       evidence.cases.push('real stored-webhook replay shares its receipt/attempt identity scans, checks each current terminal payment before marking its own receipt processed, handles26 then zero on replay, and makes no duplicate lifecycle transitions; incoming signature/provider delivery remain separate');
 

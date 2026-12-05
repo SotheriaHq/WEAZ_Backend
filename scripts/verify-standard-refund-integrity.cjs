@@ -170,10 +170,13 @@ async function main() {
   testUrl.searchParams.set('options', '-c timezone=UTC');
   const admin = new Client({ connectionString: adminUrl.toString() });
   const savedEnv = Object.fromEntries(
-    ['PAYSTACK_SECRET_KEY', 'NODE_ENV', 'STANDARD_ORDER_REFUND_SIMULATION_ENABLED', 'CUSTOM_ORDER_QUEUE_REFUND_SIMULATION_ENABLED'].map((key) => [key, process.env[key]]),
+    ['PAYSTACK_SECRET_KEY', 'PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_MERCHANT_ID', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY', 'PAYSTACK_DEPLOYMENT', 'PAYSTACK_EXECUTION_SUSPENDED', 'PAYSTACK_REFUND_ENABLED', 'NODE_ENV', 'STANDARD_ORDER_REFUND_SIMULATION_ENABLED', 'CUSTOM_ORDER_QUEUE_REFUND_SIMULATION_ENABLED'].map((key) => [key, process.env[key]]),
   );
   // A synthetic test-mode key: the real one is never read into a request here.
-  process.env.PAYSTACK_SECRET_KEY = `sk_test_fixture_${randomUUID().replaceAll('-', '')}`;
+  // Sandbox merchant 'fixture' owns every test-mode capture below; refunds execute only with the switch on.
+  for (const key of ['PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY']) delete process.env[key];
+  process.env.PAYSTACK_SECRET_KEY = `sk_test_fixture${randomUUID().replaceAll('-', '')}`;
+  Object.assign(process.env, { PAYSTACK_MERCHANT_ID: 'fixture', PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_EXECUTION_SUSPENDED: 'false', PAYSTACK_REFUND_ENABLED: 'true' });
   delete process.env.STANDARD_ORDER_REFUND_SIMULATION_ENABLED;
   const simulator = paystackSimulator();
   let created = false,
@@ -269,6 +272,7 @@ async function main() {
           buyerId: buyer, provider: 'PAYSTACK', providerMode: mode, paymentMethod: 'PAYSTACK', status: 'PAID', reference,
           providerTransactionId, amount, currency, settlementAmount, settlementCurrency: 'NGN',
           orderIds: [id], subjectType: 'STANDARD_ORDER',
+          ...(mode === 'test' ? { paystackMerchantId: 'fixture', paystackEnvironment: 'test' } : {}),
         },
       });
       simulator.state.transactions.set(reference, { id: Number(providerTransactionId), amount: Math.round(amount * 100), currency });
@@ -394,9 +398,9 @@ async function main() {
     assert.deepEqual(await refunds.processPending(), { processed: 0, stale: 0 });
     providerRefund((await refundRow(refundA1)).providerRefundId).status = 'processed';
     const referenceHook = { event: 'refund.processed', data: { status: 'processed', transaction_reference: a1.reference, amount: '10000', currency: 'NGN' } };
-    assert.equal(await refunds.handleWebhook('PAYSTACK', referenceHook), true);
+    assert.equal(await refunds.handleWebhook('PAYSTACK', referenceHook, 'fixture'), true);
     assert.equal((await refundRow(refundA1)).status, 'SETTLED');
-    assert.equal(await refunds.handleWebhook('PAYSTACK', referenceHook), false);
+    assert.equal(await refunds.handleWebhook('PAYSTACK', referenceHook, 'fixture'), false);
     assert.equal(await settledJournals(refundA1), 1);
     const orderA1 = await prisma.order.findUniqueOrThrow({ where: { id: a1.order.id } });
     assert.equal(orderA1.paymentStatus, 'REFUNDED');
@@ -405,7 +409,7 @@ async function main() {
     assert(holdA1.refundedAt);
     const a3ProviderId = (await refundRow(refundA3)).providerRefundId;
     providerRefund(a3ProviderId).status = 'processed';
-    assert.equal(await refunds.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { id: Number(a3ProviderId), status: 'processed' } }), true);
+    assert.equal(await refunds.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { id: Number(a3ProviderId), status: 'processed' } }, 'fixture'), true);
     assert.equal((await refundRow(refundA3)).status, 'SETTLED');
     providerRefund((await refundRow(refundA2)).providerRefundId).status = 'processed';
     providerRefund((await refundRow(refundA4)).providerRefundId).status = 'failed';
@@ -460,7 +464,7 @@ async function main() {
     assert.equal(usdRow.currency, 'USD'); assert.equal(usdRow.amount.toFixed(2), '40.00');
     assert.equal(usdProvider.currency, 'USD'); assert.equal(usdProvider.amount, 4000);
     usdProvider.status = 'processed';
-    await refunds.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { id: usdProvider.id } });
+    await refunds.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { id: usdProvider.id } }, 'fixture');
     await refunds.notifySettled();
     assert.equal((await refundRow(usdId)).status, 'SETTLED');
     const usdJournal = await prisma.ledgerTransaction.findFirstOrThrow({ where: { referenceType: 'StandardOrderRefund', referenceId: usdId, type: 'REFUND_ISSUED' } });
@@ -494,7 +498,7 @@ async function main() {
     const reconciledB2 = await controller.reconcileRefund(refundB2, { providerRefundId: String(createdB2.id) }, actor);
     assert.equal(reconciledB2.status, 'PROCESSING');
     createdB2.status = 'processed';
-    await refunds.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { transaction_reference: b2.reference, status: 'processed' } });
+    await refunds.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { transaction_reference: b2.reference, status: 'processed' } }, 'fixture');
     assert.equal((await refundRow(refundB2)).status, 'SETTLED');
     assert.equal(await prisma.operationalAlert.count({ where: { dedupeKey: `standard-refund:${refundB2}:attention`, status: 'RESOLVED' } }), 1);
     assert.equal(await prisma.paymentEvent.count({ where: { type: 'STANDARD_ORDER_REFUND_RECONCILED', paymentAttemptId: b2.capture.id } }), 1);

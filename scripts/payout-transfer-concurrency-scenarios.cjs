@@ -16,13 +16,13 @@ async function arrived(gate, running) {
 module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance, paid, adminId }) {
   const cases = [], transfers = new Map(), gates = new Map(), modes = new Map(), posts = new Map();
   const actualFetch = global.fetch;
-  const savedEnabled = process.env.PAYSTACK_PAYOUT_TRANSFERS_ENABLED;
-  process.env.PAYSTACK_PAYOUT_TRANSFERS_ENABLED = 'true';
+  const savedSwitches = Object.fromEntries(['PAYSTACK_PAYOUT_TRANSFERS_ENABLED', 'PAYSTACK_PAYOUT_FINALIZE_ENABLED'].map(key => [key, process.env[key]]));
+  Object.assign(process.env, { PAYSTACK_PAYOUT_TRANSFERS_ENABLED: 'true', PAYSTACK_PAYOUT_FINALIZE_ENABLED: 'true' });
   let unexpectedRequests = 0;
   const server = http.createServer(async (req, res) => {
     const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     try {
-      assert.match(req.headers.authorization ?? '', /^Bearer sk_test_fixture_/);
+      assert.match(req.headers.authorization ?? '', /^Bearer sk_test_fixture/);
       const url = new URL(req.url, 'http://127.0.0.1');
       let transfer, operation;
       if (req.method === 'POST') {
@@ -82,7 +82,7 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     const ownerId = randomUUID(), brandId = randomUUID();
     await prisma.user.create({ data: { id: ownerId, username: `payout-${ownerId}`, email: `${ownerId}@example.invalid`, status: 'ACTIVE' } });
     await prisma.brand.create({ data: { id: brandId, ownerId, name: 'Payout fixture', verificationStatus: 'APPROVED' } });
-    await prisma.storePaymentAccount.create({ data: { brandId, status: 'ACTIVE', transferRecipientCode: `RCP_${randomUUID()}`, transferRecipientActive: true } });
+    await prisma.storePaymentAccount.create({ data: { brandId, paystackMerchantId: 'fixture', paystackEnvironment: 'test', status: 'ACTIVE', transferRecipientCode: `RCP_${randomUUID()}`, transferRecipientActive: true } });
     await paid({ brandId, amount: 100000 });
     const payout = await prisma.$transaction(tx => payouts.writePayoutRow(tx, brandId, 20000), { timeout: 20000 });
     await prisma.payout.update({ where: { id: payout.id }, data: { status: 'APPROVED' } });
@@ -91,7 +91,7 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
   const webhook = async (item, status) => {
     const transfer = transfers.get(item.reference); assert(transfer);
     transfer.status = status;
-    await service.processQueuedPaystackWebhook({ payoutId: item.id, providerEventKey: `synthetic:${randomUUID()}`, providerEventType: `transfer.${status}`, payload: { data: { ...transfer, recipient: { recipient_code: transfer.recipient } } } });
+    await service.processQueuedPaystackWebhook({ payoutId: item.id, providerEventKey: `test:fixture:synthetic:${randomUUID()}`, providerEventType: `transfer.${status}`, payload: { data: { ...transfer, recipient: { recipient_code: transfer.recipient } } } });
   };
   const active = [];
   try {
@@ -198,8 +198,7 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     for (const item of gates.values()) item.release.resolve();
     await Promise.allSettled(active);
     global.fetch = actualFetch;
-    if (savedEnabled === undefined) delete process.env.PAYSTACK_PAYOUT_TRANSFERS_ENABLED;
-    else process.env.PAYSTACK_PAYOUT_TRANSFERS_ENABLED = savedEnabled;
+    for (const [key, value] of Object.entries(savedSwitches)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve));
   }
 };

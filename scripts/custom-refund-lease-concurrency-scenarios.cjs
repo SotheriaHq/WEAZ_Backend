@@ -26,7 +26,7 @@ module.exports = async function scenarios({ prisma, ledger, balance, provider, s
   async function fixture({ start = true, refundAmount=90, quote={}, mode='test', currency='NGN', settlementAmount=100 } = {}) {
     const reference = `custom-refund-owner-${randomUUID()}`, transactionId = ++sequence;
     const order = await prisma.customOrder.create({ data: { brandId, buyerId: buyer, sourceType: 'DESIGN', sourceId: source.id, sourceTitleSnapshot: 'Refund fixture', configurationId: config.id, configurationVersionId: version.id, status: 'CANCELLED_BY_BUYER_PRE_ACCEPTANCE', lane: 'TERMINAL', cancelledAt: new Date(), paymentStatus: 'PAID', baseProductionChargeSnapshot: 100, fabricCostPerYardSnapshot: 0, computedYards: 0, internalPriceBreakdownJson: {}, buyerPriceSummaryJson: { grandTotal: 100 }, measurementSnapshotJson: {}, measurementConfirmedAt: new Date(), productionLeadDaysSnapshot: 1, deliveryMinDaysSnapshot: 1, deliveryMaxDaysSnapshot: 2, paymentReference: reference } });
-    const capture = await prisma.paymentAttempt.create({ data: { buyerId: buyer, provider: 'PAYSTACK', providerMode: mode, paymentMethod: 'PAYSTACK', status: 'PAID', reference, providerTransactionId: String(transactionId), amount: 100, currency, settlementAmount, settlementCurrency: 'NGN', subjectType: 'CUSTOM_ORDER' } });
+    const capture = await prisma.paymentAttempt.create({ data: { buyerId: buyer, provider: 'PAYSTACK', providerMode: mode, paymentMethod: 'PAYSTACK', status: 'PAID', reference, providerTransactionId: String(transactionId), amount: 100, currency, settlementAmount, settlementCurrency: 'NGN', subjectType: 'CUSTOM_ORDER', ...(mode === 'test' ? { paystackMerchantId: 'fixture', paystackEnvironment: 'test' } : {}) } });
     simulator.state.transactions.set(reference, { id: transactionId, amount: 10000, currency });
     const refund = await prisma.customOrderQueueRefund.create({ data: { customOrderId: order.id, paymentAttemptId: capture.id, amount: refundAmount, currency, breakdownJson: { captureAmount: 100, refundAmount, vatAmount:100-refundAmount, garmentCharge: 0, jumpCharge: 0, currency, refundKind: 'WAITING_CANCELLED', settlement: { status: 'RECORDED', currency: 'NGN', amount: currency === 'NGN' ? refundAmount : refundAmount * (settlementAmount/100) },...quote }, nextAttemptAt: new Date(0) } });
     await only(refund.id);
@@ -42,7 +42,7 @@ module.exports = async function scenarios({ prisma, ledger, balance, provider, s
     assert.equal(afterOrder.status,'CLOSED');assert.equal(afterOrder.paymentStatus,'REFUNDED');
     assert.equal(afterOrder.orderRevision,beforeOrder.orderRevision+1);
     assert.equal((await prisma.paymentAttempt.findUniqueOrThrow({where:{id:row.paymentAttemptId}})).status,'PAID');
-    await service().handleWebhook('PAYSTACK',{event:'refund.processed',data:{id:row.providerRefundId}});
+    await service().handleWebhook('PAYSTACK',{event:'refund.processed',data:{id:row.providerRefundId}},'fixture');
     assert.equal((await prisma.customOrder.findUniqueOrThrow({where:{id:item.order.id}})).orderRevision,afterOrder.orderRevision);
   }
   const foreign = await fixture({currency:'USD',settlementAmount:136120});
