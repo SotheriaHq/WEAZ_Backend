@@ -1,5 +1,4 @@
 import {
-import {
   destinationConfirmationKey,
   issueDestinationConfirmation,
   verifyDestinationConfirmation,
@@ -9,6 +8,8 @@ import {
   presentOwnership,
   readDestinationState,
 } from 'src/payout/destination-ownership/destination-ownership.store';
+import { InjectThrottlerStorage, ThrottlerStorage } from '@nestjs/throttler';
+import {
   resolveProductPrice,
   type ProductPriceInput,
 } from 'src/common/pricing/product-price';
@@ -73,6 +74,8 @@ import {
   Logger,
   Optional,
   UnprocessableEntityException,
+  HttpException,
+  HttpStatus,
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
@@ -243,6 +246,11 @@ type ProductUpdateContext = Prisma.ProductGetPayload<{
 const CUSTOM_ORDER_OUT_OF_STOCK_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 const CUSTOM_ORDER_OUT_OF_STOCK_REMINDER_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
+/** Paid Paystack account-name lookups a brand (all staff) may make per day. */
+const ACCOUNT_LOOKUPS_PER_BRAND_PER_DAY = 20;
+/** Paid lookups one signed-in user may make per day across every brand they act for. */
+const ACCOUNT_LOOKUPS_PER_USER_PER_DAY = 30;
+
 @Injectable()
 export class StoreService {
   private readonly logger = new Logger(StoreService.name);
@@ -286,6 +294,9 @@ export class StoreService {
     private readonly legalService?: LegalService,
     @Optional()
     private readonly standardOrderRefunds?: StandardOrderRefundsService,
+    @Optional()
+    @InjectThrottlerStorage()
+    private readonly throttlerStorage?: ThrottlerStorage,
   ) {}
 
   private readonly maxProductsPerCollection = Math.max(
@@ -9037,6 +9048,7 @@ export class StoreService {
       return this.presentAccountLookup(brand.id, selectedBank!, accountNumber, brand.name, null, true);
     }
 
+    await this.consumeAccountLookupAllowance(ownerId, brand.id);
     const resolved = await this.callPaystack<{
       account_number: string;
       account_name: string;
@@ -9070,6 +9082,42 @@ export class StoreService {
       resolved.bank_id ?? null,
       false,
     );
+  }
+
+  /**
+   * Daily allowance for paid account-name lookups, on top of the per-account
+   * per-minute route throttle. Counted per brand (all staff share it) and per
+   * signed-in user (one person across several brands), in the shared Redis
+   * throttle store, so it holds across API instances. Storage failure refuses
+   * the lookup rather than admitting an uncounted paid call.
+   */
+  private async consumeAccountLookupAllowance(userId: string, brandId: string) {
+    if (!this.throttlerStorage) return;
+    const day = 24 * 60 * 60 * 1000;
+    const scopes = [
+      { key: `brand:${brandId}`, limit: ACCOUNT_LOOKUPS_PER_BRAND_PER_DAY },
+      { key: `user:${userId}`, limit: ACCOUNT_LOOKUPS_PER_USER_PER_DAY },
+    ];
+    for (const scope of scopes) {
+      const record = await this.throttlerStorage.increment(
+        scope.key,
+        day,
+        scope.limit,
+        day,
+        'payout-account-lookup-daily',
+      );
+      if (record.isBlocked || record.totalHits > scope.limit) {
+        throw new HttpException(
+          {
+            code: 'PAYMENT_ACCOUNT_LOOKUP_DAILY_LIMIT',
+            message:
+              "You've reached today's limit for account lookups. Try again tomorrow or contact support.",
+            retryAfterSeconds: Math.max(record.timeToBlockExpire, record.timeToExpire),
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    }
   }
 
   /** Account lookup result. Resolution only: it never claims the brand owns the account. */

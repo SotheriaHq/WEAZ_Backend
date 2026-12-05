@@ -749,8 +749,9 @@ export class StoreController {
     EmailVerifiedGuard,
   )
   @Post('store/payment-account/verify')
-  // Paid: resolves a bank account via Paystack. A per-user daily business cap
-  // already applies; this per-minute throttle stops rapid abuse (Rule 32).
+  // Paid: resolves a bank account via Paystack. This per-account per-minute
+  // throttle stops bursts; StoreService also enforces per-brand and per-user
+  // daily allowances in the shared Redis store (Rule 32).
   @Throttle({ default: { limit: 6, ttl: 60000 } })
   async verifyStorePaymentAccount(
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
