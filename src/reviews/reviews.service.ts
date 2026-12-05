@@ -223,18 +223,7 @@ export class ReviewsService {
     await this.checkDisputeGate(orderItemId);
 
     // 4b. OD-FG-2: the owner and staff of the selling brand may not review it.
-    if (orderItem.brandId) {
-      const [brand, staffBrandIds] = await Promise.all([
-        this.prisma.brand.findUnique({
-          where: { id: orderItem.brandId },
-          select: { ownerId: true },
-        }),
-        findStaffBrandIds(this.prisma, userId, [orderItem.brandId]),
-      ]);
-      if (brand?.ownerId === userId || staffBrandIds.size > 0) {
-        throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
-      }
-    }
+    await this.assertNotBrandInsider(userId, orderItem.brandId);
 
     // 5. Validate media ownership + type
     if (mediaIds?.length) {
@@ -310,6 +299,7 @@ export class ReviewsService {
     if (review.status === ProductReviewStatus.HIDDEN_BY_ADMIN) {
       throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
     }
+    await this.assertNotBrandInsider(userId, review.brandId);
 
     // Dispute gate on original orderItemId
     await this.checkDisputeGate(review.orderItemId);
@@ -1387,6 +1377,7 @@ export class ReviewsService {
     if (Date.now() >= review.editWindowExpiresAt.getTime()) {
       throw new ForbiddenException('REVIEW_EDIT_WINDOW_EXPIRED');
     }
+    await this.assertNotBrandInsider(userId, review.brandId);
 
     const updated = await this.prisma.review.update({
       where: { id: reviewId },
@@ -2482,6 +2473,28 @@ export class ReviewsService {
       REVIEW_CONFIG_KEYS.EDIT_WINDOW_HOURS,
     );
     return Number.isFinite(value) && value > 0 ? value : 24;
+  }
+
+  /**
+   * OD-FG-2: the owner and ACTIVE or SUSPENDED staff of a brand may not
+   * review it. Applied to writing AND editing a review, so a buyer who later
+   * joins the brand cannot re-rate an older review from the inside.
+   */
+  private async assertNotBrandInsider(
+    userId: string,
+    brandId: string | null | undefined,
+  ): Promise<void> {
+    if (!brandId) return;
+    const [brand, staffBrandIds] = await Promise.all([
+      this.prisma.brand.findUnique({
+        where: { id: brandId },
+        select: { ownerId: true },
+      }),
+      findStaffBrandIds(this.prisma, userId, [brandId]),
+    ]);
+    if (brand?.ownerId === userId || staffBrandIds.size > 0) {
+      throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
+    }
   }
 
   private async checkDisputeGate(orderItemId: string): Promise<void> {

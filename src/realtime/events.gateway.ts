@@ -20,27 +20,53 @@ import * as jwt from 'jsonwebtoken';
 import { contentAudience, resourceUuid, type ContentTarget } from 'src/common/content-audience';
 import { authorizedSockets } from './socket-authority';
 import { NotificationRealtimeBusService, type NotificationRealtimeBusEvent, type NotificationRealtimeEventName } from './notification-realtime-bus.service';
+import type { IncomingMessage } from 'http';
+import { createOriginPolicy, isRealtimeHandshakeAllowed, type OriginPolicy } from 'src/common/http/origin-policy';
 
-const defaultWsOrigins = [
-  'http://localhost:3000',
-  'http://localhost:5173',
-  'http://localhost:4173',
-  'http://localhost:4174',
-];
+/*
+  The same origin policy as HTTP CORS (main.ts), built on the first handshake:
+  this file is evaluated before ConfigModule has loaded `.env`, so reading the
+  environment at import time could miss CORS_ALLOWED_ORIGINS and NODE_ENV.
+*/
+let realtimeOriginPolicy: OriginPolicy | null = null;
+const getRealtimeOriginPolicy = (): OriginPolicy =>
+  (realtimeOriginPolicy ??= createOriginPolicy({
+    configuredOrigins: process.env.CORS_ALLOWED_ORIGINS,
+    nodeEnv: process.env.NODE_ENV,
+    allowPrivateNetwork: ['true', '1', 'yes', 'y'].includes(
+      String(process.env.CORS_ALLOW_PRIVATE_NETWORK ?? '').trim().toLowerCase(),
+    ),
+  }));
 
-const wsAllowedOrigins = [
-  ...(process.env.CORS_ALLOWED_ORIGINS ?? '')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter((origin) => origin.length > 0),
-  ...defaultWsOrigins,
-].filter((origin, index, arr) => arr.indexOf(origin) === index);
+/** Test seam: drop the cached policy after changing the environment. */
+export const resetRealtimeOriginPolicyForTests = (): void => {
+  realtimeOriginPolicy = null;
+};
+
+/**
+ * Socket.IO `allowRequest`: runs for polling AND WebSocket handshakes. The
+ * `cors` option alone never refuses a WebSocket upgrade (CYCLE-H-H09-01).
+ */
+export const allowRealtimeHandshake = (
+  req: IncomingMessage,
+  callback: (err: string | null | undefined, success: boolean) => void,
+): void => {
+  const allowed = isRealtimeHandshakeAllowed(
+    req.headers,
+    getRealtimeOriginPolicy(),
+  );
+  callback(allowed ? null : 'Origin is not allowed', allowed);
+};
 
 @WebSocketGateway({
   cors: {
-    origin: wsAllowedOrigins,
+    origin: (
+      origin: string | undefined,
+      callback: (err: Error | null, allow?: boolean) => void,
+    ) => callback(null, !origin || getRealtimeOriginPolicy().isAllowed(origin)),
     credentials: true,
   },
+  allowRequest: allowRealtimeHandshake,
 })
 export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit, OnModuleDestroy, OnModuleInit {
   @WebSocketServer() server!: Server;

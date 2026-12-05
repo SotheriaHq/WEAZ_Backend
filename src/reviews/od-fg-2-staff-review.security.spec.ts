@@ -346,6 +346,103 @@ describe('OD-FG-2: brand owner and staff cannot review their own brand', () => {
     });
   });
 
+  /**
+   * REVIEW-G-G07-01 (Cycle H): editing is reviewing. A buyer who reviewed
+   * before joining the brand's staff must not re-rate that review from inside.
+   */
+  describe('edits (REVIEW-G-G07-01)', () => {
+    const existingProductReview = (userId: string) => ({
+      id: 'product_review_1',
+      userId,
+      productId: 'product_1',
+      brandId: BRAND,
+      orderItemId: 'order_item_1',
+      rating: 3,
+      status: 'PUBLISHED',
+      editedAt: null,
+      mediaIds: [],
+    });
+    const existingLifecycleReview = (userId: string) => ({
+      id: 'review_1',
+      reviewerId: userId,
+      brandId: BRAND,
+      targetType: ReviewTargetType.PRODUCT,
+      status: ReviewStatus.APPROVED,
+      rating: 3,
+      editWindowExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+
+    beforeEach(() => {
+      prisma.productReview.findUnique = jest.fn();
+      prisma.productReview.update = jest.fn(async ({ data }: any) => ({
+        ...existingProductReview('buyer_1'),
+        ...data,
+        helpfulCount: 0,
+        createdAt: new Date('2026-12-03T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-03T10:00:00.000Z'),
+        user: { id: 'buyer_1', username: 'buyer', userProfile: null },
+        helpfulVotes: [],
+      }));
+      prisma.review.findUnique = jest.fn();
+      prisma.review.update = jest.fn(async ({ data }: any) => ({
+        ...existingLifecycleReview('buyer_1'),
+        ...data,
+        createdAt: new Date('2026-12-03T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-03T10:00:00.000Z'),
+      }));
+    });
+
+    const editProduct = (userId: string) => {
+      prisma.productReview.findUnique.mockResolvedValue(
+        existingProductReview(userId),
+      );
+      return service.updateReview(userId, 'product_review_1', {
+        rating: 5,
+      } as any);
+    };
+    const editLifecycle = (userId: string) => {
+      prisma.review.findUnique.mockResolvedValue(
+        existingLifecycleReview(userId),
+      );
+      return service.updateLifecycleReview(userId, 'review_1', {
+        rating: 5,
+      } as any);
+    };
+
+    describe.each([
+      ['product review (updateReview)', editProduct, 'productReview'],
+      ['lifecycle review (updateLifecycleReview)', editLifecycle, 'review'],
+    ])('%s', (_label, edit, model) => {
+      it.each([BrandMemberStatus.ACTIVE, BrandMemberStatus.SUSPENDED])(
+        'refuses an author who is now %s staff and writes nothing',
+        async (status) => {
+          staff('author_1', status);
+          await expect(edit('author_1')).rejects.toThrow(
+            new ForbiddenException(REVIEW_ERRORS.FORBIDDEN),
+          );
+          expect(prisma[model].update).not.toHaveBeenCalled();
+        },
+      );
+
+      it('refuses an author who is now the brand owner', async () => {
+        await expect(edit(OWNER)).rejects.toThrow(
+          new ForbiddenException(REVIEW_ERRORS.FORBIDDEN),
+        );
+        expect(prisma[model].update).not.toHaveBeenCalled();
+      });
+
+      it('still lets an unrelated author edit', async () => {
+        await expect(edit('buyer_1')).resolves.toBeDefined();
+        expect(prisma[model].update).toHaveBeenCalledTimes(1);
+      });
+
+      it('still lets a REMOVED former member edit', async () => {
+        staff('author_1', BrandMemberStatus.REMOVED);
+        await expect(edit('author_1')).resolves.toBeDefined();
+      });
+    });
+  });
+
   it('leaves purchasing untouched: no commerce module reads review affiliation', () => {
     const roots = ['payment', 'store', 'orders', 'custom-orders', 'cart'].map(
       (dir) => path.join(__dirname, '..', dir),

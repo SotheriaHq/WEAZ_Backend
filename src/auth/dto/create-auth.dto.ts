@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsEnum,
   MinLength,
+  MaxLength,
   Matches,
   IsNotEmpty,
   IsArray,
@@ -50,6 +51,8 @@ export class CreateUserDto {
 
   @IsOptional()
   @IsString({ message: 'Brand full name must be a string' })
+  // Same ceiling as the brand profile name (UpdateBrandProfileDto).
+  @MaxLength(120)
   @IsNotReservedName()
   brandFullName?: string;
 
