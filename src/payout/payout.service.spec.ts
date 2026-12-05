@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { PayoutService } from './payout.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
@@ -31,6 +31,9 @@ describe('PayoutService', () => {
         updateMany: jest.fn(),
       },
       payout: { create: jest.fn() },
+      // Destination revision 1, no ownership proof yet; enforcement is off by default.
+      storePaymentAccount: { findUnique: jest.fn().mockResolvedValue({ destinationRevision: 1 }) },
+      payoutDestinationOwnership: { findUnique: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn(),
       // Run the callback against the same mock; every write in these flows is
       // asserted directly rather than through a real transaction.
@@ -390,6 +393,84 @@ describe('PayoutService', () => {
       await expect(
         service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID),
       ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    const created = { id: 'payout-1', currency: 'NGN', amount: 12_000, status: 'PENDING_APPROVAL' };
+
+    it('records the destination revision the code authorised', async () => {
+      prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode({ pendingValue: `${BRAND_ID}|12000.00|r1` }));
+      prisma.payout.create.mockResolvedValue(created);
+
+      await service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID);
+
+      expect(prisma.payout.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ destinationRevision: 1, destinationOwnershipId: null }),
+        }),
+      );
+    });
+
+    it('refuses when the payout account changed after the code was issued', async () => {
+      prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode({ pendingValue: `${BRAND_ID}|12000.00|r1` }));
+      prisma.storePaymentAccount.findUnique.mockResolvedValue({ destinationRevision: 2 });
+
+      await expect(service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(prisma.payout.create).not.toHaveBeenCalled();
+    });
+
+    it('accepts a code issued before destination binding, recording the current revision', async () => {
+      prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode());
+      prisma.storePaymentAccount.findUnique.mockResolvedValue({ destinationRevision: 3 });
+      prisma.payout.create.mockResolvedValue(created);
+
+      await service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID);
+
+      expect(prisma.payout.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ destinationRevision: 3 }) }),
+      );
+    });
+
+    it.each([
+      ['a malformed revision', `${BRAND_ID}|12000.00|r0`],
+      ['a non-numeric revision', `${BRAND_ID}|12000.00|rx`],
+      ['an extra segment', `${BRAND_ID}|12000.00|r1|extra`],
+    ])('rejects a code value with %s', async (_label, pendingValue) => {
+      prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode({ pendingValue }));
+
+      await expect(
+        service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.payout.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unverified destination only when enforcement is on', async () => {
+      process.env = { ...previousEnvironment, PAYOUT_DESTINATION_OWNERSHIP_ENFORCED: 'true' };
+      prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode({ pendingValue: `${BRAND_ID}|12000.00|r1` }));
+
+      await expect(
+        service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.payout.create).not.toHaveBeenCalled();
+      process.env = previousEnvironment;
+    });
+  });
+
+  describe('destination binding at request', () => {
+    it('binds the emailed code to the current destination revision', async () => {
+      verifiedUser();
+      prisma.emailLoginCode.findFirst.mockResolvedValue(null);
+      prisma.brand.findUnique.mockResolvedValue({ name: 'Danny' });
+      prisma.storePaymentAccount.findUnique.mockResolvedValue({ destinationRevision: 4 });
+
+      await service.requestPayout(BRAND_ID, 12_000, USER_ID);
+
+      expect(prisma.emailLoginCode.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ pendingValue: `${BRAND_ID}|12000.00|r4` }),
+        }),
+      );
     });
   });
 
