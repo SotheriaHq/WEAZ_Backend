@@ -1111,6 +1111,12 @@ async function main() {
       evidence.cases.push('paid invoice owner verification batches25 named capture receipts in one SELECT, retains real ownership authorization and current summary, refuses another hosted charge and does not call provider or extend entitlement');
 
       await prisma.subscriptionTier.upsert({ where: { key: 'ARU' }, create: { key: 'ARU', name: 'Aru', monthlyPriceNgn: 30000 }, update: { monthlyPriceNgn: 30000 } });
+      // Renewal invoices record the sandbox merchant that will charge them; no provider call is made here.
+      const merchantKeys = ['PAYSTACK_DEPLOYMENT', 'PAYSTACK_MERCHANT_ID', 'PAYSTACK_SECRET_KEY', 'PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY'];
+      const savedMerchant = Object.fromEntries(merchantKeys.map(key => [key, process.env[key]]));
+      for (const key of merchantKeys) delete process.env[key];
+      Object.assign(process.env, { PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture', PAYSTACK_SECRET_KEY: `sk_test_${'f'.repeat(40)}` });
+      try {
       const renewalNow = new Date();
       const renewalAgreements = [];
       for (let index = 0; index < 26; index++) {
@@ -1139,6 +1145,8 @@ async function main() {
       assert.equal(await prisma.notification.count({ where: { recipientId: { in: renewalAgreements.map(row => row.fixtureOwnerId) } } }), 26);
       assert.equal(await prisma.emailOutbox.count({ where: { recipientUserId: { in: renewalAgreements.map(row => row.fixtureOwnerId) } } }), 26);
       assert.equal(billingProviderCalls, 0);
+      assert(renewalInvoices.every(row => row.paystackMerchantId === 'fixture' && row.paystackEnvironment === 'test'));
+      } finally { for (const [key, value] of Object.entries(savedMerchant)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
       evidence.cases.push('26 actual renewal commands read26 current agreement/scheduled-tier JOINs with zero tier reloads, create13 original-price and13 scheduled-tier invoices, retain unique periods/prices on replay after catalog price changes and perform no provider debit');
     }
     const { PrismaService } = require('../src/prisma/prisma.service');
