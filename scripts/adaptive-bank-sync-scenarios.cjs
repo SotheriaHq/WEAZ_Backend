@@ -539,14 +539,14 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
   });
   beforeResponse = async () => {
     await prisma.storePayoutRecipientRetirement.update({
-      where: { recipientCode: recovered.transferRecipientCode },
+      where: { paystackMerchantId_paystackEnvironment_recipientCode: { paystackMerchantId: 'fixture', paystackEnvironment: 'test', recipientCode: recovered.transferRecipientCode } },
       data: { leaseToken: randomUUID() },
     });
   };
   await sync().retireUnusedRecipients();
   assert.equal(calls.filter((call) => call.method === 'DELETE').length, 0);
   await prisma.storePayoutRecipientRetirement.update({
-    where: { recipientCode: recovered.transferRecipientCode },
+    where: { paystackMerchantId_paystackEnvironment_recipientCode: { paystackMerchantId: 'fixture', paystackEnvironment: 'test', recipientCode: recovered.transferRecipientCode } },
     data: { leaseExpiresAt: new Date(0) },
   });
   record(
