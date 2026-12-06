@@ -2,6 +2,9 @@
 -- Existing accounts start at destination revision 1 with no ownership row, which reads as UNKNOWN ownership.
 -- Enforcement stays off until the owner's historical-brand transition policy; nothing here blocks a payout.
 
+BEGIN;
+SET LOCAL lock_timeout='5s';
+
 -- New audit actions are not used inside this migration transaction (PostgreSQL 12+ permits ADD VALUE here).
 ALTER TYPE "AdminAuditAction" ADD VALUE IF NOT EXISTS 'ADMIN_PAYOUT_DESTINATION_DECISION';
 ALTER TYPE "AdminAuditAction" ADD VALUE IF NOT EXISTS 'ADMIN_PAYOUT_DESTINATION_ASSIGN';
@@ -65,3 +68,5 @@ CREATE INDEX "PayoutDestinationOwnership_review_idx"
 
 ALTER TABLE "PayoutDestinationOwnership" ADD CONSTRAINT "PayoutDestinationOwnership_brandId_fkey"
   FOREIGN KEY ("brandId") REFERENCES "Brand"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+COMMIT;
