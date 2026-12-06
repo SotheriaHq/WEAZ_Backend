@@ -705,6 +705,8 @@ describe('AdminPayoutsService', () => {
     (prisma as any).payout.findMany = jest.fn().mockResolvedValue([
       {
         id: 'p_throw',
+        paystackMerchantId: 'fixture',
+        paystackEnvironment: 'test',
         status: PayoutStatus.FAILED,
         amount: 4000,
         currency: 'NGN',
@@ -713,6 +715,8 @@ describe('AdminPayoutsService', () => {
       },
       {
         id: 'p_paid_at_paystack',
+        paystackMerchantId: 'fixture',
+        paystackEnvironment: 'test',
         brandId: 'brand_1',
         status: PayoutStatus.FAILED,
         amount: 4000,
@@ -746,6 +750,8 @@ describe('AdminPayoutsService', () => {
       payout: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'p_paid_at_paystack',
+          paystackMerchantId: 'fixture',
+          paystackEnvironment: 'test',
           brandId: 'brand_1',
           status: PayoutStatus.FAILED,
           amount: 4000,
