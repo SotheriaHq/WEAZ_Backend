@@ -36,7 +36,14 @@ async function main() {
     const insert = 'INSERT INTO "StorePayoutRecipientRetirement" ("recipientCode","brandId","replacementCode","updatedAt") VALUES ($1,$2,$3,now())';
     const brand = randomUUID();
     await client.query(insert,['legacy-recipient',brand,'legacy-replacement']);
+    const accountId = randomUUID(), payoutId = randomUUID();
+    await client.query(`INSERT INTO "StorePaymentAccount" ("_id","brandId",status,"transferRecipientCode","transferRecipientActive","updatedAt") VALUES ($1,$2,'ACTIVE','legacy-active-recipient',true,now())`, [accountId,brand]);
+    await client.query(`INSERT INTO "Payout" ("_id","brandId",amount,status,"providerRecipientCode","providerTransferReference","providerTransferStatus","updatedAt") VALUES ($1,$2,100,'PROCESSING','legacy-active-recipient','legacy-pending-transfer','PENDING',now())`, [payoutId,brand]);
     await client.query(migration.trim().replace(/^BEGIN;/,'').replace(/COMMIT;$/,''));
+    const account = await client.query('SELECT status,"transferRecipientCode","transferRecipientActive","paystackMerchantId","paystackEnvironment" FROM "StorePaymentAccount" WHERE "_id"=$1',[accountId]);
+    assert.deepEqual(account.rows,[{status:'ACTIVE',transferRecipientCode:'legacy-active-recipient',transferRecipientActive:true,paystackMerchantId:null,paystackEnvironment:null}]);
+    const payout = await client.query('SELECT status,"providerRecipientCode","providerTransferReference","providerTransferStatus","paystackMerchantId","paystackEnvironment" FROM "Payout" WHERE "_id"=$1',[payoutId]);
+    assert.deepEqual(payout.rows,[{status:'PROCESSING',providerRecipientCode:'legacy-active-recipient',providerTransferReference:'legacy-pending-transfer',providerTransferStatus:'PENDING',paystackMerchantId:null,paystackEnvironment:null}]);
     const legacy = await client.query('SELECT "paystackMerchantId","replacementCode" FROM "StorePayoutRecipientRetirement"');
     assert.deepEqual(legacy.rows,[{paystackMerchantId:null,replacementCode:'legacy-replacement'}]);
     for (const merchant of ['personal','business']) {

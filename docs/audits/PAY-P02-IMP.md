@@ -160,6 +160,14 @@ Mobile used the existing shared Studio routes.
 
 ## Integration verification checkpoint
 
+### Outstanding review decisions, 6 December
+
+- M3: The Phase 2 pre-transfer account read is not locked. Account switching remains disabled and the payout pins its recipient code; Phase 3 adds a shared row lock and revision fence. This is a temporary mitigation, not a claim that Phase 2 has the lock.
+- L1: `SubscriptionPaystackService.request` still permits an omitted origin and falls back to the configured credential. Initialization and active saved-card charging use that path; existing transaction verification supplies an origin. Keep this as an open hardening item and audit every non-initialization caller before tightening the contract.
+- L2: A configured historical merchant without its historical secret can throw during legacy webhook authentication. This fails closed but can return a server error and retry valid deliveries; retain as an open operational hardening item.
+- L3: Seven partial unique indexes for origin-less legacy records are SQL-managed and not represented in Prisma's schema. Future generated schema diffs must preserve them explicitly until a safe replacement is in place.
+- Additional release concern: `reconcileStalePaymentAttempts` can expire an attempt after provider verification throws. Review the delayed-payment and reservation consequences before release; do not treat a failed provider query as confirmation of non-payment.
+
 The initial 86 distinct backend tests and initial targeted backend/web type checks, schema validation and the two loopback rehearsals passed on the Paystack branch. The physical suite ran independently. On integrated local SIT the updated web suite passed 5/5, and the PostgreSQL lifecycle rehearsal passed, including overlapping submission, expiry, withdrawal, key rotation, retention and two independent sessions contending on the approval lock. Both targeted TypeScript checks passed on the integrated baseline. The backend needed a 1792 MB heap after the memory guard interrupted an earlier run. Prisma generation and validation passed. Both database migration rehearsals passed again.
 
 On 4 December the updated Android preview finished at mobile SIT commit 12c9db9. Both mobile Studio contracts passed. The physical device checks remain outstanding. [Android preview](https://expo.dev/accounts/shawnoloye/projects/threadly/builds/ad1b21bc-f6da-4844-a2da-7c6acddfd829)
