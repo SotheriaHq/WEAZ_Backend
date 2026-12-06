@@ -82,7 +82,7 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     const ownerId = randomUUID(), brandId = randomUUID();
     await prisma.user.create({ data: { id: ownerId, username: `payout-${ownerId}`, email: `${ownerId}@example.invalid`, status: 'ACTIVE' } });
     await prisma.brand.create({ data: { id: brandId, ownerId, name: 'Payout fixture', verificationStatus: 'APPROVED' } });
-    await prisma.storePaymentAccount.create({ data: { brandId, paystackMerchantId: 'fixture', paystackEnvironment: 'test', status: 'ACTIVE', transferRecipientCode: `RCP_${randomUUID()}`, transferRecipientActive: true } });
+    await prisma.storePaymentAccount.create({ data: { brandId, paystackMerchantId: 'fixture', paystackEnvironment: 'test', bankCode: '058', status: 'ACTIVE', transferRecipientCode: `RCP_${randomUUID()}`, transferRecipientActive: true } });
     await paid({ brandId, amount: 100000 });
     const payout = await prisma.$transaction(tx => payouts.writePayoutRow(tx, brandId, 20000), { timeout: 20000 });
     await prisma.payout.update({ where: { id: payout.id }, data: { status: 'APPROVED' } });

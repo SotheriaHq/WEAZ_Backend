@@ -855,10 +855,17 @@ async function main() {
       const staleReferences = Array.from({ length: 26 }, () => `stale-fixture-${randomUUID()}`);
       const staleOrders = staleReferences.map(reference => ({ id: randomUUID(), buyerId, brandId, customerName: 'Stale payment fixture', items: [], totalAmount: 100, currency: 'NGN', paymentStatus: 'PENDING', paymentReference: reference }));
       await prisma.order.createMany({ data: staleOrders });
-      await prisma.paymentAttempt.createMany({ data: staleReferences.map((reference,index) => ({ buyerId, subjectType: 'STANDARD_ORDER', provider: 'PAYSTACK', providerMode: 'live', paymentMethod: 'PAYSTACK', reference, status: 'PENDING', amount: 100, currency: 'NGN', orderIds: [staleOrders[index].id], expiresAt: new Date(Date.now() - 3600000), updatedAt: new Date(Date.now() - 7200000) })) });
+      await prisma.paymentAttempt.createMany({ data: staleReferences.map((reference,index) => ({ buyerId, subjectType: 'STANDARD_ORDER', provider: 'PAYSTACK', providerMode: 'test', paystackMerchantId: 'fixture', paystackEnvironment: 'test', paymentMethod: 'PAYSTACK', reference, status: 'PENDING', amount: 100, currency: 'NGN', orderIds: [staleOrders[index].id], expiresAt: new Date(Date.now() - 3600000), updatedAt: new Date(Date.now() - 7200000) })) });
       const payments = new PaymentService(prisma, new FxRateService(prisma), sync, {}, {}, {});
+      let providerChecks = 0;
+      payments.resolveAttemptVerification = async (attempt) => {
+        assert(staleReferences.includes(attempt.reference));
+        providerChecks++;
+        return { nextStatus: 'FAILED', awaitingProviderConfirmation: false };
+      };
       queries.length = 0;
       const staleResult = await payments.reconcileStalePaymentAttempts({ olderThanMinutes: 30, limit: 26 }, ownerId);
+      assert.equal(providerChecks, 26);
       evidence.stalePaymentLockedReadsFor26 = queries.filter(query => /^\s*SELECT \* FROM "PaymentAttempt"/.test(query) && /FOR UPDATE/.test(query)).length;
       const stalePaymentScans = queries.filter(query => /^\s*SELECT\b/i.test(query) && /FROM "public"\."PaymentAttempt"/.test(query));
       evidence.stalePaymentPrismaScansFor26 = stalePaymentScans.length;
@@ -879,8 +886,7 @@ async function main() {
       evidence.cases.push('real stale-payment reconciliation26 expirations uses one shared scan plus26 atomic locked current-row reads and zero separate per-attempt reloads, retains NGN settlement/order/event transitions and terminal/ownership guards on concurrent replay without provider transport');
 
       // Stored receipts belong to the merchant whose signature verified them (`test:<merchant>:<event>`),
-      // and so do their attempts. Origin is stamped after the stale-expiry proof above.
-      await prisma.paymentAttempt.updateMany({ where: { reference: { in: staleReferences } }, data: { paystackMerchantId: 'fixture', paystackEnvironment: 'test' } });
+      // and so do their attempts, which were created with the same fixture origin above.
       const webhookKeys = staleAttempts.map(() => `test:fixture:fixture-webhook-${randomUUID()}`);
       await prisma.paymentEvent.createMany({ data: staleAttempts.map((attempt,index) => ({ paymentAttemptId: attempt.id, type: 'WEBHOOK_RECEIVED', source: 'query-fixture', providerEventKey: webhookKeys[index], providerEventReceivedAt: new Date(), payload: { event: 'charge.failed', data: { reference: attempt.reference } } })) });
       const reprocessed = await payments.reprocessPendingWebhookReceipts(26);
