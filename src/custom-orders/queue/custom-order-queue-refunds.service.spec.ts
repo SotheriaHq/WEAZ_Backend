@@ -4,6 +4,16 @@ import { RefundProviderClient } from 'src/finance/refund-provider.client';
 import * as leases from 'src/finance/refund-lease-query';
 
 const decimal = (amount: number) => new Prisma.Decimal(amount);
+// Synthetic sandbox merchant that owns the capture (Phase 1/2 merchant isolation).
+const MERCHANT = 'fixture';
+const sandboxEnvironment = {
+  PAYSTACK_DEPLOYMENT: 'test',
+  PAYSTACK_MERCHANT_ID: MERCHANT,
+  PAYSTACK_SECRET_KEY: `sk_test_${'a'.repeat(32)}`,
+  // Refund submission is a separate execution switch; these cases model it enabled.
+  PAYSTACK_EXECUTION_SUSPENDED: 'false',
+  PAYSTACK_REFUND_ENABLED: 'true',
+};
 const makeRow = (override: Record<string, unknown> = {}) => ({
   id: 'refund-1',
   customOrderId: 'order-1',
@@ -41,6 +51,8 @@ const makeRow = (override: Record<string, unknown> = {}) => ({
     providerTransactionId: '456',
     currency: 'NGN',
     status: 'PAID',
+    paystackMerchantId: MERCHANT as string | null,
+    paystackEnvironment: 'test' as string | null,
   },
   ...override,
 });
@@ -172,9 +184,21 @@ function harness(override: Record<string, unknown> = {}) {
     $queryRaw: jest.fn(async (query: Prisma.Sql) => {
       if (query.sql?.includes('SELECT r.*')) {
         const { paymentAttempt: capture, customOrder: order, ...refund } = row;
+        // Mirrors the loader's originating-merchant filter for signed webhooks.
+        const merchantFilter = query.sql.split('"paystackMerchantId"=?');
+        if (merchantFilter.length > 1) {
+          const position = merchantFilter[0].split('?').length - 1;
+          if (
+            capture.paystackMerchantId !== query.values[position] ||
+            capture.paystackEnvironment !== 'test'
+          )
+            return [];
+        }
         return [
           {
             ...refund,
+            paystackMerchantId: capture.paystackMerchantId,
+            paystackEnvironment: capture.paystackEnvironment,
             captureReference: capture.reference,
             captureProvider: capture.provider,
             captureMode: capture.providerMode,
@@ -278,6 +302,12 @@ const paystackData = (status = 'pending', extra = {}) => ({
   status,
   ...extra,
 });
+/** A Paystack webhook whose signature verified under the given merchant. */
+const signedPaystackWebhook = (
+  h: { service: CustomOrderQueueRefundsService },
+  payload: unknown,
+  merchant: string | null = MERCHANT,
+) => h.service.handleWebhook('PAYSTACK', payload, merchant);
 const response = (data: unknown, status: unknown = true) =>
   ({ ok: true, json: async () => ({ status, data }) }) as Response;
 
@@ -285,7 +315,7 @@ describe('durable per-order queued refunds', () => {
   const originalFetch = global.fetch;
   const environment = { ...process.env };
   beforeEach(() => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_live_example';
+    Object.assign(process.env, sandboxEnvironment);
     process.env.FLUTTERWAVE_SECRET_KEY = 'FLWSECK-example';
     process.env.NODE_ENV = 'test';
   });
@@ -313,7 +343,7 @@ describe('durable per-order queued refunds', () => {
         .value.lines.map((line) => line.amount),
     ).toEqual([132500, 113000, 7500, 12000]);
     global.fetch = jest.fn(async () => response(paystackData('processed')));
-    await h.service.handleWebhook('PAYSTACK', {
+    await signedPaystackWebhook(h, {
       event: 'refund.processed',
       data: paystackData('processed'),
     });
@@ -322,6 +352,23 @@ describe('durable per-order queued refunds', () => {
     expect(h.tx.paymentAttempt.update).not.toHaveBeenCalled();
     expect(h.row.paymentAttempt.status).toBe('PAID');
     expect(h.row.customOrder.paymentStatus).toBe('REFUNDED');
+  });
+
+  it.each([
+    ['the refund switch is off', { PAYSTACK_REFUND_ENABLED: 'false' }],
+    ['execution is suspended', { PAYSTACK_EXECUTION_SUSPENDED: 'true' }],
+  ])('never contacts Paystack when %s', async (_why, environment) => {
+    const h = harness();
+    Object.assign(process.env, environment);
+    global.fetch = jest.fn(async () => response(paystackData()));
+    await (h.service as any).processOne(h.row.id);
+    expect(
+      (global.fetch as jest.Mock).mock.calls.some(
+        ([, options]) => options?.method === 'POST',
+      ),
+    ).toBe(false);
+    expect(h.row.status).not.toBe('PROCESSING');
+    expect(h.row.status).not.toBe('SETTLED');
   });
 
   it('does not resubmit an accepted refund on duplicate worker execution', async () => {
@@ -339,7 +386,6 @@ describe('durable per-order queued refunds', () => {
     const h = harness();
     h.verification.mockRestore();
     h.row.paymentAttempt.providerMode = 'test';
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_fixture';
     global.fetch = jest.fn(async (url) =>
       String(url).includes('/transaction/verify/')
         ? response({
@@ -439,13 +485,47 @@ describe('durable per-order queued refunds', () => {
     global.fetch = jest.fn(async () =>
       response(paystackData('processed', { amount: 11300100 })),
     );
-    await h.service.handleWebhook('PAYSTACK', {
+    await signedPaystackWebhook(h, {
       event: 'refund.processed',
       data: paystackData('processed', { amount: 11300100 }),
     });
     expect(h.row.status).toBe('NEEDS_ATTENTION');
     expect(h.tx.customOrder.update).not.toHaveBeenCalled();
     expect(h.entries.size).toBe(0);
+  });
+
+  it.each([
+    ['another merchant', 'other-merchant'],
+    ['no verified merchant', null],
+  ])('ignores a refund webhook signed by %s', async (_why, merchant) => {
+    const h = harness({ status: 'PROCESSING', providerRefundId: '77' });
+    global.fetch = jest.fn(async () => response(paystackData('processed')));
+    await expect(
+      signedPaystackWebhook(
+        h,
+        { event: 'refund.processed', data: paystackData('processed') },
+        merchant,
+      ),
+    ).resolves.toBe(false);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(h.row.status).toBe('PROCESSING');
+    expect(h.entries.size).toBe(0);
+  });
+
+  it('refuses to submit for a capture with no recorded merchant', async () => {
+    const h = harness();
+    Object.assign(h.row.paymentAttempt, {
+      paystackMerchantId: null,
+      paystackEnvironment: null,
+    });
+    global.fetch = jest.fn(async () => response(paystackData()));
+    await (h.service as any).processOne(h.row.id);
+    expect(
+      (global.fetch as jest.Mock).mock.calls.some(
+        ([, options]) => options?.method === 'POST',
+      ),
+    ).toBe(false);
+    expect(h.row.lastError).toBe('REFUND_PROVIDER_ORIGIN_UNAVAILABLE');
   });
 
   it('makes duplicate processed webhooks financially idempotent', async () => {
@@ -455,8 +535,8 @@ describe('durable per-order queued refunds', () => {
       event: 'refund.processed',
       data: paystackData('processed'),
     };
-    await h.service.handleWebhook('PAYSTACK', event);
-    await h.service.handleWebhook('PAYSTACK', event);
+    await signedPaystackWebhook(h, event);
+    await signedPaystackWebhook(h, event);
     expect(h.entries.size).toBe(2);
     expect(h.tx.customOrder.update).toHaveBeenCalledTimes(1);
     expect(h.tx.paymentEvent.create).toHaveBeenCalledTimes(1);
@@ -465,7 +545,7 @@ describe('durable per-order queued refunds', () => {
   it('polls stored refund IDs when Paystack omits an ID rather than matching equal-priced siblings', async () => {
     const h = harness({ status: 'PROCESSING', providerRefundId: '77' });
     global.fetch = jest.fn(async () => response(paystackData('processed')));
-    await h.service.handleWebhook('PAYSTACK', {
+    await signedPaystackWebhook(h, {
       event: 'refund.processed',
       data: {
         transaction_reference: 'mixed-capture',

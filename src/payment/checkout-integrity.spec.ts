@@ -39,13 +39,27 @@ describe('stranded checkout reservation recovery (CYCLE-E-E11-01)', () => {
     ).toBe('skip');
   });
 
-  it('leaves live Paystack attempts to the stale sweep, which asks Paystack first', () => {
-    expect(
-      planStrandedReservationRecovery(row({ status: 'PROCESSING' }), now),
-    ).toEqual({
-      kind: 'skip',
-      reason: 'provider-verifies',
-    });
+  it.each(['live', 'test'])(
+    'leaves %s Paystack attempts to the stale sweep, which asks Paystack first',
+    (providerMode) => {
+      expect(
+        planStrandedReservationRecovery(
+          row({ status: 'PROCESSING', providerMode }),
+          now,
+        ),
+      ).toEqual({
+        kind: 'skip',
+        reason: 'provider-verifies',
+      });
+    },
+  );
+
+  it('keeps sandbox and live Paystack attempts out of local expiry in the stranded query', async () => {
+    const $queryRaw = jest.fn().mockResolvedValue([]);
+    await findStrandedCheckoutReservations({ $queryRaw } as any, now);
+    const sql = $queryRaw.mock.calls[0][0];
+    expect(sql.strings.join('?')).toContain(`pa."providerMode" NOT IN (`);
+    expect(sql.values).toEqual(expect.arrayContaining(['test', 'live']));
   });
 
   it.each([

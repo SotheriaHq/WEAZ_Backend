@@ -393,9 +393,14 @@ describe('PayoutService', () => {
     });
   });
 
+  const previousEnvironment = process.env;
+  afterAll(() => { process.env = previousEnvironment; });
   describe('cancelFailedPayout (CYCLE-B-B09-01 / CYCLE-B-REV-06)', () => {
     it('enforces verified user, checks live Paystack transfer status outside DB locks, escalates unexpected SUCCESS without releasing, and writes audit logs on confirmed failure', async () => {
-      process.env.PAYSTACK_SECRET_KEY = 'sk_test_payout_verify';
+      process.env = { ...previousEnvironment };
+      process.env.PAYSTACK_DEPLOYMENT = 'test';
+      process.env.PAYSTACK_MERCHANT_ID = 'fixture';
+      process.env.PAYSTACK_SECRET_KEY = 'sk_test_' + 'a'.repeat(40);
       prisma.brand.findUnique.mockResolvedValue({ ownerId: USER_ID });
       prisma.user.findUnique.mockResolvedValue({
         id: USER_ID,
@@ -419,7 +424,7 @@ describe('PayoutService', () => {
           .fn()
           .mockResolvedValueOnce({
             id: 'p_uncertain',
-            brandId: BRAND_ID,
+            brandId: BRAND_ID, paystackMerchantId: 'fixture', paystackEnvironment: 'test',
             amount: 5000,
             currency: 'NGN',
             status: 'FAILED',
@@ -431,7 +436,7 @@ describe('PayoutService', () => {
           // Unexpected Paystack SUCCESS outside lock -> inside lock reads current
           .mockResolvedValueOnce({
             id: 'p_paid_ext',
-            brandId: BRAND_ID,
+            brandId: BRAND_ID, paystackMerchantId: 'fixture', paystackEnvironment: 'test',
             amount: 5000,
             currency: 'NGN',
             status: 'FAILED',
@@ -442,7 +447,7 @@ describe('PayoutService', () => {
           })
           .mockResolvedValueOnce({
             id: 'p_paid_ext',
-            brandId: BRAND_ID,
+            brandId: BRAND_ID, paystackMerchantId: 'fixture', paystackEnvironment: 'test',
             amount: 5000,
             currency: 'NGN',
             status: 'FAILED',
@@ -451,7 +456,7 @@ describe('PayoutService', () => {
           // Confirmed failed -> outside lock + inside lock + final findUnique
           .mockResolvedValueOnce({
             id: 'p_failed',
-            brandId: BRAND_ID,
+            brandId: BRAND_ID, paystackMerchantId: 'fixture', paystackEnvironment: 'test',
             amount: 5000,
             currency: 'NGN',
             status: 'FAILED',
@@ -464,7 +469,7 @@ describe('PayoutService', () => {
           })
           .mockResolvedValueOnce({
             id: 'p_failed',
-            brandId: BRAND_ID,
+            brandId: BRAND_ID, paystackMerchantId: 'fixture', paystackEnvironment: 'test',
             amount: 5000,
             currency: 'NGN',
             status: 'FAILED',
@@ -477,7 +482,7 @@ describe('PayoutService', () => {
           })
           .mockResolvedValueOnce({
             id: 'p_failed',
-            brandId: BRAND_ID,
+            brandId: BRAND_ID, paystackMerchantId: 'fixture', paystackEnvironment: 'test',
             status: 'REJECTED',
           }),
         update: jest.fn().mockResolvedValue({}),

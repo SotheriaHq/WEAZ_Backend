@@ -1064,7 +1064,7 @@ async function main() {
     {
       const makeRefundPage = async (mode, status) => {
         const rows = await Promise.all(Array.from({ length: 26 }, () => createOrder()));
-        const capture = await prisma.paymentAttempt.create({ data: { buyerId: buyer.id, provider: 'PAYSTACK', providerMode: mode, paymentMethod: 'PAYSTACK', reference: `context-refund-${randomUUID()}`, amount: 2600, settlementAmount: 2600, settlementCurrency: 'NGN', currency: 'NGN', status: 'PAID', orderIds: [] } });
+        const capture = await prisma.paymentAttempt.create({ data: { buyerId: buyer.id, provider: 'PAYSTACK', providerMode: mode, paymentMethod: 'PAYSTACK', reference: `context-refund-${randomUUID()}`, ...(mode === 'test' ? { paystackMerchantId: 'fixture', paystackEnvironment: 'test' } : {}), amount: 2600, settlementAmount: 2600, settlementCurrency: 'NGN', currency: 'NGN', status: 'PAID', orderIds: [] } });
         await prisma.customOrder.updateMany({ where: { id: { in: rows.map(row => row.id) } }, data: { paymentReference: capture.reference, lane: 'TERMINAL', status: 'REFUND_IN_PROGRESS', cancelledAt: new Date(), buyerAcceptanceWindowEndsAt: null } });
         await prisma.customOrderQueueRefund.createMany({ data: rows.map((row,index) => ({ customOrderId: row.id, paymentAttemptId: capture.id, status, amount: 97, currency: 'NGN', leaseToken: status === 'PROCESSING' ? randomUUID() : null, providerRefundId: status === 'PROCESSING' ? `fixture-provider-${index}-${randomUUID()}` : null, lockedAt: status === 'PROCESSING' ? new Date() : null, nextAttemptAt: new Date(0), breakdownJson: { currency: 'NGN', captureAmount: 100, vatAmount: 0, garmentCharge: 3, jumpCharge: 0, refundAmount: 97, settlement: { status: 'RECORDED', amount: 97, currency: 'NGN', rate: '1', exchangeRateSnapshotId: null, rounding: 'CUMULATIVE_HALF_UP' } } })) });
         return { capture, orders: rows, refunds: await prisma.customOrderQueueRefund.findMany({ where: { paymentAttemptId: capture.id }, orderBy: { createdAt: 'asc' } }) };
@@ -1124,7 +1124,10 @@ async function main() {
       evidence.cases.push('26 explicit internal-simulation refunds execute real claims/reservations/ledger/completion with one scalar context per attempt plus three owned-transition contexts per successful refund/zero eager payment-order hydration, leave parent capture paid, notify correct buyers and replay safely; no provider transport is reached');
       const callbackRefunds = await makeRefundPage('test', 'PROCESSING');
       queries.length = 0;
-      const accepted = await processor.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { transaction_reference: callbackRefunds.capture.reference } });
+      // A Paystack callback is accepted only for captures taken by the merchant whose signature verified it.
+      for (const foreign of [null, 'other-merchant']) assert.equal(await processor.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { transaction_reference: callbackRefunds.capture.reference } }, foreign), false);
+      queries.length = 0;
+      const accepted = await processor.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { transaction_reference: callbackRefunds.capture.reference } }, 'fixture');
       assert.equal(accepted, true);
       evidence.refundWebhookBatchContextReads = queries.filter(query => /^\s*SELECT r\.\*/.test(query)).length;
       assert.equal(evidence.refundWebhookBatchContextReads, 1);
@@ -1147,9 +1150,9 @@ async function main() {
       });
       await prisma.$transaction(tx => processor.reserve(tx, callbackContext));
       const callbackPayload = { event: 'refund.processed', data: { id: callbackRow.providerRefundId, status: 'processed', amount: 1, currency: 'NGN', transaction: { reference: callbackRefunds.capture.reference } } };
-      await processor.handleWebhook('PAYSTACK', callbackPayload);
+      await processor.handleWebhook('PAYSTACK', callbackPayload, 'fixture');
       assert.equal((await prisma.customOrderQueueRefund.findUniqueOrThrow({ where: { id: callbackRow.id } })).status, 'SETTLED');
-      await processor.handleWebhook('PAYSTACK', callbackPayload);
+      await processor.handleWebhook('PAYSTACK', callbackPayload, 'fixture');
       assert.equal(await prisma.ledgerTransaction.count({ where: { referenceType: 'CustomOrderQueueRefund', type: 'REFUND_ISSUED', referenceId: callbackRow.id } }), 1);
       const mismatched = callbackRefunds.refunds[1];
       await prisma.customOrderQueueRefund.update({ where: { id: mismatched.id }, data: { leaseToken: null, lockedAt: null } });
@@ -1157,7 +1160,7 @@ async function main() {
         ...verifiedRefunds.get(callbackRow.providerRefundId), id: mismatched.providerRefundId,
         amount: new Prisma.Decimal(1),
       });
-      await processor.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { ...callbackPayload.data, id: mismatched.providerRefundId, amount: 9700 } });
+      await processor.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { ...callbackPayload.data, id: mismatched.providerRefundId, amount: 9700 } }, 'fixture');
       assert.equal((await prisma.customOrderQueueRefund.findUniqueOrThrow({ where: { id: mismatched.id } })).status, 'NEEDS_ATTENTION');
       assert.equal(await prisma.ledgerTransaction.count({ where: { referenceType: 'CustomOrderQueueRefund', type: 'REFUND_ISSUED', referenceId: mismatched.id } }), 0);
       assert.equal(unexpectedTransport, 0);

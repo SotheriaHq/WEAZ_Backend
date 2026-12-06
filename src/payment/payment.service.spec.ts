@@ -27,7 +27,15 @@ describe('PaymentService', () => {
   let originalPaystackCardholderNameMatchMode: string | undefined;
   let service: PaymentService;
 
+  const initialEnvironment = process.env;
+  const testSecret = 'sk_test_' + 'a'.repeat(40);
+  const origin = { paystackMerchantId: 'fixture', paystackEnvironment: 'test' };
   beforeEach(() => {
+    process.env = { ...initialEnvironment, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
+      PAYSTACK_SECRET_KEY: testSecret, PAYSTACK_INITIALIZE_ENABLED: 'true', PAYSTACK_SAVED_CHARGE_ENABLED: 'true',
+      PAYSTACK_EXECUTION_SUSPENDED: 'false', PAYSTACK_WEBHOOK_IP_ALLOWLIST: '127.0.0.1',
+      PAYSTACK_LEGACY_WEBHOOK_UNTIL: new Date(Date.now() + 60_000).toISOString() };
+
     originalPaymentsMode = process.env.PAYMENTS_MODE;
     originalPaystackSecretKey = process.env.PAYSTACK_SECRET_KEY;
     originalNodeEnv = process.env.NODE_ENV;
@@ -54,6 +62,8 @@ describe('PaymentService', () => {
       {} as any,
     );
   });
+
+  afterAll(() => { process.env = initialEnvironment; });
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -235,7 +245,7 @@ describe('PaymentService', () => {
   it('fails production startup when checkout callback URL is not HTTPS', () => {
     process.env.NODE_ENV = 'production';
     process.env.REDIS_URL = 'redis://127.0.0.1:6379/0';
-    process.env.PAYSTACK_SECRET_KEY = 'sk_live_required';
+    process.env.PAYSTACK_SECRET_KEY = testSecret;
     process.env.FRONTEND_PUBLIC_CHECKOUT_CALLBACK_URL =
       'http://checkout.weaz.com/bag/payment-return';
 
@@ -247,7 +257,7 @@ describe('PaymentService', () => {
   it('fails production startup when checkout callback URL points to loopback host', () => {
     process.env.NODE_ENV = 'production';
     process.env.REDIS_URL = 'redis://127.0.0.1:6379/0';
-    process.env.PAYSTACK_SECRET_KEY = 'sk_live_required';
+    process.env.PAYSTACK_SECRET_KEY = testSecret;
     process.env.FRONTEND_PUBLIC_CHECKOUT_CALLBACK_URL =
       'https://localhost:3000/bag/payment-return';
 
@@ -395,7 +405,7 @@ describe('PaymentService', () => {
   });
 
   it('initializes Paystack with an inline popup action and local HTTPS callback parity', async () => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_inline';
+    process.env.PAYSTACK_SECRET_KEY = testSecret;
     delete process.env.FRONTEND_PUBLIC_CHECKOUT_CALLBACK_URL;
     delete process.env.WEB_APP_URL;
     process.env.WEB_APP_USE_HTTPS = 'true';
@@ -449,7 +459,7 @@ describe('PaymentService', () => {
     was never confirmed. The endpoint is the fix, so the endpoint is the test.
   */
   it('charges a saved card through charge_authorization, never the custom-flow /charge endpoint', async () => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_saved';
+    process.env.PAYSTACK_SECRET_KEY = testSecret;
 
     jest
       .spyOn(service as any, 'resolveSavedPaystackAuthorization')
@@ -514,7 +524,7 @@ describe('PaymentService', () => {
   });
 
   it('maps a declined saved-card charge to FAILED rather than a payment window', async () => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_saved';
+    process.env.PAYSTACK_SECRET_KEY = testSecret;
 
     jest
       .spyOn(service as any, 'resolveSavedPaystackAuthorization')
@@ -558,7 +568,7 @@ describe('PaymentService', () => {
   });
 
   it('rejects Paystack initialize responses that do not return an inline access code', async () => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_inline';
+    process.env.PAYSTACK_SECRET_KEY = testSecret;
     process.env.FRONTEND_PUBLIC_CHECKOUT_CALLBACK_URL =
       'https://checkout.wiez.test/bag/payment-return';
 
@@ -615,7 +625,7 @@ describe('PaymentService', () => {
             id: 'attempt-1',
             reference: 'TH-UC-existing',
             correlationId: 'corr-existing',
-            provider: 'PAYSTACK',
+            ...origin, provider: 'PAYSTACK',
             status: 'REQUIRES_ACTION',
             currency: 'NGN',
             settlementCurrency: 'NGN',
@@ -712,7 +722,7 @@ describe('PaymentService', () => {
       id: 'attempt-pending-1',
       reference: 'TH-UC-pending-1',
       buyerId: 'buyer_1',
-      provider: 'PAYSTACK',
+      ...origin, provider: 'PAYSTACK',
       providerMode: 'live',
       status: 'PROCESSING',
       currency: 'NGN',
@@ -888,7 +898,7 @@ describe('PaymentService', () => {
         data: expect.objectContaining({
           reference: expect.stringMatching(/^TH-UC-/),
           status: 'PROCESSING',
-          provider: 'PAYSTACK',
+          ...origin, provider: 'PAYSTACK',
         }),
       }),
     );
@@ -1195,7 +1205,7 @@ describe('PaymentService', () => {
         paymentAttempt: {
           findUnique: jest.fn().mockResolvedValue({
             id: 'attempt-dup-1',
-            provider: 'PAYSTACK',
+            ...origin, provider: 'PAYSTACK',
             correlationId: 'corr-dup-1',
           }),
           updateMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -1221,12 +1231,7 @@ describe('PaymentService', () => {
       {} as any,
     );
 
-    jest.spyOn(target as any, 'verifyWebhookSignature').mockReturnValue(true);
-
-    await expect(
-      (target as any).recordWebhookReceipt(
-        'PAYSTACK',
-        {
+    const payload = {
           event: 'charge.success',
           data: {
             reference: 'TH-UC-dup-1',
@@ -1234,10 +1239,15 @@ describe('PaymentService', () => {
             id: 'provider-tx-1',
             paid_at: '2026-04-17T07:59:00.000Z',
           },
-        },
+        };
+    const rawBody = JSON.stringify(payload);
+    await expect(
+      (target as any).recordWebhookReceipt(
+        'PAYSTACK',
+        payload,
         {
-          headers: {},
-          rawBody: '{}',
+          headers: { 'x-paystack-signature': createHmac('sha512', testSecret).update(rawBody).digest('hex') },
+          rawBody, remoteAddress: '127.0.0.1',
           correlationId: 'corr-dup-incoming',
         },
       ),
@@ -1245,7 +1255,7 @@ describe('PaymentService', () => {
       gateway: 'PAYSTACK',
       reference: 'TH-UC-dup-1',
       providerEventKey:
-        'PAYSTACK:charge.success:TH-UC-dup-1:provider-tx-1:2026-04-17T07:59:00.000Z',
+        'test:fixture:PAYSTACK:charge.success:TH-UC-dup-1:provider-tx-1:2026-04-17T07:59:00.000Z',
       attemptId: 'attempt-dup-1',
       correlationId: 'corr-dup-existing',
       processedAt,
@@ -1278,7 +1288,7 @@ describe('PaymentService', () => {
       paymentAttempt: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'attempt-mismatch-1',
-          provider: 'PAYSTACK',
+          ...origin, provider: 'PAYSTACK',
           buyerId: 'buyer_1',
           reference: 'TH-UC-mismatch-1',
           status: 'PROCESSING',
@@ -1326,7 +1336,7 @@ describe('PaymentService', () => {
         },
       },
       'TH-UC-mismatch-1',
-      'PAYSTACK:charge.success:TH-UC-mismatch-1:provider-tx-mismatch:2026-04-17T08:00:00.000Z',
+      'test:fixture:PAYSTACK:charge.success:TH-UC-mismatch-1:provider-tx-mismatch:2026-04-17T08:00:00.000Z',
       { source: 'INLINE_DIRECT', correlationId: 'corr-mismatch' },
     );
 
@@ -1433,7 +1443,7 @@ describe('PaymentService', () => {
           correlationId: 'corr-invalid-sig',
         },
       ),
-    ).resolves.toBeNull();
+    ).rejects.toThrow('Invalid provider webhook');
 
     expect(prisma.webhookIngressAudit.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1467,7 +1477,7 @@ describe('PaymentService', () => {
     await expect(
       target.resolveAttemptVerification(
         {
-          provider: 'PAYSTACK',
+          ...origin, provider: 'PAYSTACK',
           providerMode: 'live',
           responseSnapshot: {},
         } as any,
@@ -1486,7 +1496,7 @@ describe('PaymentService', () => {
   });
 
   it('rejects Paystack provider verification when the reference does not match the payment attempt', async () => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_phase0';
+    process.env.PAYSTACK_SECRET_KEY = testSecret;
     jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: true,
       json: jest.fn().mockResolvedValue({
@@ -1501,7 +1511,7 @@ describe('PaymentService', () => {
     } as any);
 
     await expect(
-      (service as any).verifyPaystackAttempt({
+      (service as any).verifyPaystackAttempt({ ...origin,
         reference: 'TH-UC-expected',
         amount: 145,
         currency: 'NGN',
@@ -1512,7 +1522,7 @@ describe('PaymentService', () => {
   });
 
   it('rejects Paystack provider verification when the amount is missing', async () => {
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_phase0';
+    process.env.PAYSTACK_SECRET_KEY = testSecret;
     jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: true,
       json: jest.fn().mockResolvedValue({
@@ -1526,7 +1536,7 @@ describe('PaymentService', () => {
     } as any);
 
     await expect(
-      (service as any).verifyPaystackAttempt({
+      (service as any).verifyPaystackAttempt({ ...origin,
         reference: 'TH-UC-expected',
         amount: 145,
         currency: 'NGN',
@@ -1851,6 +1861,7 @@ describe('PaymentService', () => {
     beforeEach(() => {
       previousPaymentsMode = process.env.PAYMENTS_MODE;
       process.env.PAYMENTS_MODE = 'mock';
+      process.env.ALLOW_PAYMENT_SIMULATION = 'true';
     });
 
     afterEach(() => {
@@ -2174,6 +2185,7 @@ describe('PaymentService', () => {
         { getRedisClient: jest.fn().mockResolvedValue(redis) } as any,
       );
       process.env.PAYMENTS_MODE = 'mock';
+      process.env.ALLOW_PAYMENT_SIMULATION = 'true';
       jest
         .spyOn(target as any, 'loadUnifiedStandardLineDrafts')
         .mockResolvedValue([makeDraft({ quantity: 2, lineTotal: 24000 })]);
@@ -2268,7 +2280,7 @@ describe('PaymentService', () => {
         status: 'CANCELLED',
         amount: 14500,
         currency: 'NGN',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         correlationId: 'corr-late',
         responseSnapshot: { supersededAt: '2026-11-30T10:00:00.000Z' },
       };
@@ -2298,7 +2310,7 @@ describe('PaymentService', () => {
             status: 'CANCELLED',
             amount: 14500,
             currency: 'NGN',
-            provider: 'PAYSTACK',
+            ...origin, provider: 'PAYSTACK',
             correlationId: 'corr-late',
           }),
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -2333,7 +2345,7 @@ describe('PaymentService', () => {
           },
         },
         'TH-UC-superseded',
-        'evt-late-1',
+        'test:fixture:evt-late-1',
         { source: 'QUEUE', correlationId: 'corr-late' },
       );
 
@@ -2355,8 +2367,8 @@ describe('PaymentService', () => {
 
   describe('B.04 Paystack chargebacks & dispute webhooks', () => {
     it('routes charge.dispute.create via data.transaction.reference, freezes escrow without premature debit, and handles resolution', async () => {
-      process.env.PAYSTACK_SECRET_KEY = 'sk_test_dispute_secret';
-      process.env.PAYSTACK_WEBHOOK_IP_ALLOWLIST_DISABLED = 'true';
+      process.env.PAYSTACK_SECRET_KEY = testSecret;
+      process.env.PAYSTACK_WEBHOOK_IP_ALLOWLIST_DISABLED = 'false';
 
       const holdRow = {
         id: 'hold-1',
@@ -2381,7 +2393,7 @@ describe('PaymentService', () => {
         id: 'attempt-disp-1',
         buyerId: 'buyer-1',
         reference: 'TH-UC-disp-1',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         status: 'PAID',
         amount: 10000,
         settlementAmount: 10000,
@@ -2507,7 +2519,7 @@ describe('PaymentService', () => {
         id: 'attempt-disp-1',
         buyerId: 'buyer-1',
         reference: 'TH-UC-disp-1',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         status: 'PAID',
         amount: 10000,
         settlementAmount: 10000,
@@ -2565,7 +2577,7 @@ describe('PaymentService', () => {
         id: 'attempt-disp-1',
         buyerId: 'buyer-1',
         reference: 'TH-UC-disp-1',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         status: 'PAID',
         amount: 10000,
         settlementAmount: 10000,
@@ -2598,7 +2610,7 @@ describe('PaymentService', () => {
 
   describe('B.05 exact minor-unit verification', () => {
     it('rejects 1-kobo difference and missing currency in verifyPaystackAttempt, accepts exact match and JPY minor units', async () => {
-      process.env.PAYSTACK_SECRET_KEY = 'sk_test_exact';
+      process.env.PAYSTACK_SECRET_KEY = testSecret;
 
       jest.spyOn(global, 'fetch').mockResolvedValueOnce({
         ok: true,
@@ -2614,7 +2626,7 @@ describe('PaymentService', () => {
       } as any);
 
       await expect(
-        (service as any).verifyPaystackAttempt({
+        (service as any).verifyPaystackAttempt({ ...origin,
           reference: 'TH-UC-1kobo',
           amount: 145,
           currency: 'NGN',
@@ -2635,7 +2647,7 @@ describe('PaymentService', () => {
       } as any);
 
       await expect(
-        (service as any).verifyPaystackAttempt({
+        (service as any).verifyPaystackAttempt({ ...origin,
           reference: 'TH-UC-frac',
           amount: 145,
           currency: 'NGN',
@@ -2655,7 +2667,7 @@ describe('PaymentService', () => {
       } as any);
 
       await expect(
-        (service as any).verifyPaystackAttempt({
+        (service as any).verifyPaystackAttempt({ ...origin,
           reference: 'TH-UC-nocur',
           amount: 145,
           currency: 'NGN',
@@ -2677,7 +2689,7 @@ describe('PaymentService', () => {
       } as any);
 
       await expect(
-        (service as any).verifyPaystackAttempt({
+        (service as any).verifyPaystackAttempt({ ...origin,
           reference: 'TH-UC-jpy',
           amount: 1500,
           currency: 'JPY',
@@ -2713,6 +2725,7 @@ describe('PaymentService', () => {
         process.env.NODE_ENV = 'test';
         process.env.APP_ENV = 'staging';
         process.env.PAYMENTS_MODE = 'mock';
+      process.env.ALLOW_PAYMENT_SIMULATION = 'true';
         delete process.env.PAYSTACK_SECRET_KEY;
         expect(() => service.onModuleInit()).toThrow(
           'PAYMENTS_MODE must be set to "live" outside local development and automated test environments.',
@@ -2727,6 +2740,7 @@ describe('PaymentService', () => {
         delete process.env.APP_ENV;
         process.env.NODE_ENV = 'test';
         process.env.PAYMENTS_MODE = 'mock';
+      process.env.ALLOW_PAYMENT_SIMULATION = 'true';
         process.env.ALLOW_PAYMENT_SIMULATION = 'false';
         process.env.PAYSTACK_SECRET_KEY = 'sk_live_dangerous_key';
         expect(() => service.onModuleInit()).toThrow(
@@ -2750,6 +2764,7 @@ describe('PaymentService', () => {
       try {
         process.env.NODE_ENV = 'staging';
         process.env.PAYMENTS_MODE = 'mock';
+      process.env.ALLOW_PAYMENT_SIMULATION = 'true';
         process.env.ALLOW_PAYMENT_SIMULATION = 'true';
         expect((service as any).allowPaymentSimulation()).toBe(false);
 
@@ -2797,7 +2812,7 @@ describe('PaymentService', () => {
         id: 'attempt-rev24-1',
         buyerId: 'buyer-1',
         reference: 'TH-UC-rev24-1',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         status: 'PAID',
         amount: 10000,
         settlementAmount: 10000,
@@ -3231,7 +3246,7 @@ describe('PaymentService', () => {
             },
           },
           'TH-UC-rev24-1',
-          'evt-unrecognized-1',
+          'test:fixture:evt-unrecognized-1',
           { source: 'QUEUE', correlationId: 'corr-unrec-1' },
         ),
       ).rejects.toThrow(ConflictException);
@@ -3421,7 +3436,7 @@ describe('PaymentService', () => {
         id: 'attempt-term-verify',
         buyerId: 'buyer-1',
         reference: 'TH-UC-term-verify',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         providerMode: 'live',
         subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
         checkoutSessionId: 'session-term-1',
@@ -3513,12 +3528,32 @@ describe('PaymentService', () => {
       });
     });
 
+    it.each(['unavailable', 'pending'])('retains expired checkout reservations when Paystack is %s', async (providerState) => {
+      const attempt = {
+        id: 'attempt-held', reference: 'TH-UC-held', ...origin,
+        provider: 'PAYSTACK', providerMode: 'test', status: 'PROCESSING',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        expiresAt: new Date(Date.now() - 60000),
+      };
+      const prisma = { paymentAttempt: { findMany: jest.fn().mockResolvedValueOnce([attempt]).mockResolvedValueOnce([]) } } as any;
+      const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+      const verify = jest.spyOn(target as any, 'resolveAttemptVerification');
+      if (providerState === 'unavailable') verify.mockRejectedValue(new Error('provider unavailable'));
+      else verify.mockResolvedValue({ nextStatus: 'PROCESSING', awaitingProviderConfirmation: true });
+      const applyStatus = jest.spyOn(target as any, 'applyAttemptStatus');
+      const result = await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
+      expect(applyStatus).not.toHaveBeenCalled();
+      expect(result.updated).toBe(0);
+      if (providerState === 'unavailable') expect(result.failed).toEqual([expect.objectContaining({ reference: attempt.reference })]);
+      else expect(result.skipped).toContain(`${attempt.reference}:awaiting-provider-confirmation`);
+    });
+
     it('REV-05: reconcileStalePaymentAttempts recovers eligible expired PAID session, flags superseded expired PAID, and sweeps unchecked terminal attempts', async () => {
       const expiredRecoverable = {
         id: 'attempt-recov',
         buyerId: 'buyer-1',
         reference: 'TH-UC-recov',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         providerMode: 'live',
         subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
         checkoutSessionId: 'sess-recov',
@@ -3534,7 +3569,7 @@ describe('PaymentService', () => {
         id: 'attempt-super',
         buyerId: 'buyer-1',
         reference: 'TH-UC-super',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         providerMode: 'live',
         subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
         checkoutSessionId: 'sess-super',
@@ -3550,7 +3585,7 @@ describe('PaymentService', () => {
         id: 'attempt-term-sweep',
         buyerId: 'buyer-2',
         reference: 'TH-UC-sweep',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         providerMode: 'live',
         subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
         checkoutSessionId: 'sess-sweep',
@@ -3700,7 +3735,7 @@ describe('PaymentService', () => {
         paymentAttemptId: 'attempt-late-ok',
         paymentReference: 'TH-UC-RECON-OK',
         buyerId: 'buyer-1',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         providerMode: 'live',
         captureAmount: new Prisma.Decimal('20000.00'),
         captureCurrency: 'NGN',
@@ -3713,7 +3748,7 @@ describe('PaymentService', () => {
         id: 'attempt-late-ok',
         reference: 'TH-UC-RECON-OK',
         buyerId: 'buyer-1',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         providerMode: 'live',
         subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
         checkoutSessionId: 'sess-ok',
@@ -3896,7 +3931,7 @@ describe('PaymentService', () => {
         id: 'attempt-old-45d',
         buyerId: 'buyer-1',
         reference: 'TH-UC-OLD-45D',
-        provider: 'PAYSTACK',
+        ...origin, provider: 'PAYSTACK',
         providerMode: 'live',
         subjectType: PaymentSubjectType.STANDARD_ORDER,
         status: 'EXPIRED',
@@ -3971,7 +4006,7 @@ describe('PaymentService', () => {
           id: 'attempt-disp-custom',
           buyerId: 'buyer-1',
           reference: 'TH-UC-CUSTOM-DISP',
-          provider: 'PAYSTACK',
+          ...origin, provider: 'PAYSTACK',
           status: 'PAID',
           amount: 30000,
           settlementAmount: 30000,

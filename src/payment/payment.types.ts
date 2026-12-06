@@ -402,7 +402,7 @@ export interface PaymentAttemptSummary {
   checkoutIntentId?: string;
   checkoutSessionId?: string;
   gateway: string;
-  providerMode: 'mock' | 'live';
+  providerMode: 'mock' | 'test' | 'live';
   paymentMethod: PaymentMethod;
   status: PaymentAttemptStatus;
   currency: string;

@@ -157,7 +157,7 @@ import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-fina
 import { buildPayoutSourceBreakdown } from 'src/payout/payout-detail.presenter';
 import {
   describePaystackSecretEnvKeys,
-  resolvePaystackSecret,
+  resolvePaystackSecret, paystackMerchant, isPaystackSandbox, requirePaystackExecution,
 } from 'src/common/utils/paystack-secret';
 import { BrandAccessService } from 'src/brands/brand-access.service';
 import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
@@ -8643,6 +8643,7 @@ export class StoreService {
     init?: RequestInit & { bodyJson?: Record<string, unknown> },
   ): Promise<T> {
     const secret = this.getRequiredPaystackSecret();
+    if ((init?.method ?? 'GET').toUpperCase() !== 'GET') requirePaystackExecution('DESTINATION');
     const { bodyJson, headers, ...rest } = init ?? {};
     const requestHeaders: Record<string, string> = {
       Authorization: `Bearer ${secret}`,
@@ -8777,14 +8778,8 @@ export class StoreService {
   private withTemporaryPaystackTestBank(
     banks: SupportedPaymentBank[],
   ): SupportedPaymentBank[] {
-    // Paystack test keys hard-limit /bank/resolve on real banks (3/day) and
-    // prescribe test bank code 001 instead, so the option must always exist
-    // in test mode — the env fallback remains for exceptional overrides.
-    if (
-      !this.isPaystackTestModeKey() &&
-      !this.isPaystackTestBankFallbackActive()
-    ) {
-      return banks;
+    if (!this.isTestAccountBypassEligible(PAYSTACK_TEST_BANK_CODE)) {
+      return banks.filter(bank => bank.code !== PAYSTACK_TEST_BANK_CODE);
     }
 
     if (banks.some((bank) => bank.code === PAYSTACK_TEST_BANK_CODE)) {
@@ -8797,47 +8792,19 @@ export class StoreService {
   private throwUnsupportedBankCode(bankCode: string): never {
     if (bankCode === PAYSTACK_TEST_BANK_CODE) {
       throw new BadRequestException(
-        `Bank code 001 (Paystack test bank) is only available while the configured Paystack key is a test key. Set ${PAYSTACK_TEST_BANK_FALLBACK_UNTIL_ENV} to a future ISO timestamp to enable it temporarily on a live key.`,
+        `Bank code 001 (Paystack test bank) is only available while the configured Paystack key is a test key. An authorized, time-limited sandbox configuration is required.`,
       );
     }
 
     throw new BadRequestException('Selected bank is not supported by Paystack');
   }
 
-  private isLocalOrDevRuntime() {
-    const runtime = String(process.env.APP_ENV ?? process.env.NODE_ENV ?? '')
-      .trim()
-      .toLowerCase();
-
-    return !['production', 'prod', 'staging', 'stage', 'qa', 'uat'].includes(
-      runtime,
-    );
-  }
-
-  private isStorePaymentTestBypassEnabled() {
-    const raw = String(
-      process.env[STORE_PAYMENT_TEST_ACCOUNT_DEV_BYPASS_ENV] ?? '',
-    )
-      .trim()
-      .toLowerCase();
-
-    if (!raw) {
-      return this.isLocalOrDevRuntime();
-    }
-
-    return ['1', 'true', 'yes', 'on'].includes(raw);
-  }
-
-  // Bank 001 is Paystack's synthetic test bank. Whenever the configured key is
-  // a test key, 001 must be synthesized locally rather than sent to Paystack:
-  // real-bank /bank/resolve is capped at 3/day on test keys and Paystack itself
-  // tells you to "use test bank code 001". Keying this on the test SECRET (not
-  // the APP_ENV label) makes payout setup work on SIT too — where APP_ENV may be
-  // "production" — while a live key can never bypass.
   private isTestAccountBypassEligible(bankCode: string) {
-    if (bankCode !== PAYSTACK_TEST_BANK_CODE) return false;
-    if (this.isPaystackTestModeKey()) return true;
-    return this.isLocalOrDevRuntime() && this.isStorePaymentTestBypassEnabled();
+    return bankCode === PAYSTACK_TEST_BANK_CODE
+      && isPaystackSandbox()
+      && process.env[STORE_PAYMENT_TEST_ACCOUNT_DEV_BYPASS_ENV] === 'true'
+      && this.isPaystackTestModeKey()
+      && this.isPaystackTestBankFallbackActive();
   }
 
   private shouldBypassPaystackSyncForDevTestAccount(bankCode: string) {
@@ -9118,8 +9085,9 @@ export class StoreService {
         `${owner?.userProfile?.firstName ?? ''} ${owner?.userProfile?.lastName ?? ''}`.trim() || brand.name,
       primaryContactEmail: String(dto.primaryContactEmail || '').trim() || existingAccount?.primaryContactEmail || owner?.email || null,
       primaryContactPhone: this.resolvePrimaryContactPhone(dto.primaryContactPhone, existingAccount?.primaryContactPhone, owner?.userProfile?.phoneNumber),
-      previous: existingAccount ? { updatedAt: existingAccount.updatedAt.toISOString(), subaccountCode: existingAccount.subaccountCode,
-        recipientCode: existingAccount.transferRecipientCode, bankFingerprint: existingAccount.bankClaimFingerprint } : null,
+      previous: existingAccount ? { updatedAt: existingAccount.updatedAt.toISOString(),
+        subaccountCode: existingAccount.paystackMerchantId === paystackMerchant() ? existingAccount.subaccountCode : null,
+        recipientCode: existingAccount.paystackMerchantId === paystackMerchant() ? existingAccount.transferRecipientCode : null, bankFingerprint: existingAccount.bankClaimFingerprint } : null,
       devBypass: this.shouldBypassPaystackSyncForDevTestAccount(bankCode),
     }, (value) => this.encryptStorePaymentValue(value));
     // Provider outcomes must persist after logout, but a revoked caller must not receive the account response.

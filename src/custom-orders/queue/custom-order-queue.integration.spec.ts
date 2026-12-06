@@ -30,7 +30,18 @@ integration('paid queue PostgreSQL transaction integration', () => {
   let configurationId: string, configurationVersionId: string;
   const attemptReference = `queue-integration-${randomUUID()}`;
   const originalFetch = global.fetch;
-  const originalPaystackKey = process.env.PAYSTACK_SECRET_KEY;
+  // Sandbox merchant 'fixture' took the capture; refunds run only with the refund switch on.
+  const sandboxEnvironment: Record<string, string> = {
+    PAYSTACK_DEPLOYMENT: 'test',
+    PAYSTACK_MERCHANT_ID: 'fixture',
+    PAYSTACK_SECRET_KEY: `sk_test_${'f'.repeat(40)}`,
+    PAYSTACK_EXECUTION_SUSPENDED: 'false',
+    PAYSTACK_REFUND_ENABLED: 'true',
+  };
+  const clearedKeys = ['PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY'];
+  const originalPaystackEnvironment = Object.fromEntries(
+    [...Object.keys(sandboxEnvironment), ...clearedKeys].map((key) => [key, process.env[key]]),
+  );
 
   beforeAll(async () => {
     const url = new URL(databaseUrl!);
@@ -166,15 +177,20 @@ integration('paid queue PostgreSQL transaction integration', () => {
         currency: 'NGN',
         buyerId,
         subjectType: 'UNIFIED_CHECKOUT',
+        paystackMerchantId: 'fixture',
+        paystackEnvironment: 'test',
       },
     });
+    for (const key of clearedKeys) delete process.env[key];
+    Object.assign(process.env, sandboxEnvironment);
   }, 30000);
 
   afterAll(async () => {
     global.fetch = originalFetch;
-    if (originalPaystackKey === undefined)
-      delete process.env.PAYSTACK_SECRET_KEY;
-    else process.env.PAYSTACK_SECRET_KEY = originalPaystackKey;
+    for (const [key, value] of Object.entries(originalPaystackEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await prisma?.$disconnect();
     await pool?.end();
   });
@@ -413,7 +429,6 @@ integration('paid queue PostgreSQL transaction integration', () => {
         .paymentStatus,
     ).toBe('PAID');
 
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_fixture_only';
     global.fetch = jest.fn(async (url) => ({
       ok: true,
       json: async () => ({

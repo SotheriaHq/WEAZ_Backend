@@ -17,7 +17,10 @@ require('ts-node').register({ transpileOnly: true });
 require('tsconfig-paths/register');
 
 for (const key of Object.keys(process.env)) if (/PAYSTACK|FLUTTERWAVE/i.test(key)) delete process.env[key];
-process.env.PAYMENTS_MODE = 'mock';
+Object.assign(process.env, { PAYMENTS_MODE: 'mock', ALLOW_PAYMENT_SIMULATION: 'true', PAYSTACK_DEPLOYMENT: 'test',
+  PAYSTACK_MERCHANT_ID: 'fixture', PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40) });
+globalThis.fetch = async () => { throw new Error('External requests are disabled in the database proof'); };
+const origin = { paystackMerchantId: 'fixture', paystackEnvironment: 'test' };
 
 const { Logger } = require('@nestjs/common');
 const { Client } = require('pg');
@@ -205,11 +208,23 @@ async function main() {
       const init = await A.payment.initializeUnifiedCheckout(dto('k-late'), buyer);
       const pending = await attemptOf(init.reference);
       // Stand-in for an abandoned Paystack test-mode checkout.
-      await a.paymentAttempt.update({ where: { id: pending.id }, data: { provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', providerMode: 'test', providerTransactionId: '4099260516', status: 'PROCESSING', expiresAt: past() } });
+      await a.paymentAttempt.update({ where: { id: pending.id }, data: { ...origin, provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', providerMode: 'test', providerTransactionId: '4099260516', status: 'PROCESSING', expiresAt: past(), updatedAt: past() } });
       await a.checkoutSession.update({ where: { id: pending.checkoutSessionId }, data: { expiresAt: past() } });
       await a.paymentAttempt.updateMany({ where: { id: { not: pending.id } }, data: { providerMode: 'mock' } });
       const recovered = await A.payment.recoverStrandedCheckoutReservations();
-      assert.ok(recovered.expired >= 1, 'Cycle E recovery expired the attempt');
+      assert.equal(recovered.expired, 0, 'sandbox Paystack attempts require provider verification');
+      assert.equal(await stock(productId), 4, 'unverified funds retain their stock reservation');
+      let verified = 0;
+      const verifyPaystackAttempt = A.payment.verifyPaystackAttempt;
+      A.payment.verifyPaystackAttempt = async (attempt) => {
+        assert.equal(attempt.reference, init.reference);
+        verified++;
+        return { status: 'FAILED', rawStatus: 'failed', reference: attempt.reference, transactionId: null, amount: Number(attempt.amount), currency: 'NGN', channel: null, paidAt: null, message: null, authorization: null };
+      };
+      const stale = await A.payment.reconcileStalePaymentAttempts({ olderThanMinutes: 30, limit: 60 }, adminId);
+      A.payment.verifyPaystackAttempt = verifyPaystackAttempt;
+      assert.equal(verified, 1, 'the originating Paystack attempt is verified');
+      assert.equal(stale.updated, 1, 'the verified stale attempt is expired');
       assert.equal(await stock(productId), 5);
       const expired = await attemptOf(init.reference);
       assert.equal(expired.status, 'EXPIRED');
@@ -252,7 +267,7 @@ async function main() {
     // refunds on two connections, ceiling shared across flows and disputes.
     {
       const buyer = await user();
-      const attempt = await a.paymentAttempt.create({ data: { reference: `TH-CEIL-${randomUUID().slice(0, 8)}`, buyerId: buyer, subjectType: 'UNIFIED_CHECKOUT', provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', providerMode: 'test', status: 'PAID', amount: new Prisma.Decimal('10000.00'), currency: 'NGN', idempotencyKey: randomUUID() } });
+      const attempt = await a.paymentAttempt.create({ data: { reference: `TH-CEIL-${randomUUID().slice(0, 8)}`, buyerId: buyer, subjectType: 'UNIFIED_CHECKOUT', provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', ...origin, providerMode: 'test', status: 'PAID', amount: new Prisma.Decimal('10000.00'), currency: 'NGN', idempotencyKey: randomUUID() } });
       const orderAndHold = async () => {
         const orderId = randomUUID();
         await a.order.create({ data: { id: orderId, brandId, buyerId: buyer, customerName: 'Synthetic Buyer', items: [], status: 'DELIVERED', totalAmount: new Prisma.Decimal('6000.00'), paymentStatus: 'PAID', currency: 'NGN', paymentReference: attempt.reference } });
@@ -275,7 +290,7 @@ async function main() {
       const over = await settle(refundTx(a, t4, '0.01'));
       assert.equal(over.ok, false, 'nothing beyond the capture');
       // Chargeback accounting.
-      const dispAttempt = await a.paymentAttempt.create({ data: { reference: `TH-DSP-${randomUUID().slice(0, 8)}`, buyerId: buyer, subjectType: 'UNIFIED_CHECKOUT', provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', providerMode: 'test', status: 'PAID', amount: new Prisma.Decimal('10000.00'), currency: 'NGN', idempotencyKey: randomUUID(), responseSnapshot: { hasActivePaystackDispute: true } } });
+      const dispAttempt = await a.paymentAttempt.create({ data: { reference: `TH-DSP-${randomUUID().slice(0, 8)}`, buyerId: buyer, subjectType: 'UNIFIED_CHECKOUT', provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', ...origin, providerMode: 'test', status: 'PAID', amount: new Prisma.Decimal('10000.00'), currency: 'NGN', idempotencyKey: randomUUID(), responseSnapshot: { hasActivePaystackDispute: true } } });
       const active = await settle(a.$transaction((tx) => assertSharedCaptureRefundCeiling(tx, { paymentAttemptId: dispAttempt.id, captureAmount: dispAttempt.amount, captureCurrency: 'NGN', captureSnapshot: dispAttempt.responseSnapshot, newRefundAmount: '1.00', newRefundCurrency: 'NGN' })));
       assert.equal(active.ok, false);
       assert.match(active.message, /ACTIVE_PROVIDER_DISPUTE/);

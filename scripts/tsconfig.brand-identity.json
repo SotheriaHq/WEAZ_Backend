@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "incremental": false,
+    "skipLibCheck": true
+  },
+  "include": [
+    "../src/brand-verification/*.ts",
+    "../src/admin/brands/admin-brands.controller.ts",
+    "../src/payment/payment.service.ts",
+    "../src/admin/payouts/admin-payouts.service.ts"
+  ]
+}

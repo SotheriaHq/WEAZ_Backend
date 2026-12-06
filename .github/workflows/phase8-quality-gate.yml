@@ -73,6 +73,18 @@ jobs:
         run: npm test -- src/common/http/cycle-h-traditional.security.spec.ts --runInBand
       - name: Security runtime configuration preflight contracts
         run: node --test scripts/check-adaptive-runtime.test.cjs
+      - name: Payout transfer concurrency preflight
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+        run: node scripts/verify-standard-refund-integrity.cjs --payout-only
+      - name: Legacy payout origin migration rehearsal
+        env:
+          P01_REHEARSAL_DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+        run: |
+          git fetch --no-tags --depth=1 origin 77a6e6ffd74d18349ceeeff20d80aed8868401d4
+          git show 77a6e6ffd74d18349ceeeff20d80aed8868401d4:prisma/schema.prisma > "$RUNNER_TEMP/payout-baseline.prisma"
+          node node_modules/prisma/build/index.js migrate diff --from-empty --to-schema "$RUNNER_TEMP/payout-baseline.prisma" --script > "$RUNNER_TEMP/payout-baseline.sql"
+          node scripts/paystack-origin-rehearsal.cjs "$RUNNER_TEMP/payout-baseline.sql"
       - name: Checkout lock, owner standing and commerce races (real PostgreSQL and Redis)
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres

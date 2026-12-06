@@ -256,7 +256,7 @@ describe('CustomOrderOpsCronService', () => {
         where: expect.objectContaining({
           subjectType: PaymentSubjectType.CUSTOM_ORDER,
           status: { in: ['PENDING', 'REQUIRES_ACTION', 'PROCESSING'] },
-          providerMode: 'live',
+          providerMode: { in: ['live', 'test'] },
           buyerId: { not: null },
         }),
         take: 100,

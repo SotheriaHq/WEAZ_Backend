@@ -8,6 +8,7 @@ import { createHmac } from 'crypto';
 import { AdminPayoutsService } from './admin-payouts.service';
 import { LedgerService } from 'src/finance/ledger.service';
 import { FinancialDocumentsService } from 'src/finance/financial-documents.service';
+import { verifyPaystackTransferForRelease } from 'src/finance/payout-reservation-release';
 
 describe('AdminPayoutsService', () => {
   const prisma = {
@@ -55,9 +56,13 @@ describe('AdminPayoutsService', () => {
     headers: { 'user-agent': 'jest' },
   } as any;
 
+  const originalEnv = process.env;
+  afterEach(() => { process.env = originalEnv; });
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_123';
+    process.env = { ...originalEnv, PAYSTACK_DEPLOYMENT:'sit', PAYSTACK_MERCHANT_ID:'fixture',
+      PAYSTACK_SECRET_KEY:['sk','test','a'.repeat(40)].join('_'), PAYSTACK_EXECUTION_SUSPENDED:'false',
+      PAYSTACK_PAYOUT_FINALIZE_ENABLED:'true', PAYSTACK_LEGACY_WEBHOOK_UNTIL:new Date(Date.now()+60000).toISOString() };
     process.env.PAYSTACK_PAYOUT_TRANSFERS_ENABLED = 'true';
     (global as any).fetch = jest.fn();
     prisma.$transaction.mockImplementation(async (callback: any) =>
@@ -67,6 +72,19 @@ describe('AdminPayoutsService', () => {
         adminAuditLog: { create: jest.fn() },
       }),
     );
+  });
+
+  it.each([null, 'foreign-merchant'])('keeps reservations when transfer origin is %s', async (merchantId) => {
+    const result = await verifyPaystackTransferForRelease({
+      amount: 5000,
+      currency: 'NGN',
+      providerTransferInitiatedAt: new Date(),
+      providerTransferReference: 'wiez-payout-origin-test',
+      paystackMerchantId: merchantId,
+      paystackEnvironment: 'test',
+    });
+    expect(result.outcome).toBe('AMBIGUOUS');
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('blocks non-superadmin claim when payout is owned by another admin', async () => {
@@ -213,6 +231,7 @@ describe('AdminPayoutsService', () => {
           storePaymentAccount: {
             findUnique: jest.fn().mockResolvedValue({
               status: 'ACTIVE',
+              paystackMerchantId: 'fixture', paystackEnvironment: 'test', bankCode: '058',
               transferRecipientCode: 'RCP_1',
               transferRecipientActive: true,
             }),
@@ -471,6 +490,8 @@ describe('AdminPayoutsService', () => {
       .mockResolvedValue([
         {
           id: 'p_ambiguous',
+          paystackMerchantId: 'fixture',
+          paystackEnvironment: 'test',
           status: PayoutStatus.FAILED,
           amount: 5000,
           currency: 'NGN',
@@ -481,6 +502,8 @@ describe('AdminPayoutsService', () => {
         },
         {
           id: 'p_confirmed_stale',
+          paystackMerchantId: 'fixture',
+          paystackEnvironment: 'test',
           status: PayoutStatus.FAILED,
           amount: 5000,
           currency: 'NGN',
@@ -498,6 +521,8 @@ describe('AdminPayoutsService', () => {
         if (where?.id === 'p_ambiguous') {
           return {
             id: 'p_ambiguous',
+            paystackMerchantId: 'fixture',
+            paystackEnvironment: 'test',
             status: PayoutStatus.FAILED,
             amount: 5000,
             currency: 'NGN',
@@ -509,6 +534,8 @@ describe('AdminPayoutsService', () => {
         }
         return {
           id: 'p_confirmed_stale',
+          paystackMerchantId: 'fixture',
+          paystackEnvironment: 'test',
           status: PayoutStatus.FAILED,
           amount: 5000,
           currency: 'NGN',
@@ -678,6 +705,8 @@ describe('AdminPayoutsService', () => {
     (prisma as any).payout.findMany = jest.fn().mockResolvedValue([
       {
         id: 'p_throw',
+        paystackMerchantId: 'fixture',
+        paystackEnvironment: 'test',
         status: PayoutStatus.FAILED,
         amount: 4000,
         currency: 'NGN',
@@ -686,6 +715,8 @@ describe('AdminPayoutsService', () => {
       },
       {
         id: 'p_paid_at_paystack',
+        paystackMerchantId: 'fixture',
+        paystackEnvironment: 'test',
         brandId: 'brand_1',
         status: PayoutStatus.FAILED,
         amount: 4000,
@@ -719,6 +750,8 @@ describe('AdminPayoutsService', () => {
       payout: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'p_paid_at_paystack',
+          paystackMerchantId: 'fixture',
+          paystackEnvironment: 'test',
           brandId: 'brand_1',
           status: PayoutStatus.FAILED,
           amount: 4000,

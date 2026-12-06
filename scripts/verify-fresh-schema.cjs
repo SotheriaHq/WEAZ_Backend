@@ -112,6 +112,17 @@ async function main() {
           evidence.defaultCustomerMinimumOrders === '3' && evidence.seededSubscriptionAgreements === 0;
       } finally { await verify.end(); }
     }
+    if (evidence.passed && process.argv.includes('--seed')) {
+      evidence.identityLifecycleExitCode = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['-r', 'ts-node/register/transpile-only', '-r', 'tsconfig-paths/register', 'scripts/brand-identity-lifecycle-rehearsal.cjs'], {
+          cwd: path.resolve(__dirname, '..'), windowsHide: true,
+          env: { ...process.env, IDENTITY_REHEARSAL_URL: testUrl.toString() }, stdio: 'inherit',
+        });
+        child.once('error', reject);
+        child.once('close', resolve);
+      });
+      evidence.passed = evidence.identityLifecycleExitCode === 0;
+    }
   } finally {
     if (created) {
       await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1 AND pid<>pg_backend_pid()', [database]);

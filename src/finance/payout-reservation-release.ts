@@ -4,7 +4,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
-import { resolvePaystackSecret } from 'src/common/utils/paystack-secret';
+import { originatingPaystackSecret } from 'src/common/utils/paystack-secret';
 import { minorUnitsEqual } from 'src/common/utils/money.util';
 import type { LedgerService } from 'src/finance/ledger.service';
 
@@ -156,6 +156,8 @@ export async function verifyPaystackTransferForRelease(payout: {
   providerTransferReference?: string | null;
   providerRecipientCode?: string | null;
   providerTransferStatus?: string | null;
+  paystackMerchantId?: string | null;
+  paystackEnvironment?: string | null;
 }): Promise<PaystackTransferReleaseVerificationResult> {
   const code = String(payout.providerTransferCode ?? '').trim();
   const reference = String(payout.providerTransferReference ?? '').trim();
@@ -169,11 +171,18 @@ export async function verifyPaystackTransferForRelease(payout: {
     };
   }
 
-  const secret = resolvePaystackSecret();
+  // Only the merchant that sent the transfer can say it never existed. Another
+  // merchant's "not found" must never release the reservation (double payout).
+  let secret: string;
+  try {
+    secret = originatingPaystackSecret(payout.paystackMerchantId, payout.paystackEnvironment);
+  } catch {
+    secret = '';
+  }
   if (!secret) {
     return {
       outcome: 'AMBIGUOUS',
-      reason: 'Paystack secret key is unavailable for live transfer verification',
+      reason: 'Transfer origin requires reconciliation before its reservation can be released',
       providerStatus: null,
       providerPayload: null,
     };
