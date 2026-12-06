@@ -23,6 +23,7 @@ import {
 } from 'src/auth/access/security-request-context';
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { payoutAccountApprovalState } from 'src/auth/access/payout-account-approval-state';
+import { openDestinationRevision } from 'src/payout/destination-ownership/destination-ownership.store';
 
 export type PaymentAccountCommand = {
   brandId: string;
@@ -627,8 +628,19 @@ export class StorePaymentAccountSynchronizer {
           throw pending();
         const sameMerchantAccount = account?.paystackMerchantId === paystackMerchant() ? account : null;
         if (account && !sameMerchantAccount && (!subaccount || !recipient)) throw pending();
+        // A new bank fingerprint opens a new destination revision and supersedes the old
+        // ownership proof in this same locked transaction. Synchronization status stays separate.
+        const destinationRevision = await openDestinationRevision(tx, {
+          brandId: saved.brandId,
+          bankFingerprint: current.bankFingerprint,
+          current: account
+            ? { destinationRevision: account.destinationRevision, bankClaimFingerprint: account.bankClaimFingerprint }
+            : null,
+          now,
+        });
         const data = {
           paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test',
+          destinationRevision,
           status: 'ACTIVE' as const,
           provider: 'PAYSTACK',
           countryCode: 'NG',

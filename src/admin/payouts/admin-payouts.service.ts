@@ -25,6 +25,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
 import { LedgerService } from 'src/finance/ledger.service';
 import { assertBrandPayoutSafe } from 'src/finance/brand-financial-safety';
+import { assertDestinationEligible } from 'src/payout/destination-ownership/destination-ownership.store';
 import {
   NON_RETRIABLE_PROVIDER_FAILURE_STATUSES,
   TERMINAL_FAILURE_PROVIDER_STATUSES,
@@ -571,6 +572,9 @@ export class AdminPayoutsService {
         throw new BadRequestException(
           'Paystack payouts are only enabled for NGN in this phase',
         );
+      // Share-lock the destination so a concurrent payout-account sync (which writes this row
+      // under its brand lock) cannot change it between this admission and its commit.
+      await tx.$queryRaw`SELECT 1 FROM "StorePaymentAccount" WHERE "brandId"=${current.brandId}::uuid FOR SHARE`;
       const account = await tx.storePaymentAccount.findUnique({
         where: { brandId: current.brandId },
       });
@@ -602,6 +606,20 @@ export class AdminPayoutsService {
             previousStatus ?? '',
           ),
       );
+      // A payout authorised for one destination revision is never silently retargeted. An
+      // initiated or uncertain transfer keeps its original recipient and reference (lookupOnly).
+      if (!lookupOnly) {
+        if (
+          current.destinationRevision != null &&
+          current.destinationRevision !== account.destinationRevision
+        )
+          throw new ConflictException({
+            code: 'PAYOUT_DESTINATION_CHANGED',
+            message:
+              'The brand changed its payout account after this payout was requested. Reject this payout so the brand can authorise the new account.',
+          });
+        await assertDestinationEligible(tx, current.brandId, current.destinationRevision ?? null);
+      }
       if (
         !lookupOnly &&
         current.providerRecipientCode &&

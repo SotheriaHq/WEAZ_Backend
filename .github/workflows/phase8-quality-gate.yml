@@ -110,7 +110,7 @@ jobs:
         run: node --test scripts/reset-safety.test.cjs
 
       - name: Refund, debt and integrity regressions
-        run: npm test -- src/custom-orders/custom-order-refund.service.spec.ts src/order/order.service.spec.ts src/common/payments/order-payment-reconciliation.util.spec.ts src/custom-order-admin/custom-order-admin.service.spec.ts src/payout/payout.service.spec.ts src/finance/refund-provider.client.spec.ts src/payment/currency-policy.spec.ts src/locations/locations.service.spec.ts src/admin/payouts/admin-payouts.service.spec.ts src/admin/payouts/admin-payouts-webhook.controller.spec.ts src/collections/collections.service.spec.ts src/categories/categories.service.spec.ts src/tags/tag-index.service.spec.ts --runInBand
+        run: npm test -- src/custom-orders/custom-order-refund.service.spec.ts src/order/order.service.spec.ts src/common/payments/order-payment-reconciliation.util.spec.ts src/custom-order-admin/custom-order-admin.service.spec.ts src/payout/payout.service.spec.ts src/payout/destination-ownership src/store/payment-destination-confirmation.spec.ts src/store/store-payment-destination.spec.ts src/finance/refund-provider.client.spec.ts src/payment/currency-policy.spec.ts src/locations/locations.service.spec.ts src/admin/payouts/admin-payouts.service.spec.ts src/admin/payouts/admin-payouts-webhook.controller.spec.ts src/collections/collections.service.spec.ts src/categories/categories.service.spec.ts src/tags/tag-index.service.spec.ts --runInBand
       - name: Payment and financial safety regressions (late capture, refund ceiling, payouts)
         run: npm test -- src/finance/capture-refund-ceiling.spec.ts src/finance/late-capture-recovery.service.spec.ts src/common/utils/money.util.spec.ts src/admin/payouts/admin-payouts.cron.service.spec.ts src/finance/commission.service.spec.ts src/finance/reconciliation.service.spec.ts src/admin/finance/admin-finance.controller.spec.ts src/admin/finance/admin-finance.service.spec.ts src/custom-order-ops/custom-order-ops.cron.service.spec.ts src/custom-orders/queue/custom-order-queue.service.spec.ts src/payout/payout.controller.spec.ts src/custom-orders/custom-orders.service.spec.ts --runInBand
       - name: Focused upload and design mapper tests
@@ -168,6 +168,7 @@ jobs:
           node scripts/verify-runway-db.cjs
           node scripts/verify-runway-retention.cjs
           node scripts/verify-ledger-concurrency.cjs
+          node scripts/verify-payout-destination-ownership.cjs
           node scripts/verify-custom-order-issue-race.cjs
           node scripts/verify-subscription-queue-postgres.cjs
           node scripts/verify-checkout-media-batching.cjs
