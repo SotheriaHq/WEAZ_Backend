@@ -1945,16 +1945,13 @@ export class PaymentService implements OnModuleInit {
 
       try {
         if (attempt.expiresAt && attempt.expiresAt <= now) {
-          let paidAtProvider: Awaited<
-            ReturnType<PaymentService['resolveAttemptVerification']>
-          > | null = null;
-          try {
-            paidAtProvider = await this.resolveAttemptVerification(attempt, {
-              reference: attempt.reference,
-              gateway,
-            });
-          } catch {
-            paidAtProvider = null;
+          const paidAtProvider = await this.resolveAttemptVerification(attempt, {
+            reference: attempt.reference,
+            gateway,
+          });
+          if (paidAtProvider.awaitingProviderConfirmation) {
+            result.skipped.push(`${attempt.reference}:awaiting-provider-confirmation`);
+            continue;
           }
 
           if (paidAtProvider?.nextStatus === 'PAID') {

@@ -3528,6 +3528,26 @@ describe('PaymentService', () => {
       });
     });
 
+    it.each(['unavailable', 'pending'])('retains expired checkout reservations when Paystack is %s', async (providerState) => {
+      const attempt = {
+        id: 'attempt-held', reference: 'TH-UC-held', ...origin,
+        provider: 'PAYSTACK', providerMode: 'test', status: 'PROCESSING',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        expiresAt: new Date(Date.now() - 60000),
+      };
+      const prisma = { paymentAttempt: { findMany: jest.fn().mockResolvedValueOnce([attempt]).mockResolvedValueOnce([]) } } as any;
+      const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+      const verify = jest.spyOn(target as any, 'resolveAttemptVerification');
+      if (providerState === 'unavailable') verify.mockRejectedValue(new Error('provider unavailable'));
+      else verify.mockResolvedValue({ nextStatus: 'PROCESSING', awaitingProviderConfirmation: true });
+      const applyStatus = jest.spyOn(target as any, 'applyAttemptStatus');
+      const result = await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
+      expect(applyStatus).not.toHaveBeenCalled();
+      expect(result.updated).toBe(0);
+      if (providerState === 'unavailable') expect(result.failed).toEqual([expect.objectContaining({ reference: attempt.reference })]);
+      else expect(result.skipped).toContain(`${attempt.reference}:awaiting-provider-confirmation`);
+    });
+
     it('REV-05: reconcileStalePaymentAttempts recovers eligible expired PAID session, flags superseded expired PAID, and sweeps unchecked terminal attempts', async () => {
       const expiredRecoverable = {
         id: 'attempt-recov',
