@@ -208,11 +208,23 @@ async function main() {
       const init = await A.payment.initializeUnifiedCheckout(dto('k-late'), buyer);
       const pending = await attemptOf(init.reference);
       // Stand-in for an abandoned Paystack test-mode checkout.
-      await a.paymentAttempt.update({ where: { id: pending.id }, data: { ...origin, provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', providerMode: 'test', providerTransactionId: '4099260516', status: 'PROCESSING', expiresAt: past() } });
+      await a.paymentAttempt.update({ where: { id: pending.id }, data: { ...origin, provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', providerMode: 'test', providerTransactionId: '4099260516', status: 'PROCESSING', expiresAt: past(), updatedAt: past() } });
       await a.checkoutSession.update({ where: { id: pending.checkoutSessionId }, data: { expiresAt: past() } });
       await a.paymentAttempt.updateMany({ where: { id: { not: pending.id } }, data: { providerMode: 'mock' } });
       const recovered = await A.payment.recoverStrandedCheckoutReservations();
-      assert.ok(recovered.expired >= 1, 'Cycle E recovery expired the attempt');
+      assert.equal(recovered.expired, 0, 'sandbox Paystack attempts require provider verification');
+      assert.equal(await stock(productId), 4, 'unverified funds retain their stock reservation');
+      let verified = 0;
+      const verifyPaystackAttempt = A.payment.verifyPaystackAttempt;
+      A.payment.verifyPaystackAttempt = async (attempt) => {
+        assert.equal(attempt.reference, init.reference);
+        verified++;
+        return { status: 'FAILED', rawStatus: 'failed', reference: attempt.reference, transactionId: null, amount: Number(attempt.amount), currency: 'NGN', channel: null, paidAt: null, message: null, authorization: null };
+      };
+      const stale = await A.payment.reconcileStalePaymentAttempts({ olderThanMinutes: 30, limit: 60 }, adminId);
+      A.payment.verifyPaystackAttempt = verifyPaystackAttempt;
+      assert.equal(verified, 1, 'the originating Paystack attempt is verified');
+      assert.equal(stale.updated, 1, 'the verified stale attempt is expired');
       assert.equal(await stock(productId), 5);
       const expired = await attemptOf(init.reference);
       assert.equal(expired.status, 'EXPIRED');
