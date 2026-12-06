@@ -16,6 +16,19 @@ export const STRANDED_RESERVATION_BATCH = 50;
 const TERMINAL_UNPAID = ['FAILED', 'CANCELLED', 'EXPIRED'] as const;
 const AWAITING_PROVIDER = ['PENDING', 'REQUIRES_ACTION', 'PROCESSING'] as const;
 
+/**
+ * Paystack attempts the provider can verify: sandbox attempts are recorded as
+ * 'test' and real ones as 'live'. Only 'mock' is never asked about.
+ */
+export const PROVIDER_VERIFIED_PAYSTACK_MODES = ['test', 'live'] as const;
+
+export function isProviderVerifiedPaystack(provider: unknown, providerMode: unknown) {
+  return (
+    String(provider ?? '').toUpperCase() === 'PAYSTACK' &&
+    (PROVIDER_VERIFIED_PAYSTACK_MODES as readonly string[]).includes(String(providerMode ?? ''))
+  );
+}
+
 export type StrandedCheckoutRow = {
   reference: string;
   status: string;
@@ -55,7 +68,7 @@ export function findStrandedCheckoutReservations(
         OR (
           pa.status IN (${Prisma.join([...AWAITING_PROVIDER])})
           AND pa."expiresAt" < ${cutoff}
-          AND (upper(pa.provider) <> 'PAYSTACK' OR pa."providerMode" <> 'live')
+          AND (upper(pa.provider) <> 'PAYSTACK' OR pa."providerMode" NOT IN (${Prisma.join([...PROVIDER_VERIFIED_PAYSTACK_MODES])}))
         )
       )
     ORDER BY cs."expiresAt" ASC, cs.id ASC
@@ -81,10 +94,7 @@ export function planStrandedReservationRecovery(
   if (!(AWAITING_PROVIDER as readonly string[]).includes(status)) {
     return { kind: 'skip', reason: `status:${status || 'unknown'}` };
   }
-  const verifiable =
-    String(row.provider ?? '').toUpperCase() === 'PAYSTACK' &&
-    row.providerMode === 'live';
-  if (verifiable) return { kind: 'skip', reason: 'provider-verifies' };
+  if (isProviderVerifiedPaystack(row.provider, row.providerMode)) return { kind: 'skip', reason: 'provider-verifies' };
   if (!row.expiresAt || row.expiresAt.getTime() >= now.getTime() - graceMs) {
     return { kind: 'skip', reason: 'not-expired' };
   }

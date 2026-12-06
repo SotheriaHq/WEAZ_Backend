@@ -2413,7 +2413,8 @@ export class PaymentService implements OnModuleInit {
     const candidates = await this.prisma.paymentAttempt.findMany({
       where: {
         provider: 'PAYSTACK',
-        providerMode: 'live',
+        // Sandbox attempts are recorded as 'test'; both are verified with Paystack.
+        providerMode: { in: ['test', 'live'] },
         status: { in: ['CANCELLED', 'EXPIRED', 'FAILED'] },
         lateCaptureCheckCount: { lt: maxChecks },
         OR: [
