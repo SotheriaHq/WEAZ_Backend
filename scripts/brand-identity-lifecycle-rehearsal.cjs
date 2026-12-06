@@ -28,7 +28,7 @@ async function main(){
  await client.query(`CREATE TABLE "User"("_id" uuid PRIMARY KEY,status text);
  CREATE TABLE "Brand"("_id" uuid PRIMARY KEY,"ownerId" uuid,"verificationAttemptNumber" int,"verificationReviewedById" uuid);
  CREATE TABLE "BrandVerificationAttempt" (LIKE public."BrandVerificationAttempt" INCLUDING ALL)`);
- for(const m of ['20261203112000_brand_identity','20261203113000_invalidate_brand_identity']){
+ for(const m of ['20261203112000_brand_identity','20261203113000_invalidate_brand_identity','20261206110000_preserve_identity_on_review_claim']){
  const file=fs.readFileSync('prisma/migrations/'+m+'/migration.sql','utf8');await client.query(file.replace(/^BEGIN;/,'').replace(/COMMIT;\s*$/,''));
  }
  await client.query('INSERT INTO "User" VALUES ($1,\'ACTIVE\')',[person]);
@@ -56,6 +56,10 @@ async function main(){
  await client.query(`UPDATE "IdentityEventReceipt" SET "attemptId"=$1,disposition='CORRELATED'
  WHERE merchant='fixture' AND outcome='customeridentification.success'`,[attempt]);
  await reconcileIdentity(tx,provider);await guardIdentityApproval(tx,brand,application);
+ await client.query('UPDATE "BrandVerificationAttempt" SET "reviewStartedAt"=now() WHERE "_id"=$1',[application]);
+ await guardIdentityApproval(tx,brand,application);
+ await client.query('UPDATE "BrandVerificationAttempt" SET "reviewStartedAt"=NULL WHERE "_id"=$1',[application]);
+ await guardIdentityApproval(tx,brand,application);
  // Publish only the generated fixture schema so a second PostgreSQL session can contend for its rows.
  await client.query('COMMIT');committed=true;
  await client.query('BEGIN');await client.query('SET LOCAL search_path TO '+schema+',pg_catalog');
