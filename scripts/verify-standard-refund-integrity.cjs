@@ -891,7 +891,8 @@ main().catch((error) => {
       ? error.message
       : error.name === 'PrismaClientValidationError'
         ? String(error.message).split('\n').slice(-4).join('\n')
-        : [error.code, error.meta?.code, error.meta?.message, JSON.stringify(error.meta ?? {}), error.name].filter(Boolean).join(' ') || 'Standard refund integrity fixture failed',
+        : [error.code, error.meta?.code, error.meta?.message, JSON.stringify(error.meta ?? {}), error.name,
+            error.name === 'ConflictException' ? error.message : undefined].filter(Boolean).join(' ') || 'Standard refund integrity fixture failed',
   );
   process.exitCode = 1;
 });
