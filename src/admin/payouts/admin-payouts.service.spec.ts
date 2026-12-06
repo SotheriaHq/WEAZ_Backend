@@ -8,6 +8,7 @@ import { createHmac } from 'crypto';
 import { AdminPayoutsService } from './admin-payouts.service';
 import { LedgerService } from 'src/finance/ledger.service';
 import { FinancialDocumentsService } from 'src/finance/financial-documents.service';
+import { verifyPaystackTransferForRelease } from 'src/finance/payout-reservation-release';
 
 describe('AdminPayoutsService', () => {
   const prisma = {
@@ -71,6 +72,19 @@ describe('AdminPayoutsService', () => {
         adminAuditLog: { create: jest.fn() },
       }),
     );
+  });
+
+  it.each([null, 'foreign-merchant'])('keeps reservations when transfer origin is %s', async (merchantId) => {
+    const result = await verifyPaystackTransferForRelease({
+      amount: 5000,
+      currency: 'NGN',
+      providerTransferInitiatedAt: new Date(),
+      providerTransferReference: 'wiez-payout-origin-test',
+      paystackMerchantId: merchantId,
+      paystackEnvironment: 'test',
+    });
+    expect(result.outcome).toBe('AMBIGUOUS');
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('blocks non-superadmin claim when payout is owned by another admin', async () => {
@@ -476,6 +490,8 @@ describe('AdminPayoutsService', () => {
       .mockResolvedValue([
         {
           id: 'p_ambiguous',
+          paystackMerchantId: 'fixture',
+          paystackEnvironment: 'test',
           status: PayoutStatus.FAILED,
           amount: 5000,
           currency: 'NGN',
@@ -486,6 +502,8 @@ describe('AdminPayoutsService', () => {
         },
         {
           id: 'p_confirmed_stale',
+          paystackMerchantId: 'fixture',
+          paystackEnvironment: 'test',
           status: PayoutStatus.FAILED,
           amount: 5000,
           currency: 'NGN',
@@ -503,6 +521,8 @@ describe('AdminPayoutsService', () => {
         if (where?.id === 'p_ambiguous') {
           return {
             id: 'p_ambiguous',
+            paystackMerchantId: 'fixture',
+            paystackEnvironment: 'test',
             status: PayoutStatus.FAILED,
             amount: 5000,
             currency: 'NGN',
@@ -514,6 +534,8 @@ describe('AdminPayoutsService', () => {
         }
         return {
           id: 'p_confirmed_stale',
+          paystackMerchantId: 'fixture',
+          paystackEnvironment: 'test',
           status: PayoutStatus.FAILED,
           amount: 5000,
           currency: 'NGN',
