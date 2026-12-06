@@ -335,7 +335,7 @@ export async function assignDestinationReviewer(
   return { id: row.id, destinationRevision: row.destinationRevision, assignedReviewerId: input.reviewerId };
 }
 
-async function currentReviewable(tx: Tx, brandId: string, destinationRevision: number) {
+async function currentReviewable(tx: Tx, brandId: string, destinationRevision: number, now = new Date()) {
   const account = await tx.storePaymentAccount.findUnique({
     where: { brandId },
     select: { destinationRevision: true },
@@ -351,7 +351,8 @@ async function currentReviewable(tx: Tx, brandId: string, destinationRevision: n
   });
   if (!row || row.status === 'SUPERSEDED')
     throw new ConflictException({ code: 'STALE_DESTINATION_DECISION', message: 'This payout account is no longer current.' });
-  if (row.decidedAt)
+  const expiredApproval = row.status === 'VERIFIED' && row.expiresAt && row.expiresAt <= now;
+  if (row.decidedAt && !expiredApproval)
     throw new ConflictException({ code: 'DESTINATION_ALREADY_DECIDED', message: 'A reviewer already decided this payout account.' });
   return row;
 }
@@ -390,10 +391,10 @@ export async function decideDestinationOwnership(
   });
   if (brand.ownerId === input.reviewerId || membership)
     throw new ForbiddenException('Reviewers cannot decide payout accounts for a brand they belong to.');
-  const row = await currentReviewable(tx, input.brandId, input.destinationRevision);
+  const now = input.now ?? new Date();
+  const row = await currentReviewable(tx, input.brandId, input.destinationRevision, now);
   if (row.assignedReviewerId && row.assignedReviewerId !== input.reviewerId)
     throw new ForbiddenException('This payout account is assigned to another reviewer.');
-  const now = input.now ?? new Date();
   const status = input.decision === 'APPROVE' ? 'VERIFIED' : 'FAILED';
   const updated = await tx.payoutDestinationOwnership.update({
     where: { id: row.id },
@@ -406,6 +407,7 @@ export async function decideDestinationOwnership(
       decidedById: input.reviewerId,
       decisionReason: reason,
       decidedAt: now,
+      expiresAt: input.decision === 'APPROVE' ? new Date(now.getTime() + 24 * 60 * 60 * 1000) : null,
       assignedReviewerId: row.assignedReviewerId ?? input.reviewerId,
       policyVersion: DESTINATION_OWNERSHIP_POLICY_VERSION,
       evidenceVersion: { increment: 1 },

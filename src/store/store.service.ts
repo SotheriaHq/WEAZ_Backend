@@ -9245,8 +9245,7 @@ export class StoreService {
 
   /**
    * A new or changed destination must carry the confirmation token from the lookup the brand
-   * saw. Mandatory once PAYMENT_DESTINATION_CONFIRMATION_REQUIRED=true; a supplied token is
-   * always checked. Unchanged destinations (contact edits, resync) need no token.
+   * saw. Unchanged destinations (contact edits, resync) need no token.
    */
   private assertDestinationConfirmed(
     brandId: string,
@@ -9259,8 +9258,6 @@ export class StoreService {
       existing?.bankCode === bankCode &&
       this.decryptStorePaymentValue(existing?.accountNumberEncrypted) === accountNumber;
     if (unchanged && !token) return;
-    const required = process.env.PAYMENT_DESTINATION_CONFIRMATION_REQUIRED === 'true';
-    if (!token && !required) return;
     const confirmed = verifyDestinationConfirmation(
       destinationConfirmationKey(this.getStorePaymentAccountEncryptionKey()),
       token,

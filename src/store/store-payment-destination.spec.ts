@@ -139,9 +139,7 @@ describe('StoreService payout destination lookup and confirmation', () => {
       expect(() => confirm(existing(), '0123456789')).not.toThrow();
     });
 
-    it('accepts a changed destination without a token only while confirmation is optional', () => {
-      expect(() => confirm(existing(), '1111111111')).not.toThrow();
-      process.env.PAYMENT_DESTINATION_CONFIRMATION_REQUIRED = 'true';
+    it('requires confirmation for new and changed destinations', () => {
       expect(() => confirm(existing(), '1111111111')).toThrow(BadRequestException);
       expect(() => confirm(null, '1111111111')).toThrow(BadRequestException);
     });
@@ -151,7 +149,7 @@ describe('StoreService payout destination lookup and confirmation', () => {
       expect(() => confirm(null, '1111111111', issued('1111111111'))).not.toThrow();
     });
 
-    it('always checks a supplied token, even while confirmation is optional', () => {
+    it('always checks a supplied token', () => {
       expect(() => confirm(null, '1111111111', issued('2222222222'))).toThrow(BadRequestException);
       expect(() => confirm(existing(), '0123456789', 'v1.forged.token.value')).toThrow(BadRequestException);
     });
