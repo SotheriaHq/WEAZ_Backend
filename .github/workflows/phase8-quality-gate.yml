@@ -73,6 +73,10 @@ jobs:
         run: npm test -- src/common/http/cycle-h-traditional.security.spec.ts --runInBand
       - name: Security runtime configuration preflight contracts
         run: node --test scripts/check-adaptive-runtime.test.cjs
+      - name: Payout transfer concurrency preflight
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+        run: node scripts/verify-standard-refund-integrity.cjs --payout-only
       - name: Legacy payout origin migration rehearsal
         env:
           P01_REHEARSAL_DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
