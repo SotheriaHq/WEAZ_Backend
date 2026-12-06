@@ -246,16 +246,18 @@ async function main() {
     {
       const brand = await makeBrand();
       await finalize(brand.brandId, brand.fingerprint);
-      const now = new Date('2026-12-06T12:00:00.000Z');
+      const now = new Date(Date.now() - 25 * 60 * 60 * 1000);
       const approved = await decide(brand.brandId, 1, { now });
-      assert.equal(approved.expiresAt.toISOString(), '2026-12-07T12:00:00.000Z');
+      assert.equal(approved.expiresAt.getTime(), now.getTime() + 86400000);
       const before = await readDestinationState(prisma, brand.brandId, 1, new Date(now.getTime() + 86399999));
       const after = await readDestinationState(prisma, brand.brandId, 1, new Date(now.getTime() + 86400000));
       assert.equal(before.effectiveStatus, 'VERIFIED');
       assert.equal(after.effectiveStatus, 'EXPIRED');
+      const queue = await listDestinationReviews(prisma, { take: 50 });
+      assert(queue.items.some((item) => item.id === approved.id && item.status === 'EXPIRED'));
       await assert.rejects(decide(brand.brandId, 1, { now: new Date(now.getTime() + 86399999) }), /already decided/);
       const renewed = await decide(brand.brandId, 1, { now: new Date(now.getTime() + 86400000) });
-      assert.equal(renewed.expiresAt.toISOString(), '2026-12-08T12:00:00.000Z');
+      assert.equal(renewed.expiresAt.getTime(), now.getTime() + 2 * 86400000);
       assert.equal(await prisma.adminAuditLog.count({ where: { action: 'ADMIN_PAYOUT_DESTINATION_DECISION', targetId: approved.id } }), 2);
       evidence.cases.push('reviewer approval expires at 24 hours and an expired decision can be reviewed again with both decisions audited');
     }

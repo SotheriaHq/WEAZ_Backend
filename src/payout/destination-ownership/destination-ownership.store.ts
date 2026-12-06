@@ -444,8 +444,11 @@ export async function listDestinationReviews(
   input: { cursor?: string | null; take?: number; status?: 'REVIEW_REQUIRED' | 'PENDING' },
 ) {
   const take = Math.min(Math.max(Math.trunc(input.take ?? 25), 1), 50);
+  const now = new Date();
   const rows = await client.payoutDestinationOwnership.findMany({
-    where: { status: input.status ?? 'REVIEW_REQUIRED' },
+    where: input.status === 'PENDING'
+      ? { status: 'PENDING' }
+      : { OR: [{ status: 'REVIEW_REQUIRED' }, { status: 'VERIFIED', expiresAt: { lte: now } }] },
     orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
     take: take + 1,
     ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
@@ -456,6 +459,6 @@ export async function listDestinationReviews(
       brand: { select: { name: true } },
     },
   });
-  const items = rows.slice(0, take).map(({ brand, ...row }) => ({ ...row, brandName: brand.name }));
+  const items = rows.slice(0, take).map(({ brand, ...row }) => ({ ...row, status: effectiveOwnershipStatus(row, now), brandName: brand.name }));
   return { items, nextCursor: rows.length > take ? items[items.length - 1].id : null };
 }
