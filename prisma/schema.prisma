@@ -173,6 +173,8 @@ model FileUpload {
   mimeType          String
   size              Int
   processingStatus  ImageProcessingStatus @default(PENDING)
+  scanStatus        String                @default("NOT_SCANNED") @db.VarChar(16)
+  scannedAt         DateTime?
   processingLeaseToken String? @db.Uuid
   processingLeaseUntil DateTime?
   processingError   String?
@@ -200,6 +202,7 @@ model FileUpload {
   userProfileBanners UserProfile[]       @relation("UserProfileBannerImage")
   variants           FileVariant[]
   messageAttachments MessageAttachment[]
+  sizeChartAssets StoreSizeChartAsset[]
 
   @@index([processingStatus, updatedAt])
   @@index([s3Url])
@@ -2677,6 +2680,7 @@ model ContributionRequest {
 
 
 model Brand {
+  sizeChartAssets StoreSizeChartAsset[]
   identityChecks BrandIdentityCheck[]
   payoutDestinationOwnerships PayoutDestinationOwnership[]
   id                     String    @id @map("_id") @db.Uuid
@@ -7348,4 +7352,14 @@ model BrandIdentityApplicant {
   application BrandVerificationAttempt @relation(fields:[applicationId], references:[id], onDelete:Cascade, onUpdate:NoAction)
   candidate User @relation("IdentityCandidate", fields:[subject],references:[id],onDelete:Cascade,onUpdate:NoAction)
   nominator User @relation("IdentityNominator",fields:[nominatedBy],references:[id],onDelete:Cascade,onUpdate:NoAction)
+}
+
+model StoreSizeChartAsset {
+  brandId String @db.Uuid
+  fileUploadId String @db.Uuid
+  brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  file FileUpload @relation(fields: [fileUploadId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+  @@id([brandId, fileUploadId])
+  @@index([fileUploadId])
 }

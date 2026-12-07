@@ -1,3 +1,4 @@
+import { malwareScanMode, requiresDocumentScan, scanDocumentStream, MalwareScanStatus } from './document-malware';
 import { UploadReadAccess } from './upload-read-access';
 import { readResourceContext, rememberReadResource, type FileReadSource,
   type AuthorizedDisplayFile, type FileReadResource } from 'src/auth/access/read-resource-context';
@@ -928,6 +929,8 @@ export class UploadService {
         assetVersion: true,
         s3Key: true,
         fileType: true,
+        mimeType: true,
+        scanStatus: true,
         processingStatus: true,
         originalDeletedAt: true,
       },
@@ -956,6 +959,8 @@ export class UploadService {
           assetVersion: true,
           s3Key: true,
           fileType: true,
+          mimeType: true,
+          scanStatus: true,
           processingStatus: true,
           originalDeletedAt: true,
         },
@@ -975,7 +980,7 @@ export class UploadService {
   private async signVerificationReviewFile(
     file: Pick<
       FileUpload,
-      'id' | 'assetVersion' | 's3Key' | 'fileType' | 'processingStatus' | 'originalDeletedAt'
+      'id' | 'assetVersion' | 's3Key' | 'fileType' | 'mimeType' | 'scanStatus' | 'processingStatus' | 'originalDeletedAt'
     > | null,
   ): Promise<string | null> {
     if (!file || !this.isDisplayableStoredFile(file)) return null;
@@ -1568,6 +1573,22 @@ export class UploadService {
         mimeType,
         metadata.contentLength,
       );
+      let scanStatus: MalwareScanStatus = 'NOT_SCANNED';
+      if (requiresDocumentScan(mimeType) && malwareScanMode() !== 'off') {
+        try {
+          const source = await this.s3.send(new GetObjectCommand({ Bucket: this.bucketName, Key: presign.s3Key, IfMatch: metadata.etag }));
+          if (!source.Body) throw new ServiceUnavailableException('Document scan source unavailable');
+          scanStatus = await scanDocumentStream(source.Body as Readable, metadata.contentLength);
+        } catch (error) {
+          if (malwareScanMode() === 'enforce') throw error;
+          this.logger.warn('Document scan unavailable in observe mode');
+        }
+        if (scanStatus === 'REJECTED') {
+          await this.prisma.presignedUpload.updateMany({ where: { id: presign.id, finalizeLeaseToken: token }, data: { expiresAt: new Date() } });
+          await this.prisma.storageObjectDeletion.createMany({ data: [{ s3Key: presign.s3Key, nextAttemptAt: new Date() }], skipDuplicates: true });
+          throw new BadRequestException('Document failed security validation');
+        }
+      }
       await this.s3.send(
         new CopyObjectCommand({
           Bucket: this.bucketName,
@@ -1608,6 +1629,8 @@ export class UploadService {
             mimeType,
             size: metadata.contentLength,
             processingStatus: 'READY',
+            scanStatus,
+            scannedAt: scanStatus === 'CLEAN' ? new Date() : null,
           },
         });
         await tx.presignedUpload.update({

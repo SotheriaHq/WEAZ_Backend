@@ -155,6 +155,46 @@ describe('EmailService', () => {
     debugSpy.mockRestore();
   });
 
+  describe('log_only action links (CYCLE-J-J02-02)', () => {
+    const resetHtml =
+      '<a href="https://weaz.me/reset-password?token=SYNTHETIC-LINK-TOKEN-91c2">Reset</a>';
+    const loggedLines = async (overrides: Record<string, string>) => {
+      const logSpy = jest
+        .spyOn(Logger.prototype, 'log')
+        .mockImplementation(() => undefined);
+      try {
+        await createService(overrides).sendNow(
+          'recipient@example.com',
+          'Reset your password',
+          resetHtml,
+        );
+        return logSpy.mock.calls
+          .map((entry) => String(entry[0] ?? ''))
+          .join('\n');
+      } finally {
+        logSpy.mockRestore();
+      }
+    };
+
+    it('redacts the link outside local development, where an unknown EMAIL_MODE also lands in log_only', async () => {
+      const logs = await loggedLines({
+        EMAIL_MODE: 'not-a-mode',
+        APP_ENV: 'sit',
+        NODE_ENV: 'production',
+      });
+      expect(logs).toContain('action_link=<redacted>');
+      expect(logs).not.toContain('SYNTHETIC-LINK-TOKEN-91c2');
+    });
+
+    it('keeps the link in local development so it can be followed', async () => {
+      const logs = await loggedLines({
+        EMAIL_MODE: 'log_only',
+        APP_ENV: 'development',
+      });
+      expect(logs).toContain('SYNTHETIC-LINK-TOKEN-91c2');
+    });
+  });
+
   it('log_only stores body placeholders when enqueuing outbox rows', async () => {
     const prisma = createPrisma();
     const service = createService({ EMAIL_MODE: 'log_only' }, prisma);

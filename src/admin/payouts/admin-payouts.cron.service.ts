@@ -145,13 +145,6 @@ export class AdminPayoutsCronService {
               STALE_FAILED_PAYOUT_RECONCILE_LOCK_KEY,
               lockToken,
             );
-          } else {
-            const currentOwner = await redis.get?.(
-              STALE_FAILED_PAYOUT_RECONCILE_LOCK_KEY,
-            );
-            if (currentOwner === lockToken) {
-              await redis.del?.(STALE_FAILED_PAYOUT_RECONCILE_LOCK_KEY);
-            }
           }
         } catch {
           // Lock expires automatically by TTL.

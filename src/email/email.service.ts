@@ -214,8 +214,13 @@ export class EmailService {
 
     if (this.emailConfig.mode === 'log_only') {
       const actionLink = this.extractFirstActionLink(html);
+      const loggedLink = actionLink
+        ? this.emailConfig.logActionLinks
+          ? actionLink
+          : '<redacted>'
+        : null;
       this.logger.log(
-        `[EMAIL-LOG-ONLY] to=${maskEmailForLog(normalizedEmail)} subject="${this.truncateForLog(subject)}"${actionLink ? ` action_link=${actionLink}` : ''}`,
+        `[EMAIL-LOG-ONLY] to=${maskEmailForLog(normalizedEmail)} subject="${this.truncateForLog(subject)}"${loggedLink ? ` action_link=${loggedLink}` : ''}`,
       );
       this.logger.debug('[EMAIL-LOG-ONLY] Body omitted from logs');
       return {

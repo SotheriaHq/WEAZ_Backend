@@ -19,9 +19,11 @@ import { hasBrandOwnership } from '../brand-ownership';
 import {
   delegatePermissionsUnderOwner,
   OWNER_STANDING_SELECT,
-  ownerAllowsDelegatesSql,
-  SUSPENDED_OWNER_STAFF_PERMISSIONS,
 } from './owner-standing';
+import {
+  brandPermissionPredicateSql,
+  lockBrandMemberForRevocation,
+} from './brand-permission-tx';
 
 type PermissionSummaryMember = {
   id: string;
@@ -156,39 +158,39 @@ export class BrandPermissionService {
     return effectiveBrandPermissions(this.prisma, userId, brandId);
   }
 
-  buildPermissionPredicate(userId: string, permission: BrandPermissionCode, brandId: Prisma.Sql, ownerId: Prisma.Sql): Prisma.Sql {
-    const validated = this.validatePermissionCode(permission);
-    const roles = [
-      ...new Set<BrandMemberRole>([
-        BrandMemberRole.OWNER,
-        ...Object.entries(ROLE_DEFAULT_PERMISSIONS)
-          .filter(([, permissions]) =>
-            permissions.some((permission) => permission === validated),
-          )
-          .map(([role]) => role as BrandMemberRole),
-      ]),
-    ];
-    const ownerGate = SUSPENDED_OWNER_STAFF_PERMISSIONS.has(validated)
-      ? Prisma.sql`TRUE`
-      : ownerAllowsDelegatesSql(ownerId);
-    return Prisma.sql`(${ownerId} = ${userId}::uuid OR (${ownerGate} AND EXISTS (
-      SELECT 1 FROM "BrandMember" permission_member
-      WHERE permission_member."brandId" = ${brandId} AND permission_member."userId" = ${userId}::uuid
-        AND permission_member.status = 'ACTIVE'
-        AND (permission_member.role IN (${Prisma.join(roles.map((role) => Prisma.sql`${role}::"BrandMemberRole"`))})
-          OR EXISTS (SELECT 1 FROM "BrandPermissionGrant" permission_grant
-            WHERE permission_grant."brandMemberId" = permission_member.id AND permission_grant."permissionCode" = ${validated}))
-    )))`;
+
+  buildPermissionPredicate(
+    userId: string,
+    permission: BrandPermissionCode,
+    brandId: Prisma.Sql,
+    ownerId: Prisma.Sql,
+  ): Prisma.Sql {
+    return brandPermissionPredicateSql(
+      userId,
+      this.validatePermissionCode(permission),
+      brandId,
+      ownerId,
+    );
   }
 
-  async getBrandIdsWithPermission(userId: string, permission: BrandPermissionCode): Promise<string[]> {
+  async getBrandIdsWithPermission(
+    userId: string,
+    permission: BrandPermissionCode,
+  ): Promise<string[]> {
     const validated = this.validatePermissionCode(permission);
     const [owned, members] = await Promise.all([
-      this.prisma.brand.findMany({ where: { ownerId: userId }, select: { id: true } }),
+      this.prisma.brand.findMany({
+        where: { ownerId: userId },
+        select: { id: true },
+      }),
       this.prisma.brandMember.findMany({
         where: { userId, status: BrandMemberStatus.ACTIVE },
         select: {
-          id: true, brandId: true, userId: true, role: true, status: true,
+          id: true,
+          brandId: true,
+          userId: true,
+          role: true,
+          status: true,
           permissionGrants: { select: { permissionCode: true } },
           brand: { select: { owner: { select: OWNER_STANDING_SELECT } } },
         },
@@ -226,9 +228,16 @@ export class BrandPermissionService {
   ): Promise<Set<string>> {
     const ids = [...new Set(brandIds)].sort();
     const allowed = new Set<string>();
-    const predicate = this.buildPermissionPredicate(userId, permission, Prisma.sql`brand."_id"`, Prisma.sql`brand."ownerId"`);
+    const predicate = this.buildPermissionPredicate(
+      userId,
+      permission,
+      Prisma.sql`brand."_id"`,
+      Prisma.sql`brand."ownerId"`,
+    );
     for (let offset = 0; offset < ids.length; offset += 500) {
-      const rows = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      const rows = await this.prisma.$queryRaw<
+        Array<{ id: string }>
+      >(Prisma.sql`
         SELECT brand."_id" AS id FROM "Brand" brand
         WHERE brand."_id" = ANY(${ids.slice(offset, offset + 500)}::uuid[]) AND ${predicate}
       `);
@@ -283,6 +292,10 @@ export class BrandPermissionService {
     }
 
     await withSecurityTransaction(this.prisma, async (tx) => {
+
+
+
+      await lockBrandMemberForRevocation(tx, member.id);
       await tx.brandPermissionGrant.deleteMany({
         where: { brandMemberId: member.id },
       });

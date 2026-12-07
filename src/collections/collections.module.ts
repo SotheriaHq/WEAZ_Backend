@@ -1,5 +1,4 @@
 import { Module, forwardRef } from '@nestjs/common';
-import { ScheduleModule } from '@nestjs/schedule';
 import { CollectionsService } from './collections.service';
 import { RunwayFeedService } from './runway-feed.service';
 import { CollectionsController } from './collections.controller';
@@ -23,7 +22,9 @@ import { SearchModule } from 'src/search/search.module';
 
 @Module({
   imports: [
-    ScheduleModule.forRoot(),
+
+
+
     UploadModule,
     SystemConfigModule,
     AnalyticsModule,

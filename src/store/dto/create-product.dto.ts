@@ -351,4 +351,9 @@ export class CreateProductDto {
 
 import { PartialType } from '@nestjs/mapped-types';
 
-export class UpdateProductDto extends PartialType(CreateProductDto) {}
+export class UpdateProductDto extends PartialType(CreateProductDto) {
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  expectedStockVersion?: string;
+}

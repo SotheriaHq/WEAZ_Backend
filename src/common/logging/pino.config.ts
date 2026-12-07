@@ -1,5 +1,6 @@
 import type { Params } from 'nestjs-pino';
 import type { Request, Response } from 'express';
+import { stripQuery } from '../observability/sentry-scrub';
 
 const isProduction =
   String(process.env.NODE_ENV ?? '')
@@ -37,9 +38,14 @@ export function buildPinoModuleParams(): Params {
       ...(transport ? { transport } : {}),
       autoLogging: false,
       customProps: (req: Request) => {
-        const user = (req as Request & { user?: { id?: string; sub?: string; brandId?: string } })
-          .user;
-        const requestId = String((req as Request & { requestId?: string }).requestId ?? '').trim();
+        const user = (
+          req as Request & {
+            user?: { id?: string; sub?: string; brandId?: string };
+          }
+        ).user;
+        const requestId = String(
+          (req as Request & { requestId?: string }).requestId ?? '',
+        ).trim();
         return {
           requestId: requestId || undefined,
           userId: user?.id ?? user?.sub ?? undefined,
@@ -47,9 +53,12 @@ export function buildPinoModuleParams(): Params {
         };
       },
       serializers: {
+
+
+
         req: (req: Request) => ({
           method: req.method,
-          url: req.url,
+          url: stripQuery(String(req.url ?? '')),
           ip: req.ip,
         }),
         res: (res: Response) => ({

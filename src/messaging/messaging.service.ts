@@ -1,3 +1,4 @@
+import { assertBrandPermissionInTransaction } from 'src/brands/permissions/brand-permission-tx';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
 import {
   forwardRef,
@@ -606,6 +607,20 @@ export class MessagingService {
 
     const result = await withMessagingTransaction(this.prisma, async (tx) => {
       thread = await lockMessageThread(tx, threadId);
+      if (actorParticipant.role === MessageParticipantRole.BRAND_OWNER) {
+        const candidates = [...new Set([thread.brandId, thread.brandAId, thread.brandBId].filter(Boolean))] as string[];
+        if (!candidates.length) {
+          const id = await this.access.resolveThreadBrandId(thread.id);
+          if (id) candidates.push(id);
+        }
+        let allowed = false;
+        for (const brandId of candidates) {
+          try { await assertBrandPermissionInTransaction(tx, actorId, brandId, BRAND_PERMISSIONS.MESSAGES_REPLY); allowed = true; break; }
+          catch (error) { if (!(error instanceof ForbiddenException)) throw error; }
+        }
+        if (!allowed) throw new ForbiddenException('Thread reply permission changed');
+      }
+
       this.policy.assertCanSend(thread.status);
       const existing = await tx.message.findFirst({
         where: {
@@ -853,15 +868,21 @@ export class MessagingService {
           participants: {
             some: {
               userId: actorId,
+              OR: [{ role: 'BUYER' }, { role: 'ADMIN', user: { status: 'ACTIVE', OR: [{ role: 'SuperAdmin' }, { role: 'Admin', adminPermissionGrants: { some: { permissionCode: 'messaging.read' } } }] } }],
               ...(filter === 'archived'
                 ? { archivedAt: { not: null } }
                 : { archivedAt: null }),
             },
           },
         },
-        ...(filter === 'archived' || readableBrandIds.length === 0
+        ...(readableBrandIds.length === 0
           ? []
-          : [{ brandId: { in: readableBrandIds } }]),
+          : [{ AND: [
+              { OR: [{ brandId: { in: readableBrandIds } }, { brandAId: { in: readableBrandIds } }, { brandBId: { in: readableBrandIds } }] },
+              filter === 'archived'
+                ? { participants: { some: { userId: actorId, archivedAt: { not: null } } } }
+                : { NOT: { participants: { some: { userId: actorId, archivedAt: { not: null } } } } },
+            ] }]),
       ],
     };
     const searchFilter: Prisma.MessageThreadWhereInput | null = q

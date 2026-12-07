@@ -19,6 +19,8 @@ describe('BrandPermissionService', () => {
       createMany: jest.fn(),
     },
     $transaction: jest.fn((callback) => callback(prisma)),
+
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 'member-1' }]),
   };
 
   const service = new BrandPermissionService(prisma);
@@ -176,6 +178,37 @@ describe('BrandPermissionService', () => {
         'unknown.permission',
       ]),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('locks the member row before replacing its grants (CYCLE-I-I08-01)', async () => {
+    prisma.brand.findFirst?.mockResolvedValue?.({
+      id: 'brand-1',
+      ownerId: 'owner-1',
+    });
+    prisma.brand.findUnique?.mockResolvedValue?.({
+      id: 'brand-1',
+      ownerId: 'owner-1',
+    });
+    prisma.brandMember.findUnique.mockResolvedValue({
+      id: 'member-1',
+      brandId: 'brand-1',
+      userId: 'staff-1',
+      role: BrandMemberRole.VIEWER,
+      status: BrandMemberStatus.ACTIVE,
+      permissionGrants: [],
+    });
+
+    await service.setMemberPermissions('owner-1', 'brand-1', 'member-1', [
+      BRAND_PERMISSIONS.CATALOG_WRITE,
+    ]);
+
+    const lockOrder = prisma.$queryRaw.mock.invocationCallOrder[0];
+    const deleteOrder =
+      prisma.brandPermissionGrant.deleteMany.mock.invocationCallOrder[0];
+    expect(lockOrder).toBeLessThan(deleteOrder);
+    expect((prisma.$queryRaw.mock.calls[0][0] as string[]).join('?')).toMatch(
+      /FOR UPDATE/,
+    );
   });
 
   it('cannot set permissions on OWNER member', async () => {

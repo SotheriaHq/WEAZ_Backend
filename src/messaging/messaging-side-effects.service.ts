@@ -1,3 +1,4 @@
+import { MessagingAccessService } from './messaging-access.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { MessageNotificationOutbox } from '@prisma/client';
@@ -35,6 +36,7 @@ export class MessagingSideEffectsService {
     @Optional()
     private readonly events: EventsGateway,
     private readonly uploadService: UploadService,
+    private readonly access: MessagingAccessService,
   ) {}
 
   async dispatchMessageOutboxForMessage(messageId: string): Promise<void> {
@@ -186,6 +188,21 @@ export class MessagingSideEffectsService {
 
     const reminders: Prisma.MessageNotificationOutboxCreateManyInput[] = [];
     for (const participant of participants) {
+      if (!(await this.access.canReadThread(participant.userId, participant.threadId))) continue;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       if (
         participant.role !== MessageParticipantRole.BRAND_OWNER &&
         participant.role !== MessageParticipantRole.ADMIN
@@ -343,11 +360,12 @@ export class MessagingSideEffectsService {
     );
   }
 
-  emitThreadInvalidation(thread: MessageThread, recipientIds: string[]) {
+  async emitThreadInvalidation(thread: MessageThread, recipientIds: string[]) {
     const uniqueRecipientIds = Array.from(
       new Set(recipientIds.filter(Boolean)),
     );
     for (const recipientId of uniqueRecipientIds) {
+      if (!(await this.access.canReadThread(recipientId, thread.id))) continue;
       void this.events?.emitAuthorized(`USER:${recipientId}`, 'thread.updated', {
         threadId: thread.id,
         contextType: thread.contextType,
@@ -358,7 +376,7 @@ export class MessagingSideEffectsService {
     }
   }
 
-  emitMessageCreated(
+  async emitMessageCreated(
     thread: MessageThread,
     recipientIds: string[],
     message: {
@@ -371,6 +389,7 @@ export class MessagingSideEffectsService {
       new Set(recipientIds.filter(Boolean)),
     );
     for (const recipientId of uniqueRecipientIds) {
+      if (!(await this.access.canReadThread(recipientId, thread.id))) continue;
       void this.events?.emitAuthorized(`USER:${recipientId}`, 'message.created', {
         threadId: thread.id,
         messageId: message.id,
@@ -393,13 +412,25 @@ export class MessagingSideEffectsService {
     }
   }
 
-  emitMessageDelivered(
+
+
+
+
+
+
+
+
+
+
+
+  async emitMessageDelivered(
     thread: MessageThread,
     senderUserId: string,
     messageIds: string[],
     deliveredToUserIds: string[],
   ) {
     if (!senderUserId || messageIds.length === 0) return;
+    if (!(await this.access.canReadThread(senderUserId, thread.id))) return;
     void this.events?.emitAuthorized(`USER:${senderUserId}`, 'message.delivered', {
       threadId: thread.id,
       contextType: thread.contextType,
@@ -411,7 +442,7 @@ export class MessagingSideEffectsService {
     });
   }
 
-  emitMessageRead(
+  async emitMessageRead(
     thread: MessageThread,
     actorId: string,
     lastReadMessageId: string | null,
@@ -427,11 +458,12 @@ export class MessagingSideEffectsService {
       ts: Date.now(),
     };
 
-    void this.events?.emitAuthorized(`USER:${actorId}`, 'message.read', payload);
+
+    if (await this.access.canReadThread(actorId, thread.id)) void this.events?.emitAuthorized(`USER:${actorId}`, 'message.read', payload);
 
     if (broadcastToParticipantIds?.length) {
       for (const pid of broadcastToParticipantIds) {
-        if (pid !== actorId) {
+        if (pid !== actorId && await this.access.canReadThread(pid, thread.id)) {
           void this.events?.emitAuthorized(`USER:${pid}`, 'message.read', payload);
         }
       }

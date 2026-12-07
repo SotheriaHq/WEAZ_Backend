@@ -323,6 +323,7 @@ integration(
         queue,
         {} as any,
         {} as any,
+        { canReadThread: jest.fn().mockResolvedValue(true) } as any,
       );
     }, 30000);
 

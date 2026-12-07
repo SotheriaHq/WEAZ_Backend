@@ -45,6 +45,8 @@ import { resolveWebAppBaseUrl } from 'src/common/utils/web-app-url';
 import { CustomOrderRefundService } from './custom-order-refund.service';
 import { CustomOrderSideEffectsService } from './custom-order-side-effects.service';
 import { CustomOrderAccessService } from './custom-order-access.service';
+import { assertBrandPermissionInTransaction } from 'src/brands/permissions/brand-permission-tx';
+import { BRAND_PERMISSIONS } from 'src/brands/permissions/brand-permissions';
 import {
   clearAdminAttention,
   getCachedActiveAdminIds,
@@ -2971,6 +2973,14 @@ export class CustomOrdersService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+
+
+      await assertBrandPermissionInTransaction(
+        tx,
+        ownerUserId,
+        resolvedBrandId,
+        BRAND_PERMISSIONS.ORDERS_UPDATE,
+      );
       const current = await this.lockBrandOrderForExtension(
         tx,
         resolvedBrandId,
@@ -3456,6 +3466,27 @@ export class CustomOrdersService {
     );
 
     const updated = await this.prisma.$transaction(async (tx) => {
+
+      await assertBrandPermissionInTransaction(
+        tx,
+        ownerUserId,
+        resolvedBrandId,
+        BRAND_PERMISSIONS.ORDERS_UPDATE,
+      );
+
+
+
+      const stillPending = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "CustomOrder"
+        WHERE "id" = ${customOrderId}::uuid AND "brandId" = ${resolvedBrandId}::uuid
+          AND "status" = ${CustomOrderStatus.PENDING_BRAND_ACCEPTANCE}::"CustomOrderStatus"
+        FOR UPDATE`;
+      if (stillPending.length !== 1)
+        throw new ConflictException({
+          code: 'CUSTOM_ORDER_STATE_CHANGED',
+          message:
+            'This order changed while you were accepting it. Refresh to see its current state.',
+        });
       const next = await tx.customOrder.update({
         where: { id: customOrderId },
         data: {
@@ -3525,13 +3556,14 @@ export class CustomOrdersService {
               this.ledgerService?.postCustomOrderImmediateRelease
             ) {
               const firstAcceptance = heldAcceptance[0];
-              const existingAcceptanceTx =
-                await (tx as any).ledgerTransaction?.findUnique?.({
-                  where: {
-                    idempotencyKey: `ledger:custom-order:${customOrderId}:acceptance_release`,
-                  },
-                  select: { id: true },
-                });
+              const existingAcceptanceTx = await (
+                tx as any
+              ).ledgerTransaction?.findUnique?.({
+                where: {
+                  idempotencyKey: `ledger:custom-order:${customOrderId}:acceptance_release`,
+                },
+                select: { id: true },
+              });
               if (!existingAcceptanceTx) {
                 await this.ledgerService.postCustomOrderImmediateRelease(tx, {
                   customOrderId,
@@ -3736,6 +3768,14 @@ export class CustomOrdersService {
     });
 
     const updated = await this.prisma.$transaction(async (tx) => {
+
+
+      await assertBrandPermissionInTransaction(
+        tx,
+        ownerUserId,
+        resolvedBrandId,
+        BRAND_PERMISSIONS.ORDERS_UPDATE,
+      );
       const current = await this.lockBrandOrderForExtension(
         tx,
         resolvedBrandId,
@@ -3865,6 +3905,12 @@ export class CustomOrdersService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      await assertBrandPermissionInTransaction(
+        tx,
+        ownerUserId,
+        resolvedBrandId,
+        BRAND_PERMISSIONS.ORDERS_UPDATE,
+      );
       const now = this.queue
         ? await this.queue.lockBrand(tx, resolvedBrandId)
         : new Date();

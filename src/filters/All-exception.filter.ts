@@ -54,7 +54,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
-    const safePath = request.path || String(request.url ?? '').split('?')[0];
+    const safePath = stripQuery(request.path || String(request.url ?? ''));
     const isProduction =
       String(process.env.NODE_ENV ?? '')
         .trim()
@@ -236,3 +236,4 @@ export class AllExceptionsFilter implements ExceptionFilter {
     });
   }
 }
+import { stripQuery } from '../common/observability/sentry-scrub';

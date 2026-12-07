@@ -1,3 +1,4 @@
+import { productStockVersion, lockProductInventory, replaceProductVariants } from './product-stock-concurrency';
 import {
   destinationConfirmationKey,
   issueDestinationConfirmation,
@@ -230,6 +231,7 @@ const PRODUCT_UPDATE_INCLUDE = {
   brand: true,
   variants: {
     select: {
+      id: true,
       size: true,
       color: true,
       sku: true,
@@ -3274,6 +3276,11 @@ export class StoreService {
     let membershipChanged = false;
     let updateSubmissionId: string | null = null;
     const updated = await withSecurityTransaction(this.prisma, async (tx) => {
+      if (derivedFromVariants || dto.totalStock !== undefined || dto.sizeStock !== undefined) {
+        if (includeResponseMedia && !dto.expectedStockVersion) throw new ConflictException({ code: 'PRODUCT_STOCK_VERSION_REQUIRED', message: 'Reload the product before changing stock.' });
+        await lockProductInventory(tx, productId, dto.expectedStockVersion ?? productStockVersion(product));
+      }
+
       if (resolvedCollectionId !== undefined) {
         let finalCollectionId = resolvedCollectionId;
         if (finalCollectionId === null) {
@@ -3506,21 +3513,7 @@ export class StoreService {
       }
 
       if (derivedFromVariants) {
-        await tx.productVariant.deleteMany({ where: { productId } });
-        if (derivedFromVariants.variants.length > 0) {
-          await tx.productVariant.createMany({
-            data: derivedFromVariants.variants.map((v) => ({
-              id: uuidv4(),
-              productId,
-              size: v.size,
-              color: v.color,
-              sku: v.sku,
-              price: v.price,
-              stock: v.stock,
-              colorHex: v.colorHex,
-            })),
-          });
-        }
+        await replaceProductVariants(tx, productId, derivedFromVariants.variants);
       }
 
       if (
@@ -6955,6 +6948,7 @@ export class StoreService {
       images: product.images || [],
       thumbnail: usableProductImage(product),
       totalStock: product.totalStock,
+      stockVersion: productStockVersion(product),
       lowStockThreshold: product.lowStockThreshold,
       trackInventory: product.trackInventory,
       allowBackorders: product.allowBackorders,
@@ -10122,9 +10116,47 @@ export class StoreService {
       refundMethod: policy?.refundMethod || 'original',
       responseTimeSla:
         policy?.responseTimeSla || brand.responseTimeSla || '24h',
-      sizeChart: policy?.sizeChart || null,
+      sizeChart: policy?.sizeChart && typeof policy.sizeChart === 'object' && !Array.isArray(policy.sizeChart) && policy.sizeChart.fileUploadId
+        ? { ...policy.sizeChart, url: await this.resolveSizeChartUrl(brand.id, String(policy.sizeChart.fileUploadId)) }
+        : policy?.sizeChart || null,
       shippingRules: normalizedShippingRules,
     };
+  }
+
+  private async resolveSizeChartUrl(brandId: string, fileUploadId: string): Promise<string | null> {
+    if (!/^[0-9a-f-]{36}$/i.test(fileUploadId)) return null;
+    const asset = await this.prisma.storeSizeChartAsset.findUnique({ where: { brandId_fileUploadId: { brandId, fileUploadId } }, include: { file: true } });
+    const file = asset?.file;
+    if (!file || file.fileType !== 'POST_IMAGE' || !/^image\/(jpeg|png|webp)$/.test(file.mimeType) || file.originalDeletedAt || file.processingStatus === 'FAILED') return null;
+    return this.uploadService.getTemporarySignedDisplayUrl(file, 3600);
+  }
+
+  private async normalizeSizeChart(ownerId: string, brandId: string, chart: Record<string, any> | null): Promise<Record<string, any> | null> {
+    if (!chart) return null;
+    const url = typeof chart.url === 'string' ? chart.url : '';
+    if (!url) return { presetKey: chart.presetKey ?? null, system: chart.system ?? null };
+    const inline = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+    if (inline) {
+      const buffer = Buffer.from(inline[2], 'base64');
+      if (!buffer.length || buffer.length > 7 * 1024 * 1024) throw new BadRequestException('Size chart image is too large');
+      const uploaded = await this.uploadService.uploadFile({ buffer, size: buffer.length, mimetype: inline[1], originalname: `size-chart.${inline[1] === 'image/jpeg' ? 'jpg' : inline[1].slice(6)}` } as Express.Multer.File, ownerId, FileType.POST_IMAGE);
+      return { presetKey: null, system: 'custom', fileUploadId: uploaded.id, url: uploaded.url };
+    }
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { throw new BadRequestException('Invalid size chart URL'); }
+    if (!['https:', 'http:'].includes(parsed.protocol) || url.length > 8192) throw new BadRequestException('Invalid size chart URL');
+    const previous = await this.prisma.storePolicy.findUnique({ where: { brandId }, select: { sizeChart: true } });
+    const previousChart = previous?.sizeChart as Record<string, any> | null;
+    if (previousChart?.fileUploadId && typeof previousChart.url === 'string') {
+      try {
+        const oldUrl = new URL(previousChart.url);
+        if (oldUrl.origin === parsed.origin && oldUrl.pathname === parsed.pathname) {
+          const known = await this.prisma.storeSizeChartAsset.findUnique({ where: { brandId_fileUploadId: { brandId, fileUploadId: String(previousChart.fileUploadId) } } });
+          if (known) return { ...previousChart, url };
+        }
+      } catch {}
+    }
+    return { url, presetKey: chart.presetKey ?? null, system: chart.system ?? null };
   }
 
   async updateStorePolicies(ownerId: string, dto: UpdateStorePoliciesDto) {
@@ -10217,8 +10249,9 @@ export class StoreService {
       createData.responseTimeSla = sanitizedResponseTimeSla;
     }
     if (dto.sizeChart !== undefined) {
-      updateData.sizeChart = dto.sizeChart;
-      createData.sizeChart = dto.sizeChart;
+      const sizeChart = await this.normalizeSizeChart(ownerId, brand.id, dto.sizeChart);
+      updateData.sizeChart = sizeChart;
+      createData.sizeChart = sizeChart;
     }
     if (dto.shippingRules !== undefined) {
       const normalizedShippingRules = this.normalizeBrandShippingRules(
@@ -10232,11 +10265,15 @@ export class StoreService {
       return this.getStorePolicies(ownerId);
     }
 
-    await withSecurityWrite(this.prisma, async (tx) => tx.storePolicy.upsert({
-      where: { brandId: brand.id },
-      create: createData,
-      update: updateData,
-    }));
+    await withSecurityTransaction(this.prisma, async (tx) => {
+      await tx.storePolicy.upsert({ where: { brandId: brand.id }, create: createData, update: updateData });
+      if (dto.sizeChart !== undefined) {
+        const chart = updateData.sizeChart as Record<string, unknown> | null;
+        const fileUploadId = typeof chart?.fileUploadId === 'string' ? chart.fileUploadId : null;
+        if (fileUploadId) await tx.storeSizeChartAsset.upsert({ where: { brandId_fileUploadId: { brandId: brand.id, fileUploadId } }, create: { brandId: brand.id, fileUploadId }, update: {} });
+        await tx.storeSizeChartAsset.deleteMany({ where: { brandId: brand.id, ...(fileUploadId ? { fileUploadId: { not: fileUploadId } } : {}) } });
+      }
+    });
 
     return this.getStorePolicies(ownerId);
   }

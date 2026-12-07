@@ -16,6 +16,13 @@ export type ResolvedEmailConfig = {
   redirectTo: string | null;
   dailyLimit: number | null;
   logIntendedRecipient: boolean;
+
+
+
+
+
+
+  logActionLinks: boolean;
   deliveryProviderName: string;
   transportHost: string | null;
   webhookSharedSecret: string | null;
@@ -170,7 +177,7 @@ export const resolveEmailConfig = (
   }
   const rawAppName = cleanString(config.get<string>('APP_NAME'));
   const appName =
-    (!rawAppName || isLegacyBrandString(rawAppName))
+    !rawAppName || isLegacyBrandString(rawAppName)
       ? DEFAULT_APP_NAME
       : rawAppName;
   const rawFrom = cleanString(config.get<string>('RESEND_FROM'));
@@ -244,6 +251,7 @@ export const resolveEmailConfig = (
     redirectTo,
     dailyLimit,
     logIntendedRecipient,
+    logActionLinks: isLocalDev,
     deliveryProviderName: mode === 'log_only' ? 'RESEND_LOG_ONLY' : 'RESEND',
     transportHost: mode === 'log_only' ? null : RESEND_API_HOST,
     webhookSharedSecret,

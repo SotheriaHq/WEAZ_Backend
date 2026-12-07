@@ -1,4 +1,8 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { OrderService } from './order.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
@@ -28,6 +32,9 @@ describe('OrderService', () => {
         findUniqueOrThrow: jest.fn(),
       },
       $transaction: jest.fn(),
+
+
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'brand_1' }]),
     };
 
     notifications = {
@@ -192,6 +199,37 @@ describe('OrderService', () => {
     );
     expect(notifications.create).toHaveBeenCalled();
     expect(result).toEqual({ id: 'order_1', status: OrderStatus.SHIPPED });
+  });
+
+  it('refuses a shipment whose staff permission was revoked before commit (CYCLE-I-I08-01)', async () => {
+    prisma.brand.findFirst.mockResolvedValue({ id: 'brand_1' });
+    prisma.order.findFirst.mockResolvedValue({
+      id: 'order_1',
+      status: OrderStatus.PROCESSING,
+      paymentStatus: 'PAID',
+      brandId: 'brand_1',
+      buyerId: 'buyer_1',
+      brand: { name: 'Brand' },
+      deliveredAt: null,
+    });
+
+    prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 'member_1' }])
+      .mockResolvedValueOnce([]);
+
+    await expect(
+      service.updateStatus(
+        'brand_1',
+        'order_1',
+        OrderStatus.SHIPPED,
+        'staff_1',
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+    expect(escrowService.releaseShipmentPortion).not.toHaveBeenCalled();
+    expect(notifications.create).not.toHaveBeenCalled();
   });
 
   it('releases the first escrow tranche when the brand confirms shipment', async () => {

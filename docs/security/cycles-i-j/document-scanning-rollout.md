@@ -1,0 +1,11 @@
+# Document scanning rollout
+
+Document finalization can scan PDF/DOC/DOCX using local clamd INSTREAM, before copying its ETag-bound bytes to finalized storage. The adapter allows two active scans per API process, ten MiB input, a fifteen-second deadline, bounded response size, and rejects malformed/early scanner responses. CLEAN is recorded only after actual scanner success. Failed files never acquire a finalized FileUpload row. Storage cleanup uses the existing deletion queue. Images retain the existing byte-signature and decoder validation.
+
+UPLOAD_MALWARE_SCAN_MODE defaults to off. Observe attempts scanning and records CLEAN only on success; scanner unavailability preserves existing uploads with NOT_SCANNED and a value-free warning. A positive detection is rejected. Enforce refuses scanner failure and refuses document sharing/signing unless CLEAN. Existing NOT_SCANNED documents require a controlled scan/backfill before enabling enforcement. Do not enable enforce without an operational scanner and completed legacy-document rollout.
+
+The clamd endpoint is pinned to 127.0.0.1, port CLAMAV_PORT (default 3310). Do not expose clamd TCP externally: its protocol is unauthenticated. Install clamd and freshclam on the existing SIT machine, keep signatures current, configure StreamMaxLength at least 10M, bounded MaxScanSize/MaxRecursion/MaxFiles, and alerts for encrypted/oversized documents. Monitor actual resident memory before rollout. No paid service or external document processor is introduced. Expected resident signature memory is workload/version dependent and must be measured, not assumed.
+
+Rollout: apply additive migrations; deploy with off; configure and health-check local clamd with fresh signatures; prove clean and harmless detection fixtures; enable observe and measure latency/resource use; scan legacy documents in a bounded authorized job; only then enable enforce and verify both API and worker readiness. Retain off as an immediate compatibility rollback. Failed scans must never be reported as successful malware scans. Physical device and real-engine acceptance remain separate from synthetic protocol tests.
+
+Protocol reference: https://docs.clamav.net/manual/Usage/Scanning.html

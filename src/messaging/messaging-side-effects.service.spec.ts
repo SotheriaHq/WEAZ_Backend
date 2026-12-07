@@ -59,6 +59,7 @@ describe('MessagingSideEffectsService', () => {
       notificationsQueue,
       events,
       uploadService,
+      { canReadThread: jest.fn().mockResolvedValue(true) } as any,
     );
 
     return { service, prisma, notificationsQueue };
