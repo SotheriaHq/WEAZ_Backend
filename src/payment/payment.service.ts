@@ -151,6 +151,11 @@ import { isSellableAfterLock, lockCheckoutProducts, lockCheckoutVariants, Locked
 import { CHECKOUT_OFFER_SELECT, isOfferedForCheckout } from './checkout-offer-rule';
 import { findStrandedCheckoutReservations, planStrandedReservationRecovery } from './checkout-reservation-recovery';
 import {
+  CaptureDisposition,
+  classifyAdditionalCapture,
+  registerCaptureEvidence,
+} from './payment-capture-evidence';
+import {
   AWAITING_PROVIDER_STATUSES,
   MAX_OPEN_RESERVED_CHECKOUTS_PER_BUYER,
   checkoutHoldDeadline,
@@ -5981,6 +5986,19 @@ export class PaymentService implements OnModuleInit {
                   : null,
         },
       });
+
+      if (nextStatus === 'PAID') {
+        await registerCaptureEvidence(tx, {
+          attempt: updated,
+          providerTransactionId:
+            payload?.providerTransactionId ?? updated.providerTransactionId,
+          amount: responseSnapshotPatch?.providerVerificationAmount ?? updated.amount,
+          currency:
+            responseSnapshotPatch?.providerVerificationCurrency ?? updated.currency,
+          disposition: 'APPLIED',
+          source,
+        });
+      }
 
       await tx.order.updateMany({
         where: {
@@ -11830,6 +11848,68 @@ export class PaymentService implements OnModuleInit {
     );
   }
 
+  private async recordAdditionalCaptureForReview(
+    tx: Prisma.TransactionClient,
+    attempt: NonNullable<PaymentAttemptRecord>,
+    capture: {
+      disposition: CaptureDisposition;
+      settledTransactionId: string | null;
+      providerTransactionId: string | null;
+      amount: number | null;
+      currency: string | null;
+      discoverySource: string;
+      correlationId: string;
+    },
+  ): Promise<void> {
+    await tx.paymentEvent.create({
+      data: {
+        paymentAttemptId: attempt.id,
+        type: 'ADDITIONAL_CAPTURE_DETECTED',
+        source: capture.discoverySource,
+        correlationId: capture.correlationId,
+        providerEventType: 'charge.success',
+        providerEventReceivedAt: new Date(),
+        processedAt: new Date(),
+        payload: {
+          reference: attempt.reference,
+          attemptStatus: attempt.status,
+          disposition: capture.disposition,
+          settledTransactionId: capture.settledTransactionId,
+          providerTransactionId: capture.providerTransactionId,
+          amount: capture.amount,
+          currency: capture.currency,
+        } as Prisma.InputJsonValue,
+      },
+    });
+    const dedupeKey = `payment-additional-capture:${capture.providerTransactionId ?? attempt.id}`;
+    await (tx as any).operationalAlert?.upsert?.({
+      where: { dedupeKey },
+      create: {
+        category: 'PAYMENT',
+        severity: 'CRITICAL',
+        event: 'PAYMENT_ADDITIONAL_CAPTURE',
+        title: 'Additional provider capture needs finance review',
+        message: `${attempt.provider} confirmed another capture (${capture.currency ?? attempt.currency} ${capture.amount ?? 'unknown'}) for ${attempt.reference}, which is already ${attempt.status === 'PAID' ? 'paid' : 'flagged as a late capture'}. It was recorded without fulfilment; refund or reconcile it manually.`,
+        userId: attempt.buyerId,
+        entityType: 'PaymentAttempt',
+        entityId: attempt.id,
+        correlationId: capture.correlationId,
+        dedupeKey,
+        metadata: {
+          reference: attempt.reference,
+          disposition: capture.disposition,
+          settledTransactionId: capture.settledTransactionId,
+          providerTransactionId: capture.providerTransactionId,
+          discoverySource: capture.discoverySource,
+        } as Prisma.InputJsonValue,
+      },
+      update: {
+        lastSeenAt: new Date(),
+        occurrenceCount: { increment: 1 },
+      },
+    });
+  }
+
   private async recordLatePaymentOnTerminalAttempt(
     attempt: NonNullable<PaymentAttemptRecord>,
     gateway: string,
@@ -11845,9 +11925,49 @@ export class PaymentService implements OnModuleInit {
     let recordedNewCapture = false;
     await this.prisma.$transaction(async (tx) => {
       const locked = await lockPaymentAttempt(tx, attempt.reference);
-      if (!locked || locked.status === 'PAID') return;
+      if (!locked) return;
 
       const snapshot = this.asObject(locked.responseSnapshot);
+      const alreadyLateCaptured = Boolean(snapshot.lateProviderCaptureDetectedAt);
+      const settledTransactionId =
+        locked.status === 'PAID'
+          ? locked.providerTransactionId
+          : alreadyLateCaptured
+            ? (snapshot.lateProviderTransactionId ?? locked.providerTransactionId)
+            : null;
+      const captureDisposition = classifyAdditionalCapture({
+        attemptStatus: locked.status,
+        alreadyLateCaptured,
+        settledTransactionId,
+        incomingTransactionId: providerTransactionId,
+      });
+      const newCaptureEvidence = await registerCaptureEvidence(tx, {
+        attempt: locked,
+        providerTransactionId,
+        amount: payloadAmount,
+        currency: payloadCurrency,
+        disposition: captureDisposition,
+        source: discoverySource,
+      });
+      const additionalCapture =
+        captureDisposition === 'EXCESS_REVIEW' ||
+        (captureDisposition === 'UNRESOLVED_REVIEW' && Boolean(providerTransactionId));
+      if (additionalCapture) {
+        if (newCaptureEvidence) {
+          await this.recordAdditionalCaptureForReview(tx, locked, {
+            disposition: captureDisposition,
+            settledTransactionId: settledTransactionId ?? null,
+            providerTransactionId: providerTransactionId ?? null,
+            amount: payloadAmount,
+            currency: payloadCurrency,
+            discoverySource,
+            correlationId,
+          });
+        }
+        return;
+      }
+      if (locked.status === 'PAID') return;
+
       const alreadySameEvent = Boolean(
         snapshot.lateProviderCaptureDetectedAt &&
           (snapshot.lateProviderEventKey === providerEventKey ||

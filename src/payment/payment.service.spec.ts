@@ -3773,6 +3773,102 @@ describe('PaymentService', () => {
       else expect(result.skipped).toContain(`${attempt.reference}:awaiting-provider-confirmation`);
     });
 
+    describe('PAY-P05-F004 capture registry', () => {
+      const paidAttempt = {
+        id: 'attempt-paid-extra',
+        reference: 'TH-UC-paid-extra',
+        ...origin,
+        buyerId: 'buyer-1',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        status: 'PAID',
+        amount: 145,
+        currency: 'NGN',
+        providerTransactionId: 'tx-first',
+        responseSnapshot: {},
+      };
+
+      function captureService(locked: Record<string, unknown>, createdCount = 1) {
+        const tx = {
+          $queryRaw: jest.fn().mockResolvedValue([locked]),
+          paymentCaptureEvidence: {
+            createMany: jest.fn().mockResolvedValue({ count: createdCount }),
+          },
+          paymentEvent: { create: jest.fn().mockResolvedValue({}) },
+          paymentAttempt: { update: jest.fn().mockResolvedValue(locked) },
+          operationalAlert: { upsert: jest.fn().mockResolvedValue({}) },
+        } as any;
+        const prisma = {
+          $transaction: jest.fn((callback: (inner: unknown) => unknown) => callback(tx)),
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        return { tx, target };
+      }
+
+      it('records a second verified capture on a paid attempt for review without fulfilment', async () => {
+        const { tx, target } = captureService(paidAttempt);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentCaptureEvidence.createMany).toHaveBeenCalledWith({
+          data: [expect.objectContaining({ providerTransactionId: 'tx-second', disposition: 'EXCESS_REVIEW', amountMinor: 14500n })],
+          skipDuplicates: true,
+        });
+        expect(tx.paymentEvent.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ type: 'ADDITIONAL_CAPTURE_DETECTED' }),
+        });
+        expect(tx.operationalAlert.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { dedupeKey: 'payment-additional-capture:tx-second' } }),
+        );
+        expect(tx.paymentAttempt.update).not.toHaveBeenCalled();
+      });
+
+      it('does not repeat the review when the same extra capture is replayed', async () => {
+        const { tx, target } = captureService(paidAttempt, 0);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentEvent.create).not.toHaveBeenCalled();
+        expect(tx.operationalAlert.upsert).not.toHaveBeenCalled();
+      });
+
+      it('treats a replay of the paid capture as already applied', async () => {
+        const { tx, target } = captureService(paidAttempt, 0);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-first', 'evt-1', 'corr-1', 'webhook-reconcile',
+        );
+
+        expect(tx.paymentCaptureEvidence.createMany).toHaveBeenCalledWith({
+          data: [expect.objectContaining({ disposition: 'APPLIED' })],
+          skipDuplicates: true,
+        });
+        expect(tx.paymentEvent.create).not.toHaveBeenCalled();
+      });
+
+      it('keeps a second late capture visible after the first was flagged', async () => {
+        const lateFlagged = {
+          ...paidAttempt,
+          status: 'EXPIRED',
+          responseSnapshot: { lateProviderCaptureDetectedAt: new Date().toISOString(), lateProviderTransactionId: 'tx-first' },
+        };
+        const { tx, target } = captureService(lateFlagged);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          lateFlagged, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentEvent.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ type: 'ADDITIONAL_CAPTURE_DETECTED' }),
+        });
+        expect(tx.paymentAttempt.update).not.toHaveBeenCalled();
+      });
+    });
+
     describe('PAY-P05-F002 bounded holds', () => {
       const pastDeadline = () => new Date(Date.now() - 1000);
       const heldAttempt = (overrides: Record<string, unknown> = {}) => ({

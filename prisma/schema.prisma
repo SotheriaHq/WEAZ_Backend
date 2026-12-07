@@ -3726,6 +3726,26 @@ model ProviderRefundIdentity {
   @@index([lateCaptureRecoveryId])
 }
 
+model PaymentCaptureEvidence {
+  id                    String         @id @default(uuid()) @db.Uuid
+  paymentAttemptId      String         @db.Uuid
+  provider              String         @db.VarChar(20)
+  environment           String         @db.VarChar(10)
+  paystackMerchantId    String?        @db.VarChar(64)
+  providerTransactionId String         @db.VarChar(64)
+  reference             String         @db.VarChar(120)
+  currency              String         @db.VarChar(3)
+  amountMinor           BigInt
+  disposition           String         @db.VarChar(32)
+  discoverySource       String         @db.VarChar(40)
+  createdAt             DateTime       @default(now())
+  paymentAttempt        PaymentAttempt @relation(fields: [paymentAttemptId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, environment, providerTransactionId])
+  @@index([paymentAttemptId, createdAt])
+  @@index([disposition, createdAt])
+}
+
 model LateCaptureRecovery {
   id                    String                     @id @default(uuid()) @db.Uuid
   paymentAttemptId      String                     @unique @db.Uuid
@@ -4671,6 +4691,7 @@ model PaymentAttempt {
   standardOrderRefunds           StandardOrderRefund[]
   checkoutIntentLinks            PaymentAttemptCheckoutIntentLink[]
   lateCaptureRecovery            LateCaptureRecovery?
+  captureEvidence                PaymentCaptureEvidence[]
 
   @@index([buyerId, createdAt])
   @@index([status, createdAt])
