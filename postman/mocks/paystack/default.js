@@ -40,6 +40,7 @@ http
           message: 'Verification successful',
           data: {
             id: row.id ?? 12345,
+            domain: row.domain ?? 'test',
             reference,
             status: row.status,
             amount: row.amount,
@@ -71,6 +72,7 @@ http
           });
         const row = {
           id: nextId++,
+          domain: 'test',
           reference: body.reference,
           status: 'success',
           amount: body.amount,

@@ -48,6 +48,48 @@ function paymentQueryMock(tx: any) {
   return jest.fn(async (query: TemplateStringsArray | Prisma.Sql) => {
     if (
       Array.isArray(query) &&
+      query.join('').includes('"paymentReference", currency')
+    ) {
+      if (tx.claimRow !== undefined) return tx.claimRow ? [tx.claimRow] : [];
+      const order = await tx.customOrder?.findUnique?.();
+      return [
+        {
+          status: 'ACCEPTED',
+          paymentStatus: 'PAID',
+          paymentReference: null,
+          currency: order?.currency ?? 'NGN',
+          buyerPriceSummaryJson: order?.buyerPriceSummaryJson ?? null,
+          cancelledAt: null,
+        },
+      ];
+    }
+    if (
+      Array.isArray(query) &&
+      query.join('').includes('status = \'PAID\' ORDER BY')
+    ) {
+      if (tx.winnerReference !== undefined)
+        return tx.winnerReference ? [{ reference: tx.winnerReference }] : [];
+      const attempt = await tx.paymentAttempt.findUnique();
+      return attempt ? [{ reference: attempt.reference }] : [];
+    }
+    if (
+      Array.isArray(query) &&
+      query.join('').includes('"paymentStatus", currency, "buyerPriceSummaryJson"')
+    ) {
+      if (tx.orderLockRow !== undefined) return tx.orderLockRow ? [tx.orderLockRow] : [];
+      const order = await tx.customOrder?.findUnique?.();
+      return [
+        {
+          status: 'PENDING_PAYMENT',
+          paymentStatus: 'PENDING',
+          currency: order?.currency ?? 'NGN',
+          buyerPriceSummaryJson: order?.buyerPriceSummaryJson ?? null,
+          cancelledAt: null,
+        },
+      ];
+    }
+    if (
+      Array.isArray(query) &&
       query.join('').includes('FROM "PaymentAttempt"')
     )
       return [await tx.paymentAttempt.findUnique()];
@@ -310,6 +352,7 @@ describe('CustomOrdersPaymentsService', () => {
       resolveAttemptVerification,
       isAttemptTerminalStatus,
       rememberVerifiedCheckoutCard: jest.fn().mockResolvedValue(null),
+      recordCaptureWithoutObligation: jest.fn().mockResolvedValue(undefined),
     };
 
     settlementCalculatorService = {
@@ -389,6 +432,270 @@ describe('CustomOrdersPaymentsService', () => {
     service = module.get<CustomOrdersPaymentsService>(
       CustomOrdersPaymentsService,
     );
+  });
+
+  it.each<[Record<string, unknown>, string]>([
+    [{ status: 'CANCELLED', paymentStatus: 'PENDING', cancelledAt: new Date() }, 'cancelled'],
+    [{ status: 'ACCEPTED', paymentStatus: 'PAID', cancelledAt: null }, 'paid by another attempt'],
+    [{ status: 'PENDING_PAYMENT', paymentStatus: 'PENDING', cancelledAt: null, buyerPriceSummaryJson: { grandTotal: 1500 } }, 'requoted'],
+  ])('routes a capture to liability when the order was %s during verification (%s)', async (lockRow) => {
+    const lockedAttempt = {
+      id: 'attempt_race',
+      buyerId: 'buyer_1',
+      customOrderId: 'co_race',
+      reference: 'TH-CO-race',
+      status: 'PENDING',
+      confirmedAt: null,
+      finalizedAt: null,
+      providerReference: null,
+      providerChannel: null,
+      channel: 'CARD',
+      responseSnapshot: { mockReturnStatus: 'success' },
+    };
+    const tx: any = {
+      orderLockRow: {
+        currency: 'NGN',
+        buyerPriceSummaryJson: { grandTotal: 1000 },
+        ...lockRow,
+      },
+      paymentAttempt: {
+        findUnique: jest.fn().mockResolvedValue(lockedAttempt),
+        update: jest.fn(async ({ data }) => ({ ...lockedAttempt, ...data })),
+      },
+      customOrder: { findUnique: jest.fn(), update: jest.fn() },
+      paymentEvent: { create: jest.fn().mockResolvedValue(undefined) },
+      customOrderTimelineEvent: { create: jest.fn() },
+      customOrderLedgerAllocation: { createMany: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
+    };
+    tx.$queryRaw = paymentQueryMock(tx);
+    prisma.$transaction.mockImplementation(async (callback: any) => callback(tx));
+    prisma.customOrder.findFirst.mockResolvedValue({
+      id: 'co_race',
+      buyerId: 'buyer_1',
+      brandId: 'brand_1',
+      currency: 'NGN',
+      status: 'PENDING_PAYMENT',
+      productionLeadDaysSnapshot: 5,
+      deliveryMaxDaysSnapshot: 4,
+      buyerPriceSummaryJson: { grandTotal: 1000 },
+    });
+    prisma.paymentAttempt.findUnique.mockResolvedValue({
+      ...lockedAttempt,
+      provider: 'mockpay',
+      providerMode: 'mock',
+      amount: 1000,
+      currency: 'NGN',
+    });
+    paymentService.isTerminalStatus.mockReturnValue(false);
+
+    await service.verifyPayment('buyer_1', 'co_race', {
+      reference: 'TH-CO-race',
+      gateway: 'mockpay',
+      statusHint: 'success',
+    });
+
+    expect(tx.paymentAttempt.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'CANCELLED',
+          failureCode: 'CUSTOM_ORDER_STATE_CHANGED',
+        }),
+      }),
+    );
+    expect(tx.customOrder.update).not.toHaveBeenCalled();
+    expect(tx.customOrderLedgerAllocation.createMany).not.toHaveBeenCalled();
+    expect(financialDocumentsService.issueBuyerReceipt).not.toHaveBeenCalled();
+    expect(paymentService.recordCaptureWithoutObligation).toHaveBeenCalledWith(
+      expect.objectContaining({ reference: 'TH-CO-race', status: 'CANCELLED' }),
+      expect.objectContaining({ nextStatus: 'PAID' }),
+      'custom-order-verify',
+    );
+    expect(paymentService.rememberVerifiedCheckoutCard).not.toHaveBeenCalled();
+  });
+
+  it('keeps a cancelled order cancelled when verification is still pending', async () => {
+    const lockedAttempt = {
+      id: 'attempt_pending_race',
+      buyerId: 'buyer_1',
+      customOrderId: 'co_pending_race',
+      reference: 'TH-CO-pending-race',
+      status: 'PENDING',
+      confirmedAt: null,
+      finalizedAt: null,
+      channel: 'CARD',
+      responseSnapshot: { mockReturnStatus: 'pending' },
+    };
+    const tx: any = {
+      orderLockRow: {
+        status: 'CANCELLED',
+        paymentStatus: 'PENDING',
+        currency: 'NGN',
+        buyerPriceSummaryJson: { grandTotal: 1000 },
+        cancelledAt: new Date(),
+      },
+      paymentAttempt: {
+        findUnique: jest.fn().mockResolvedValue(lockedAttempt),
+        update: jest.fn(async ({ data }) => ({ ...lockedAttempt, ...data })),
+      },
+      customOrder: { findUnique: jest.fn(), update: jest.fn() },
+      paymentEvent: { create: jest.fn().mockResolvedValue(undefined) },
+    };
+    tx.$queryRaw = paymentQueryMock(tx);
+    prisma.$transaction.mockImplementation(async (callback: any) => callback(tx));
+    prisma.customOrder.findFirst.mockResolvedValue({
+      id: 'co_pending_race',
+      buyerId: 'buyer_1',
+      brandId: 'brand_1',
+      currency: 'NGN',
+      status: 'PENDING_PAYMENT',
+      buyerPriceSummaryJson: { grandTotal: 1000 },
+    });
+    prisma.paymentAttempt.findUnique.mockResolvedValue({
+      ...lockedAttempt,
+      provider: 'mockpay',
+      providerMode: 'mock',
+      amount: 1000,
+      currency: 'NGN',
+    });
+    paymentService.isTerminalStatus.mockReturnValue(false);
+
+    await service.verifyPayment('buyer_1', 'co_pending_race', {
+      reference: 'TH-CO-pending-race',
+      gateway: 'mockpay',
+      statusHint: 'pending',
+    });
+
+    expect(tx.customOrder.update).not.toHaveBeenCalled();
+    expect(paymentService.recordCaptureWithoutObligation).not.toHaveBeenCalled();
+  });
+
+  describe('webhook settlement claim', () => {
+    const paidAttempt = {
+      id: 'attempt_claim',
+      buyerId: 'buyer_1',
+      customOrderId: 'co_claim',
+      checkoutIntentId: null,
+      reference: 'TH-CO-claim',
+      subjectType: 'CUSTOM_ORDER',
+      status: 'PAID',
+      amount: 1000,
+      currency: 'NGN',
+      finalizedAt: null,
+      providerTransactionId: 'ptx-claim',
+      responseSnapshot: {
+        providerVerificationAmount: 1000,
+        providerVerificationCurrency: 'NGN',
+      },
+    };
+
+    function claimTx(overrides: Record<string, unknown>) {
+      const tx: any = {
+        $queryRaw: jest.fn(),
+        paymentAttempt: {
+          findUnique: jest.fn().mockResolvedValue(paidAttempt),
+          update: jest.fn(async ({ data }: any) => ({ ...paidAttempt, ...data })),
+        },
+        customOrder: {
+          findUnique: jest.fn().mockResolvedValue({ brandId: 'brand_1' }),
+          update: jest.fn(),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        paymentEvent: { create: jest.fn().mockResolvedValue(undefined) },
+        ...overrides,
+      };
+      tx.$queryRaw = paymentQueryMock(tx);
+      prisma.$transaction.mockImplementation(
+        async (callback: (innerTx: unknown) => Promise<unknown>) => callback(tx),
+      );
+      prisma.paymentAttempt.findUnique.mockResolvedValue(paidAttempt);
+      return tx;
+    }
+
+    const pendingRow = {
+      status: 'PENDING_PAYMENT',
+      paymentStatus: 'PENDING',
+      paymentReference: null,
+      currency: 'NGN',
+      buyerPriceSummaryJson: { grandTotal: 1000 },
+      cancelledAt: null,
+    };
+
+    it.each<[string, Record<string, unknown>]>([
+      [
+        'cancelled before settlement',
+        { claimRow: { ...pendingRow, status: 'CANCELLED_BY_BUYER_PRE_ACCEPTANCE', cancelledAt: new Date() } },
+      ],
+      [
+        'requoted before settlement',
+        { claimRow: { ...pendingRow, buyerPriceSummaryJson: { grandTotal: 1500 } } },
+      ],
+      [
+        'paid by an earlier attempt',
+        { claimRow: { ...pendingRow, paymentStatus: 'PAID', status: 'ACCEPTED' }, winnerReference: 'TH-CO-first' },
+      ],
+      [
+        'bound to another capture',
+        { claimRow: { ...pendingRow, paymentStatus: 'PAID', status: 'ACCEPTED', paymentReference: 'TH-CO-first' } },
+      ],
+    ])('records a capture without obligation when the order was %s', async (_label, overrides) => {
+      const tx = claimTx(overrides);
+
+      const result = await service.reconcilePaidAttemptByReference('TH-CO-claim');
+
+      expect(result.reconciled).toBe(false);
+      expect(tx.paymentAttempt.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'attempt_claim' },
+          data: expect.objectContaining({
+            status: 'CANCELLED',
+            failureCode: 'CUSTOM_ORDER_STATE_CHANGED',
+          }),
+        }),
+      );
+      expect(tx.paymentEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          type: 'CUSTOM_ORDER_STATE_CHANGED_BEFORE_SETTLEMENT',
+          source: 'settlement',
+        }),
+      });
+      expect(tx.customOrder.update).not.toHaveBeenCalled();
+      expect(tx.customOrder.updateMany).not.toHaveBeenCalled();
+      expect(paymentService.recordCaptureWithoutObligation).toHaveBeenCalledWith(
+        expect.objectContaining({ reference: 'TH-CO-claim', status: 'CANCELLED' }),
+        expect.objectContaining({ providerTransactionId: 'ptx-claim' }),
+        'custom-order-settlement',
+      );
+    });
+
+    it('leaves a paid order that was later cancelled untouched on replay', async () => {
+      const tx = claimTx({
+        claimRow: {
+          ...pendingRow,
+          status: 'REFUND_IN_PROGRESS',
+          paymentStatus: 'PAID',
+          paymentReference: 'TH-CO-claim',
+          cancelledAt: new Date(),
+        },
+      });
+
+      const result = await service.reconcilePaidAttemptByReference('TH-CO-claim');
+
+      expect(result.reconciled).toBe(false);
+      expect(tx.paymentAttempt.update).not.toHaveBeenCalled();
+      expect(tx.customOrder.update).not.toHaveBeenCalled();
+      expect(paymentService.recordCaptureWithoutObligation).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Record<string, unknown>, string | undefined]>([
+      ['an order still awaiting this exact amount', pendingRow, undefined],
+      ['a replay of the winning capture', { ...pendingRow, status: 'ACCEPTED', paymentStatus: 'PAID' }, 'TH-CO-claim'],
+    ])('settles %s', async (_label, claimRow, winnerReference) => {
+      const tx = claimTx({ claimRow, winnerReference });
+
+      await expect(
+        (service as any).claimCustomOrderCapture(tx, paidAttempt, 'co_claim'),
+      ).resolves.toBe('SETTLE');
+    });
   });
 
   it('verifies a successful payment and creates ledger allocations once', async () => {
@@ -747,6 +1054,13 @@ describe('CustomOrdersPaymentsService', () => {
     };
     const tx = {
       $queryRaw: jest.fn(),
+      orderLockRow: {
+        status: 'PENDING_PAYMENT',
+        paymentStatus: 'PENDING',
+        currency: 'NGN',
+        buyerPriceSummaryJson: { grandTotal: 825 },
+        cancelledAt: null,
+      },
       paymentAttempt: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'attempt_live_pending',

@@ -55,3 +55,4 @@ f38eee406ead97ab7a0fc36182b66233dabdd078:docs/security/adaptive-command-delivery
 # Synthetic 32-hex invite token in a spec (Cycle C PR commit); later rebuilt in code:
 405006b3d3f0afba626091138fc68eb2bd4cca58:src/brands/staff/brand-staff.service.spec.ts:generic-api-key:370
 39ca23a3a817ca8e7f69f4e9b0f88e9319ba18f4:src/brands/staff/brand-staff.service.spec.ts:generic-api-key:372
+f8a77a648f299d6923cb0c09cc4c6892d6585d65:src/payment/payment.service.spec.ts:stripe-access-token:1223

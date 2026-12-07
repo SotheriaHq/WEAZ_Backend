@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
@@ -8,11 +9,17 @@ import {
 } from './queue.constants';
 
 export interface PaymentWebhookProcessJob {
+  version?: 2;
+  receiptId?: string;
   gateway: string;
-  payload: Record<string, any>;
+  payload?: Record<string, any>;
   providerEventKey: string;
   reference: string;
   correlationId?: string;
+}
+
+export function paymentWebhookJobId(providerEventKey: string): string {
+  return `payment-${createHash('sha256').update(providerEventKey).digest('hex').slice(0, 48)}`;
 }
 
 export interface PayoutWebhookProcessJob {
@@ -34,9 +41,17 @@ export class WebhookEventsQueueService {
   }
 
   async enqueuePaymentWebhook(job: PaymentWebhookProcessJob): Promise<void> {
-    await this.queue.add(WEBHOOK_PAYMENT_PROCESS_JOB, job, {
-      jobId: `payment:${job.providerEventKey}`,
-      attempts: 8,
+    const minimal: PaymentWebhookProcessJob = {
+      version: 2,
+      receiptId: job.receiptId,
+      gateway: job.gateway,
+      providerEventKey: job.providerEventKey,
+      reference: job.reference,
+      correlationId: job.correlationId,
+    };
+    await this.queue.add(WEBHOOK_PAYMENT_PROCESS_JOB, minimal, {
+      jobId: paymentWebhookJobId(job.providerEventKey),
+      attempts: 5,
       backoff: { type: 'exponential', delay: 2000 },
       removeOnComplete: true,
       removeOnFail: 500,
@@ -45,7 +60,7 @@ export class WebhookEventsQueueService {
 
   async enqueuePayoutWebhook(job: PayoutWebhookProcessJob): Promise<void> {
     await this.queue.add(WEBHOOK_PAYOUT_PROCESS_JOB, job, {
-      jobId: `payout:${job.providerEventKey}`,
+      jobId: `payout-${createHash('sha256').update(job.providerEventKey).digest('hex').slice(0, 48)}`,
       attempts: 8,
       backoff: { type: 'exponential', delay: 2000 },
       removeOnComplete: true,

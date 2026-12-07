@@ -1,0 +1,187 @@
+import { Prisma } from '@prisma/client';
+import { toExactMinorUnits } from 'src/common/utils/money.util';
+
+export type PaystackEvidenceOutcome =
+  | 'CONFIRMED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'PENDING'
+  | 'DISCREPANCY'
+  | 'INCOMPLETE';
+
+export type PaystackEvidenceReason =
+  | 'MISSING_DATA'
+  | 'MISSING_REFERENCE'
+  | 'REFERENCE_MISMATCH'
+  | 'MISSING_DOMAIN'
+  | 'ENVIRONMENT_MISMATCH'
+  | 'MISSING_STATUS'
+  | 'MISSING_TRANSACTION_ID'
+  | 'MISSING_CURRENCY'
+  | 'CURRENCY_MISMATCH'
+  | 'INVALID_AMOUNT'
+  | 'UNDERPAID'
+  | 'OVERPAID'
+  | 'MISSING_AUTHORIZATION_SIGNATURE'
+  | 'CUSTOMER_MISMATCH';
+
+export type PaystackEvidenceExpectation = {
+  reference: string;
+  currency: string;
+  amount: Prisma.Decimal | number | string;
+  environment: string | null | undefined;
+  authorizationSignature?: string | null;
+  customerEmail?: string | null;
+};
+
+export type PaystackEvidenceVerdict = {
+  outcome: PaystackEvidenceOutcome;
+  reasons: PaystackEvidenceReason[];
+  rawStatus: string | null;
+  reference: string | null;
+  transactionId: string | null;
+  currency: string | null;
+  amountMinor: number | null;
+  expectedMinor: number | null;
+};
+
+const PENDING_STATUSES = new Set([
+  'pending',
+  'ongoing',
+  'processing',
+  'queued',
+  'send_pin',
+  'send_otp',
+  'send_phone',
+  'send_birthday',
+  'send_address',
+  'open_url',
+  'pay_offline',
+]);
+
+const CONTRADICTION_REASONS = new Set<PaystackEvidenceReason>([
+  'REFERENCE_MISMATCH',
+  'ENVIRONMENT_MISMATCH',
+  'CURRENCY_MISMATCH',
+  'UNDERPAID',
+  'OVERPAID',
+  'CUSTOMER_MISMATCH',
+]);
+
+function text(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const normalized = String(value).trim();
+  return normalized || null;
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function expectedMinorUnits(expected: PaystackEvidenceExpectation): number | null {
+  try {
+    return Number(toExactMinorUnits(expected.amount, expected.currency));
+  } catch {
+    return null;
+  }
+}
+
+export function classifyPaystackTransaction(
+  data: unknown,
+  expected: PaystackEvidenceExpectation,
+): PaystackEvidenceVerdict {
+  const body = record(data);
+  const expectedMinor = expectedMinorUnits(expected);
+  if (!body) {
+    return {
+      outcome: 'INCOMPLETE',
+      reasons: ['MISSING_DATA'],
+      rawStatus: null,
+      reference: null,
+      transactionId: null,
+      currency: null,
+      amountMinor: null,
+      expectedMinor,
+    };
+  }
+
+  const rawStatus = text(body.status)?.toLowerCase() ?? null;
+  const reference = text(body.reference);
+  const transactionId = text(body.id);
+  const currency = text(body.currency)?.toUpperCase() ?? null;
+  const numericAmount =
+    typeof body.amount === 'number' || typeof body.amount === 'string'
+      ? Number(body.amount)
+      : Number.NaN;
+  const amountMinor =
+    Number.isSafeInteger(numericAmount) && numericAmount > 0 ? numericAmount : null;
+  const fields = { rawStatus, reference, transactionId, currency, amountMinor, expectedMinor };
+  const reasons: PaystackEvidenceReason[] = [];
+
+  if (!reference) reasons.push('MISSING_REFERENCE');
+  else if (reference !== expected.reference) reasons.push('REFERENCE_MISMATCH');
+
+  const domain = text(body.domain)?.toLowerCase() ?? null;
+  const environment = text(expected.environment)?.toLowerCase() ?? null;
+  if (!domain) reasons.push('MISSING_DOMAIN');
+  else if (!environment || domain !== environment) reasons.push('ENVIRONMENT_MISMATCH');
+
+  if (!rawStatus) reasons.push('MISSING_STATUS');
+
+  if (rawStatus === 'success') {
+    if (!transactionId) reasons.push('MISSING_TRANSACTION_ID');
+    const expectedCurrency = text(expected.currency)?.toUpperCase() ?? null;
+    if (!currency) reasons.push('MISSING_CURRENCY');
+    else if (currency !== expectedCurrency) reasons.push('CURRENCY_MISMATCH');
+    if (amountMinor === null || expectedMinor === null) reasons.push('INVALID_AMOUNT');
+    else if (currency === expectedCurrency && amountMinor < expectedMinor) reasons.push('UNDERPAID');
+    else if (currency === expectedCurrency && amountMinor > expectedMinor) reasons.push('OVERPAID');
+
+    const expectedSignature = text(expected.authorizationSignature);
+    if (expectedSignature) {
+      const signature = text(record(body.authorization)?.signature);
+      if (!signature) reasons.push('MISSING_AUTHORIZATION_SIGNATURE');
+      else if (signature !== expectedSignature) reasons.push('CUSTOMER_MISMATCH');
+    }
+    const expectedEmail = text(expected.customerEmail)?.toLowerCase();
+    const customerEmail = text(record(body.customer)?.email)?.toLowerCase();
+    if (
+      expectedEmail &&
+      customerEmail &&
+      expectedEmail !== customerEmail &&
+      !reasons.includes('CUSTOMER_MISMATCH')
+    ) {
+      reasons.push('CUSTOMER_MISMATCH');
+    }
+  }
+
+  if (reasons.some((reason) => CONTRADICTION_REASONS.has(reason))) {
+    return { outcome: 'DISCREPANCY', reasons, ...fields };
+  }
+  if (reasons.length > 0) return { outcome: 'INCOMPLETE', reasons, ...fields };
+  if (rawStatus === 'success') return { outcome: 'CONFIRMED', reasons, ...fields };
+  if (rawStatus === 'failed' || rawStatus === 'reversed') {
+    return { outcome: 'FAILED', reasons, ...fields };
+  }
+  if (rawStatus === 'abandoned') return { outcome: 'CANCELLED', reasons, ...fields };
+  return { outcome: 'PENDING', reasons, ...fields };
+}
+
+export function isKnownPendingPaystackStatus(status: string | null): boolean {
+  return Boolean(status && PENDING_STATUSES.has(status));
+}
+
+export function evidenceAttemptStatus(
+  outcome: PaystackEvidenceOutcome,
+): 'PAID' | 'FAILED' | 'CANCELLED' | 'PROCESSING' {
+  if (outcome === 'CONFIRMED') return 'PAID';
+  if (outcome === 'FAILED') return 'FAILED';
+  if (outcome === 'CANCELLED') return 'CANCELLED';
+  return 'PROCESSING';
+}
+
+export function evidenceNeedsReview(outcome: PaystackEvidenceOutcome): boolean {
+  return outcome === 'DISCREPANCY' || outcome === 'INCOMPLETE';
+}
