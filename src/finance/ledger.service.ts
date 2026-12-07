@@ -27,6 +27,7 @@ const LedgerTransactionType = {
   PAYOUT_DISBURSED: 'PAYOUT_DISBURSED',
   REFUND_ISSUED: 'REFUND_ISSUED',
   REVERSAL: 'REVERSAL',
+  PROVIDER_FEE: 'PROVIDER_FEE',
 } as const;
 
 type LedgerTransactionType =
@@ -819,6 +820,230 @@ export class LedgerService {
     });
   }
 
+  async postExcessCaptureRefundSettled(
+    tx: Prisma.TransactionClient,
+    params: {
+      captureEvidenceId: string;
+      captureRefundId: string;
+      paymentAttemptId: string;
+      paymentReference: string;
+      providerTransactionId: string;
+      providerRefundId: string;
+      totalAmount: LedgerAmount;
+      currency: string;
+      createdById?: string | null;
+    },
+  ) {
+    return this.postTransaction(tx, {
+      idempotencyKey: `ledger:excess-capture:${params.captureEvidenceId}:refund_settled`,
+      type: LedgerTransactionType.REFUND_ISSUED,
+      description: `Refunded additional provider capture for ${params.paymentReference}`,
+      referenceType: 'PaymentCaptureEvidence',
+      referenceId: params.captureEvidenceId,
+      totalAmount: params.totalAmount,
+      currency: params.currency,
+      createdById: params.createdById ?? null,
+      metadata: {
+        captureRefundId: params.captureRefundId,
+        paymentAttemptId: params.paymentAttemptId,
+        paymentReference: params.paymentReference,
+        providerTransactionId: params.providerTransactionId,
+        providerRefundId: params.providerRefundId,
+        accountingBucket: 'UNAPPLIED_CUSTOMER_FUNDS',
+      } as Prisma.InputJsonValue,
+      lines: [
+        {
+          code: 'SYSTEM:UNAPPLIED_CUSTOMER_FUNDS',
+          name: 'Unapplied Customer Funds Liability',
+          type: LedgerAccountType.LIABILITY,
+          subType: 'UNAPPLIED_CUSTOMER_FUNDS',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.DEBIT,
+          amount: params.totalAmount,
+        },
+        {
+          code: 'SYSTEM:GATEWAY_RECEIVABLES',
+          name: 'Gateway Receivables',
+          type: LedgerAccountType.ASSET,
+          subType: 'GATEWAY_RECEIVABLES',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.CREDIT,
+          amount: params.totalAmount,
+        },
+      ],
+    });
+  }
+
+  async postSubscriptionCaptureReceived(
+    tx: Prisma.TransactionClient,
+    params: {
+      captureId: string;
+      subscriptionId: string;
+      paymentReference: string;
+      totalAmount: LedgerAmount;
+      currency: string;
+      bucket: 'REVENUE' | 'UNAPPLIED';
+    },
+  ) {
+    return this.postTransaction(tx, {
+      idempotencyKey: `ledger:subscription-capture:${params.captureId}:received`,
+      type: LedgerTransactionType.PAYMENT_RECEIVED,
+      description: `Subscription payment ${params.paymentReference}`,
+      referenceType: 'BrandSubscriptionPaymentCapture',
+      referenceId: params.captureId,
+      totalAmount: params.totalAmount,
+      currency: params.currency,
+      metadata: {
+        subscriptionId: params.subscriptionId,
+        paymentReference: params.paymentReference,
+        accountingBucket:
+          params.bucket === 'REVENUE'
+            ? 'SUBSCRIPTION_REVENUE'
+            : 'UNAPPLIED_CUSTOMER_FUNDS',
+      } as Prisma.InputJsonValue,
+      lines: [
+        {
+          code: 'SYSTEM:GATEWAY_RECEIVABLES',
+          name: 'Gateway Receivables',
+          type: LedgerAccountType.ASSET,
+          subType: 'GATEWAY_RECEIVABLES',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.DEBIT,
+          amount: params.totalAmount,
+        },
+        params.bucket === 'REVENUE'
+          ? {
+              code: 'SYSTEM:SUBSCRIPTION_REVENUE',
+              name: 'Subscription Revenue',
+              type: LedgerAccountType.REVENUE,
+              subType: 'SUBSCRIPTION_REVENUE',
+              isSystemAccount: true,
+              direction: LedgerEntryDirection.CREDIT,
+              amount: params.totalAmount,
+            }
+          : {
+              code: 'SYSTEM:UNAPPLIED_CUSTOMER_FUNDS',
+              name: 'Unapplied Customer Funds Liability',
+              type: LedgerAccountType.LIABILITY,
+              subType: 'UNAPPLIED_CUSTOMER_FUNDS',
+              isSystemAccount: true,
+              direction: LedgerEntryDirection.CREDIT,
+              amount: params.totalAmount,
+            },
+      ],
+    });
+  }
+
+  async postSubscriptionCaptureRefunded(
+    tx: Prisma.TransactionClient,
+    params: {
+      captureId: string;
+      subscriptionId: string;
+      paymentReference: string;
+      totalAmount: LedgerAmount;
+      currency: string;
+    },
+  ) {
+    const received = await tx.ledgerTransaction.findUnique({
+      where: {
+        idempotencyKey: `ledger:subscription-capture:${params.captureId}:received`,
+      },
+      select: { metadata: true },
+    });
+    if (!received) return null;
+    const bucket = (received.metadata as Record<string, unknown> | null)
+      ?.accountingBucket;
+    const debitLine =
+      bucket === 'SUBSCRIPTION_REVENUE'
+        ? {
+            code: 'SYSTEM:SUBSCRIPTION_REVENUE',
+            name: 'Subscription Revenue',
+            type: LedgerAccountType.REVENUE,
+            subType: 'SUBSCRIPTION_REVENUE',
+            isSystemAccount: true,
+            direction: LedgerEntryDirection.DEBIT,
+            amount: params.totalAmount,
+          }
+        : {
+            code: 'SYSTEM:UNAPPLIED_CUSTOMER_FUNDS',
+            name: 'Unapplied Customer Funds Liability',
+            type: LedgerAccountType.LIABILITY,
+            subType: 'UNAPPLIED_CUSTOMER_FUNDS',
+            isSystemAccount: true,
+            direction: LedgerEntryDirection.DEBIT,
+            amount: params.totalAmount,
+          };
+    return this.postTransaction(tx, {
+      idempotencyKey: `ledger:subscription-capture:${params.captureId}:refunded`,
+      type: LedgerTransactionType.REFUND_ISSUED,
+      description: `Subscription payment refunded ${params.paymentReference}`,
+      referenceType: 'BrandSubscriptionPaymentCapture',
+      referenceId: params.captureId,
+      totalAmount: params.totalAmount,
+      currency: params.currency,
+      metadata: {
+        subscriptionId: params.subscriptionId,
+        paymentReference: params.paymentReference,
+        accountingBucket: bucket ?? 'UNAPPLIED_CUSTOMER_FUNDS',
+      } as Prisma.InputJsonValue,
+      lines: [
+        debitLine,
+        {
+          code: 'SYSTEM:GATEWAY_RECEIVABLES',
+          name: 'Gateway Receivables',
+          type: LedgerAccountType.ASSET,
+          subType: 'GATEWAY_RECEIVABLES',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.CREDIT,
+          amount: params.totalAmount,
+        },
+      ],
+    });
+  }
+
+  async postPaymentProviderFee(
+    tx: Prisma.TransactionClient,
+    params: {
+      paymentAttemptId: string;
+      paymentReference: string;
+      feeAmount: LedgerAmount;
+      currency: string;
+    },
+  ) {
+    return this.postTransaction(tx, {
+      idempotencyKey: `ledger:payment-fee:${params.paymentAttemptId}`,
+      type: LedgerTransactionType.PROVIDER_FEE,
+      description: `Payment provider fee for ${params.paymentReference}`,
+      referenceType: 'PaymentAttempt',
+      referenceId: params.paymentAttemptId,
+      totalAmount: params.feeAmount,
+      currency: params.currency,
+      metadata: {
+        paymentReference: params.paymentReference,
+      } as Prisma.InputJsonValue,
+      lines: [
+        {
+          code: 'SYSTEM:PAYMENT_PROCESSING_FEES',
+          name: 'Payment Processing Fees',
+          type: LedgerAccountType.EXPENSE,
+          subType: 'PAYMENT_PROCESSING_FEES',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.DEBIT,
+          amount: params.feeAmount,
+        },
+        {
+          code: 'SYSTEM:GATEWAY_RECEIVABLES',
+          name: 'Gateway Receivables',
+          type: LedgerAccountType.ASSET,
+          subType: 'GATEWAY_RECEIVABLES',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.CREDIT,
+          amount: params.feeAmount,
+        },
+      ],
+    });
+  }
+
   async postLateCaptureRefundSettled(
     tx: Prisma.TransactionClient,
     params: {
@@ -925,6 +1150,31 @@ export class LedgerService {
     });
   }
 
+  async payoutLedgerCycles(tx: Prisma.TransactionClient, payoutId: string) {
+    const rows = await tx.ledgerTransaction.findMany({
+      where: {
+        referenceType: 'Payout',
+        referenceId: payoutId,
+        type: {
+          in: [
+            LedgerTransactionType.PAYOUT_DISBURSED,
+            LedgerTransactionType.REVERSAL,
+          ],
+        },
+      },
+      select: { id: true, type: true, idempotencyKey: true },
+      orderBy: [{ createdAt: 'asc' }, { idempotencyKey: 'asc' }],
+    });
+    return {
+      disbursed: rows.filter(
+        (row) => row.type === LedgerTransactionType.PAYOUT_DISBURSED,
+      ),
+      reversed: rows.filter(
+        (row) => row.type === LedgerTransactionType.REVERSAL,
+      ),
+    };
+  }
+
   async postPayoutDisbursed(
     tx: Prisma.TransactionClient,
     payout: {
@@ -934,8 +1184,18 @@ export class LedgerService {
       currency: string;
     },
   ) {
+    const { disbursed, reversed } = await this.payoutLedgerCycles(
+      tx,
+      payout.id,
+    );
+    const idempotencyKey =
+      disbursed.length > reversed.length
+        ? disbursed[disbursed.length - 1].idempotencyKey
+        : disbursed.length === 0
+          ? `ledger:payout:${payout.id}:paid`
+          : `ledger:payout:${payout.id}:paid:${disbursed.length + 1}`;
     return this.postTransaction(tx, {
-      idempotencyKey: `ledger:payout:${payout.id}:paid`,
+      idempotencyKey,
       type: LedgerTransactionType.PAYOUT_DISBURSED,
       description: `Payout disbursed for brand ${payout.brandId}`,
       referenceType: 'Payout',
@@ -959,6 +1219,52 @@ export class LedgerService {
           type: LedgerAccountType.ASSET,
           subType: 'BANK_SETTLEMENT',
           isSystemAccount: true,
+          direction: LedgerEntryDirection.CREDIT,
+          amount: payout.amount,
+        },
+      ],
+    });
+  }
+
+  async postPayoutReversed(
+    tx: Prisma.TransactionClient,
+    payout: {
+      id: string;
+      brandId: string;
+      amount: Prisma.Decimal;
+      currency: string;
+    },
+  ) {
+    const { disbursed, reversed } = await this.payoutLedgerCycles(
+      tx,
+      payout.id,
+    );
+    if (disbursed.length <= reversed.length) return null;
+    return this.postTransaction(tx, {
+      idempotencyKey: `ledger:payout:${payout.id}:reversed:${reversed.length + 1}`,
+      type: LedgerTransactionType.REVERSAL,
+      description: `Payout transfer reversed for brand ${payout.brandId}`,
+      referenceType: 'Payout',
+      referenceId: payout.id,
+      totalAmount: payout.amount,
+      currency: payout.currency,
+      lines: [
+        {
+          code: 'SYSTEM:BANK_SETTLEMENT',
+          name: 'Bank Settlement Account',
+          type: LedgerAccountType.ASSET,
+          subType: 'BANK_SETTLEMENT',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.DEBIT,
+          amount: payout.amount,
+        },
+        {
+          code: this.getBrandWalletCode(payout.brandId),
+          name: `Brand Wallet ${payout.brandId}`,
+          type: LedgerAccountType.LIABILITY,
+          subType: 'BRAND_AVAILABLE',
+          entityType: 'BRAND',
+          entityId: payout.brandId,
           direction: LedgerEntryDirection.CREDIT,
           amount: payout.amount,
         },

@@ -806,6 +806,7 @@ enum LedgerTransactionType {
   PAYOUT_DISBURSED
   REFUND_ISSUED
   REVERSAL
+  PROVIDER_FEE
 }
 
 enum CustomOrderRetentionHoldType {
@@ -3679,6 +3680,7 @@ model StandardOrderRefund {
   breakdownJson      Json
   status             String         @default("REQUESTED")
   providerRefundId   String?
+  submissionGeneration Int          @default(0)
   attempts           Int            @default(0)
   leaseToken         String?        @db.Uuid
   lockedAt           DateTime?
@@ -3722,12 +3724,15 @@ model ProviderRefundIdentity {
   customRefund CustomOrderQueueRefund? @relation(fields: [customRefundId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   lateCaptureRecoveryId String? @db.Uuid
   lateCaptureRecovery LateCaptureRecovery? @relation(fields: [lateCaptureRecoveryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  captureRefundId String? @db.Uuid
+  captureRefund PaymentCaptureRefund? @relation(fields: [captureRefundId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   createdAt DateTime @default(now())
   @@id([provider, origin, providerRefundId])
   @@index([paymentAttemptId])
   @@index([standardRefundId])
   @@index([customRefundId])
   @@index([lateCaptureRecoveryId])
+  @@index([captureRefundId])
 }
 
 model PaymentCaptureEvidence {
@@ -3744,10 +3749,41 @@ model PaymentCaptureEvidence {
   discoverySource       String         @db.VarChar(40)
   createdAt             DateTime       @default(now())
   paymentAttempt        PaymentAttempt @relation(fields: [paymentAttemptId], references: [id], onDelete: Restrict)
+  refund                PaymentCaptureRefund?
 
   @@unique([provider, environment, providerTransactionId])
   @@index([paymentAttemptId, createdAt])
   @@index([disposition, createdAt])
+}
+
+model PaymentCaptureRefund {
+  id                   String                   @id @default(uuid()) @db.Uuid
+  captureEvidenceId    String                   @unique @db.Uuid
+  captureEvidence      PaymentCaptureEvidence   @relation(fields: [captureEvidenceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  paymentAttemptId     String                   @db.Uuid
+  paymentAttempt       PaymentAttempt           @relation(fields: [paymentAttemptId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  provider             String                   @db.VarChar(20)
+  amount               Decimal                  @db.Decimal(12, 2)
+  currency             String                   @db.VarChar(3)
+  status               String                   @default("PENDING") @db.VarChar(20)
+  providerRefundId     String?                  @db.VarChar(64)
+  providerRefundStatus String?                  @db.VarChar(32)
+  attempts             Int                      @default(0)
+  leaseToken           String?                  @db.Uuid
+  lockedAt             DateTime?
+  submittedAt          DateTime?
+  lastError            String?                  @db.VarChar(120)
+  reason               String                   @db.VarChar(500)
+  requestedById        String?                  @db.Uuid
+  settlementLedgerTxId String?                  @db.Uuid
+  settledAt            DateTime?
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+  providerIdentities   ProviderRefundIdentity[]
+
+  @@index([status, updatedAt])
+  @@index([paymentAttemptId])
+  @@index([provider, providerRefundId])
 }
 
 model LateCaptureRecovery {
@@ -4696,6 +4732,7 @@ model PaymentAttempt {
   checkoutIntentLinks            PaymentAttemptCheckoutIntentLink[]
   lateCaptureRecovery            LateCaptureRecovery?
   captureEvidence                PaymentCaptureEvidence[]
+  captureRefunds                 PaymentCaptureRefund[]
 
   @@index([buyerId, createdAt])
   @@index([status, createdAt])
@@ -5922,6 +5959,9 @@ enum AdminAuditAction {
   ADMIN_FINANCE_RECONCILIATION_RESOLVE
   ADMIN_FINANCE_LATE_PAYMENT_REFUND
   ADMIN_FINANCE_LATE_PAYMENT_RECONCILE
+  ADMIN_FINANCE_ADDITIONAL_CAPTURE_REFUND
+  ADMIN_FINANCE_ADDITIONAL_CAPTURE_RECONCILE
+  ADMIN_ORDER_REFUND_RESUBMIT
   ADMIN_SLA_CREATE
   ADMIN_SLA_UPDATE
   ADMIN_SLA_DELETE

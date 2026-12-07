@@ -197,3 +197,188 @@ describe('ReconciliationService', () => {
     });
   });
 });
+
+describe('ReconciliationService settlement extensions (PAY-P06-F005)', () => {
+  const BRAND = '22222222-2222-4222-8222-222222222222';
+  let service: ReconciliationService;
+  let prisma: any;
+  const d = (value: string) => new Prisma.Decimal(value);
+
+  beforeEach(() => {
+    prisma = {
+      $queryRaw: jest.fn(),
+      ledgerTransaction: { findMany: jest.fn().mockResolvedValue([]) },
+      ledgerAccount: { findMany: jest.fn().mockResolvedValue([]) },
+      payout: { findMany: jest.fn().mockResolvedValue([]) },
+      paymentCaptureEvidence: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    service = new ReconciliationService(prisma);
+  });
+
+  const ledgerBy = (rows: Record<string, Array<{ id: string; referenceId: string; totalAmount: Prisma.Decimal }>>) =>
+    prisma.ledgerTransaction.findMany.mockImplementation(async ({ where }: any) => rows[where.type] ?? []);
+
+  describe('brand positions', () => {
+    const wallet = (balance: string) => ({
+      id: 'wallet-1',
+      code: `BRAND_WALLET:${BRAND}`,
+      entityId: BRAND,
+      currency: 'NGN',
+      currentBalance: d(balance),
+    });
+    const operational = {
+      brandId: BRAND,
+      currency: 'NGN',
+      released: d('10000.10'),
+      paidOut: d('4000.00'),
+      chargebacks: d('500.05'),
+      manualNet: d('250.00'),
+    };
+
+    it('matches a wallet equal to released earnings less payouts and chargebacks, in exact decimals', async () => {
+      prisma.ledgerAccount.findMany.mockResolvedValue([wallet('5500.05')]);
+      prisma.$queryRaw.mockResolvedValue([operational]);
+
+      const [item] = await (service as any).reconcileBrandPositions('run-1');
+
+      expect(item).toEqual(
+        expect.objectContaining({
+          status: 'MATCHED',
+          referenceType: 'BrandPosition',
+          expectedAmount: d('5500.05'),
+          actualAmount: d('5500.05'),
+        }),
+      );
+      expect(item.detailsJson.operationalOnlyManualAdjustments).toBe('250.00');
+    });
+
+    it('flags a wallet that drifted by a single kobo', async () => {
+      prisma.ledgerAccount.findMany.mockResolvedValue([wallet('5500.06')]);
+      prisma.$queryRaw.mockResolvedValue([operational]);
+
+      const [item] = await (service as any).reconcileBrandPositions('run-1');
+
+      expect(item.status).toBe('DISCREPANCY');
+    });
+
+    it('reads nothing operational when no brand wallet exists', async () => {
+      await expect((service as any).reconcileBrandPositions('run-1')).resolves.toEqual([]);
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('additional captures', () => {
+    const evidence = (refund: any) => ({
+      id: 'evidence-1',
+      paymentAttemptId: 'attempt-1',
+      providerTransactionId: '777',
+      amountMinor: 250050n,
+      currency: 'NGN',
+      refund,
+    });
+
+    it('reports an open liability awaiting refund as unmatched, not as drift', async () => {
+      prisma.paymentCaptureEvidence.findMany.mockResolvedValue([evidence(null)]);
+      ledgerBy({ PAYMENT_RECEIVED: [{ id: 'l-1', referenceId: 'evidence-1', totalAmount: d('2500.50') }] });
+
+      const [item] = await (service as any).reconcileAdditionalCaptures('run-1');
+
+      expect(item).toEqual(
+        expect.objectContaining({ status: 'UNMATCHED_INTERNAL', expectedAmount: d('2500.5'), actualAmount: d('2500.5') }),
+      );
+    });
+
+    it('flags a capture whose liability was never booked', async () => {
+      prisma.paymentCaptureEvidence.findMany.mockResolvedValue([evidence(null)]);
+
+      const [item] = await (service as any).reconcileAdditionalCaptures('run-1');
+
+      expect(item.status).toBe('DISCREPANCY');
+    });
+
+    it('matches a settled refund whose clearing posting equals the capture', async () => {
+      prisma.paymentCaptureEvidence.findMany.mockResolvedValue([evidence({ id: 'refund-1', status: 'SETTLED' })]);
+      ledgerBy({
+        PAYMENT_RECEIVED: [{ id: 'l-1', referenceId: 'evidence-1', totalAmount: d('2500.50') }],
+        REFUND_ISSUED: [{ id: 'l-2', referenceId: 'evidence-1', totalAmount: d('2500.50') }],
+      });
+
+      const [item] = await (service as any).reconcileAdditionalCaptures('run-1');
+
+      expect(item.status).toBe('MATCHED');
+      expect(item.detailsJson.settlementLedgerIds).toEqual(['l-2']);
+    });
+
+    it('flags a settled refund whose clearing posting is missing', async () => {
+      prisma.paymentCaptureEvidence.findMany.mockResolvedValue([evidence({ id: 'refund-1', status: 'SETTLED' })]);
+      ledgerBy({ PAYMENT_RECEIVED: [{ id: 'l-1', referenceId: 'evidence-1', totalAmount: d('2500.50') }] });
+
+      const [item] = await (service as any).reconcileAdditionalCaptures('run-1');
+
+      expect(item.status).toBe('DISCREPANCY');
+    });
+
+    it('keeps a failed refund visible as a discrepancy with the liability open', async () => {
+      prisma.paymentCaptureEvidence.findMany.mockResolvedValue([evidence({ id: 'refund-1', status: 'NEEDS_ATTENTION' })]);
+      ledgerBy({ PAYMENT_RECEIVED: [{ id: 'l-1', referenceId: 'evidence-1', totalAmount: d('2500.50') }] });
+
+      const [item] = await (service as any).reconcileAdditionalCaptures('run-1');
+
+      expect(item.status).toBe('DISCREPANCY');
+      expect(item.actualAmount).toEqual(d('2500.5'));
+    });
+  });
+
+  describe('payout netting', () => {
+    const payout = (status: string, reversedAt: Date | null) => ({
+      id: 'payout-1',
+      status,
+      amount: d('4000.00'),
+      currency: 'NGN',
+      providerTransferReversedAt: reversedAt,
+    });
+    const run = async () => {
+      const items: any[] = [];
+      (service as any).writeItems = jest.fn(async (rows: any[]) => items.push(...rows));
+      await (service as any).reconcilePayouts('run-1');
+      return items;
+    };
+
+    it('matches a reversed payout whose disbursement was reversed', async () => {
+      prisma.payout.findMany.mockResolvedValue([payout('RECONCILIATION_REVIEW', new Date())]);
+      ledgerBy({
+        PAYOUT_DISBURSED: [{ id: 'p-1', referenceId: 'payout-1', totalAmount: d('4000.00') }],
+        REVERSAL: [{ id: 'r-1', referenceId: 'payout-1', totalAmount: d('4000.00') }],
+      });
+
+      const [item] = await run();
+
+      expect(item).toEqual(expect.objectContaining({ status: 'MATCHED', actualAmount: d('0') }));
+      expect(item.detailsJson.reversalTransactionIds).toEqual(['r-1']);
+    });
+
+    it('flags a reversed payout whose wallet was never restored', async () => {
+      prisma.payout.findMany.mockResolvedValue([payout('RECONCILIATION_REVIEW', new Date())]);
+      ledgerBy({ PAYOUT_DISBURSED: [{ id: 'p-1', referenceId: 'payout-1', totalAmount: d('4000.00') }] });
+
+      const [item] = await run();
+
+      expect(item.status).toBe('DISCREPANCY');
+    });
+
+    it('matches a re-paid payout with two disbursements and one reversal', async () => {
+      prisma.payout.findMany.mockResolvedValue([payout('PAID', null)]);
+      ledgerBy({
+        PAYOUT_DISBURSED: [
+          { id: 'p-1', referenceId: 'payout-1', totalAmount: d('4000.00') },
+          { id: 'p-2', referenceId: 'payout-1', totalAmount: d('4000.00') },
+        ],
+        REVERSAL: [{ id: 'r-1', referenceId: 'payout-1', totalAmount: d('4000.00') }],
+      });
+
+      const [item] = await run();
+
+      expect(item).toEqual(expect.objectContaining({ status: 'MATCHED', actualAmount: d('4000') }));
+    });
+  });
+});

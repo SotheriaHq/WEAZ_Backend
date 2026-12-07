@@ -1,4 +1,4 @@
-import { paystackMerchant, assertActivePaystackOrigin, requirePaystackExecution } from '../common/utils/paystack-secret';
+import { paystackMerchant, assertActivePaystackOrigin, assertSandboxActor, sandboxActorGateApplies, requirePaystackExecution } from '../common/utils/paystack-secret';
 import {
   consumeSubscriptionQuote,
   loadHeldSubscriptionQuote,
@@ -42,6 +42,7 @@ import {
   UserType,
 } from '@prisma/client';
 import { randomUUID } from 'crypto';
+import { LedgerService } from '../finance/ledger.service';
 import { v5 as uuidv5 } from 'uuid';
 import { Request } from 'express';
 import { PaymentService } from '../payment/payment.service';
@@ -132,7 +133,41 @@ export class SubscriptionsService {
     @Optional()
     @Inject(forwardRef(() => PaymentService))
     private readonly payments?: ForwardRefType<PaymentService>,
+    @Optional()
+    private readonly ledger?: LedgerService,
   ) {}
+
+  private async postCaptureReceived(
+    tx: Prisma.TransactionClient,
+    capture: { id: string; reference: string; amount: Prisma.Decimal | number; currency: string },
+    subscriptionId: string,
+    bucket: 'REVENUE' | 'UNAPPLIED',
+  ) {
+    if (!this.ledger || !(Number(capture.amount) > 0)) return;
+    await this.ledger.postSubscriptionCaptureReceived(tx, {
+      captureId: capture.id,
+      subscriptionId,
+      paymentReference: capture.reference,
+      totalAmount: capture.amount,
+      currency: capture.currency,
+      bucket,
+    });
+  }
+
+  private async postCaptureRefunded(
+    tx: Prisma.TransactionClient,
+    capture: { id: string; reference: string; amount: Prisma.Decimal | number; currency: string },
+    subscriptionId: string,
+  ) {
+    if (!this.ledger || !(Number(capture.amount) > 0)) return;
+    await this.ledger.postSubscriptionCaptureRefunded(tx, {
+      captureId: capture.id,
+      subscriptionId,
+      paymentReference: capture.reference,
+      totalAmount: capture.amount,
+      currency: capture.currency,
+    });
+  }
 
   private async lock(tx: Prisma.TransactionClient, brandId: string) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'wiez-subscription-' + brandId}))`;
@@ -1476,6 +1511,7 @@ export class SubscriptionsService {
           provider.reference,
           reason,
         );
+        await this.postCaptureReceived(tx, capture, invoice.subscriptionId, 'UNAPPLIED');
         return 'PAID_REVIEW';
       }
       const current = await this.current(tx, invoice.subscription.brandId);
@@ -1539,6 +1575,7 @@ export class SubscriptionsService {
           provider.reference,
           'Captured payment cannot activate the quoted entitlement; a full refund is required.',
         );
+        await this.postCaptureReceived(tx, capture, invoice.subscriptionId, 'UNAPPLIED');
         return 'PAID_REVIEW';
       }
       const initialPeriod = invoice.purpose === 'INITIAL';
@@ -1634,6 +1671,7 @@ export class SubscriptionsService {
         'Subscription payment confirmed',
         `Your ${invoice.subscription.tierKey} subscription payment of NGN ${Number(invoice.amount).toFixed(2)} is confirmed. View your period, renewal date, price and receipt in Studio billing.`,
       );
+      await this.postCaptureReceived(tx, capture, invoice.subscriptionId, 'REVENUE');
       return 'PAID';
     });
   }
@@ -2081,6 +2119,13 @@ export class SubscriptionsService {
         return;
       }
       requirePaystackExecution('RENEWAL');
+      if (sandboxActorGateApplies()) {
+        const renewalOwner = await this.prisma.brand.findUnique({
+          where: { id: subscription.brandId },
+          select: { ownerId: true },
+        });
+        assertSandboxActor(renewalOwner?.ownerId);
+      }
       assertActivePaystackOrigin(invoice);
       assertActivePaystackOrigin(subscription);
       if (!linkedCard) throw new BadRequestException('Reauthorize the subscription card for this merchant.');
@@ -2272,6 +2317,7 @@ export class SubscriptionsService {
             },
           });
           if (processed) {
+            await this.postCaptureRefunded(tx, capture, capture.invoice.subscriptionId);
             await this.notifyBilling(
               tx,
               capture.invoice.subscription.brandId,
@@ -2359,12 +2405,13 @@ export class SubscriptionsService {
         invoiceId: string;
         invoiceAmount: Prisma.Decimal;
         invoiceCurrency: string;
+        subscriptionId: string;
         brandId: string;
       }>
     >(Prisma.sql`
       SELECT c.id, c.reference, c.status, c.amount, c.currency, c."paystackMerchantId", c."paystackEnvironment",
         c."providerRefundId", c."providerTransactionId", i.id AS "invoiceId",
-        i.amount AS "invoiceAmount", i.currency AS "invoiceCurrency", s."brandId"
+        i.amount AS "invoiceAmount", i.currency AS "invoiceCurrency", i."subscriptionId", s."brandId"
       FROM "BrandSubscriptionPaymentCapture" c
       JOIN "BrandSubscriptionInvoice" i ON i.id = c."invoiceId"
       JOIN "BrandSubscription" s ON s.id = i."subscriptionId"
@@ -2377,6 +2424,7 @@ export class SubscriptionsService {
         id: row.invoiceId,
         amount: row.invoiceAmount,
         currency: row.invoiceCurrency,
+        subscriptionId: row.subscriptionId,
         subscription: { brandId: row.brandId },
       },
     };
@@ -2514,6 +2562,9 @@ export class SubscriptionsService {
           lastError: attention ? 'Provider refund needs attention.' : null,
         },
       });
+      if (processed) {
+        await this.postCaptureRefunded(tx, capture, capture.invoice.subscriptionId);
+      }
       await tx.operationalAlert.updateMany({
         where: { dedupeKey: `subscription-capture-${capture.reference}` },
         data: {

@@ -1,4 +1,4 @@
-import { assertActivePaystackOrigin, paystackMerchant, requirePaystackExecution } from '../common/utils/paystack-secret';
+import { assertActivePaystackOrigin, assertSandboxActor, paystackMerchant, requirePaystackExecution } from '../common/utils/paystack-secret';
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma, type BrandSubscriptionCheckoutCommand } from '@prisma/client';
 import { randomUUID } from 'crypto';
@@ -445,6 +445,7 @@ export class SubscriptionCheckoutCommands {
       assertActivePaystackOrigin(invoice);
       requirePaystackExecution('INITIALIZE');
       if (cmd.savedCardId) requirePaystackExecution('SAVED_CHARGE');
+      assertSandboxActor(cmd.actorId);
       const marked = await this.markDispatched(id, leaseToken, cmd);
       if (marked === 'CARD_CHANGED') {
         await this.finish(

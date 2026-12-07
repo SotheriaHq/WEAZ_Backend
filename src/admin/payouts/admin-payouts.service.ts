@@ -1544,6 +1544,13 @@ export class AdminPayoutsService {
     }
 
     if (
+      nextStatus === PayoutStatus.RECONCILIATION_REVIEW &&
+      current.providerTransferReversedAt
+    ) {
+      await this.ledgerService.postPayoutReversed(tx, current);
+    }
+
+    if (
       nextStatus === PayoutStatus.REJECTED &&
       previous.status !== PayoutStatus.REJECTED
     ) {

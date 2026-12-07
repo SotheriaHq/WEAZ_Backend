@@ -75,4 +75,14 @@ export class AdminOrderController {
   ) {
     return this.refunds.reconcile(refundId, dto.providerRefundId, req.user.id);
   }
+
+  @Post('refunds/:refundId/resubmit')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  async resubmitRefund(
+    @Param('refundId', ParseUUIDPipe) refundId: string,
+    @Req() req: Request & { user: { id: string } },
+  ) {
+    return this.refunds.resubmit(refundId, req.user.id, req);
+  }
 }

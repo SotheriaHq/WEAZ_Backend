@@ -1,0 +1,573 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { Client } = require('pg');
+const { PrismaClient, Prisma } = require('@prisma/client');
+const { PrismaPg } = require('@prisma/adapter-pg');
+require('dotenv').config({ quiet: true });
+require('ts-node').register({ transpileOnly: true });
+require('tsconfig-paths/register');
+const { LedgerService } = require('../src/finance/ledger.service');
+const { SettlementSnapshotService } = require('../src/finance/settlement-snapshot.service');
+const { SettlementCalculatorService } = require('../src/finance/settlement-calculator.service');
+const { SettlementPolicyService } = require('../src/finance/settlement-policy.service');
+const { CommissionService } = require('../src/finance/commission.service');
+const { StandardOrderEscrowService } = require('../src/finance/standard-order-escrow.service');
+const { BrandBalanceService } = require('../src/finance/brand-balance.service');
+const { ReconciliationService } = require('../src/finance/reconciliation.service');
+const { RefundProviderClient } = require('../src/finance/refund-provider.client');
+const { ExcessCaptureRefundsService } = require('../src/finance/excess-capture-refunds.service');
+const { readCheckoutStockBalance } = require('../src/payment/checkout-stock-balance-query');
+
+const ROLLBACK = Symbol('rollback');
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
+
+function sandboxEnvironment(refundEnabled) {
+  for (const key of [
+    'PAYSTACK_SECRET',
+    'PAYSTACK_SECRET_API',
+    'PAYSTACK_TEST_SECRET_API',
+    'PAYSTACK_HISTORICAL_SECRET_KEY',
+    'PAYSTACK_HISTORICAL_MERCHANT_ID',
+    'PAYSTACK_SANDBOX_ACTOR_IDS',
+  ])
+    delete process.env[key];
+  Object.assign(process.env, {
+    PAYSTACK_DEPLOYMENT: 'sit',
+    PAYSTACK_MERCHANT_ID: 'fixture-merchant',
+    PAYSTACK_SECRET_KEY: ['sk', 'test', 'f'.repeat(40)].join('_'),
+    PAYSTACK_EXECUTION_SUSPENDED: 'false',
+    PAYSTACK_REFUND_ENABLED: refundEnabled ? 'true' : 'false',
+  });
+}
+
+async function migrate(url) {
+  const code = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
+      cwd: path.resolve(__dirname, '..'),
+      env: { ...process.env, DATABASE_URL: url, THREADLY_PRISMA_SKIP_SEED: 'true' },
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  assert.equal(code, 0, 'Disposable migrations must succeed');
+}
+
+async function rolledBack(prisma, work) {
+  let result;
+  await prisma
+    .$transaction(
+      async (tx) => {
+        result = await work(tx);
+        throw ROLLBACK;
+      },
+      { timeout: 30000 },
+    )
+    .catch((error) => {
+      if (error !== ROLLBACK) throw error;
+    });
+  return result;
+}
+
+async function tableFingerprint(database) {
+  const client = new Client({ connectionString: database });
+  await client.connect();
+  try {
+    const tables = await client.query(
+      `SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename`,
+    );
+    const fingerprint = {};
+    for (const { tablename } of tables.rows) {
+      const row = await client.query(
+        `SELECT count(*)::text AS n, coalesce(md5(string_agg(md5(t::text), '' ORDER BY md5(t::text))), '') AS h FROM "public"."${tablename}" t`,
+      );
+      fingerprint[tablename] = `${row.rows[0].n}:${row.rows[0].h}`;
+    }
+    return fingerprint;
+  } finally {
+    await client.end();
+  }
+}
+
+async function main() {
+  const source = new URL(process.env.DATABASE_URL || '');
+  assert(['localhost', '127.0.0.1', '[::1]'].includes(source.hostname), 'Loopback database required');
+  const database = `aru_financial_settlement_${randomUUID().replaceAll('-', '')}`;
+  const adminUrl = new URL(source);
+  adminUrl.pathname = '/postgres';
+  const testUrl = new URL(source);
+  testUrl.pathname = `/${database}`;
+  testUrl.searchParams.set('options', '-c timezone=UTC');
+  const admin = new Client({ connectionString: adminUrl.toString() });
+  const evidence = { checkedAt: new Date().toISOString(), passed: false, cleanupPassed: false, cases: [] };
+  let created = false;
+  let prisma;
+  const savedEnv = { ...process.env };
+  await admin.connect();
+  try {
+    await admin.query(`CREATE DATABASE "${database}"`);
+    created = true;
+    await migrate(testUrl.toString());
+    prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: testUrl.toString(), max: 10 }) });
+    const ledger = new LedgerService(prisma);
+    const waitForBlocked = async () => {
+      for (let i = 0; i < 1000; i++) {
+        const result = await admin.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock'`,
+          [database],
+        );
+        if (result.rowCount) return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw Error('Expected the competing transaction to wait for a row lock');
+    };
+
+    const buyerId = randomUUID();
+    const ownerId = randomUUID();
+    const brandIds = [randomUUID(), randomUUID(), randomUUID()];
+    const brandOwners = brandIds.map((_, index) => (index === 0 ? ownerId : randomUUID()));
+    await prisma.user.createMany({
+      data: [buyerId, ...brandOwners].map((id) => ({ id, username: id, email: `${id}@example.invalid` })),
+    });
+    await prisma.brand.createMany({
+      data: brandIds.map((id, index) => ({ id, ownerId: brandOwners[index], name: `Settlement proof brand ${index}` })),
+    });
+    const products = brandIds.map((brandId) => ({
+      id: randomUUID(),
+      brandId,
+      name: 'Settlement proof product',
+      price: new Prisma.Decimal('100.00'),
+      totalStock: 10,
+    }));
+    await prisma.product.createMany({ data: products });
+    const variantId = randomUUID();
+    await prisma.productVariant.create({ data: { id: variantId, productId: products[0].id, stock: 5 } });
+
+    const session = (tx, status) =>
+      tx.checkoutSession.create({
+        data: {
+          id: randomUUID(),
+          buyerId,
+          idempotencyKey: randomUUID(),
+          subtotal: 100,
+          grandTotal: 100,
+          expiresAt: new Date(Date.now() + 3600000),
+          status,
+        },
+      });
+    const reservation = (tx, sessionId, status, extra = {}) =>
+      tx.inventoryReservation.create({
+        data: {
+          id: randomUUID(),
+          checkoutSessionId: sessionId,
+          productId: products[0].id,
+          quantity: 2,
+          expiresAt: new Date(Date.now() + 3600000),
+          status,
+          ...extra,
+        },
+      });
+    const forced = {
+      RESERVED_ON_DEAD_SESSION: async (tx) => reservation(tx, (await session(tx, 'EXPIRED')).id, 'RESERVED'),
+      RESERVED_AFTER_HOLD_RELEASE: async (tx) => {
+        const row = await session(tx, 'PAYMENT_PROCESSING');
+        await reservation(tx, row.id, 'RESERVED');
+        await tx.paymentAttempt.create({
+          data: {
+            buyerId,
+            provider: 'PAYSTACK',
+            providerMode: 'test',
+            paymentMethod: 'PAYSTACK',
+            status: 'FAILED',
+            reference: `stock-${randomUUID()}`,
+            amount: 100,
+            currency: 'NGN',
+            orderIds: [],
+            checkoutSessionId: row.id,
+            holdReleasedAt: new Date(),
+          },
+        });
+      },
+      RELEASED_ON_PAID_SESSION: async (tx) => reservation(tx, (await session(tx, 'PAID')).id, 'RELEASED'),
+      UNCOMMITTED_ON_COMPLETED_SESSION: async (tx) =>
+        reservation(tx, (await session(tx, 'COMPLETED')).id, 'RESERVED'),
+      RESERVED_PAST_MAX_HOLD: async (tx) =>
+        reservation(tx, (await session(tx, 'PENDING_PAYMENT')).id, 'RESERVED', {
+          createdAt: new Date(Date.now() - 48 * 3600000),
+        }),
+      NEGATIVE_PRODUCT_STOCK: async (tx) => {
+        await tx.$executeRawUnsafe(`ALTER TABLE "Product" DROP CONSTRAINT "Product_totalStock_nonnegative"`);
+        await tx.$executeRaw`UPDATE "Product" SET "totalStock" = -3 WHERE "_id" = ${products[1].id}::uuid`;
+      },
+      NEGATIVE_VARIANT_STOCK: async (tx) => {
+        await tx.$executeRawUnsafe(`ALTER TABLE "ProductVariant" DROP CONSTRAINT "ProductVariant_stock_nonnegative"`);
+        await tx.$executeRaw`UPDATE "ProductVariant" SET stock = -1 WHERE "_id" = ${variantId}::uuid`;
+      },
+    };
+    const baseline = await readCheckoutStockBalance(prisma);
+    assert.equal(baseline.balanced, true);
+    for (const [key, arrange] of Object.entries(forced)) {
+      const report = await rolledBack(prisma, async (tx) => {
+        await arrange(tx);
+        return readCheckoutStockBalance(tx);
+      });
+      assert.equal(report.balanced, false, `${key} must unbalance the report`);
+      const failing = report.checks.filter((check) => check.rows > 0).map((check) => check.key);
+      assert.deepEqual(failing, [key], `${key} must be the only failing check`);
+      const after = await readCheckoutStockBalance(prisma);
+      assert.equal(after.balanced, true, `${key} must pass again once the defect is gone`);
+    }
+    evidence.cases.push('each of the seven stock-balance checks fails alone on its forced defect, then passes');
+
+    const bounds = await rolledBack(prisma, async (tx) => {
+      for (const product of products) {
+        const row = await session(tx, 'CANCELLED');
+        for (let i = 0; i < 9; i++)
+          await tx.inventoryReservation.create({
+            data: {
+              id: randomUUID(),
+              checkoutSessionId: row.id,
+              productId: product.id,
+              quantity: 1,
+              expiresAt: new Date(Date.now() + 3600000),
+            },
+          });
+      }
+      return {
+        standard: await readCheckoutStockBalance(tx),
+        floor: await readCheckoutStockBalance(tx, new Date(), 0),
+        ceiling: await readCheckoutStockBalance(tx, new Date(), 1000),
+      };
+    });
+    const dead = (report) => report.checks.find((check) => check.key === 'RESERVED_ON_DEAD_SESSION');
+    assert.equal(dead(bounds.standard).rows, 27);
+    assert.equal(dead(bounds.standard).units, 27);
+    assert.equal(dead(bounds.standard).sampleIds.length, 20);
+    assert.equal(dead(bounds.floor).sampleIds.length, 1);
+    assert.equal(dead(bounds.ceiling).sampleIds.length, 27);
+    assert.equal(new Set(dead(bounds.ceiling).sampleIds).size, 27);
+    evidence.cases.push('27 defects across three brands report exact totals with samples bounded to 1..100 (default 20)');
+
+    const config = {
+      getNumber: async () => {
+        throw Error('Persisted fixture policy and rules must be selected');
+      },
+    };
+    await prisma.settlementPolicy.create({
+      data: {
+        orderType: 'STANDARD_ORDER',
+        scope: 'PLATFORM',
+        currency: 'NGN',
+        releaseMode: 'SPLIT_RELEASE',
+        upfrontReleaseEnabled: true,
+        upfrontReleasePercent: 30,
+        isDefault: true,
+        effectiveFrom: new Date('2000-01-01T00:00:00Z'),
+      },
+    });
+    await prisma.commissionRule.create({
+      data: {
+        name: 'Settlement proof',
+        scope: 'PLATFORM',
+        currency: 'NGN',
+        ratePercent: 10,
+        isDefault: true,
+        effectiveFrom: new Date('2000-01-01T00:00:00Z'),
+      },
+    });
+    const calculator = new SettlementCalculatorService(
+      new SettlementPolicyService(prisma, config),
+      new CommissionService(prisma, config),
+    );
+    const snapshots = new SettlementSnapshotService(prisma);
+    const brandBalance = new BrandBalanceService(prisma);
+    const escrow = new StandardOrderEscrowService(prisma, config, ledger, calculator, snapshots, brandBalance);
+    const raceBrand = brandIds[0];
+    const order = () => ({
+      id: randomUUID(),
+      brandId: raceBrand,
+      buyerId,
+      customerName: 'Settlement proof',
+      items: [],
+      totalAmount: new Prisma.Decimal(100),
+      currency: 'NGN',
+      paymentStatus: 'PAID',
+    });
+    const releasing = order();
+    const arriving = order();
+    await prisma.order.createMany({ data: [releasing, arriving] });
+    await prisma.$transaction((tx) => escrow.ensureHoldsForPaidOrders(tx, [releasing], 100, 'NGN'), {
+      timeout: 30000,
+    });
+    const paused = deferred();
+    const resume = deferred();
+    const pausingBalance = new BrandBalanceService(prisma);
+    const realLock = pausingBalance.lockBrand.bind(pausingBalance);
+    pausingBalance.lockBrand = async (tx, brandId) => {
+      paused.resolve();
+      await resume.promise;
+      return realLock(tx, brandId);
+    };
+    const releasingEscrow = new StandardOrderEscrowService(prisma, config, ledger, calculator, snapshots, pausingBalance);
+    const release = prisma.$transaction((tx) => releasingEscrow.releaseFinalPortionNow(tx, releasing.id), {
+      timeout: 30000,
+    });
+    await paused.promise;
+    const creation = prisma.$transaction(
+      (tx) => escrow.ensureHoldsForPaidOrders(tx, [arriving, releasing], 200, 'NGN'),
+      { timeout: 30000 },
+    );
+    try {
+      await waitForBlocked();
+    } finally {
+      resume.resolve();
+    }
+    await Promise.all([release, creation]);
+    for (const row of [releasing, arriving]) {
+      assert.equal(
+        await prisma.ledgerTransaction.count({
+          where: { type: 'PAYMENT_RECEIVED', referenceType: 'Order', referenceId: row.id },
+        }),
+        1,
+        'each hold books exactly one receipt',
+      );
+    }
+    assert.equal(
+      (await prisma.escrowHold.findUniqueOrThrow({ where: { orderId: releasing.id } })).status,
+      'RELEASED',
+    );
+    evidence.cases.push('hold creation replay and a concurrent final release on the same brand both commit without deadlock and with one receipt each');
+
+    const reconciliation = new ReconciliationService(prisma);
+    const [racePosition] = (await reconciliation.reconcileBrandPositions('proof')).filter(
+      (item) => item.detailsJson.brandId === raceBrand,
+    );
+    assert.equal(racePosition.status, 'MATCHED', JSON.stringify(racePosition));
+    const drifted = await rolledBack(prisma, async (tx) => {
+      await tx.$executeRaw`UPDATE "LedgerAccount" SET "currentBalance" = "currentBalance" + 0.01 WHERE code = ${`BRAND_WALLET:${raceBrand}`}`;
+      return (await new ReconciliationService(tx).reconcileBrandPositions('proof')).find(
+        (item) => item.detailsJson.brandId === raceBrand,
+      );
+    });
+    assert.equal(drifted.status, 'DISCREPANCY');
+    evidence.cases.push('brand position matches released escrow after the race and flags a one-kobo wallet drift');
+
+    const payoutBrand = brandIds[1];
+    const payout = await prisma.payout.create({
+      data: {
+        id: randomUUID(),
+        brandId: payoutBrand,
+        amount: new Prisma.Decimal('4000.00'),
+        currency: 'NGN',
+        status: 'PAID',
+        reference: `proof-${randomUUID()}`,
+      },
+    });
+    const walletBalance = async () =>
+      (
+        await prisma.ledgerAccount.findUnique({
+          where: { code_currency: { code: `BRAND_WALLET:${payoutBrand}`, currency: 'NGN' } },
+        })
+      )?.currentBalance.toFixed(2);
+    const inTx = (work) => prisma.$transaction(work, { timeout: 30000 });
+    const payoutItem = async () => {
+      const items = [];
+      const scoped = new ReconciliationService(prisma);
+      scoped.writeItems = async (rows) => items.push(...rows);
+      await scoped.reconcilePayouts('proof');
+      return items.find((item) => item.referenceId === payout.id);
+    };
+    await inTx((tx) => ledger.postPayoutDisbursed(tx, payout));
+    await inTx((tx) => ledger.postPayoutDisbursed(tx, payout));
+    assert.equal(await walletBalance(), '-4000.00');
+    assert.equal((await payoutItem()).status, 'MATCHED');
+    await prisma.payout.update({
+      where: { id: payout.id },
+      data: { status: 'RECONCILIATION_REVIEW', providerTransferReversedAt: new Date() },
+    });
+    await inTx((tx) => ledger.postPayoutReversed(tx, payout));
+    await inTx((tx) => ledger.postPayoutReversed(tx, payout));
+    assert.equal(await walletBalance(), '0.00');
+    assert.equal((await payoutItem()).status, 'MATCHED');
+    await prisma.payout.update({
+      where: { id: payout.id },
+      data: { status: 'PAID', providerTransferReversedAt: null },
+    });
+    await inTx((tx) => ledger.postPayoutDisbursed(tx, payout));
+    assert.equal(await walletBalance(), '-4000.00');
+    const repaid = await payoutItem();
+    assert.equal(repaid.status, 'MATCHED');
+    assert.equal(repaid.detailsJson.ledgerTransactionIds.length, 2);
+    assert.equal(repaid.detailsJson.reversalTransactionIds.length, 1);
+    const [payoutPosition] = (await reconciliation.reconcileBrandPositions('proof')).filter(
+      (item) => item.detailsJson.brandId === payoutBrand,
+    );
+    assert.equal(payoutPosition.status, 'MATCHED', JSON.stringify(payoutPosition));
+    evidence.cases.push('payout pay, duplicate pay, reversal, duplicate reversal and re-pay net correctly in the wallet, payout netting and brand position');
+
+    await inTx((tx) =>
+      ledger.postSubscriptionCaptureReceived(tx, {
+        captureId: randomUUID(),
+        subscriptionId: randomUUID(),
+        paymentReference: 'proof-sub-applied',
+        totalAmount: new Prisma.Decimal('15000.00'),
+        currency: 'NGN',
+        bucket: 'REVENUE',
+      }),
+    );
+    const compensated = { captureId: randomUUID(), subscriptionId: randomUUID(), paymentReference: 'proof-sub-unapplied', totalAmount: new Prisma.Decimal('15000.00'), currency: 'NGN' };
+    await inTx((tx) => ledger.postSubscriptionCaptureReceived(tx, { ...compensated, bucket: 'UNAPPLIED' }));
+    await inTx((tx) => ledger.postSubscriptionCaptureReceived(tx, { ...compensated, bucket: 'UNAPPLIED' }));
+    await inTx((tx) => ledger.postSubscriptionCaptureRefunded(tx, compensated));
+    await inTx((tx) => ledger.postSubscriptionCaptureRefunded(tx, compensated));
+    const fee = { paymentAttemptId: randomUUID(), paymentReference: 'proof-fee', feeAmount: new Prisma.Decimal('150.50'), currency: 'NGN' };
+    await inTx((tx) => ledger.postPaymentProviderFee(tx, fee));
+    await inTx((tx) => ledger.postPaymentProviderFee(tx, fee));
+    const balanceOf = async (code) =>
+      (await prisma.ledgerAccount.findUnique({ where: { code_currency: { code, currency: 'NGN' } } }))?.currentBalance.toFixed(2);
+    assert.equal(await balanceOf('SYSTEM:SUBSCRIPTION_REVENUE'), '15000.00');
+    assert.equal(await balanceOf('SYSTEM:PAYMENT_PROCESSING_FEES'), '150.50');
+    assert.equal(
+      await prisma.ledgerTransaction.count({ where: { idempotencyKey: { startsWith: `ledger:subscription-capture:${compensated.captureId}` } } }),
+      2,
+    );
+    const unbalanced = await prisma.$queryRaw`
+      SELECT t.id FROM "LedgerTransaction" t JOIN "LedgerEntry" e ON e."transactionId" = t.id
+      GROUP BY t.id, t."totalAmount"
+      HAVING SUM(CASE WHEN e.direction = 'DEBIT' THEN e.amount ELSE 0 END) <> SUM(CASE WHEN e.direction = 'CREDIT' THEN e.amount ELSE 0 END)
+        OR SUM(CASE WHEN e.direction = 'DEBIT' THEN e.amount ELSE 0 END) <> t."totalAmount"`;
+    assert.equal(unbalanced.length, 0, 'every posting balances');
+    evidence.cases.push('subscription revenue, unapplied compensation, refund and provider fee postings balance and replay once');
+
+    sandboxEnvironment(true);
+    const captureAttempt = await prisma.paymentAttempt.create({
+      data: {
+        buyerId,
+        provider: 'PAYSTACK',
+        providerMode: 'test',
+        paystackMerchantId: 'fixture-merchant',
+        paystackEnvironment: 'test',
+        paymentMethod: 'PAYSTACK',
+        status: 'PAID',
+        reference: `proof-extra-${randomUUID()}`,
+        amount: 2500.5,
+        currency: 'NGN',
+        orderIds: [],
+      },
+    });
+    const captureEvidence = (transactionId, amountMinor) =>
+      prisma.paymentCaptureEvidence.create({
+        data: {
+          paymentAttemptId: captureAttempt.id,
+          provider: 'PAYSTACK',
+          environment: 'test',
+          paystackMerchantId: 'fixture-merchant',
+          providerTransactionId: transactionId,
+          reference: captureAttempt.reference,
+          currency: 'NGN',
+          amountMinor,
+          disposition: 'EXCESS_REVIEW',
+          discoverySource: 'settlement-proof',
+        },
+      });
+    const extra = await captureEvidence('7700001', 250050n);
+    const provider = new RefundProviderClient();
+    const providerRefund = (capture, target, state, note) => ({
+      id: '880001',
+      state,
+      rawStatus: state.toLowerCase(),
+      amount: target.amount,
+      currency: target.currency,
+      transactionReference: capture.reference,
+      transactionId: capture.providerTransactionId,
+      note: note ?? '',
+    });
+    let submissions = 0;
+    provider.verifyCapture = async () => undefined;
+    provider.submit = async (capture, target, note) => {
+      submissions += 1;
+      return providerRefund(capture, target, 'PENDING', note);
+    };
+    provider.fetch = async (capture) =>
+      providerRefund(capture, { amount: new Prisma.Decimal('2500.50'), currency: 'NGN' }, 'PROCESSED');
+    const refunds = new ExcessCaptureRefundsService(prisma, ledger, provider);
+    await refunds.requestRefund(extra.id, ownerId);
+    await refunds.requestRefund(extra.id, ownerId);
+    assert.equal(submissions, 1, 'a duplicate request never submits again');
+    assert.equal((await prisma.paymentCaptureRefund.findUniqueOrThrow({ where: { captureEvidenceId: extra.id } })).status, 'PROCESSING');
+    const polls = await Promise.allSettled([refunds.pollRefund(extra.id, ownerId), refunds.pollRefund(extra.id, ownerId)]);
+    assert.equal(polls.filter((result) => result.status === 'fulfilled').length >= 1, true);
+    for (const result of polls.filter((item) => item.status === 'rejected'))
+      assert.match(String(result.reason?.message), /ADDITIONAL_CAPTURE_(REFUND_IN_FLIGHT|POLL_NOT_APPLICABLE)/);
+    const settled = await prisma.paymentCaptureRefund.findUniqueOrThrow({ where: { captureEvidenceId: extra.id } });
+    assert.equal(settled.status, 'SETTLED');
+    assert.equal(
+      await prisma.ledgerTransaction.count({ where: { idempotencyKey: `ledger:excess-capture:${extra.id}:refund_settled` } }),
+      1,
+    );
+    assert.equal(
+      await prisma.ledgerTransaction.count({ where: { idempotencyKey: `ledger:excess-capture:${extra.id}:unapplied_received` } }),
+      1,
+    );
+    await assert.rejects(refunds.pollRefund(extra.id, ownerId), /POLL_NOT_APPLICABLE_IN_STATE_SETTLED/);
+    assert.equal(await balanceOf('SYSTEM:UNAPPLIED_CUSTOMER_FUNDS'), '0.00');
+
+    sandboxEnvironment(false);
+    const suspended = await captureEvidence('7700002', 1000n);
+    await refunds.requestRefund(suspended.id, ownerId);
+    const parked = await prisma.paymentCaptureRefund.findUniqueOrThrow({ where: { captureEvidenceId: suspended.id } });
+    assert.equal(parked.status, 'PENDING');
+    assert.equal(parked.leaseToken, null);
+    assert.equal(submissions, 1, 'suspended execution never reaches the provider');
+    const captureItems = await reconciliation.reconcileAdditionalCaptures('proof');
+    assert.equal(captureItems.find((item) => item.referenceId === extra.id).status, 'MATCHED');
+    assert.equal(captureItems.find((item) => item.referenceId === suspended.id).status, 'UNMATCHED_INTERNAL');
+    evidence.cases.push('additional-capture refund: duplicate request submits once, concurrent polls settle once with one clearing posting, suspended execution parks PENDING, reconciliation reports matched and open liabilities');
+
+    const before = await tableFingerprint(testUrl.toString());
+    const readOnly = await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+        const scoped = new ReconciliationService(tx);
+        return {
+          stock: await readCheckoutStockBalance(tx),
+          positions: await scoped.reconcileBrandPositions('proof'),
+          captures: await scoped.reconcileAdditionalCaptures('proof'),
+        };
+      },
+      { timeout: 30000 },
+    );
+    const after = await tableFingerprint(testUrl.toString());
+    assert.equal(readOnly.stock.balanced, true);
+    assert(readOnly.positions.length >= 2);
+    assert.deepEqual(after, before, 'read paths change no row in any table');
+    evidence.cases.push(`stock report, brand positions and additional-capture reads run inside READ ONLY with ${Object.keys(before).length} table checksums unchanged`);
+
+    evidence.passed = true;
+  } finally {
+    process.env = savedEnv;
+    await prisma?.$disconnect().catch(() => undefined);
+    if (created) {
+      await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+      const remaining = await admin.query(`SELECT 1 FROM pg_database WHERE datname=$1`, [database]);
+      evidence.cleanupPassed = remaining.rowCount === 0;
+    }
+    await admin.end();
+    process.stdout.write(`${JSON.stringify(evidence, null, 2)}\n`);
+  }
+  assert.equal(evidence.cleanupPassed, true, 'Disposable database must be dropped');
+}
+
+main().catch((error) => {
+  process.stderr.write(`${error?.stack ?? error}\n`);
+  process.exitCode = 1;
+});

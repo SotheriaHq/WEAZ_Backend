@@ -839,4 +839,165 @@ describe('SubscriptionsService boundary and payment invariants', () => {
     );
     expect(prisma.brandSubscription.update).toHaveBeenCalledTimes(1);
   });
+
+  describe('subscription ledger recognition (PAY-P06-F003)', () => {
+    let ledger: any;
+    const paidInvoice = (status: string, periodStart = now) => ({
+      id: 'invoice-one',
+      subscriptionId: 'sub-current',
+      reference: 'wzsub-abc',
+      amount: 10000,
+      currency: 'NGN',
+      status,
+      subscription: current(),
+      ...origin,
+      purpose: 'RENEWAL',
+      periodStart,
+      periodEnd: new Date(periodStart.getTime() + 31 * 86_400_000),
+    });
+    const verified = (reference: string) => ({
+      reference,
+      status: 'success',
+      domain: 'test',
+      amount: 1_000_000,
+      currency: 'NGN',
+      id: 123,
+      paid_at: now.toISOString(),
+      customer: { email: 'brand@example.com' },
+    });
+    const arrange = (invoice: any, reference: string) => {
+      prisma.brandSubscriptionInvoice.findUnique.mockResolvedValue(invoice);
+      prisma.brandSubscriptionInvoice.findUniqueOrThrow.mockResolvedValue(invoice);
+      prisma.brandSubscriptionPaymentCapture.findUnique.mockResolvedValue(null);
+      prisma.brandSubscriptionPaymentCapture.create.mockImplementation(
+        async ({ data }: any) => ({ id: 'capture-new', ...data }),
+      );
+      paystack.verify.mockResolvedValue(verified(reference));
+    };
+
+    beforeEach(() => {
+      ledger = {
+        postSubscriptionCaptureReceived: jest.fn(),
+        postSubscriptionCaptureRefunded: jest.fn(),
+      };
+      (service as any).ledger = ledger;
+    });
+
+    it('recognises a confirmed entitlement payment as subscription revenue', async () => {
+      prisma.$queryRaw.mockImplementation(async (query: any) =>
+        query.sql?.includes('FROM "BrandSubscriptionInvoice" i')
+          ? invoiceRows(query)
+          : [{ ownerId: 'owner', email: 'brand@example.com' }],
+      );
+      prisma.brand.findUnique.mockResolvedValue({ ownerId: 'owner', owner: { email: 'brand@example.com' } });
+      arrange(paidInvoice('PENDING'), 'wzsub-abc');
+
+      await service.handleProviderCharge('wzsub-abc', merchant);
+
+      expect(ledger.postSubscriptionCaptureReceived).toHaveBeenCalledTimes(1);
+      expect(ledger.postSubscriptionCaptureReceived).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({
+          captureId: 'capture-new',
+          subscriptionId: 'sub-current',
+          paymentReference: 'wzsub-abc',
+          totalAmount: 10000,
+          currency: 'NGN',
+          bucket: 'REVENUE',
+        }),
+      );
+    });
+
+    it('holds a duplicate capture on a paid invoice as unapplied customer funds', async () => {
+      arrange(paidInvoice('PAID'), 'wzsub-abc-a2');
+
+      await service.handleProviderCharge('wzsub-abc-a2', merchant);
+
+      expect(ledger.postSubscriptionCaptureReceived).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({ paymentReference: 'wzsub-abc-a2', bucket: 'UNAPPLIED' }),
+      );
+    });
+
+    it('holds a late renewal capture as unapplied customer funds', async () => {
+      arrange(paidInvoice('PENDING', new Date('2026-10-01T00:00:00Z')), 'wzsub-abc');
+
+      await service.handleProviderCharge('wzsub-abc', merchant);
+
+      expect(ledger.postSubscriptionCaptureReceived).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({ bucket: 'UNAPPLIED' }),
+      );
+    });
+
+    it('posts nothing when a capture is replayed', async () => {
+      arrange(paidInvoice('PAID'), 'wzsub-abc');
+      prisma.brandSubscriptionPaymentCapture.findUnique.mockResolvedValue({
+        id: 'capture-old',
+        status: 'APPLIED',
+      });
+
+      await service.handleProviderCharge('wzsub-abc', merchant);
+
+      expect(prisma.brandSubscriptionPaymentCapture.create).not.toHaveBeenCalled();
+      expect(ledger.postSubscriptionCaptureReceived).not.toHaveBeenCalled();
+    });
+
+    it('reverses the capture booking only when the provider refund is processed', async () => {
+      const capture = {
+        id: 'capture-one',
+        reference: 'wzsub-abc-a2',
+        amount: 10000,
+        currency: 'NGN',
+        status: 'REFUND_PROCESSING',
+        providerRefundId: '555',
+        providerTransactionId: '123',
+        invoice: { id: 'invoice-one', subscriptionId: 'sub-current', subscription: current() },
+      };
+      prisma.brandSubscriptionPaymentCapture.findMany.mockResolvedValue([{ id: capture.id }]);
+      prisma.brandSubscriptionPaymentCapture.updateMany.mockResolvedValue({ count: 1 });
+      prisma.$queryRaw.mockImplementation(async (query: any) =>
+        query.sql?.includes('FROM "BrandSubscriptionPaymentCapture"')
+          ? [
+              {
+                ...capture,
+                invoiceId: capture.invoice.id,
+                invoiceAmount: 10000,
+                invoiceCurrency: 'NGN',
+                subscriptionId: 'sub-current',
+                brandId: current().brandId,
+              },
+            ]
+          : [],
+      );
+      paystack.verifyRefund.mockResolvedValueOnce({
+        id: 555,
+        transaction: 123,
+        amount: 1_000_000,
+        currency: 'NGN',
+        status: 'pending',
+      });
+      await (service as any).processCompensations(now);
+      expect(ledger.postSubscriptionCaptureRefunded).not.toHaveBeenCalled();
+
+      paystack.verifyRefund.mockResolvedValueOnce({
+        id: 555,
+        transaction: 123,
+        amount: 1_000_000,
+        currency: 'NGN',
+        status: 'processed',
+      });
+      await (service as any).processCompensations(now);
+      expect(ledger.postSubscriptionCaptureRefunded).toHaveBeenCalledTimes(1);
+      expect(ledger.postSubscriptionCaptureRefunded).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({
+          captureId: 'capture-one',
+          subscriptionId: 'sub-current',
+          totalAmount: 10000,
+          currency: 'NGN',
+        }),
+      );
+    });
+  });
 });

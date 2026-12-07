@@ -33,6 +33,7 @@ describe('AdminPayoutsService', () => {
 
   const ledgerService = {
     postPayoutDisbursed: jest.fn(),
+    postPayoutReversed: jest.fn(),
   } as any;
 
   const financialDocumentsService = {
@@ -789,6 +790,77 @@ describe('AdminPayoutsService', () => {
       expect.objectContaining({ data: { payoutId: null } }),
     );
     expect(ledgerService.postPayoutDisbursed).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts a compensating ledger reversal when a paid transfer is reversed, once per reversal event (PAY-P06-F001)', async () => {
+    const reversedAt = new Date('2026-12-07T10:00:00Z');
+    const payoutUpdate = jest.fn().mockResolvedValue({
+      id: 'p_paid',
+      brandId: 'brand_1',
+      status: PayoutStatus.RECONCILIATION_REVIEW,
+      amount: 7500,
+      currency: 'NGN',
+      providerTransferReference: 'aru-payout-p_paid',
+      providerTransferCode: 'TRF_paid',
+      providerTransferReversedAt: reversedAt,
+    });
+    const tx: any = {
+      payout: { update: payoutUpdate },
+      payoutEvent: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({}),
+      },
+    };
+    const paidPayout = {
+      id: 'p_paid',
+      brandId: 'brand_1',
+      status: PayoutStatus.PAID,
+      amount: 7500,
+      currency: 'NGN',
+      providerTransferReference: 'aru-payout-p_paid',
+      providerTransferCode: 'TRF_paid',
+      providerRecipientCode: 'RCP_1',
+      providerTransferReversedAt: null,
+    };
+    const reversedPayload = {
+      reference: 'aru-payout-p_paid',
+      transfer_code: 'TRF_paid',
+      recipient: 'RCP_1',
+      amount: 750000,
+      currency: 'NGN',
+      status: 'reversed',
+    };
+
+    const result = await (service as any).applyProviderTransferSync(
+      tx,
+      paidPayout,
+      reversedPayload,
+      'provider-webhook',
+      'transfer.reversed',
+      'corr-reversal-1',
+    );
+
+    expect(result.status).toBe(PayoutStatus.RECONCILIATION_REVIEW);
+    expect(ledgerService.postPayoutReversed).toHaveBeenCalledTimes(1);
+    expect(ledgerService.postPayoutReversed).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ id: 'p_paid', brandId: 'brand_1' }),
+    );
+    expect(ledgerService.postPayoutDisbursed).not.toHaveBeenCalled();
+  });
+
+  it('does not post a ledger reversal for a transition that has no recorded reversal', async () => {
+    const tx: any = {
+      customOrderLedgerAllocation: { updateMany: jest.fn() },
+    };
+    await (service as any).applyPayoutStatusSideEffects(
+      tx,
+      { id: 'p_1', status: PayoutStatus.PROCESSING },
+      { id: 'p_1', status: PayoutStatus.FAILED, providerTransferReversedAt: null },
+      new Date(),
+      PayoutStatus.FAILED,
+    );
+    expect(ledgerService.postPayoutReversed).not.toHaveBeenCalled();
   });
 
   it('blocks manual RECONCILIATION_REVIEW -> FAILED and FAILED -> REJECTED when confirmed external transfer success exists, while permitting legitimate FAILED -> REJECTED', async () => {

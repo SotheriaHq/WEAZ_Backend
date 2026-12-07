@@ -37,6 +37,7 @@ import {
   UpdateCommissionRuleDto,
 } from './commission-rule.dto';
 import {
+  AdditionalCaptureReconcileDto,
   AdminOptionalReasonDto,
   AdminRequiredNoteDto,
   AdminRequiredReasonDto,
@@ -453,6 +454,65 @@ export class AdminFinanceController {
   pollLateCaptureRefund(@Param('id') id: string, @Req() req: Request) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
     return this.financeService.pollLateCaptureRecoveryRefund(id, actorId, req);
+  }
+
+  @Get('additional-captures')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
+  @Throttle({ default: { limit: 40, ttl: 60000 } })
+  listAdditionalCaptures(
+    @Query('status') status?: string,
+    @Query('take') take?: string,
+  ) {
+    return this.financeService.listAdditionalCaptures({
+      status,
+      take: take ? queryLimit(take, { max: 100, name: 'take' }) : undefined,
+    });
+  }
+
+  @Get('additional-captures/:id')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
+  getAdditionalCapture(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.financeService.getAdditionalCapture(id);
+  }
+
+  @Post('additional-captures/:id/refund')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  refundAdditionalCapture(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: LateCaptureRefundDto,
+    @Req() req: Request,
+  ) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.refundAdditionalCapture(id, actorId, req, dto);
+  }
+
+  @Post('additional-captures/:id/poll-refund')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  pollAdditionalCaptureRefund(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: Request,
+  ) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.pollAdditionalCaptureRefund(id, actorId);
+  }
+
+  @Post('additional-captures/:id/reconcile')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  reconcileAdditionalCaptureRefund(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: AdditionalCaptureReconcileDto,
+    @Req() req: Request,
+  ) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.reconcileAdditionalCaptureRefund(
+      id,
+      dto.providerRefundId,
+      actorId,
+      req,
+    );
   }
 
   @Post('late-captures/:id/reconcile')
