@@ -1,6 +1,7 @@
 import { AdminPayoutsService } from './admin-payouts.service';
 import { createSecurityLease, securityRequestContext } from 'src/auth/access/security-request-context';
 import type { AdaptiveOperation } from 'src/auth/access/adaptive-access.service';
+import * as destinationOwnership from 'src/payout/destination-ownership/destination-ownership.store';
 
 const token = '11111111-1111-4111-8111-111111111111';
 const operation = (): AdaptiveOperation => ({
@@ -19,7 +20,10 @@ function setup(owned = true) {
   const update = jest.fn(async () => payout);
   const query = jest.fn(async (_sql, ...values) => owned && values[0] === payout.id && values[1] === token ? [{ id: payout.id }] : []);
   const execute = jest.fn(async () => owned ? 1 : 0);
-  const tx = { payout: { findUnique: jest.fn(async () => payout), update }, $queryRaw: query, $executeRaw: execute };
+  const account = { status: 'ACTIVE', destinationRevision: null, transferRecipientActive: true,
+    transferRecipientCode: payout.providerRecipientCode };
+  const tx = { payout: { findUnique: jest.fn(async () => payout), update }, $queryRaw: query, $executeRaw: execute,
+    storePaymentAccount: { findUnique: jest.fn(async () => account) } };
   const transaction = jest.fn(async (work) => {
     expect(securityRequestContext.getStore()).toBeUndefined();
     return work(tx);
@@ -39,7 +43,8 @@ function setup(owned = true) {
   const providerStarted = new Promise<void>((resolve) => { started = resolve; });
   const pending = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
   const provider = jest.spyOn(service as any, 'callPaystack').mockImplementation(() => { started(); return pending; });
-  return { payout, service, complete, fail, provider, providerStarted, loseFence: () => { owned = false; }, transaction, apply, query, update, execute, event };
+  jest.spyOn(destinationOwnership, 'assertDestinationEligible').mockResolvedValue(undefined as any);
+  return { account, payout, service, complete, fail, provider, providerStarted, loseFence: () => { owned = false; }, transaction, apply, query, update, execute, event };
 }
 
 describe('committed payout provider outcome authority', () => {
@@ -100,6 +105,13 @@ describe('committed payout provider outcome authority', () => {
       const fixture = setup(); const init = command(); Object.assign(init.bodyJson, patch);
       await expect((fixture.service as any).executeTransferIntent('payout', token, '/transfer', init, 'provider-initiate'))
         .rejects.toMatchObject({ status: 409 });
+      expect(fixture.provider).not.toHaveBeenCalled();
+    });
+  it.each([{ status: 'SUSPENDED' }, { transferRecipientActive: false }, { transferRecipientCode: 'RCP_other' }])
+    ('refuses the transfer when the destination changed after approval %j', async (patch) => {
+      const fixture = setup(); Object.assign(fixture.account, patch);
+      await expect((fixture.service as any).executeTransferIntent('payout', token, '/transfer', command(), 'provider-initiate'))
+        .rejects.toMatchObject({ response: { code: 'PAYOUT_DESTINATION_CHANGED' } });
       expect(fixture.provider).not.toHaveBeenCalled();
     });
 });

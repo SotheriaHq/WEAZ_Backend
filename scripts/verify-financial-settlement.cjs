@@ -78,6 +78,25 @@ async function rolledBack(prisma, work) {
   return result;
 }
 
+const STAGE_PAGES = {
+  BRAND_POSITIONS: 'pageBrandPositions',
+  PAYOUTS: 'pagePayouts',
+  ADDITIONAL_CAPTURES: 'pageAdditionalCaptures',
+};
+
+async function stageItems(client, stage) {
+  const service = new ReconciliationService(client);
+  const run = { id: randomUUID(), scope: 'LEDGER_INTEGRITY', cutoffAt: new Date() };
+  const items = [];
+  let cursor = null;
+  do {
+    const page = await service[STAGE_PAGES[stage]](client, run, cursor);
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return items;
+}
+
 async function tableFingerprint(database) {
   const client = new Client({ connectionString: database });
   await client.connect();
@@ -347,14 +366,13 @@ async function main() {
     );
     evidence.cases.push('hold creation replay and a concurrent final release on the same brand both commit without deadlock and with one receipt each');
 
-    const reconciliation = new ReconciliationService(prisma);
-    const [racePosition] = (await reconciliation.reconcileBrandPositions('proof')).filter(
+    const [racePosition] = (await stageItems(prisma, 'BRAND_POSITIONS')).filter(
       (item) => item.detailsJson.brandId === raceBrand,
     );
     assert.equal(racePosition.status, 'MATCHED', JSON.stringify(racePosition));
     const drifted = await rolledBack(prisma, async (tx) => {
       await tx.$executeRaw`UPDATE "LedgerAccount" SET "currentBalance" = "currentBalance" + 0.01 WHERE code = ${`BRAND_WALLET:${raceBrand}`}`;
-      return (await new ReconciliationService(tx).reconcileBrandPositions('proof')).find(
+      return (await stageItems(tx, 'BRAND_POSITIONS')).find(
         (item) => item.detailsJson.brandId === raceBrand,
       );
     });
@@ -380,10 +398,7 @@ async function main() {
       )?.currentBalance.toFixed(2);
     const inTx = (work) => prisma.$transaction(work, { timeout: 30000 });
     const payoutItem = async () => {
-      const items = [];
-      const scoped = new ReconciliationService(prisma);
-      scoped.writeItems = async (rows) => items.push(...rows);
-      await scoped.reconcilePayouts('proof');
+      const items = await stageItems(prisma, 'PAYOUTS');
       return items.find((item) => item.referenceId === payout.id);
     };
     await inTx((tx) => ledger.postPayoutDisbursed(tx, payout));
@@ -408,7 +423,7 @@ async function main() {
     assert.equal(repaid.status, 'MATCHED');
     assert.equal(repaid.detailsJson.ledgerTransactionIds.length, 2);
     assert.equal(repaid.detailsJson.reversalTransactionIds.length, 1);
-    const [payoutPosition] = (await reconciliation.reconcileBrandPositions('proof')).filter(
+    const [payoutPosition] = (await stageItems(prisma, 'BRAND_POSITIONS')).filter(
       (item) => item.detailsJson.brandId === payoutBrand,
     );
     assert.equal(payoutPosition.status, 'MATCHED', JSON.stringify(payoutPosition));
@@ -528,7 +543,7 @@ async function main() {
     assert.equal(parked.status, 'PENDING');
     assert.equal(parked.leaseToken, null);
     assert.equal(submissions, 1, 'suspended execution never reaches the provider');
-    const captureItems = await reconciliation.reconcileAdditionalCaptures('proof');
+    const captureItems = await stageItems(prisma, 'ADDITIONAL_CAPTURES');
     assert.equal(captureItems.find((item) => item.referenceId === extra.id).status, 'MATCHED');
     assert.equal(captureItems.find((item) => item.referenceId === suspended.id).status, 'UNMATCHED_INTERNAL');
     evidence.cases.push('additional-capture refund: duplicate request submits once, concurrent polls settle once with one clearing posting, suspended execution parks PENDING, reconciliation reports matched and open liabilities');
@@ -537,11 +552,10 @@ async function main() {
     const readOnly = await prisma.$transaction(
       async (tx) => {
         await tx.$executeRaw`SET TRANSACTION READ ONLY`;
-        const scoped = new ReconciliationService(tx);
         return {
           stock: await readCheckoutStockBalance(tx),
-          positions: await scoped.reconcileBrandPositions('proof'),
-          captures: await scoped.reconcileAdditionalCaptures('proof'),
+          positions: await stageItems(tx, 'BRAND_POSITIONS'),
+          captures: await stageItems(tx, 'ADDITIONAL_CAPTURES'),
         };
       },
       { timeout: 30000 },
