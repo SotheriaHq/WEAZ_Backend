@@ -25,7 +25,7 @@ export function isPaystackTransactionNotFound(status: number, body: unknown): bo
     (status === 400 || status === 404) &&
     record?.status === false &&
     typeof record.message === 'string' &&
-    /transaction reference not found/i.test(record.message)
+    /transaction.*not found|invalid transaction reference/i.test(record.message)
   );
 }
 

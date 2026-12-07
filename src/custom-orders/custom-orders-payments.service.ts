@@ -148,6 +148,18 @@ export class CustomOrdersPaymentsService {
       nextStatus === 'PAID' ? { ownerId: order.brandOwnerId } : null;
 
     const transitionResult = await this.prisma.$transaction(async (tx) => {
+      const [currentOrder] = await tx.$queryRaw<
+        Array<{
+          status: CustomOrderStatus;
+          paymentStatus: PaymentStatus;
+          currency: string;
+          buyerPriceSummaryJson: Prisma.JsonValue;
+          cancelledAt: Date | null;
+        }>
+      >`SELECT status, "paymentStatus", currency, "buyerPriceSummaryJson", "cancelledAt" FROM "CustomOrder" WHERE id = ${customOrderId}::uuid AND "buyerId" = ${userId}::uuid FOR UPDATE`;
+      if (!currentOrder) {
+        throw new NotFoundException('Custom order not found');
+      }
       const lockedAttempt = await lockPaymentAttempt(tx, dto.reference);
 
       if (
@@ -166,6 +178,59 @@ export class CustomOrdersPaymentsService {
         return {
           attempt: lockedAttempt,
           transitionedToPaid: false,
+          capturedWithoutObligation: false,
+        };
+      }
+
+      if (!this.isCustomOrderStillPayable(currentOrder, attempt)) {
+        const capturedWithoutObligation = nextStatus === 'PAID';
+        const conflictStatus = capturedWithoutObligation ? 'CANCELLED' : nextStatus;
+        const conflictTerminal = ['FAILED', 'CANCELLED', 'EXPIRED'].includes(conflictStatus);
+        const updated = await tx.paymentAttempt.update({
+          where: { reference: dto.reference },
+          data: {
+            status: conflictStatus,
+            finalizedAt: conflictTerminal ? now : lockedAttempt.finalizedAt,
+            lastVerifiedAt: now,
+            providerReference:
+              resolvedVerification.providerReference ??
+              lockedAttempt.providerReference,
+            providerChannel:
+              resolvedVerification.providerChannel ??
+              lockedAttempt.providerChannel ??
+              lockedAttempt.channel,
+            responseSnapshot: {
+              ...(this.asObject(lockedAttempt.responseSnapshot) ?? {}),
+              ...(resolvedVerification.responseSnapshotPatch ?? {}),
+              customOrderStateChangedAt: now.toISOString(),
+              customOrderStatusAtVerification: currentOrder.status,
+            } as Prisma.InputJsonValue,
+            failureCode: capturedWithoutObligation
+              ? 'CUSTOM_ORDER_STATE_CHANGED'
+              : failureState.failureCode,
+            failureMessage: capturedWithoutObligation
+              ? 'The custom order changed before this payment was confirmed. Finance will review and refund or reconcile it.'
+              : failureState.failureMessage,
+          },
+        });
+        await tx.paymentEvent.create({
+          data: {
+            paymentAttemptId: updated.id,
+            type: 'CUSTOM_ORDER_STATE_CHANGED_BEFORE_SETTLEMENT',
+            source: 'verify',
+            payload: {
+              providerStatus: nextStatus,
+              orderStatus: currentOrder.status,
+              orderPaymentStatus: currentOrder.paymentStatus,
+              customOrderId,
+              subjectType: PaymentSubjectType.CUSTOM_ORDER,
+            },
+          },
+        });
+        return {
+          attempt: updated,
+          transitionedToPaid: false,
+          capturedWithoutObligation,
         };
       }
 
@@ -327,10 +392,19 @@ export class CustomOrdersPaymentsService {
       return {
         attempt: updated,
         transitionedToPaid: nextStatus === 'PAID',
+        capturedWithoutObligation: false,
       };
     });
 
     const updatedAttempt = transitionResult.attempt;
+
+    if (transitionResult.capturedWithoutObligation) {
+      await this.paymentService.recordCaptureWithoutObligation(
+        updatedAttempt as any,
+        resolvedVerification,
+        'custom-order-verify',
+      );
+    }
 
     if (transitionResult.transitionedToPaid) {
       await this.paymentService.rememberVerifiedCheckoutCard(
@@ -1285,6 +1359,35 @@ export class CustomOrdersPaymentsService {
           }
         : {}),
     };
+  }
+
+  private isCustomOrderStillPayable(
+    order: {
+      status: CustomOrderStatus;
+      paymentStatus: PaymentStatus;
+      currency: string;
+      buyerPriceSummaryJson: Prisma.JsonValue;
+      cancelledAt: Date | null;
+    },
+    attempt: { amount: Prisma.Decimal | number | string; currency: string },
+  ) {
+    if (
+      order.status !== CustomOrderStatus.PENDING_PAYMENT ||
+      order.cancelledAt ||
+      order.paymentStatus === PaymentStatus.PAID
+    ) {
+      return false;
+    }
+    const currency = String(order.currency || '').trim().toUpperCase();
+    const total = Number(
+      (order.buyerPriceSummaryJson as Record<string, unknown> | null)?.grandTotal ?? 0,
+    );
+    return (
+      Number.isFinite(total) &&
+      total > 0 &&
+      currency === String(attempt.currency || '').trim().toUpperCase() &&
+      minorUnitsEqual(attempt.amount, total, currency)
+    );
   }
 
   private mapAttemptStatusToPaymentStatus(status: string) {

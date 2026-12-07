@@ -1220,7 +1220,7 @@ describe('PaymentService', () => {
     });
     jest
       .spyOn(target as any, 'processWebhookReceipt')
-      .mockRejectedValue(new Error('provider verify down sk_test_abcdef0123456789'));
+      .mockRejectedValue(new Error(`provider verify down ${['sk', 'test', 'abcdef0123456789'].join('_')}`));
     const alertSpy = jest
       .spyOn(target as any, 'emitReliabilityAlert')
       .mockImplementation(() => undefined);

@@ -54,6 +54,16 @@ describe('custom-order capture admission transaction', () => {
         if (sql.includes('FROM "PaymentAttempt"'))
           return [{ ...attempt, status: pending.attemptStatus }];
         if (sql.includes('FROM "CheckoutSession"')) return [session];
+        if (sql.includes('"paymentStatus", currency, "buyerPriceSummaryJson"'))
+          return [
+            {
+              status: 'PENDING_PAYMENT',
+              paymentStatus: 'PENDING',
+              currency: order.currency,
+              buyerPriceSummaryJson: order.buyerPriceSummaryJson,
+              cancelledAt: null,
+            },
+          ];
         throw new Error(`Unexpected transactional admission query: ${sql}`);
       }),
       paymentAttempt: {

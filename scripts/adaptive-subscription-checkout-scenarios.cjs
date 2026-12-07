@@ -55,6 +55,7 @@ module.exports = async ({ prisma, createAdmitted, record }) => {
     const charge = path.endsWith('charge_authorization');
     const row = {
       reference,
+      domain: 'test',
       status: charge ? 'success' : 'pending',
       amount: body.amount,
       currency: body.currency,

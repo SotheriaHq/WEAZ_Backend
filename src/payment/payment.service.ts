@@ -3441,6 +3441,29 @@ export class PaymentService implements OnModuleInit {
     };
   }
 
+  async recordCaptureWithoutObligation(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    verification: {
+      eventPayload?: Record<string, unknown> | null;
+      responseSnapshotPatch?: Record<string, any> | null;
+      providerTransactionId?: string | null;
+    },
+    discoverySource: string,
+  ): Promise<void> {
+    const transactionId = verification.providerTransactionId ?? null;
+    await this.recordLatePaymentOnTerminalAttempt(
+      attempt,
+      String(attempt.provider || '').trim().toUpperCase(),
+      this.asObject(verification.eventPayload),
+      verification.responseSnapshotPatch?.providerVerificationAmount ?? null,
+      verification.responseSnapshotPatch?.providerVerificationCurrency ?? null,
+      transactionId,
+      `${discoverySource}:${attempt.reference}:${transactionId ?? 'paid'}`,
+      attempt.correlationId ?? `${discoverySource}-${attempt.reference}`,
+      discoverySource,
+    );
+  }
+
   async getWebhookReceiptHealth(): Promise<{
     due: number;
     leased: number;
