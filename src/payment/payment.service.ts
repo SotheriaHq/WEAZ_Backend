@@ -123,6 +123,7 @@ import {
   SavedPaymentCardSummary,
   PaymentVerifyResult,
   SimulatePaymentAttemptDto,
+  UnifiedCheckoutQuote,
   ValidatePaymentCardDto,
   VerifyPaymentDto,
 } from './payment.types';
@@ -368,6 +369,7 @@ const CARD_VALIDATION_SESSION_METHOD = 'POST';
 const CARD_VALIDATION_SESSION_PATH = '/payment/cards/validate';
 const CARD_VALIDATION_SESSION_KEY_PREFIX = 'payment:card-validation:';
 const DEFAULT_CARD_VALIDATION_TTL_MINUTES = 20;
+const UNIFIED_QUOTE_TTL_MS = 15 * 60 * 1000;
 const PAYMENT_VALIDATION_GATE_FLAG = 'PAYMENT_VALIDATION_GATE_ENABLED';
 const PAYMENT_SAVED_METHODS_SECRET = 'PAYMENT_SAVED_METHODS_SECRET';
 
@@ -659,6 +661,7 @@ export class PaymentService implements OnModuleInit {
                   .toUpperCase(),
                 savedCardId: this.resolveSavedCardIdForSnapshot(paymentData),
               });
+              this.assertAcceptedCheckoutTotal(dto, currentSnapshot);
               if (
                 !this.doesSessionMatchUnifiedSnapshot(
                   existingSession,
@@ -816,6 +819,7 @@ export class PaymentService implements OnModuleInit {
         } = currentSnapshot;
         void standardSubtotal;
         void customSubtotal;
+        this.assertAcceptedCheckoutTotal(dto, currentSnapshot);
         if (grandTotal > MAX_CHECKOUT_TOTAL_NGN) {
           throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
         }
@@ -3196,9 +3200,13 @@ export class PaymentService implements OnModuleInit {
     }
 
     if (attempt.subjectType === PaymentSubjectType.CUSTOM_ORDER) {
-      throw new BadRequestException(
-        'This payment reference belongs to a custom order. Verify it through /custom-orders/payment/verify (or /custom-orders/:id/payment/verify if the order already exists).',
-      );
+      throw new BadRequestException({
+        code: 'PAYMENT_SUBJECT_CUSTOM_ORDER',
+        subjectType: PaymentSubjectType.CUSTOM_ORDER,
+        customOrderId: attempt.customOrderId ?? null,
+        message:
+          'This payment reference belongs to a custom order. Verify it through /custom-orders/payment/verify (or /custom-orders/:id/payment/verify if the order already exists).',
+      });
     }
 
     if (attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT) {
@@ -11483,6 +11491,165 @@ export class PaymentService implements OnModuleInit {
       country: String(shippingAddress.country ?? '').trim().toLowerCase(),
       phone: String(shippingAddress.phone ?? '').trim(),
     };
+  }
+
+  async quoteUnifiedCheckout(
+    userId: string,
+    shippingStateInput: string,
+  ): Promise<UnifiedCheckoutQuote> {
+    const shippingState = String(shippingStateInput ?? '').trim();
+    if (!shippingState) {
+      throw new BadRequestException('Shipping state is required');
+    }
+    const activeSession = await this.prisma.checkoutSession.findFirst({
+      where: {
+        buyerId: userId,
+        status: {
+          in: [
+            CheckoutSessionStatus.PENDING_PAYMENT,
+            CheckoutSessionStatus.PAYMENT_PROCESSING,
+          ],
+        },
+      },
+      select: {
+        inventoryReservations: {
+          where: { status: InventoryReservationStatus.RESERVED },
+          select: {
+            productId: true,
+            productVariantId: true,
+            reservedSize: true,
+            quantity: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const [standardLineDrafts, customLineResult] = await Promise.all([
+      this.loadUnifiedStandardLineDrafts(
+        userId,
+        this.buildActiveReservedAdjustments(activeSession),
+      ),
+      this.loadUnifiedCustomLineDrafts(userId),
+    ]);
+    const customLineDrafts = customLineResult.lines;
+    const quotedAt = new Date();
+    const expiresAt = new Date(quotedAt.getTime() + UNIFIED_QUOTE_TTL_MS);
+    if (standardLineDrafts.length === 0 && customLineDrafts.length === 0) {
+      return {
+        currency: SETTLEMENT_CURRENCY,
+        payable: false,
+        items: [],
+        standardSubtotal: 0,
+        customSubtotal: 0,
+        subtotal: 0,
+        shippingBrandCount: 0,
+        shippingRatePerBrand: this.resolveShippingCostForState(shippingState),
+        shippingCost: 0,
+        discountAmount: 0,
+        grandTotal: 0,
+        grandTotalMinor: 0,
+        exceedsCheckoutLimit: false,
+        blockedLines: customLineResult.blocked,
+        quotedAt: quotedAt.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+      };
+    }
+    const snapshot = this.computeUnifiedCheckoutSnapshot({
+      userId,
+      standardLineDrafts,
+      customLineDrafts,
+      shippingAddress: { state: shippingState },
+      shippingState,
+      paymentMethod: PaymentMethod.PENDING_SELECTION,
+      channel: '',
+      savedCardId: null,
+    });
+    const shippingBrandCount = new Set(
+      standardLineDrafts.map((line) => line.brandId),
+    ).size;
+    const exceedsCheckoutLimit = snapshot.grandTotal > MAX_CHECKOUT_TOTAL_NGN;
+    return {
+      currency: snapshot.currency,
+      payable: !exceedsCheckoutLimit,
+      items: [
+        ...standardLineDrafts.map((line) => ({
+          lineType: 'STANDARD_ITEM' as const,
+          lineId: line.cartItemId,
+          productId: line.productId,
+          brandId: line.brandId,
+          brandName: null,
+          name: line.productName,
+          thumbnail: line.thumbnail,
+          selectedSize: line.selectedSize,
+          selectedColor: line.selectedColor,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          lineTotal: line.lineTotal,
+        })),
+        ...customLineDrafts.map((line) => ({
+          lineType: 'CUSTOM_ORDER' as const,
+          lineId: line.sessionId,
+          productId: null,
+          brandId: null,
+          brandName: line.sourceBrandName,
+          name: line.sourceTitle,
+          thumbnail: line.sourcePrimaryMediaUrl,
+          selectedSize: null,
+          selectedColor: null,
+          quantity: 1,
+          unitPrice: line.unitPrice,
+          lineTotal: line.lineTotal,
+        })),
+      ],
+      standardSubtotal: snapshot.standardSubtotal,
+      customSubtotal: snapshot.customSubtotal,
+      subtotal: snapshot.subtotal,
+      shippingBrandCount,
+      shippingRatePerBrand: this.resolveShippingCostForState(shippingState),
+      shippingCost: snapshot.shippingCost,
+      discountAmount: snapshot.discountAmount,
+      grandTotal: snapshot.grandTotal,
+      grandTotalMinor: Number(
+        toExactMinorUnits(snapshot.grandTotal, snapshot.currency, {
+          allowZero: true,
+        }),
+      ),
+      exceedsCheckoutLimit,
+      blockedLines: customLineResult.blocked,
+      quotedAt: quotedAt.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+    };
+  }
+
+  private assertAcceptedCheckoutTotal(
+    dto: Pick<InitializeUnifiedCheckoutDto, 'expectedTotalMinor' | 'expectedCurrency'>,
+    snapshot: { currency: string; grandTotal: number },
+  ): void {
+    if (dto.expectedTotalMinor === undefined || dto.expectedTotalMinor === null) {
+      return;
+    }
+    const grandTotalMinor = Number(
+      toExactMinorUnits(snapshot.grandTotal, snapshot.currency, {
+        allowZero: true,
+      }),
+    );
+    const expectedCurrency = String(dto.expectedCurrency ?? snapshot.currency)
+      .trim()
+      .toUpperCase();
+    if (
+      Number(dto.expectedTotalMinor) === grandTotalMinor &&
+      expectedCurrency === snapshot.currency
+    ) {
+      return;
+    }
+    throw new ConflictException({
+      code: 'CHECKOUT_TOTAL_CHANGED',
+      message:
+        'Your total changed before payment. Review the new total and confirm again.',
+      currency: snapshot.currency,
+      grandTotal: snapshot.grandTotal,
+      grandTotalMinor,
+    });
   }
 
   private computeUnifiedCheckoutSnapshot(params: {

@@ -3773,6 +3773,108 @@ describe('PaymentService', () => {
       else expect(result.skipped).toContain(`${attempt.reference}:awaiting-provider-confirmation`);
     });
 
+    describe('PAY-P04-F001 authoritative quote', () => {
+      const standardLine = (brandId: string, unitPrice: number, quantity = 1) => ({
+        cartItemId: `cart-${brandId}-${unitPrice}`,
+        brandId,
+        productId: `product-${brandId}`,
+        productName: `Item ${brandId}`,
+        thumbnail: null,
+        quantity,
+        selectedSize: 'M',
+        selectedColor: null,
+        currency: 'NGN',
+        unitPrice,
+        lineTotal: unitPrice * quantity,
+        sizingMode: 'STANDARD',
+        requiredMeasurementKeys: [],
+        sizeFitData: null,
+        sizeRecommendationSnapshot: null,
+        sourceSection: null,
+        variantId: null,
+        reserveInventory: false,
+        sourceProduct: { id: `product-${brandId}`, trackInventory: false, allowBackorders: false, totalStock: 0, sizeStock: null, sizes: [], colors: [] },
+      });
+      const customLine = (lineTotal: number) => ({
+        sessionId: `custom-session-${lineTotal}`,
+        checkoutIntentId: `intent-${lineTotal}`,
+        sourceTitle: 'Commissioned gown',
+        sourceType: 'DESIGN',
+        sourceId: 'design-1',
+        sourcePrimaryMediaUrl: null,
+        sourceBrandName: 'Atelier',
+        currency: 'NGN',
+        lineTotal,
+        unitPrice: lineTotal,
+      });
+
+      function quoteService(standard: unknown[], custom: unknown[]) {
+        const prisma = {
+          checkoutSession: { findFirst: jest.fn().mockResolvedValue(null) },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any) as any;
+        jest.spyOn(target, 'loadUnifiedStandardLineDrafts').mockResolvedValue(standard);
+        jest.spyOn(target, 'loadUnifiedCustomLineDrafts').mockResolvedValue({ lines: custom, blocked: [] });
+        return target;
+      }
+
+      it('returns a non-payable zero quote for an empty bag', async () => {
+        const quote = await quoteService([], []).quoteUnifiedCheckout('buyer-1', 'Lagos');
+        expect(quote).toEqual(expect.objectContaining({ payable: false, items: [], grandTotal: 0, grandTotalMinor: 0, shippingCost: 0 }));
+      });
+
+      it.each<[string, unknown[], unknown[], number]>([
+        ['single brand', [standardLine('b1', 1000, 2)], [], 1],
+        ['multi brand', [standardLine('b1', 1000), standardLine('b2', 2500.5)], [], 2],
+        ['same brand twice', [standardLine('b1', 1000), standardLine('b1', 500)], [], 1],
+        ['mixed standard and custom', [standardLine('b1', 1000)], [customLine(40000)], 1],
+        ['custom only', [], [customLine(40000)], 0],
+      ])('charges shipping once per standard brand for a %s bag', async (_label, standard, custom, brandCount) => {
+        const target = quoteService(standard, custom);
+        const rate = target.resolveShippingCostForState('Lagos');
+        const quote = await target.quoteUnifiedCheckout('buyer-1', 'Lagos');
+        const linesTotal = [...standard, ...custom].reduce((sum: number, line: any) => sum + line.lineTotal, 0);
+
+        expect(quote.shippingBrandCount).toBe(brandCount);
+        expect(quote.shippingCost).toBe(rate * brandCount);
+        expect(quote.grandTotal).toBeCloseTo(linesTotal + rate * brandCount, 2);
+        expect(quote.grandTotalMinor).toBe(Math.round((linesTotal + rate * brandCount) * 100));
+        expect(quote.items).toHaveLength(standard.length + custom.length);
+        expect(quote.payable).toBe(true);
+      });
+
+      it('rejects initialization when the accepted total no longer matches', () => {
+        const target = quoteService([], []);
+        expect(() =>
+          target.assertAcceptedCheckoutTotal({ expectedTotalMinor: 100000, expectedCurrency: 'NGN' }, { currency: 'NGN', grandTotal: 1200 }),
+        ).toThrow(ConflictException);
+        expect(() =>
+          target.assertAcceptedCheckoutTotal({ expectedTotalMinor: 120000, expectedCurrency: 'USD' }, { currency: 'NGN', grandTotal: 1200 }),
+        ).toThrow(ConflictException);
+      });
+
+      it('accepts a matching total and stays compatible with clients that send none', () => {
+        const target = quoteService([], []);
+        expect(() =>
+          target.assertAcceptedCheckoutTotal({ expectedTotalMinor: 120050, expectedCurrency: 'ngn' }, { currency: 'NGN', grandTotal: 1200.5 }),
+        ).not.toThrow();
+        expect(() => target.assertAcceptedCheckoutTotal({}, { currency: 'NGN', grandTotal: 1200.5 })).not.toThrow();
+      });
+
+      it('tells the client where a custom-order reference must be verified', async () => {
+        const prisma = {
+          paymentAttempt: {
+            findUnique: jest.fn().mockResolvedValue({ reference: 'TH-CO-1', buyerId: 'buyer-1', subjectType: 'CUSTOM_ORDER', customOrderId: 'co-1' }),
+          },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+
+        await expect(target.verifyPayment({ reference: 'TH-CO-1', gateway: 'PAYSTACK' }, 'buyer-1')).rejects.toMatchObject({
+          response: expect.objectContaining({ code: 'PAYMENT_SUBJECT_CUSTOM_ORDER', customOrderId: 'co-1' }),
+        });
+      });
+    });
+
     describe('PAY-P05-F004 capture registry', () => {
       const paidAttempt = {
         id: 'attempt-paid-extra',

@@ -35,6 +35,7 @@ import {
   SavedPaymentMethodMutationResult,
   ReconcileStalePaymentsDto,
   SimulatePaymentAttemptDto,
+  UnifiedCheckoutQuoteDto,
   VerifyPaymentDto,
 } from './payment.types';
 import { Request } from 'express';
@@ -133,6 +134,14 @@ export class PaymentController {
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async getFxDisplay(@Query() query: FxDisplayQueryDto) {
     return this.fxRateService.getDisplayRates(query);
+  }
+
+  @Post('quote-unified')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async quoteUnified(@Body() dto: UnifiedCheckoutQuoteDto, @Req() req: Request) {
+    const userId = (req as any).user?.id ?? (req as any).user?.sub;
+    return this.paymentService.quoteUnifiedCheckout(userId, dto.shippingState);
   }
 
   @Post('initialize-unified')
