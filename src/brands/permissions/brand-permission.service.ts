@@ -140,7 +140,6 @@ export class BrandPermissionService {
     brandId: string,
   ): Promise<void> {
     const brand = await this.resolveBrand(brandId);
-    // Legal owner, or an active co-owner while the legal owner is in good standing.
     if (await hasBrandOwnership(this.prisma, actorUserId, brand)) {
       return;
     }
@@ -157,7 +156,6 @@ export class BrandPermissionService {
     return effectiveBrandPermissions(this.prisma, userId, brandId);
   }
 
-  /** SQL counterpart of getEffectivePermissions for bounded, joined resource reads. */
   buildPermissionPredicate(userId: string, permission: BrandPermissionCode, brandId: Prisma.Sql, ownerId: Prisma.Sql): Prisma.Sql {
     const validated = this.validatePermissionCode(permission);
     const roles = [
@@ -170,7 +168,6 @@ export class BrandPermissionService {
           .map(([role]) => role as BrandMemberRole),
       ]),
     ];
-    // Delegates keep only order and message work while the legal owner is suspended.
     const ownerGate = SUSPENDED_OWNER_STAFF_PERMISSIONS.has(validated)
       ? Prisma.sql`TRUE`
       : ownerAllowsDelegatesSql(ownerId);
@@ -222,7 +219,6 @@ export class BrandPermissionService {
     return permissions.includes(validatedPermission);
   }
 
-  /** Canonical role/grant predicate, scoped to the resource IDs already requested. */
   async getPermittedBrandIds(
     userId: string,
     brandIds: readonly string[],

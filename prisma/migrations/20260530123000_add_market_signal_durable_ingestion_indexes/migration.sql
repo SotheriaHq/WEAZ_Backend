@@ -1,6 +1,3 @@
--- PROD-12: durable market/feed signal ingestion and bounded ranking reads.
--- These indexes are additive. Partial unique indexes enforce idempotency only
--- when the client supplied a durable event id and an actor scope exists.
 
 CREATE UNIQUE INDEX IF NOT EXISTS "user_feed_signals_user_clientEventId_unique"
   ON "user_feed_signals"("userId", "clientEventId")

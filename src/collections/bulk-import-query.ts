@@ -23,7 +23,6 @@ export interface BulkProductTaxonomy {
   categoryTypeParentId: string | null;
 }
 
-/** Called after the collection lock; no taxonomy snapshot is shared across import rows. */
 export async function loadBulkProductTaxonomy(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   collectionId: string | null,
@@ -53,13 +52,10 @@ export async function loadBulkProductTaxonomy(
   return { ...rows[0], requestedCategoryId, requestedCategoryTypeId };
 }
 
-/** Choose the first free slug from a server-normalized base, returning one row. */
 export async function loadBulkProductSlug(
   db: Pick<Prisma.TransactionClient, '$queryRaw'>,
   base: string,
 ): Promise<string> {
-  // Preserve base, base-2, base-3... selection without returning every matching
-  // product slug to the importer. The unique index still arbitrates insert races.
   const pattern = `${base.replace(/[\\%_]/g, '\\$&')}-%`;
   const rows = await db.$queryRaw<Array<{ slug: string }>>(Prisma.sql`
     WITH used AS MATERIALIZED (
@@ -80,7 +76,6 @@ export async function loadBulkProductSlug(
   return rows[0].slug;
 }
 
-/** Only the persisted fields consumed by canonical post-commit import work. */
 export interface BulkImportProductProjection {
   id: string;
   brandId: string;
@@ -95,7 +90,6 @@ export interface BulkImportProductProjection {
   latestSubmissionId: string | null;
 }
 
-/** One row per product; lateral aggregates cannot multiply memberships/submissions. */
 export async function loadBulkImportProduct(
   db: Pick<Prisma.TransactionClient, '$queryRaw'>,
   productId: string,
@@ -162,7 +156,6 @@ export async function renewBulkImport(
     );
 }
 
-/** Lock the job before the row. Recheck the lease using a fresh statement after any lock wait. */
 export async function lockBulkImportCheckpoint(
   tx: Prisma.TransactionClient,
   checkpoint: BulkImportCheckpoint,
@@ -183,7 +176,6 @@ export async function lockBulkImportCheckpoint(
   return { ...rows[0], ...jobs[0] };
 }
 
-/** One aggregate statement; retain errors from earlier attempts and count only terminal rows. */
 export async function finishBulkImport(
   db: QueryClient,
   jobId: string,

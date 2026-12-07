@@ -76,8 +76,6 @@ module.exports = async function verifyStandardRefundLeaseOwnership({prisma, refu
     refunds.provider=replacementProvider;
     replacementPoll=refunds.poll(id);replacementPoll.catch(()=>{});
     await arrived(replacementFetched,replacementPoll);
-    // Both callbacks now obey capture → order. Let the old callback acquire the
-    // order and reject its expired owner before the new callback can apply.
     release.resolve();await blocking;await oldPoll;
     assert.equal(await replacementPoll,true);
     assert.equal((await refundRow(id)).status,'PROCESSING');

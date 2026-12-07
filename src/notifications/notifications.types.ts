@@ -14,14 +14,10 @@ export type NotificationTarget = {
 };
 
 export interface CreateNotificationOptions {
-  /** Server-assigned per-recipient UUID for durable delivery retries. */
   notificationId?: string;
   actorId?: string | null;
   target?: NotificationTarget | null;
   payload?: Record<string, any> | null;
-  // Optional dedupe window in ms. If provided, will skip creating a new
-  // notification if one with the same (recipientId, type, actorId, target)
-  // exists within the given timeframe.
   dedupeMs?: number;
   suppressEmail?: boolean;
   suppressPush?: boolean;

@@ -37,7 +37,6 @@ function entry(
     ...extra,
   };
 }
-/** Closed registry: a spec cannot load a class, expression or arbitrary source. */
 export const PIPELINE_TEMPLATES: Readonly<
   Record<PipelineTemplate, TemplateDefinition>
 > = Object.freeze({
@@ -74,7 +73,6 @@ export const PIPELINE_TEMPLATES: Readonly<
     entityType: 'DESIGN',
     sorts: [],
   }),
-  // AFFINITY ranks by the 0-1 taste match; RECENTLY_VIEWED by view recency.
   AFFINITY: entry('similarity', 'Picked for you', {
     requiredHistoryHours: 720,
   }),
@@ -84,7 +82,6 @@ export const PIPELINE_TEMPLATES: Readonly<
   FOLLOWED_BRANDS: entry('recency', 'More from brands you like', {
     requiredHistoryHours: 720,
   }),
-  // Ranks by the state's 0-1 intent share (intent / the state's top intent).
   REGIONAL_POPULAR: entry('similarity', 'Popular in your state', {
     regional: true,
   }),

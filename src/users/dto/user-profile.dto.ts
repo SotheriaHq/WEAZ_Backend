@@ -121,7 +121,6 @@ export class PublicUserProfileResponseDto {
   @IsUUID()
   id: string;
 
-  // Omitted when the owner has hidden their username from public view.
   @IsString()
   @IsOptional()
   username?: string;

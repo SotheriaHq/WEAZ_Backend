@@ -81,7 +81,6 @@ function fixture(
     .mockImplementation(
       (read: (value: Prisma.TransactionClient) => Promise<unknown>) => read(tx),
     );
-  // The guard rows the media statement would return for current parents.
   const publicProducts = jest.fn().mockReturnValue([]);
   const mediaTx = {} as unknown as Prisma.TransactionClient;
   const resolve = jest
@@ -323,8 +322,6 @@ describe('catalogue service boundary and composed read', () => {
     const body = JSON.parse(
       Buffer.from(token.split('.')[0], 'base64url').toString('utf8'),
     );
-    // The final scanned row only proves that a next page has a candidate; it
-    // is neither hydrated nor used as the anchor, so the next page starts at it.
     expect(body.key).toEqual([now.toISOString(), second]);
     expect(captureMarketCatalogCards).toHaveBeenCalledWith(expect.anything(), {
       rows: [orderRow(first), orderRow(second)],
@@ -406,8 +403,6 @@ describe('catalogue service boundary and composed read', () => {
     expect(response.items).toEqual([]);
     expect(response.pagination.hasNextPage).toBe(false);
     expect(resolve).toHaveBeenCalledTimes(1);
-    // The actual server grant runs on the second transaction's guard rows;
-    // mocked rendering alone cannot bypass an intervening parent unpublish.
     const plan = await resolve.mock.calls[0][0](mediaTx);
     const grant = plan.grant([]);
     expect(grant.covers).toEqual([]);
@@ -438,7 +433,6 @@ describe('catalogue service boundary and composed read', () => {
       logos: [{ fileId: third, ownerId: second }],
       value: new Set([first]),
     });
-    // The product is current but its cover association is not: nothing signs.
     expect(plan.grant([{ id: first, fileIds: [] }]).covers).toEqual([]);
   });
   it('binds a signed continuation to its original viewer and trusted source context', async () => {

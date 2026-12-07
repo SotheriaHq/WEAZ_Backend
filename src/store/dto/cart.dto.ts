@@ -16,7 +16,6 @@ import { DiscoveryAttributionDto } from 'src/common/discovery-attribution';
 const normalizeSizingMode = ({ value }: { value: unknown }) =>
   value === 'RTW_PLUS_CUSTOM' ? 'RTW_PLUS_FITTINGS' : value;
 
-/** Optional sourceSection/sourcePosition: where in Market the add began. */
 export class AddToCartDto extends DiscoveryAttributionDto {
   @IsUUID()
   productId: string;

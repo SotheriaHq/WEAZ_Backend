@@ -1,4 +1,3 @@
-// Generated current-schema DDL checks source compatibility, NOT migration guards.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
@@ -82,8 +81,6 @@ async function main() {
     console.log(
       'SETUP current Prisma schema applied to guarded disposable database (migration guards not claimed)',
     );
-    // Count at the driver too: Prisma query events omit the adapter's own BEGIN,
-    // so only the pg connection sees every statement sent over the wire.
     pool = new Pool({
       connectionString: withUtcDatabaseUrl(target.toString()),
     });
@@ -114,7 +111,6 @@ async function main() {
         return result;
       };
     });
-    // Plans are reused exactly as in production; MARKET_PLAN_REUSE=0 compares.
     prisma = new PrismaClient({
       adapter: new PrismaPg(
         pool,
@@ -126,7 +122,6 @@ async function main() {
     });
     let queryCount = 0,
       controlCount = 0;
-    // Statement heads are kept so a failed query budget can name each statement.
     const statementHeads = [];
     prisma.$on('query', (event) => {
       queryCount++;

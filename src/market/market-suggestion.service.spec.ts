@@ -10,9 +10,6 @@ import {
 } from './dto/market-suggestion.dto';
 import { MarketSuggestionService } from './market-suggestion.service';
 
-// OD-E1 (owner decision, 3 December): Market reads require an owner in good
-// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
-// ACTIVE. Admin suspension and deactivation stay excluded.
 const OWNER_IN_GOOD_STANDING = {
   OR: [
     { status: 'ACTIVE' },
@@ -459,8 +456,6 @@ describe('MarketSuggestionService', () => {
       }),
     );
   });
-  // Every public suggestion context, so the predicates below are asserted on
-  // every product, collection and brand query the service can issue.
   const runEveryContext = async (service: MarketSuggestionService) => {
     await service.getSuggestions(
       { context: MarketSuggestionContext.WISHLIST },

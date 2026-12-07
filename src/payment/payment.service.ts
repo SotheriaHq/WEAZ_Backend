@@ -168,8 +168,6 @@ type AttemptStatusUpdatePayload = {
   providerAccessCode?: string | null;
   providerChannel?: string | null;
   correlationId?: string | null;
-  // Carries the reusable code, so it travels beside the snapshot and is only
-  // ever stored encrypted on the saved card.
   providerAuthorization?: PaystackAuthorizationSnapshot | null;
 };
 
@@ -198,7 +196,6 @@ type ResolvedAttemptVerification = {
   providerAuthorization?: PaystackAuthorizationSnapshot | null;
 };
 
-/** A Paystack authorization from a verified capture, normalized. */
 type PaystackAuthorizationSnapshot = {
   brand: string | null;
   bank: string | null;
@@ -269,7 +266,6 @@ type UnifiedCheckoutStandardLineDraft = {
   requiredMeasurementKeys: string[];
   sizeFitData: Record<string, any> | null;
   sizeRecommendationSnapshot: Record<string, any> | null;
-  /** Discovery attribution copied from the cart line; analytics only. */
   sourceSection: string | null;
   variantId: string | null;
   reserveInventory: boolean;
@@ -466,8 +462,6 @@ export class PaymentService implements OnModuleInit {
     requestCorrelationId?: string | null,
     requestMetadata?: LegalRequestMetadata,
   ): Promise<PaymentInitResult> {
-    // Unified checkout is intentionally bag-driven. Callers must stage standard
-    // cart lines and custom-order checkout sessions before initialization.
     const customerName = String(dto.customerName ?? '').trim();
     if (!customerName) {
       throw new BadRequestException('Customer name is required');
@@ -764,8 +758,6 @@ export class PaymentService implements OnModuleInit {
         } = currentSnapshot;
         void standardSubtotal;
         void customSubtotal;
-        // Cycle A ceiling (owner-approved NGN 5,000,000 including shipping),
-        // checked before session reuse, any rate snapshot or stock reservation.
         if (grandTotal > MAX_CHECKOUT_TOTAL_NGN) {
           throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
         }
@@ -900,9 +892,6 @@ export class PaymentService implements OnModuleInit {
           });
 
           const reservedLines = standardLineDrafts.filter(line => line.reserveInventory);
-          // Every standard line's product is locked and re-read, not only tracked
-          // stock: product deletion takes the same lock, so a removed product
-          // can never enter a new checkout.
           const lockedInventory = await lockCheckoutProducts(tx, standardLineDrafts.map(line => line.productId));
           const unavailable = standardLineDrafts.find(line => !isSellableAfterLock(lockedInventory.get(line.productId.toLowerCase()) ?? lockedInventory.get(line.productId)));
           if (unavailable) {
@@ -1298,7 +1287,6 @@ export class PaymentService implements OnModuleInit {
     return this.listCanonicalSavedPaymentCards(userId);
   }
 
-  /** Server-only bridge: caller must obtain recurring consent before charging. */
   async getSubscriptionSavedCard(userId: string, savedCardId: string) {
     const id = this.normalizeSavedCardIdentifier(savedCardId);
     const card = id ? await this.prisma.savedPaymentMethod.findFirst({
@@ -1329,7 +1317,6 @@ export class PaymentService implements OnModuleInit {
       credentialVersion: savedPaymentMethodVersion(card) };
   }
 
-  /** Called only with the authorization from an amount/reference-verified capture. */
   async saveVerifiedSubscriptionCard(
     tx: Prisma.TransactionClient,
     userId: string,
@@ -1345,13 +1332,6 @@ export class PaymentService implements OnModuleInit {
       : null;
   }
 
-  /**
-   * Saves the card a buyer just paid with so their next checkout offers it.
-   *
-   * Runs after the payment has committed and never fails it: a card that is
-   * not remembered costs the buyer one re-entry, while a rolled-back PAID
-   * transition would lose track of a real capture.
-   */
   async rememberVerifiedCheckoutCard(
     attempt: {
       id: string;
@@ -1389,8 +1369,6 @@ export class PaymentService implements OnModuleInit {
     try {
       return await this.prisma.$transaction((tx) =>
         this.upsertVerifiedPaystackCard(tx, buyerId, authorization, {
-          // The attempt's payer email is the one Paystack bound the
-          // authorization to, and the only email it can be charged under.
           authorizationEmail: this.normalizeCardText(requestSnapshot?.email),
           merchant: attempt.paystackEnvironment === 'test' ? attempt.paystackMerchantId : null,
           sourcePaymentAttemptId: attempt.id,
@@ -1404,7 +1382,6 @@ export class PaymentService implements OnModuleInit {
     }
   }
 
-  /** The only writer of chargeable saved cards; the code is stored encrypted. */
   private async upsertVerifiedPaystackCard(
     tx: Prisma.TransactionClient,
     userId: string,
@@ -1526,7 +1503,6 @@ export class PaymentService implements OnModuleInit {
         throw new BadRequestException('Select a saved card before validating');
       }
 
-      // Ensures the selected card is still reusable and belongs to this user.
       await this.resolveSavedPaystackAuthorization(userId, savedCardId);
       const savedCards = await this.listSavedPaymentCards(userId);
       const selectedCard = savedCards.find((card) => card.id === savedCardId);
@@ -1615,33 +1591,12 @@ export class PaymentService implements OnModuleInit {
         cardholderNameMatchMode: this.resolvePaystackCardholderNameMatchMode(),
         validationSessionRequired: this.isValidationGateEnabledForUser(userId),
       },
-      // Always true; kept because shipped web clients read the field.
       savedMethods: {
         canonicalEnabled: true,
       },
     };
   }
 
-  /**
-   * Remember a card the buyer will recognise later — without storing the card.
-   *
-   * What goes in is a fingerprint: brand, bank, last four, expiry. There is no
-   * PAN and no CVV anywhere in the path, and the DTO pins `last4` to exactly
-   * four digits so a caller that posted a full number is refused at the
-   * boundary rather than trusted to have trimmed it.
-   *
-   * Such a record is NOT chargeable, and that is deliberate. Paystack only
-   * hands back a reusable authorization once a real payment has completed in
-   * its own window, and that authorization is written by the payment path.
-   * Until then this row exists so the buyer sees "Visa ···· 4081" on their next
-   * checkout instead of an empty list; picking it prepares that card in the
-   * popup rather than charging it silently.
-   *
-   * `providerAuthorizationSignature` carries a non-secret fingerprint so the
-   * table's own uniqueness stops the same card being listed twice — the buyer
-   * saving it again on a later checkout updates the row instead of stacking a
-   * duplicate.
-   */
   async recordSavedPaymentCard(
     userId: string,
     input: {
@@ -1667,11 +1622,6 @@ export class PaymentService implements OnModuleInit {
     const last4 = String(input.last4 ?? '').trim();
     const expMonth = String(input.expMonth ?? '').trim();
     const expYear = String(input.expYear ?? '').trim();
-    /*
-      Belt and braces behind the DTO. This is the one place in the codebase
-      where a mistake means card data at rest, so the shape is asserted again
-      here rather than assumed from the decorator.
-    */
     if (!/^[0-9]{4}$/.test(last4)) {
       throw new BadRequestException('Only the last four digits may be sent');
     }
@@ -1679,8 +1629,6 @@ export class PaymentService implements OnModuleInit {
       throw new BadRequestException('Card expiry is not valid');
     }
 
-    // An expired card is not worth remembering: it cannot be used and it
-    // becomes one more row the buyer has to recognise and dismiss.
     const now = new Date();
     const expiresEndOf = new Date(
       Number(expYear),
@@ -1697,11 +1645,6 @@ export class PaymentService implements OnModuleInit {
     const brand = input.brand?.trim() || null;
     const bank = input.bank?.trim() || null;
     const holderName = input.holderName?.trim() || null;
-    /*
-      A fingerprint, not a secret: it identifies the same card across saves so
-      the unique index can dedupe, and it reveals nothing that is not already
-      on the row.
-    */
     const signature = `manual:${brand ?? 'card'}:${last4}:${expMonth}${expYear}`;
 
     await savedPaymentMethodModel.upsert({
@@ -1723,8 +1666,6 @@ export class PaymentService implements OnModuleInit {
         expYear,
         holderName,
         providerAuthorizationSignature: signature,
-        // No authorization code: this card cannot be charged until Paystack
-        // returns one from a completed payment.
         providerAuthorizationCodeEncrypted: null,
         providerAuthorizationMeta: { source: 'BUYER_SAVED', reusable: false },
       },
@@ -2410,7 +2351,6 @@ export class PaymentService implements OnModuleInit {
     const candidates = await this.prisma.paymentAttempt.findMany({
       where: {
         provider: 'PAYSTACK',
-        // Sandbox attempts are recorded as 'test'; both are verified with Paystack.
         providerMode: { in: ['test', 'live'] },
         status: { in: ['CANCELLED', 'EXPIRED', 'FAILED'] },
         lateCaptureCheckCount: { lt: maxChecks },
@@ -2602,13 +2542,6 @@ export class PaymentService implements OnModuleInit {
     };
   }
 
-  /**
-   * Returns stock held by checkouts that can no longer be paid: the release
-   * that should have followed a terminal attempt never ran, or the attempt
-   * belongs to a gateway nothing verifies and is past its expiry. Both paths
-   * reuse the normal release under the attempt and session locks, so a run
-   * that races a live release, or repeats, changes nothing twice.
-   */
   async recoverStrandedCheckoutReservations(
     limit?: number,
     now = new Date(),
@@ -3322,10 +3255,6 @@ export class PaymentService implements OnModuleInit {
       throw new UnauthorizedException('Invalid provider webhook.');
     }
 
-    // These handlers run only after signature verification. Their references
-    // belong to separate durable records, never a whole checkout refund. A
-    // unified capture can carry both kinds, so both stores are consulted; each
-    // re-reads its own refunds from the provider before acting.
     const eventType = this.extractWebhookEvent(normalizedGateway, payload);
     if (
       normalizedGateway === 'PAYSTACK' ||
@@ -4046,26 +3975,6 @@ export class PaymentService implements OnModuleInit {
     );
   }
 
-  /**
-   * A saved card is charged server-side. There is no window.
-   *
-   * This used to post to `POST /charge` with the authorization code, which is
-   * the wrong endpoint and produced the whole failure: `/charge` is Paystack's
-   * CUSTOM FLOW api. Handed a card it treats the charge as a fresh one and
-   * answers `send_pin`, `send_otp` or `open_url`, each of which the merchant is
-   * expected to drive through `/charge/submit_*`. ARU drove none of them — it
-   * took the `open_url` 3-D Secure link and navigated the whole tab to it. That
-   * link belongs to the issuer and honours no `callback_url` (the one in the
-   * `/charge` body is simply ignored), so the buyer was carried out of ARU,
-   * landed on Paystack's "Please close this web page to continue" dead end, and
-   * nothing ever came back to confirm the payment.
-   *
-   * `POST /transaction/charge_authorization` is the endpoint that exists for
-   * exactly this: a reusable authorization, charged with no buyer interaction,
-   * answering `success` or `failed` outright. Verification still runs by
-   * reference afterwards — the provider's word inside an init response is never
-   * what marks an order paid.
-   */
   private async executePaystackAuthorizationCharge(
     reference: string,
     paymentData: Record<string, any>,
@@ -4078,11 +3987,6 @@ export class PaymentService implements OnModuleInit {
     requirePaystackExecution('INITIALIZE');
     requirePaystackExecution('SAVED_CHARGE');
     const secret = this.getRequiredPaystackSecret('live payment processing');
-    /*
-      The authorizing email, NOT the payer email on the form. Paystack binds an
-      authorization to the email that created it and rejects any other, and the
-      checkout lets the buyer edit that field freely.
-    */
     const email =
       authorizationEmail ?? String(paymentData.email ?? '').trim() ?? '';
 
@@ -5020,14 +4924,11 @@ export class PaymentService implements OnModuleInit {
     const transitionResult = await this.prisma.$transaction(async (tx) => {
       const attempt = await lockPaymentAttempt(tx, reference);
 
-      // System sources may run without a buyer JWT. User-facing sources must
-      // always match attempt.buyerId (no soft "null buyerId" bypass).
       const systemSources: Array<typeof source> = ['webhook', 'reconcile'];
       if (!attempt) {
         throw new NotFoundException('Payment attempt not found');
       }
       if (systemSources.includes(source)) {
-        // Webhook/reconcile: do not require userId match; optional guard if both set.
         if (
           attempt.buyerId &&
           userId &&
@@ -5156,9 +5057,6 @@ export class PaymentService implements OnModuleInit {
 
     const updatedAttempt = transitionResult.attempt;
 
-    // After commit, and only for the call that performed the transition: the
-    // row lock + terminal check above make this once per attempt even when the
-    // webhook, verify and reconcile paths race.
     if (
       transitionResult.transitioned &&
       ['PAID', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(updatedAttempt.status)
@@ -5445,7 +5343,6 @@ export class PaymentService implements OnModuleInit {
     const bodyText = `A new order for ${order.brand.name} has been placed by ${order.customerName || 'Customer'}.`;
 
     return withMessagingTransaction(this.prisma, async (tx) => {
-      // Same pair lock as the main messaging flow; fresh row data is read after its lock wait.
       await tx.$executeRaw(
         Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${'wiez-message-pair-' + pairKey}, 0))`,
       );
@@ -5655,7 +5552,6 @@ export class PaymentService implements OnModuleInit {
     }
     const noticeWork = this.sendPlacementEvents(events, 'order');
     const results: PromiseSettledResult<unknown>[] = [];
-    // Keep post-payment transactions bounded so a large checkout cannot exhaust the pool.
     for (let offset = 0; offset < jobs.length; offset += 4) {
       results.push(
         ...(await Promise.allSettled(
@@ -5672,27 +5568,6 @@ export class PaymentService implements OnModuleInit {
     }
   }
 
-  /**
-   * Custom orders paid through UNIFIED checkout notify nobody without this.
-   *
-   * `custom-orders-payments.service.ts` enqueues CUSTOM_ORDER_PAYMENT_RECEIVED
-   * (buyer) and CUSTOM_ORDER_REVIEW_REQUIRED (brand owner) when a custom order
-   * is paid on its own `TH-CO-` reference. Unified checkout (`TH-UC-`) commits
-   * custom orders in `finalizeUnifiedCheckoutAttempt` instead and never called
-   * that path, so an order reached ACCEPTED/PAID silently: no in-app
-   * notification for either party, and — because the email outbox row is only
-   * written when a notification is created — no email either. The standard
-   * lines in the same checkout were unaffected, which is what made this look
-   * like an email problem rather than a missing call site.
-   *
-   * `target` is per custom order deliberately. `create()` dedupes on
-   * `payload.target.id`, and one unified checkout can commit several custom
-   * orders at once; without a distinct target the second order's notification
-   * is discarded as a duplicate of the first.
-   *
-   * Never throws: a notification failure must not fail a payment that has
-   * already been captured and committed.
-   */
   private async notifyCustomOrderPlacementAfterPayment(
     customOrderIds: string[],
   ) {
@@ -5725,8 +5600,6 @@ export class PaymentService implements OnModuleInit {
     const events: NotificationEvent[] = [];
 
     for (const order of orders) {
-      // The grand total lives in the buyer price summary; there is no scalar
-      // column for it on CustomOrder.
       const priceSummary = this.asObject(order.buyerPriceSummaryJson);
       const orderAmount = this.roundMoney(
         Number(priceSummary.grandTotal ?? priceSummary.total ?? 0),
@@ -5741,8 +5614,6 @@ export class PaymentService implements OnModuleInit {
           recipientId: order.buyerId,
           type: NotificationType.CUSTOM_ORDER_PAYMENT_RECEIVED,
           opts: {
-            // The buyer is the actor here, and `create()` drops a
-            // notification whose actor is its own recipient.
             actorId: null,
             dedupeMs: 5 * 60 * 1000,
             target: { type: 'SYSTEM', id: order.id },
@@ -6315,7 +6186,6 @@ export class PaymentService implements OnModuleInit {
       return false;
     }
 
-    // Validation-gate behavior must remain deterministic for all users in an environment.
     return true;
   }
 
@@ -6611,7 +6481,6 @@ export class PaymentService implements OnModuleInit {
     if (!phone) {
       throw new BadRequestException(PHONE_INVALID_MESSAGE);
     }
-    // Normalize in-place so downstream attempt metadata / provider payloads use E.164.
     (paymentData as { phone?: string }).phone = phone;
     if (!consentAccepted) {
       throw new BadRequestException('Payment consent must be accepted');
@@ -6793,10 +6662,6 @@ export class PaymentService implements OnModuleInit {
 
   private resolveCallbackBaseUrl(_callbackUrl?: string): string {
     void _callbackUrl;
-    // SECURITY: The caller-supplied callbackUrl parameter is intentionally ignored.
-    // Accepting arbitrary redirect URLs from clients is an open-redirect vulnerability —
-    // an attacker could redirect buyers to a phishing page after Paystack checkout.
-    // The callback URL is always resolved from the server environment only.
     return (
       process.env.FRONTEND_PUBLIC_CHECKOUT_CALLBACK_URL?.trim() ||
       `${resolveWebAppBaseUrl()}/bag/payment-return`
@@ -7018,7 +6883,6 @@ export class PaymentService implements OnModuleInit {
       return true;
     }
 
-    // Only local development and automated tests may opt into simulated/mock modes.
     return nodeEnv !== 'test' && nodeEnv !== 'development';
   }
 
@@ -7201,17 +7065,6 @@ export class PaymentService implements OnModuleInit {
   }
 
   private extractRequestIps(context: WebhookContext) {
-    // SECURITY: Only use the resolved remoteAddress (req.ip from NestJS).
-    //
-    // We do NOT read X-Forwarded-For here. Any HTTP client can inject arbitrary
-    // IPs into that header, including real Paystack IPs, which would allow
-    // bypassing the allowlist entirely. Using candidates.some() against a combined
-    // list of all forwarded IPs is the vulnerability — one spoofed Paystack IP
-    // in the chain would pass the check regardless of where the request actually came from.
-    //
-    // When TRUST_PROXY is configured in main.ts, Express resolves req.ip to the
-    // actual client IP after the trusted proxy hop, so this is both safe and correct
-    // behind a load balancer.
     const directIp = this.normalizeIp(context.remoteAddress);
     return directIp ? [directIp] : [];
   }
@@ -8010,16 +7863,6 @@ export class PaymentService implements OnModuleInit {
     }
   }
 
-  /**
-   * Everything `POST /transaction/charge_authorization` needs, not just the code.
-   *
-   * Paystack binds an authorization to the email that created it — "only the
-   * email used to create an authorization can be used to charge it" — so the
-   * payer email typed at checkout is the wrong thing to send. The buyer can
-   * edit that field, and a saved card charged under a different email is
-   * rejected. The authorizing email is stored on the card when the verified
-   * payment saves it, with the source attempt's payer email as the fallback.
-   */
   private async resolveSavedPaystackAuthorization(
     buyerId: string,
     savedCardId: string,
@@ -8093,7 +7936,6 @@ export class PaymentService implements OnModuleInit {
     };
   }
 
-  /** The payer email an attempt was charged under, for re-charging its card. */
   private async resolveAttemptPayerEmail(
     attemptId: string | null | undefined,
     buyerId: string,
@@ -8207,10 +8049,6 @@ export class PaymentService implements OnModuleInit {
     };
   }
 
-  /**
-   * What a payment record may keep about the card that paid: enough for an
-   * admin to recognise it, nothing that can charge or fingerprint it.
-   */
   private toStoredCardSummary(
     authorization: PaystackAuthorizationSnapshot | null,
   ) {
@@ -8489,9 +8327,6 @@ export class PaymentService implements OnModuleInit {
           `Store is closed for product: ${product.name}`,
         );
       }
-      // Same standing rule as brand delegates (DD-1): a suspended or
-      // deactivated owner's store takes no new orders; a login lockout does
-      // not stop it.
       if (ownerRestrictsDelegates(product.brand?.owner)) {
         throw new BadRequestException(
           `Store is closed for product: ${product.name}`,
@@ -9625,8 +9460,6 @@ export class PaymentService implements OnModuleInit {
                   : null,
               thumbnailAtPurchase: item.thumbnail,
               nameAtPurchase: item.name,
-              // Server snapshot from checkout; an unusable value is dropped,
-              // never allowed to fail a paid order.
               sourceSection: resolveDiscoveryAttribution(
                 this.asObject(brandLines[index].itemSnapshotJson),
               ).sourceSection,
@@ -9769,8 +9602,6 @@ export class PaymentService implements OnModuleInit {
             acceptedAt: attempt.confirmedAt ?? now,
           }));
         }
-        // ON CONFLICT keeps the transaction usable if another capture won an intent.
-        // Reading after this statement sees that winner under READ COMMITTED.
         if (customOrdersToCreate.length) {
           await tx.customOrder.createMany({ data: customOrdersToCreate, skipDuplicates: true });
           const committedOrders = await tx.customOrder.findMany({
@@ -9958,8 +9789,6 @@ export class PaymentService implements OnModuleInit {
       }
     }
 
-    // Custom lines in the same checkout need their own announcement — the
-    // standard-order block above only covers `Order` rows.
     if (finalized && finalized.customOrderIds.length > 0) {
       try {
         await this.customOrderFinanceSyncService.ensureSettlementForCustomOrderIds(
@@ -9976,14 +9805,11 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
-    // Reconcile re-runs return the same result; the delivery layer dedupes on
-    // the payment reference, so a checkout is announced once.
     if (
       this.telegramEvents &&
       finalized &&
       finalized.orderIds.length + finalized.customOrderIds.length > 0
     ) {
-      // System sources (webhook/reconcile) may finalize without a buyer id.
       const buyerId =
         userId ||
         (
@@ -10711,7 +10537,6 @@ export class PaymentService implements OnModuleInit {
       currencies[0] ?? SETTLEMENT_CURRENCY,
     );
 
-    // Cycle A: exact decimal sums, bounded by the commerce amount range.
     const sumLines = (lines: Array<{ lineTotal: number }>) =>
       lines.reduce(
         (sum, line) => sum.plus(line.lineTotal),
@@ -10921,11 +10746,6 @@ export class PaymentService implements OnModuleInit {
     ) {
       return false;
     }
-    // Compare what the client asked for at initialization. The gateway may
-    // fill in a channel the client never sent (bank transfer stores
-    // BANK_TRANSFER), so the stored attempt channel alone would make every
-    // retry of such a checkout look changed. Attempts from before the request
-    // snapshot carried a channel still match on the gateway's channel.
     const requestedChannel = (snapshot.channel || '').trim().toUpperCase();
     const channelAtInit = String(
       this.asObject(attempt.requestSnapshot).channel ?? '',
@@ -10955,8 +10775,6 @@ export class PaymentService implements OnModuleInit {
       return summarySnapshot.snapshotDigest === snapshot.snapshotDigest;
     }
 
-    // Legacy fallback when snapshotDigest was not stored at initialization:
-    // require explicit lines array and exact amounts + shipping + lines match.
     const sessionLines = Array.isArray(session.lines) ? session.lines : null;
     if (!sessionLines) return false;
     if (
@@ -11580,8 +11398,6 @@ export class PaymentService implements OnModuleInit {
       const priorRecord = this.asObject(disputesMap[disputeId]);
       const priorOutcome = String(priorRecord.outcome ?? '').trim().toUpperCase();
 
-      // Out-of-order protection: once finalized (WON or LOST), never revert on
-      // delayed create/remind or conflicting non-terminal/unrecognized events.
       if (priorOutcome === 'LOST' || priorOutcome === 'WON') {
         await tx.paymentEvent.create({
           data: {
@@ -11735,8 +11551,6 @@ export class PaymentService implements OnModuleInit {
       }
 
       if (isOpenEvent) {
-        // Active dispute opened or reminded: freeze unreleased escrow holds, no
-        // premature chargeback debit until finalized against ARU.
         for (const order of standardOrders) {
           if (this.standardEscrow?.freezeHold) {
             await this.standardEscrow.freezeHold(
@@ -12056,9 +11870,6 @@ export class PaymentService implements OnModuleInit {
       }
 
       if (isLost) {
-        // Finalized chargeback against ARU: lock holds/allocations permanently,
-        // reverse only active/non-failed exposure, and raise CHARGEBACK debt +
-        // balanced REVERSAL ledger entries across BOTH standard and custom orders.
         let remainingDisputeExposure = boundedDisputeMajor;
 
         for (const order of standardOrders) {
@@ -12260,8 +12071,6 @@ export class PaymentService implements OnModuleInit {
           remainingDisputeExposure =
             remainingDisputeExposure.minus(customExposure);
 
-          // Reverse unreserved HELD/PAYOUT_ELIGIBLE allocations so they stop
-          // counting in loadBrandPosition and cannot be paid out.
           await tx.customOrderLedgerAllocation?.updateMany?.({
             where: {
               customOrderId: customOrder.id,

@@ -1,18 +1,3 @@
-/**
- * One-off repair for paid custom orders whose buyerPriceSummaryJson.grandTotal
- * is missing or non-positive, which blocks settlement/finance posting.
- *
- * Recovery order:
- *  1) Recompute from summary components (subtotal/outfit + shipping/delivery + rush)
- *  2) Fall back to linked PaymentAttempt amount / settlementAmount
- *  3) Fall back to baseProduction + fabric yards*cost + rush (no shipping)
- *
- * Usage (from bthreadly/):
- *   npx ts-node -r tsconfig-paths/register scripts/repair-custom-order-grand-total.ts
- *   npx ts-node -r tsconfig-paths/register scripts/repair-custom-order-grand-total.ts --write
- *   npx ts-node -r tsconfig-paths/register scripts/repair-custom-order-grand-total.ts --write --limit=100
- *   npx ts-node -r tsconfig-paths/register scripts/repair-custom-order-grand-total.ts --write --settle
- */
 import { PaymentStatus, Prisma } from '@prisma/client';
 import { createScriptPrismaClient } from './helpers/create-script-prisma';
 
@@ -256,9 +241,6 @@ async function main() {
 
     let settledCount = 0;
     if (args.write && args.settle) {
-      // Lazy-require Nest bootstrap only when settling to keep dry-run light.
-      // Prefer brand finance self-heal / admin repair endpoint in production ops;
-      // this flag is for offline one-shot recovery after grandTotal writes.
       const { NestFactory } = await import('@nestjs/core');
       const { Module } = await import('@nestjs/common');
       const { ConfigModule } = await import('@nestjs/config');

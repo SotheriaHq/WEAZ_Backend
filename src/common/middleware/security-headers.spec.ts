@@ -17,13 +17,6 @@ import {
   STRICT_TRANSPORT_SECURITY,
 } from './security-headers';
 
-/*
- * Findings from the ZAP scan of SIT (2026-11) this pins shut:
- *  - /socket.io/ responses had no X-Frame-Options, X-Content-Type-Options,
- *    HSTS or CSP, because Engine.IO answers before Express middleware runs;
- *  - the accessToken/refreshToken cookies had no Secure flag over HTTPS,
- *    because Secure keyed on NODE_ENV=production and SIT is not "production".
- */
 
 describe('isHttpsRequest', () => {
   it.each([
@@ -87,7 +80,6 @@ describe('Socket.IO transport responses', () => {
   beforeAll(async () => {
     http = createServer();
     io = new Server(http);
-    // The real gateway hook, on a real Engine.IO server.
     new EventsGateway({} as never, {} as never, {} as never).afterInit(io);
     await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
     port = (http.address() as AddressInfo).port;

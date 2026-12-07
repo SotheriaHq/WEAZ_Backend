@@ -1,6 +1,3 @@
--- Brand debts and recoveries: one row per system-raised cause, real order
--- references, positive amounts, recovery never above the debt, and a recovery
--- always in the currency of the debt it pays down.
 DO $$
 BEGIN
   IF EXISTS (
@@ -28,7 +25,6 @@ END $$;
 ALTER TABLE "BrandBalanceAdjustment" ADD COLUMN "sourceKey" TEXT;
 CREATE UNIQUE INDEX "BrandBalanceAdjustment_sourceKey_key" ON "BrandBalanceAdjustment"("sourceKey");
 
--- Owner notices are sent only for committed rows, after commit, keyed by the row id.
 ALTER TABLE "BrandBalanceAdjustment" ADD COLUMN "announcedAt" TIMESTAMP(3);
 ALTER TABLE "BrandBalanceRecovery" ADD COLUMN "announcedAt" TIMESTAMP(3);
 CREATE INDEX "BrandBalanceAdjustment_unannounced_idx" ON "BrandBalanceAdjustment"("createdAt") WHERE "announcedAt" IS NULL;

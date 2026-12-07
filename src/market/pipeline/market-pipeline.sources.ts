@@ -42,8 +42,6 @@ export function pipelineUnavailableReason(
   context: PipelineContext,
 ): string | null {
   const definition = PIPELINE_TEMPLATES[spec.template];
-  // WP11 activation is resolved server-side (R2 mode plus an opted-in,
-  // 18+-confirmed viewer). A spec can never switch it on by itself.
   if (definition.requiredHistoryHours) {
     if (context.retentionHours < definition.requiredHistoryHours)
       return 'RETENTION_POLICY';
@@ -51,7 +49,6 @@ export function pipelineUnavailableReason(
       return 'PERSONALIZATION_UNAVAILABLE';
     return null;
   }
-  // WP12: R2 plus MARKET_REGIONAL_V1, an opted-in 18+ viewer and a declared state.
   if (definition.regional)
     return context.regionalEnabled && context.regionalState
       ? null
@@ -119,7 +116,6 @@ export function pipelineSource(
     case 'AFFINITY':
     case 'RECENTLY_VIEWED':
     case 'FOLLOWED_BRANDS':
-      // pipelineUnavailableReason runs first; reaching here without a viewer is a bug.
       if (!context.personalEnabled || !context.personalViewerId)
         throw new Error('Personal source requested without a personal viewer');
       return {
@@ -163,16 +159,11 @@ export function defaultPipelineFallbacks(
 ): readonly string[] {
   if (spec.fallback.length) return spec.fallback;
   if (spec.template === 'TREND') return ['CATALOG_POPULAR', 'NEW_RELEASES'];
-  // WP12: shoppers the regional rail does not apply to get no rail at all, so
-  // the default page is unchanged; an opted-in shopper whose state is below
-  // the floor gets the popular rail instead (Testing §4).
   if (spec.template === 'REGIONAL_POPULAR')
     return reason === 'REGIONAL_UNAVAILABLE'
       ? []
       : ['CATALOG_POPULAR', 'NEW_RELEASES'];
   if (spec.template === 'AFFINITY') return ['STARTER_PICKS', 'NEW_RELEASES'];
-  // Like the personal rails, "Popular in your state" is skipped outright for
-  // everyone it does not apply to, so the default page is unchanged.
   if (spec.template === 'CATALOG_POPULAR' || spec.template === 'STARTER_PICKS')
     return ['NEW_RELEASES'];
   return [];

@@ -5,10 +5,6 @@ import {
 } from './measurement-integrity';
 
 describe('auditMeasurements', () => {
-  /*
-    The bar for "must pass clean" is deliberately high. A false positive here is
-    worse than a false negative: it tells someone their own body is wrong.
-  */
   it.each([
     [
       'a large 182cm body',
@@ -41,21 +37,12 @@ describe('auditMeasurements', () => {
     const message = problems[0].message;
 
     expect(message).toContain('Should this be 90 cm?');
-    // The reference range is what makes this checkable rather than arguable.
     expect(message).toContain('182 cm');
     expect(message).toContain('82–142 cm');
-    // Phrasings that tell a shopper they were wrong about their own measuring.
     expect(message).not.toMatch(/looks like|you (typed|entered|measured)|switch your units/i);
   });
 
   it('only offers a correction that lands inside the height-anchored band', () => {
-    /*
-      The regression that made this rule necessary. A 26cm hip on a 182cm body
-      was "explained" as inches and corrected to 66cm purely because 66 sits
-      inside the wide GLOBAL band — the shopper accepted it and the profile
-      gained a new wrong number with our name on it. 66 is nowhere near the
-      84–142 a 182cm body's hip occupies, so no correction may be offered.
-    */
     const { problems } = auditMeasurements({ HEIGHT: 182, HIP_SEAT: 26 });
     expect(problems[0].suggestedValue).toBeUndefined();
     expect(problems[0].message).toContain('84–142 cm');
@@ -63,7 +50,6 @@ describe('auditMeasurements', () => {
   });
 
   it('catches a value that is possible on some body but not on this one', () => {
-    // 59cm shoulder is a real measurement — on nobody 182cm tall.
     const { trusted, problems } = auditMeasurements({ HEIGHT: 182, SHOULDER: 59 });
     expect(trusted.SHOULDER).toBeUndefined();
     expect(problems[0]).toMatchObject({
@@ -79,8 +65,6 @@ describe('auditMeasurements', () => {
   });
 
   it('offers no correction at all when height is unknown', () => {
-    // With no anchor there is no band we trust enough to correct against, so
-    // the shopper gets the range and the guide and no guess.
     const { problems } = auditMeasurements({ INSEAM: 32 });
     expect(problems[0].suggestedValue).toBeUndefined();
     expect(problems[0].expected).toBeUndefined();
@@ -101,17 +85,12 @@ describe('auditMeasurements', () => {
   });
 
   it('keeps the plausible range wider than any size chart', () => {
-    // The seeded INTERNATIONAL ladder tops out at a 156cm chest and a 148cm
-    // waist. If the audit were tighter than the chart it would reject the very
-    // shoppers the biggest rows exist for.
     expect(PLAUSIBLE_RANGE_CM.CHEST_BUST.max).toBeGreaterThan(156);
     expect(PLAUSIBLE_RANGE_CM.WAIST.max).toBeGreaterThan(148);
     expect(PLAUSIBLE_RANGE_CM.HEIGHT.max).toBeGreaterThan(200);
   });
 
   it('bands a 4XL body inside the height-anchored chest range', () => {
-    // A 156cm chest is the top of the seeded ladder. On a 182cm frame it must
-    // still be believable, or the audit blocks the shoppers it exists to serve.
     const band = expectedBandForHeight('CHEST_BUST', 182);
     expect(band).not.toBeNull();
     expect(band!.max).toBeGreaterThanOrEqual(142);

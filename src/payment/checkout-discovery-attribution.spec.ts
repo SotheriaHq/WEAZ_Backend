@@ -1,7 +1,5 @@
 import { PaymentService } from './payment.service';
 
-// The finalization path is exercised up to the order-line write; the sentinel
-// stops it there so no unrelated checkout behaviour is restated here.
 const STOP = new Error('order lines captured');
 
 describe('checkout discovery attribution', () => {
@@ -168,7 +166,6 @@ describe('checkout discovery attribution', () => {
       ['product-b', null],
       ['product-c', null],
     ]);
-    // Price and quantity come from the checkout line, never from attribution.
     expect(orderItems[0]).toMatchObject({ quantity: 2 });
     const orderData = tx.order.create.mock.calls[0][0].data;
     expect(JSON.stringify(orderData.items)).not.toContain('sourceSection');

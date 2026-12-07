@@ -1,4 +1,3 @@
-// Runs production query helpers with generated Prisma against a disposable database.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -37,11 +36,8 @@ const {
   NotificationsService,
 } = require('../src/notifications/notifications.service');
 const { createHash } = require('node:crypto');
-// Mutation claims contain SELECT CTEs; retain separate read and claim-command budgets.
 const isChannelClaim = query => /UPDATE "NotificationChannelOutbox"/.test(query) && /WITH clock/.test(query);
 const isSemanticGuard = query => /notification-semantic-(?:current|lock)/.test(query);
-// Authoritative per-command checks are reported separately from shared fanout
-// hydration. They cannot reuse pre-lock candidate snapshots after contention.
 const isMeasuredRead = query => /SELECT/.test(query) && !isChannelClaim(query) && !isSemanticGuard(query);
 const parseStock = (value) =>
   value
@@ -695,7 +691,6 @@ async function main() {
     ] });
     const handoffs = [];
     const claimBatches = [];
-    // Observe actual PostgreSQL results without replacing the claim query.
     const dispatchPrisma = {
       $executeRaw: query => prisma.$executeRaw(query),
       $queryRaw: async query => {
@@ -725,9 +720,6 @@ async function main() {
     assert.deepEqual([...claimedIds].sort(), [...dispatchedIds, failedDispatchId].sort(), 'Every due event is claimed exactly once across competing workers');
     assert.equal(new Set(claimedIds).size, claimedIds.length);
     assert(claimBatches.filter(batch => !batch.ids.length).length <= 2, 'Each dispatcher stops after its first empty claim');
-    // SKIP LOCKED may fragment batches under contention. Each nonempty claim
-    // must make progress; allow at most one claim per event plus one empty
-    // terminal claim per dispatcher, instead of assuming full batches.
     assert(evidence.customOutboxClaimCommands >= Math.ceil(claimedIds.length / 10));
     assert(evidence.customOutboxClaimCommands <= claimedIds.length + 2);
     assert.equal(dispatchCounts.reduce((sum, value) => sum + value, 0), 25);
@@ -743,7 +735,6 @@ async function main() {
     assert.equal(await dispatcher.dispatchPendingNotifications(1), 0, 'Atomic claim checks current availability and refuses a future event');
     assert.equal(handoffs.length, 26);
     evidence.cases.push('stale outbox scan cannot claim a notification whose availability moved into the future');
-    // Isolate the first-publication fixture from products created by earlier cases.
     await prisma.product.updateMany({ data: { publishNotifiedAt: new Date() } });
     const publicationProducts = Array.from({ length: 26 }, () => ({ id: randomUUID(), brandId, name: 'Publication fixture', price: 1000, isActive: true, publicationStatus: 'PUBLISHED' }));
     const emptyAudienceProduct = randomUUID(), futureProduct = randomUUID(), deletedProduct = randomUUID(), draftProduct = randomUUID();
@@ -770,7 +761,6 @@ async function main() {
     assert(publicationJobs.every(job => job.recipientIds.length === 1 && job.recipientIds[0] === buyerId));
     assert.equal(await prisma.product.count({ where: { id: { in: [...publicationProducts.map(row => row.id), emptyAudienceProduct] }, publishNotifiedAt: { not: null } } }), 27);
     assert.equal(await prisma.product.count({ where: { id: { in: [futureProduct, deletedProduct, draftProduct] }, publishNotifiedAt: null } }), 3);
-    // Unpublishing, editing, and scheduling an already handled product retain its first-publication marker.
     await prisma.product.update({ where: { id: publicationProducts[0].id }, data: { isActive: false, publicationStatus: 'DRAFT' } });
     await prisma.product.update({ where: { id: publicationProducts[0].id }, data: { isActive: true, publicationStatus: 'PUBLISHED', name: 'Republished name', publishAt: new Date(Date.now() - 1000) } });
     await store.notifyPatchersOfProduct(ownerId, publicationProducts[0]);
@@ -830,8 +820,6 @@ async function main() {
     assert(confirmation && confirmation.id);
     assert.equal((await prisma.notification.findUniqueOrThrow({ where: { id: confirmation.id } })).actorId, null);
     evidence.cases.push('actual notification service suppresses a self-authored extension rejection confirmation but persists the system-authored confirmation for that shopper');
-    // Earlier scenarios intentionally leave durable instructions pending. Keep
-    // them out of this next scenario's one-event global recovery sweep.
     await prisma.notificationChannelOutbox.updateMany({
       where: { status: { in: ['PENDING', 'FAILED'] } },
       data: { availableAt: new Date(Date.now() + 86400000) },

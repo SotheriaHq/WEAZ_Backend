@@ -65,7 +65,6 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   global.fetch = (input, init) => {
     const url = new URL(String(input));
-    // This fixture is incapable of contacting a real provider.
     assert.equal(url.origin, 'https://api.paystack.co');
     assert(url.pathname.startsWith('/transfer'));
     return actualFetch(`http://127.0.0.1:${server.address().port}${url.pathname}${url.search}`, init);
@@ -101,7 +100,6 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     try {
       const competitors = await Promise.allSettled(Array.from({ length: 24 }, () => initiate(item.id)));
       assert(competitors.every(value => value.status === 'rejected' && value.reason.status === 409));
-      // Real lock acquisition succeeds while the HTTP response remains gated.
       await prisma.$transaction(async tx => {
         await tx.$executeRawUnsafe("SET LOCAL lock_timeout='1000ms'");
         await balance.lockBrand(tx, item.brandId);

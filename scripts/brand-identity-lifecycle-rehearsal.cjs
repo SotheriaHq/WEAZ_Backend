@@ -52,7 +52,6 @@ async function main(){
  const history=await identityHistory(tx,brand,person);assert.equal(history.length,1);
  const provider={profile:async()=>({firstName:'Ada',lastName:'Eze'})};
  await reconcileIdentity(tx,provider);assert.equal((await identityStatus(tx,brand,person)).state,'PENDING');
- // Fixture-only attribution establishes a positive evidence case unreachable from Paystack's documented callback.
  await client.query(`UPDATE "IdentityEventReceipt" SET "attemptId"=$1,disposition='CORRELATED'
  WHERE merchant='fixture' AND outcome='customeridentification.success'`,[attempt]);
  await reconcileIdentity(tx,provider);await guardIdentityApproval(tx,brand,application);
@@ -60,7 +59,6 @@ async function main(){
  await guardIdentityApproval(tx,brand,application);
  await client.query('UPDATE "BrandVerificationAttempt" SET "reviewStartedAt"=NULL WHERE "_id"=$1',[application]);
  await guardIdentityApproval(tx,brand,application);
- // Publish only the generated fixture schema so a second PostgreSQL session can contend for its rows.
  await client.query('COMMIT');committed=true;
  await client.query('BEGIN');await client.query('SET LOCAL search_path TO '+schema+',pg_catalog');
  await guardIdentityApproval(tx,brand,application);
@@ -70,14 +68,12 @@ async function main(){
    await rival.query('BEGIN');await rival.query('SET LOCAL search_path TO '+schema+',pg_catalog');
    await rival.query("SET LOCAL lock_timeout='250ms'");
    const competitor={$queryRaw:async(parts,...args)=>(await rival.query(parts.reduce((q,part,i)=>q+(i?'$'+i:'')+part,''),args)).rows};
-   // Both administrative approval entry points call this guard inside their decision transaction.
    await assert.rejects(guardIdentityApproval(competitor,brand,application),error=>error.code==='55P03');
  } finally {await rival.query('ROLLBACK');await rival.end();}
  const binding={subject:person,brandId:brand,applicationId:application,attemptId:attempt,revision:'1',merchant:'fixture',environment:'test',policy:'fixture',purpose:'brand-kyc'};
  assert.equal((await readPersonalIdentityResult(tx,person,binding)).payoutDestinationOwnership,'UNAVAILABLE');
  await client.query(`UPDATE "BrandVerificationAttempt" SET "ownerLegalFirstName"='Changed' WHERE "_id"=$1`,[application]);
  assert.equal(await readPersonalIdentityResult(tx,person,binding),null);
- // Exercise real admission SQL and an overlapping retry while the synthetic provider has yet to respond.
  tx.brand={findUnique:async()=>({ownerId:person,verificationAttemptNumber:1,verificationStatus:'IN_REVIEW'})};
  tx.brandVerificationAttempt={findFirst:async()=>(await client.query('SELECT *, "_id" AS id FROM "BrandVerificationAttempt" WHERE "_id"=$1',[application])).rows[0]};
  tx.user={findFirst:async()=>({email:'fixture@example.invalid'})};

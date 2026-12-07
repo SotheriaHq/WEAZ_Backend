@@ -194,17 +194,6 @@ type FeedMediaAssetDto = {
   orderIndex: number;
 };
 
-/**
- * Statuses a publish/resubmit may legitimately start from, besides DRAFT.
- *
- * These are the review states where the content is back in the owner's hands:
- * the reviewer has asked for changes, rejected it, a publish attempt failed, or
- * it is still with the review team and the owner is amending it. In every one
- * of them "send this to review" is the correct and expected next action.
- *
- * ARCHIVED and REMOVED are deliberately absent — those are exits, not waiting
- * rooms, and republishing from them needs its own restore flow.
- */
 const RESUBMITTABLE_COLLECTION_STATUSES = new Set<CollectionStatus>([
   CollectionStatus.CHANGES_REQUESTED,
   CollectionStatus.REJECTED,
@@ -212,7 +201,6 @@ const RESUBMITTABLE_COLLECTION_STATUSES = new Set<CollectionStatus>([
   CollectionStatus.IN_REVIEW,
 ]);
 
-/** Reader-facing wording for a status, for error messages. */
 function describeCollectionStatus(status: CollectionStatus): string {
   switch (status) {
     case CollectionStatus.ARCHIVED:
@@ -236,13 +224,6 @@ export class CollectionsService {
     private readonly helperservice: HelperService,
     private readonly viewCounting: ViewCountingService,
     private readonly uploadService: UploadService,
-    /*
-      Deferred to match the `forwardRef(() => StoreModule)` on the module.
-      Store and Collections reference each other through CategoriesModule, and
-      a plain injection here resolves only if the modules happen to load in one
-      particular order — which held for the API entry point and not for the
-      worker.
-    */
     @Inject(forwardRef(() => StoreService))
     private readonly storeService: StoreService,
     private readonly analytics?: AnalyticsService,
@@ -623,10 +604,6 @@ export class CollectionsService {
 
     if (!activeSession) return;
 
-    // Same staleness rule as `startDraftSession`: a session nothing has touched
-    // for minutes is abandoned, not held. Without this the lock outlived the
-    // editor that took it and blocked the owner's own next save for the rest of
-    // the 30-minute TTL.
     const staleAfterMinutes = Math.max(
       1,
       parseInt(process.env.DRAFT_SESSION_STALE_MINUTES || '3', 10),
@@ -676,7 +653,6 @@ export class CollectionsService {
     });
   }
 
-  /** True when `draftSessionToken` is the live editing session for this draft. */
   private async holdsActiveDraftSession(
     collectionId: string,
     ownerId: string,
@@ -696,31 +672,6 @@ export class CollectionsService {
     return Boolean(session);
   }
 
-  /**
-   * Optimistic-concurrency guard for draft writes — "did SOMEONE ELSE move
-   * this?", not "did the number change?".
-   *
-   * A bare `clientVersion !== serverVersion` check made the mobile editor
-   * conflict with itself and could never succeed. Saving an existing design is
-   * a sequence, not one call: `PATCH /designs/:id` → delete removed media →
-   * `POST /media/initialize` → upload → `POST /finalize`. Every one of those
-   * steps increments `draftVersion` server-side, and the client sends the ONE
-   * version it read at bootstrap to all of them. So the PATCH succeeded and
-   * bumped N to N+1, and the finalize that followed a few seconds later still
-   * carried N — the guard then reported "Draft was modified by another
-   * session" against a session that was the caller itself, on the same phone,
-   * mid-save. The upload had already happened; only the finalize died, which
-   * is why the draft card showed a half-finished save that Retry could never
-   * complete (retry re-read N, PATCHed to N+2, and failed the same way).
-   *
-   * The draft session token is the stronger identity and already exists for
-   * exactly this purpose: it names the editing session, and
-   * `enforceDraftSessionLock` (called right after every use of this) still
-   * rejects a caller whose token is not the live one. So when the caller holds
-   * the active session, an advanced version can only be that session's own
-   * earlier step, and is not a conflict. A caller with no token, or a stale
-   * one, is still held to strict version equality.
-   */
   private async assertDraftVersionUnchanged(params: {
     collectionId: string;
     ownerId: string;
@@ -787,11 +738,6 @@ export class CollectionsService {
     return category;
   }
 
-  /**
-   * Phase 2B: enforce minPrice <= maxPrice whenever both are provided in the
-   * same request. Throws a structured, field-mapped error so web/native can
-   * surface it inline on the price-range section.
-   */
   private assertValidPriceRange(
     min: number | null | undefined,
     max: number | null | undefined,
@@ -913,9 +859,6 @@ export class CollectionsService {
       return null;
     }
 
-    // Full-screen runway view: prefer the high-res DETAIL (1440px) variant, then
-    // fall back to ZOOM (2048px) before the small CARD (640px) — CARD would
-    // visibly upscale-blur on a full-screen phone.
     const displayUrl =
       (await this.getPreferredVariantUrl(file, ['DETAIL', 'ZOOM', 'CARD'])) ??
       this.uploadService.getPublicDisplayUrl(file) ??
@@ -993,10 +936,6 @@ export class CollectionsService {
     });
     if (!asset) return null;
 
-    // Feed cards render the avatar tiny; buildFeedMediaAsset picks the
-    // full-screen DETAIL/original URL. Prefer the 256px AVATAR variant — the
-    // profileImageFile is loaded without its variants relation, so resolve by
-    // file id. Falls back to the asset URL while variants are still missing.
     const fileId =
       typeof file?.id === 'string' && file.id.trim() ? file.id : null;
     if (
@@ -1348,7 +1287,6 @@ export class CollectionsService {
     );
   }
 
-  // ===================== Access Management =====================
   private deriveBrandAccessState(
     rows: Array<{ state?: string | null }>,
   ): 'APPROVED' | 'PENDING' | 'REVOKED' | 'NONE' {
@@ -1491,8 +1429,6 @@ export class CollectionsService {
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
     } as any);
     const brandState = this.deriveBrandAccessState(existingRows);
-    // Cooldown after rejection
-    // Default cooldown: 72h (configurable via env PRIVATE_ACCESS_COOLDOWN_MS)
     const cooldownMs = Math.max(
       0,
       parseInt(process.env.PRIVATE_ACCESS_COOLDOWN_MS || '') ||
@@ -1528,7 +1464,6 @@ export class CollectionsService {
         updatedAt: now,
       },
     );
-    // Notify owner about new request
     try {
       await this.notifications?.create(
         c.ownerId,
@@ -1553,13 +1488,6 @@ export class CollectionsService {
     return { state: 'PENDING' };
   }
 
-  /**
-   * A client-side "Go Live" that fails after initialize leaves a media-less
-   * DRAFT server-side while the transient failure toast vanishes. This emits a
-   * durable, cross-device notification that routes the owner back to that draft
-   * so they are never stranded between an unopenable in-review card and an
-   * empty draft. Best-effort: never throws back into the client's failure path.
-   */
   async reportDesignPublishFailure(
     collectionId: string,
     actorUserId: string,
@@ -1569,8 +1497,6 @@ export class CollectionsService {
       stage?: 'initialize' | 'upload' | 'finalize';
     },
   ): Promise<{ ok: true; notified: boolean }> {
-    // Ownership + write permission are enforced here so a caller cannot spam
-    // notifications onto a brand they don't control.
     const owner = await this.assertOwner(collectionId, actorUserId, 'DESIGN');
 
     const record = await this.prisma.collection.findUnique({
@@ -1593,8 +1519,6 @@ export class CollectionsService {
         NotificationType.CONTENT_PUBLISH_FAILED,
         {
           target: { type: 'DESIGN', id: collectionId },
-          // De-dupe repeated retries of the same failed design within a short
-          // window so a flaky connection can't flood the bell.
           dedupeMs: 10 * 60 * 1000,
           suppressEmail: true,
           payload: {
@@ -1736,7 +1660,6 @@ export class CollectionsService {
     };
   }
 
-  // Brand-scoped: list access requests across all private collections of the brand
   async listBrandAccessRequests(
     ownerId: string,
     state: 'PENDING' | 'APPROVED' = 'PENDING',
@@ -1745,8 +1668,6 @@ export class CollectionsService {
     q?: string,
     page?: number,
   ) {
-    // ownerId is the brand owner User.id (resolved by BrandAccessService).
-    // Legacy dual brandId===ownerId check removed — callers must authorize first.
     const where: Prisma.CollectionAccessWhereInput = {
       collection: {
         ownerId,
@@ -1888,9 +1809,7 @@ export class CollectionsService {
     } as any;
   }
 
-  // Brand-scoped: list viewer states for all private collections of a brand
   async listViewerAccessStatesForBrand(brandId: string, viewerId?: string) {
-    // Use select to avoid relying on columns that may not exist yet (e.g., coverMediaId) when DB schema is out-of-sync.
     const collections = await this.prisma.collection.findMany({
       where: {
         ownerId: brandId,
@@ -1988,7 +1907,6 @@ export class CollectionsService {
         updatedAt: now,
       },
     );
-    // Notify users approved
     for (const uid of userIds) {
       try {
         await this.notifications?.create(
@@ -2038,7 +1956,6 @@ export class CollectionsService {
       createdAt: now,
       updatedAt: now,
     });
-    // Notify viewer on decision
     try {
       await this.notifications?.create(
         userId,
@@ -2090,7 +2007,6 @@ export class CollectionsService {
       select: { state: true },
     } as any);
     if (this.deriveBrandAccessState(existing as any) !== 'PENDING') {
-      // Idempotent: no-op if already decided
       return { success: true };
     }
     await this.applyBrandAccessState(
@@ -2125,11 +2041,7 @@ export class CollectionsService {
     return { success: true };
   }
 
-  // ===================== User-scoped Private Access Management =====================
 
-  /**
-   * List all access requests sent by the user
-   */
   async listUserAccessRequests(
     userId: string,
     status?: 'pending' | 'approved' | 'rejected',
@@ -2255,9 +2167,6 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * List all granted accesses for the user (approved collections they can view)
-   */
   async listUserGrantedAccesses(userId: string, take = 20, page = 1) {
     const rows = await this.prisma.collectionAccess.findMany({
       where: {
@@ -2367,9 +2276,6 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * Cancel a pending access request
-   */
   async cancelAccessRequest(requestId: string, userId: string) {
     const access = await this.prisma.collectionAccess.findUnique({
       where: { id: requestId },
@@ -2384,7 +2290,6 @@ export class CollectionsService {
       throw new ForbiddenException('Not authorized to cancel this request');
     }
 
-    // Only allow canceling pending requests
     if (access.state !== 'PENDING') {
       throw new BadRequestException('Can only cancel pending requests');
     }
@@ -2411,9 +2316,6 @@ export class CollectionsService {
     return { success: true, message: 'Request cancelled successfully' };
   }
 
-  /**
-   * User revokes their own access to a private collection
-   */
   async userRevokeOwnAccess(accessId: string, userId: string) {
     const access = await this.prisma.collectionAccess.findUnique({
       where: { id: accessId },
@@ -2428,7 +2330,6 @@ export class CollectionsService {
       throw new ForbiddenException('Not authorized to revoke this access');
     }
 
-    // Only allow revoking approved access
     if (access.state !== 'APPROVED') {
       throw new BadRequestException('Can only revoke approved access');
     }
@@ -2496,11 +2397,6 @@ export class CollectionsService {
     return current;
   }
 
-  /** STEP 1: Create a design draft with approved taxonomy or a pending pair. */
-  // LEGACY_COMPAT_COLLECTION_BACKED_DESIGN:
-  // Existing web/mobile clients still use this collection-backed path for
-  // design creation. New design-owned entry points should call DesignsService,
-  // which delegates here through the legacy adapter until persistence is split.
   private async validateDesignUploadSpecs(files: FileSpecDto[]) {
     await Promise.all(
       files.map((spec) =>
@@ -2565,7 +2461,6 @@ export class CollectionsService {
 
     if (hasFiles) await this.validateDesignUploadSpecs(dto.files!);
 
-    // Store-collection session initialization (no media required)
     if (!hasFiles && dto.mode) {
       if (dto.pendingCategorySuggestionId)
         throw new BadRequestException(
@@ -2757,7 +2652,6 @@ export class CollectionsService {
       throw new BadRequestException('Category format is invalid');
     }
 
-    // Validate files array
     if (!dto.files || dto.files.length === 0) {
       throw new BadRequestException('At least one file is required');
     }
@@ -2768,7 +2662,6 @@ export class CollectionsService {
       );
     }
 
-    // PHASE 2: Use shared tag normalization utility
     const sanitizedTags = sanitizeTags(dto.tags ?? []);
 
     if (sanitizedTags.length === 0) {
@@ -2778,7 +2671,6 @@ export class CollectionsService {
       await this.tagIndex.registerPendingCreatorTags(sanitizedTags, userId, 30);
     }
 
-    // Require a valid, active category
     if (dto.categoryId) await this.assertActiveCategory(dto.categoryId);
     if (dto.categoryTypeId) {
       await this.assertCategoryTypeMatchesCategory(
@@ -2788,7 +2680,6 @@ export class CollectionsService {
     }
     const collectionStatus: 'DRAFT' | 'PUBLISHED' = 'DRAFT';
 
-    // Create collection in DRAFT status
     this.assertValidPriceRange(dto.minPrice, dto.maxPrice);
     const collectionId = uuidv4();
     const now = new Date();
@@ -2868,7 +2759,6 @@ export class CollectionsService {
       uploads: uploadData,
       expiresIn: 600,
       tags: sanitizedTags,
-      // Draft status (simplified)
       draftStatus: {
         isDraft: collectionStatus === 'DRAFT',
       },
@@ -2969,7 +2859,6 @@ export class CollectionsService {
       status: 'PUBLISHED',
       visibility: CollectionVisibility.PUBLIC,
       deletedAt: null,
-      // OD-E1: a login lockout does not hide the owner's designs.
       owner: ownerInGoodStandingWhere(),
       medias: {
         some: readyMediaWhere,
@@ -3024,13 +2913,6 @@ export class CollectionsService {
       };
     }
 
-    // ── Ranked + rotated feed (default) ─────────────────────────────────
-    // Scoring/rotation rules live in feed-ranking.util.ts: quality score
-    // (recency + engagement + media richness) fed into a seeded weighted
-    // shuffle + brand-diversity pass, so every fresh load mixes the feed
-    // while pagination inside one session stays stable (seed rides inside
-    // the cursor). Legacy id-shaped cursors (in-flight clients) fall through
-    // to the old recency path below.
     const mixCursor = parseMixCursor(cursor);
     const isLegacyIdCursor = Boolean(cursor) && !mixCursor;
 
@@ -3038,7 +2920,6 @@ export class CollectionsService {
       const seed = mixCursor?.seed ?? createFeedSeed();
       const offset = mixCursor?.offset ?? 0;
 
-      // Phase 1 — light scoring pool (ids + counters only; no media payload).
       const pool = await this.prisma.collection.findMany({
         where,
         take: CollectionsService.MARKET_FEED_RANKING_POOL_SIZE,
@@ -3073,7 +2954,6 @@ export class CollectionsService {
         `[feed] market ranked pool=${pool.length} seed=${seed} offset=${offset} page=${pageRows.length} hasNextPage=${rankedHasNextPage}`,
       );
 
-      // Phase 2 — full payload fetch for ONLY the served page, in rank order.
       let rankedData: any[] = [];
       if (pageRows.length > 0) {
         const pageIds = pageRows.map((row: any) => row.id);
@@ -3110,7 +2990,6 @@ export class CollectionsService {
       };
     }
 
-    // ── Legacy recency path (old id cursors from clients mid-pagination) ──
     const collections = await this.prisma.collection.findMany({
       where,
       take: take + 1,
@@ -3146,14 +3025,8 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * Candidate window for the ranked Runway feed. The freshest N designs are
-   * scored + rotated; older items surface through the recency decay as the
-   * catalog grows. Kept modest so the light phase-1 scoring query stays cheap.
-   */
   private static readonly MARKET_FEED_RANKING_POOL_SIZE = 160;
 
-  /** Diagnostic counts logged when the Runway feed query matches nothing. */
   private async logMarketFeedExclusionSummary(
     where: Prisma.CollectionWhereInput,
   ): Promise<void> {
@@ -3211,7 +3084,6 @@ export class CollectionsService {
     }
   }
 
-  /** feed-contract debug logging for the first few served feed items. */
   private logMarketFeedFirstMediaSummaries(items: any[]): void {
     if (items.length === 0) return;
     for (const item of items.slice(0, 5)) {
@@ -3264,10 +3136,6 @@ export class CollectionsService {
     }
   }
 
-  /**
-   * READY-media predicate shared by the default Runway feed and the
-   * search-pinned Runway feed so both apply identical media-availability rules.
-   */
   private marketReadyMediaWhere() {
     return {
       file: {
@@ -3278,10 +3146,6 @@ export class CollectionsService {
     } as any;
   }
 
-  /**
-   * Prisma include shared by the default and search-pinned Runway feeds so the
-   * emitted item DTO is byte-for-byte identical between the two feed modes.
-   */
   private marketFeedInclude() {
     return {
       owner: {
@@ -3308,11 +3172,6 @@ export class CollectionsService {
     } as any;
   }
 
-  /**
-   * Shared Runway feed item builder. Extracted from getMarketFeed so the
-   * search-pinned feed reuses the exact same DTO mapping (media assets, brand
-   * avatar, stats, viewer state, legacy compat fields).
-   */
   private async buildMarketFeedItems(
     data: any[],
     requesterId?: string,
@@ -3359,7 +3218,6 @@ export class CollectionsService {
           )
         : new Map<string, string>();
 
-    // Hydrate isThreaded for requester when available
     let isThreadedMap: Record<string, boolean> = {};
     if (requesterId) {
       const mediaIds = feedRows.map((row) => row.media.id);
@@ -3383,18 +3241,6 @@ export class CollectionsService {
       }
     }
 
-    /*
-      Hydrate the viewer's patch state with the page, the same way `isThreaded`
-      is hydrated above.
-
-      `viewerState.isPatched` was hardcoded `false`, so every client had to go
-      and fetch the shopper's whole patch list separately and reconcile it
-      against the feed. Until that landed the button rendered "not patched" for
-      brands the shopper had already patched, and then visibly flipped — the
-      state change on a settled screen that reads as the feed shaking.
-
-      One query per page, over the distinct owners actually on it.
-    */
     let isPatchedBrandMap: Record<string, boolean> = {};
     if (requesterId) {
       const ownerIds = Array.from(
@@ -3482,22 +3328,6 @@ export class CollectionsService {
             title: collection.title ?? '',
             description: collection.description ?? null,
             brand: {
-              /*
-                The OWNER'S USER ID, not `Brand.id`.
-
-                A brand has two ids and this was the only feed payload in this
-                service emitting the wrong one — every other one (the private
-                access-request feeds above) already uses `ownerDisplay.id`.
-                Everything a client does with this value is keyed on the user
-                id: `PatchConnection.targetId` is a user id, and so is every
-                entry `GET /users/:id/patches` returns. Sending `Brand.id` meant
-                the Runway compared a brand id against a set of user ids, so a
-                brand the shopper had already patched still rendered as
-                unpatched, and the patch request itself 404'd.
-
-                `GET /brands/:id` resolves either id (`getBrandOrThrow`), so
-                brand navigation from the feed is unaffected.
-              */
               id: owner.id,
               name: owner.brandFullName ?? owner.username ?? '',
               username: owner.username ?? null,
@@ -3522,7 +3352,6 @@ export class CollectionsService {
             tags: collection.tags ?? [],
             createdAt: collection.createdAt.toISOString(),
             updatedAt: collection.updatedAt.toISOString(),
-            // Temporary legacy compatibility for current web and older mobile builds.
             coverMediaId: (collection as any).coverMediaId ?? media.id,
             mediaType: media.mediaType,
             mediaFileId: media.fileUploadId,
@@ -3541,7 +3370,6 @@ export class CollectionsService {
             threadsCount: media.threadsCount,
             commentsCount: media.commentsCount,
             collectionCollabCount: collection.collectionCollabsCount,
-            // Owner user id, matching `brand.id` above — see the note there.
             brandId: owner.id,
             brandName: owner.brandFullName ?? owner.username ?? '',
             username: owner.username ?? '',
@@ -3563,20 +3391,6 @@ export class CollectionsService {
     return items;
   }
 
-  /**
-   * SEARCH-CORE-4: Runway search-pinned feed.
-   *
-   * Returns Runway-eligible DESIGN content matching a search query, optionally
-   * anchored to a user-selected design that appears first. Reuses Search Core
-   * for query analysis/tokenization and the shared Runway item DTO builder, and
-   * applies the exact same visibility rules as the default Runway feed
-   * (DESIGN + PUBLISHED + PUBLIC + not deleted + READY media). Product-only and
-   * non-public/draft/in-review/rejected/deleted content can never appear.
-   *
-   * Pagination is keyset/cursor based (updatedAt,id descending) — no OFFSET and
-   * no COUNT — so scrolling cannot duplicate or skip rows. The anchor is always
-   * excluded from the matched query so it is never returned twice.
-   */
   async getRunwayPinnedFeed(options: {
     query?: string;
     anchorDesignId?: string;
@@ -3628,7 +3442,6 @@ export class CollectionsService {
       });
     }
 
-    // Decode keyset cursor (first page has no cursor).
     let keyset: { u: string; i: string } | null = null;
     if (options.cursor) {
       keyset = this.decodeRunwayCursor(options.cursor);
@@ -3652,8 +3465,6 @@ export class CollectionsService {
       medias: { some: this.marketReadyMediaWhere() },
     } as Prisma.CollectionWhereInput;
 
-    // Anchor is resolved only on the first page and only if it passes the same
-    // visibility gate; an invalid/private/deleted anchor is never leaked.
     let anchorItem: any = null;
     let anchorStatus: RunwayAnchorStatus = 'NONE';
     const anchorId = options.anchorDesignId?.trim();
@@ -3674,7 +3485,6 @@ export class CollectionsService {
             anchorItem = built[0];
             anchorStatus = 'INCLUDED';
           } else {
-            // Visible row but no renderable READY media — treat as not visible.
             anchorStatus = 'NOT_VISIBLE';
           }
         } else {
@@ -3684,7 +3494,6 @@ export class CollectionsService {
     }
 
     const anchorIncluded = anchorStatus === 'INCLUDED';
-    // Reserve one slot for the anchor on the first page so page size stays ~take.
     const matchedLimit = Math.max(anchorIncluded ? take - 1 : take, 1);
 
     const matchWhere = this.buildDesignMatchWhere(normalizedQuery, matchTokens);
@@ -3702,9 +3511,6 @@ export class CollectionsService {
         }
       : null;
 
-    // Only exclude the anchor by id when it is a real UUID; the Collection id
-    // column is a uuid, so passing a malformed value would fail to cast. A
-    // malformed anchor can never match a row anyway, so skipping is safe.
     const excludeAnchorId = anchorId && isUuid(anchorId) ? anchorId : null;
     const where: Prisma.CollectionWhereInput = {
       AND: [
@@ -3760,12 +3566,6 @@ export class CollectionsService {
     });
   }
 
-  /**
-   * Token-based match predicate for the search-pinned Runway feed. Matches on
-   * title, description, tags (indexed array via hasSome), and category
-   * name/slug. Uses Search Core significant tokens rather than a single broad
-   * `%query%` phrase so multi-word queries match per-token.
-   */
   private buildDesignMatchWhere(
     normalizedQuery: string,
     tokens: string[],
@@ -3818,13 +3618,6 @@ export class CollectionsService {
     }
   }
 
-  /**
-   * STEP 2: Finalize collection after S3 uploads complete
-   */
-  // LEGACY_COMPAT_COLLECTION_BACKED_DESIGN:
-  // This method still finalizes legacy design-backed Collection rows. Keep it
-  // compatible for old /collections clients while /designs routes use a
-  // design-language adapter boundary.
   async finalizeCollection(
     collectionId: string,
     userId: string,
@@ -3895,16 +3688,6 @@ export class CollectionsService {
       }
       // Published + new media falls through to the normal finalize path.
     } else if (currentStatus !== CollectionStatus.DRAFT) {
-      // Everything that is neither DRAFT nor PUBLISHED used to land on
-      // `throw new BadRequestException('Collection is not in draft status')`.
-      // That is the resubmission bug: answering a reviewer's change request
-      // leaves the design in CHANGES_REQUESTED, the editor finalizes with
-      // `action: 'publish'` and no completions, and this gate rejected it — so
-      // the one action the owner needed was the one action that could not
-      // succeed. REJECTED, FAILED and IN_REVIEW were blocked identically.
-      //
-      // The gate now states what it actually means: which statuses a publish
-      // may START from. ARCHIVED and REMOVED still cannot, and say so.
       if (!RESUBMITTABLE_COLLECTION_STATUSES.has(currentStatus)) {
         throw new BadRequestException(
           `This ${resolvedScope === 'design' ? 'design' : 'collection'} is ${describeCollectionStatus(currentStatus)} and cannot be published from here.`,
@@ -4359,7 +4142,6 @@ export class CollectionsService {
       return updated;
     }
 
-    // Verify all uploads completed successfully and create central FileUpload records via UploadService
     if ((collection as any).domain === 'STORE') {
       throw new BadRequestException(
         'Store collections cannot be finalized with media uploads.',
@@ -4380,7 +4162,6 @@ export class CollectionsService {
     const presignsById = new Map(
       presigns.map((presign) => [presign.id, presign]),
     );
-    // Validate the whole request before starting any per-object finalization.
     for (const completion of dto.completions ?? []) {
       const presign = presignsById.get(completion.fileId);
       if (!presign) throw new BadRequestException('Presign record not found');
@@ -4453,7 +4234,6 @@ export class CollectionsService {
       coverMediaId = first?.id ?? null;
     }
 
-    // Mark collection as published (or keep as DRAFT if requested)
     const completionAction =
       dto.action ?? (dto.shouldPublish === false ? 'draft' : 'publish');
     const completionBrand =
@@ -4722,9 +4502,7 @@ export class CollectionsService {
       }
     }
 
-    // Notify patchers if published
     if (newStatus === 'PUBLISHED' && this.notifications) {
-      // Fetch patchers (user-to-brand patches)
       const patchers = await this.prisma.patchConnection.findMany({
         where: {
           targetId: collection.ownerId,
@@ -4834,9 +4612,6 @@ export class CollectionsService {
           };
         }
       }
-      // Store collections share `CollectionStatus` and the same review
-      // lifecycle, so they carried the identical resubmission bug: a store
-      // collection in CHANGES_REQUESTED could not be sent back to review.
       if (!RESUBMITTABLE_COLLECTION_STATUSES.has(storeStatus)) {
         throw new BadRequestException(
           `This collection is ${describeCollectionStatus(storeStatus)} and cannot be published from here.`,
@@ -5095,11 +4870,6 @@ export class CollectionsService {
     return updated;
   }
 
-  // ===================== Store Collection Membership =====================
-  // STORE_COLLECTION_GROUPING:
-  // These methods maintain explicit product membership/order inside
-  // StoreCollection containers. Product inventory and checkout behavior remain
-  // product-owned in StoreService.
   async addProductsToCollection(
     collectionId: string,
     ownerId: string,
@@ -5191,7 +4961,6 @@ export class CollectionsService {
       ),
     );
 
-    // Do non-critical recompute work asynchronously to keep add-to-collection fast.
     void Promise.allSettled([
       this.recalculateCollectionPriceRange(collectionId),
       this.syncStoreCollectionFiltersFromProducts(collectionId),
@@ -5238,7 +5007,6 @@ export class CollectionsService {
       ),
     );
 
-    // Do non-critical recompute work asynchronously to keep remove flow fast.
     void Promise.allSettled([
       this.recalculateCollectionPriceRange(collectionId),
       this.syncStoreCollectionFiltersFromProducts(collectionId),
@@ -5973,17 +5741,6 @@ export class CollectionsService {
     return created;
   }
 
-  /**
-   * Enhanced get method with proper includes
-   */
-  /**
-   * Drops media rows that have no viewable file behind them.
-   *
-   * `originalDeletedAt` marks an asset whose source object was removed, and an
-   * empty `s3Url` marks one that never finished landing; neither can render.
-   * A non-READY file is real but not ready, which is information the owner
-   * needs and nobody else does.
-   */
   private filterViewableCollectionMedias(medias: any, isOwner: boolean): any[] {
     if (!Array.isArray(medias)) return [];
     return medias.filter((media: any) => {
@@ -5998,23 +5755,6 @@ export class CollectionsService {
     });
   }
 
-  /**
-   * Read one collection, and count the view when the caller is serving a real
-   * reader.
-   *
-   * The counting lives HERE, below the fork, because a design's detail is
-   * served by two different routes — `GET /collections/:id` (web) and
-   * `GET /designs/:id` (native, via `DesignsService.getDesignDetail`, which
-   * delegates to this method). Counting in each controller meant adding the
-   * behaviour twice with nothing to catch a miss, and native was missed: every
-   * design opened in the app counted for nothing. Any future route that reads
-   * a design goes through this method, so the rules for what a view is cannot
-   * diverge between clients.
-   *
-   * `viewContext` is the opt-in. Internal callers pass nothing and count
-   * nothing; `getCollectionStats` deliberately passes nothing, because reading
-   * the stats of an item is not viewing it.
-   */
   async getCollection(
     id: string,
     requesterId?: string,
@@ -6027,15 +5767,12 @@ export class CollectionsService {
       return this.getStoreCollection(id, requesterId);
     }
 
-    // When scope='all', try design collection first; if not found, fall back to store collection
     if (!expectedDomain) {
       const designViewable = await this.canViewCollection(id, requesterId);
       if (!designViewable) {
-        // Not found in designs table — try store collections
         try {
           return await this.getStoreCollection(id, requesterId);
         } catch {
-          // Store collection also not found — throw the original design not-found
           throw new NotFoundException('Collection not found');
         }
       }
@@ -6100,27 +5837,11 @@ export class CollectionsService {
 
     const isOwner = !!(requesterId && collection.ownerId === requesterId);
 
-    /**
-     * Only media that is actually viewable leaves this endpoint.
-     *
-     * The include above had no `where` at all, so every row the collection had
-     * ever accumulated came back: files still processing, files whose original
-     * was reaped, rows whose upload never produced an object. The viewer turns
-     * one row into one pager dot and `_count.medias` into the "N angles" label,
-     * so a design capped at six assets could page through nine or more, most of
-     * them blank — the media list was reporting upload bookkeeping to shoppers.
-     *
-     * Rows with nothing behind them are dropped for everyone. Still-processing
-     * rows are kept for the OWNER only, because the edit screen reads this same
-     * endpoint and has to be able to show an upload in flight.
-     */
     collection.medias = this.filterViewableCollectionMedias(
       collection.medias,
       isOwner,
     );
     if (collection._count) {
-      // Otherwise the count and the list disagree, and the count is what the
-      // "N angles" label reads from.
       collection._count.medias = collection.medias.length;
     }
 
@@ -6167,19 +5888,6 @@ export class CollectionsService {
     const { threadsCount, collectionCollabsCount, medias, ...rest } =
       collection as any;
 
-    // Sign this collection's media before returning it.
-    //
-    // This detail read handed back `file.s3Url` exactly as stored — a RAW S3
-    // object URL. Published content survives that (the bucket/CDN serves it),
-    // but draft, in-review, changes-requested and private media 403, so every
-    // image on the edit screen was broken. It went unnoticed while review-state
-    // cards opened the read-only viewer; routing them into the edit flow is
-    // what surfaced it.
-    //
-    // The authorized batch is correct here for the same reason as the list
-    // endpoints: the query above already applied this requester's visibility
-    // rules, so re-deriving the anonymous published+public gate would drop
-    // exactly the media the owner came to edit.
     const mediaFileIds = Array.isArray(medias)
       ? Array.from(
           new Set(
@@ -6208,7 +5916,6 @@ export class CollectionsService {
         })
       : medias;
 
-    // Fire-and-forget: counting a view must never fail or slow a read.
     if (viewContext) {
       void this.recordDesignView(id, requesterId, viewContext).catch(() => {
         // Already logged inside the counter.
@@ -6235,8 +5942,6 @@ export class CollectionsService {
       collectionCollabCount: collectionCollabsCount,
       products,
       totalThreads,
-      // Prefer the signed URL for the cover too — `coverFromMedia` is the raw
-      // stored `s3Url`, which 403s for anything not published.
       coverImageUrl:
         (preferredCover?.file?.id
           ? mediaSignedUrls.get(preferredCover.file.id)
@@ -6254,8 +5959,6 @@ export class CollectionsService {
   }
 
   private storeCollectionProductProjection(link: any, owner: boolean) {
-    // Relations below were selected only to authorize discovery. They are not
-    // part of the product DTO, and private collection membership stays private.
     const { brand, collections, ...product } = link.product;
     void brand;
     if (!owner) {
@@ -6363,9 +6066,6 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * PHASE 6: Get draft collections for current user
-   */
   async getMyDraftCollections(userId: string, options: DraftListOptions = {}) {
     const { limit, query } = draftListPage(userId, options);
     const candidates = await this.prisma.$queryRaw<Array<{ id: string; createdAt: Date; coverMediaId: string | null }>>(query);
@@ -6399,7 +6099,6 @@ export class CollectionsService {
       },
     });
 
-    // Generate signed URLs for cover images
     const fileIds = items
       .map(
         (c) =>
@@ -6408,9 +6107,6 @@ export class CollectionsService {
       )
       .filter((id): id is string => !!id);
 
-    // Authorized batch: every row here is `ownerId: userId` + `status: DRAFT`,
-    // so the public signer rejected all of them and every draft card rendered a
-    // broken image. See UploadService.getBatchAuthorizedDisplayUrls.
     const signedUrlMap =
       await this.uploadService.getBatchAuthorizedDisplayUrls(fileIds, items.flatMap(c => {
         rememberReadResource({ type: 'COLLECTION', id: c.id, viewer: userId });
@@ -6437,22 +6133,12 @@ export class CollectionsService {
           createdAt: c.createdAt,
           itemCount: c._count.medias,
           coverImage,
-          // Second line of defence for the same card: web/native both fall back
-          // to the owner-aware single-file endpoint when the cover URL is
-          // missing or has expired, but only if they are handed the file id.
           coverFileId,
         };
       }),
     };
   }
 
-  /**
-   * Get collections for a specific user (optionally show drafts to owner)
-   */
-  /**
-   * Resolve Brand table id → owner user id. Collection.ownerId is always a User id.
-   * Public catalog routes may pass either form (runway brandId often is Brand.id).
-   */
   private async resolveCollectionOwnerUserId(
     userIdOrBrandId: string,
   ): Promise<string> {
@@ -6525,7 +6211,6 @@ export class CollectionsService {
     const now = new Date();
     const productVisibilityWhere =
       requesterId === resolvedOwnerId ? undefined : eligibleProductWhere(now);
-    // Default: published only for non-owner
     if (requesterId !== resolvedOwnerId) {
       where.deletedAt = null;
       where.status = 'PUBLISHED';
@@ -6537,7 +6222,6 @@ export class CollectionsService {
           (where as any).visibility = CollectionVisibility.PUBLIC; // feature disabled, fallback to public only
         } else {
           (where as any).visibility = CollectionVisibility.PRIVATE;
-          // Only those private collections the requester is approved to view
           (where as any).accesses = {
             some: { viewerId: requesterId, state: 'APPROVED' },
           };
@@ -6546,7 +6230,6 @@ export class CollectionsService {
         if (!privateFeature) {
           (where as any).visibility = CollectionVisibility.PUBLIC;
         } else {
-          // public OR approved private
           (where as any).OR = [
             { visibility: CollectionVisibility.PUBLIC },
             {
@@ -6558,8 +6241,6 @@ export class CollectionsService {
         }
       }
     } else {
-      // Owner view: show published and moderation-review states in the main
-      // content list. Drafts and deleted rows are loaded through dedicated tabs.
       if (!shouldOnlyDeleted && !where.status) {
         where.status = {
           in: [
@@ -6665,7 +6346,6 @@ export class CollectionsService {
     const hasNext = items.length > limit;
     const data = hasNext ? items.slice(0, -1) : items;
 
-    // Hydrate isThreaded for requester when available
     let isThreadedMap: Record<string, boolean> = {};
     if (requesterId) {
       const ids = data.map((c) => c.id);
@@ -6689,7 +6369,6 @@ export class CollectionsService {
       }
     }
 
-    // Collect file IDs for batch signing
     const fileIds = new Set<string>();
     const logoFileIds = new Set<string>();
     const coverFileIdByCollection = new Map<string, string>();
@@ -6698,7 +6377,6 @@ export class CollectionsService {
       const source = { type: 'COLLECTION' as const, id: c.id, viewer: requesterId,
         allowDeletedByOwner: shouldIncludeDeleted || shouldOnlyDeleted };
       rememberReadResource(source);
-      // Cover image (prefer coverMediaId)
       const preferredCover = c.coverMediaId
         ? c.medias?.find((m: any) => m.id === c.coverMediaId)
         : c.medias?.[0];
@@ -6707,7 +6385,6 @@ export class CollectionsService {
         coverFileIdByCollection.set(c.id, preferredCover.file.id);
         authorizedFiles.push({ fileId: preferredCover.file.id, source });
       }
-      // Brand logo
       const owner = this.mapCollectionOwner(c.owner);
       const logoFileId = owner?.profileImageFile?.id ?? owner?.profileImageId;
       if (logoFileId) {
@@ -6716,26 +6393,10 @@ export class CollectionsService {
       }
     });
 
-    // Authorized batch: `where` above already applied this requester's
-    // visibility rules — owners see their own drafts/private/in-review rows,
-    // everyone else is restricted to PUBLISHED+PUBLIC or an APPROVED private
-    // access grant. The anonymous signer re-derived a stricter rule and dropped
-    // every non-published cover, so the owner's Private and In-review tabs (and
-    // any collection shared with an approved viewer) rendered broken images.
     const signedUrlMap = await this.uploadService.getBatchAuthorizedDisplayUrls(
       Array.from(fileIds),
       authorizedFiles,
     );
-    // Card avatars render tiny: prefer the 256px AVATAR variant over the
-    // original upload; the signed original stays as fallback.
-    //
-    // Covers get the same treatment with the 640px CARD variant. The card is
-    // ~180dp wide, yet it was loading the signed ORIGINAL upload — full size,
-    // and under a signature that changes on every response, so the phone's
-    // image cache never matched and every catalogue visit re-downloaded every
-    // cover. The CARD URL is small and stable (edge- and device-cacheable).
-    // Only IDs already in the authorized batch are asked for, so access
-    // checks still come from that batch.
     const [avatarUrlMap, coverCardUrlMap] =
       typeof this.uploadService.getBatchVariantDisplayUrls === 'function'
         ? await Promise.all([
@@ -6759,7 +6420,6 @@ export class CollectionsService {
         const coverCardUrl = coverFileId
           ? coverCardUrlMap.get(coverFileId)
           : undefined;
-        // Inject signed URLs
         const mappedMedias = c.medias.map((m) => {
           if (m.file && signedUrlMap.has(m.file.id)) {
             return {
@@ -6811,8 +6471,6 @@ export class CollectionsService {
           medias: mappedMedias,
           owner: ownerWithSignedUrl,
           isThreaded: requesterId ? !!isThreadedMap[c.id] : false,
-          // Read first by clients' cover resolution; absent until the file has
-          // a CARD variant, in which case they fall back to the media URL.
           ...(coverCardUrl ? { coverImage: coverCardUrl } : {}),
         };
       }),
@@ -6976,9 +6634,6 @@ export class CollectionsService {
     }
 
     if (requesterId !== userId) {
-      // Store collections have no private-access grant table (unlike design
-      // CollectionAccess). Non-owners may only list PUBLISHED + PUBLIC rows.
-      // visibility=private|all must not leak private store catalogs.
       Object.assign(where, eligibleStoreCollectionWhere());
     } else if (visibility === 'public') {
       where.visibility = CollectionVisibility.PUBLIC;
@@ -7179,15 +6834,10 @@ export class CollectionsService {
         visibleLinks,
       });
     });
-    // Authorized batch — same reasoning as getUserCollections above: the query
-    // has already scoped these store collections to what this requester may
-    // see, so unpublished covers must still resolve for their owner.
     const signedUrlMap = await this.uploadService.getBatchAuthorizedDisplayUrls(
       Array.from(fileIds),
       authorizedFiles,
     );
-    // Card avatars render tiny: prefer the 256px AVATAR variant over the
-    // original upload; the signed original stays as fallback.
     const avatarUrlMap =
       typeof this.uploadService.getBatchVariantDisplayUrls === 'function'
         ? await this.uploadService.getBatchVariantDisplayUrls(
@@ -7271,9 +6921,6 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * Delete entire collection and all its media (S3 + DB)
-   */
   async deleteCollection(
     collectionId: string,
     requesterId: string,
@@ -7313,10 +6960,6 @@ export class CollectionsService {
       const deleteExpiresAt = new Date(
         now.getTime() + this.collectionDeleteWindowMs,
       );
-      // Members keep their link (the deletion can be restored), but a deleted
-      // collection is never a product's primary: move each primary to a live
-      // collection, or clear it, in the same transaction. Collection lock first,
-      // then product locks, as every membership writer does.
       const productIds = await this.prisma.$transaction(async (tx) => {
         await this.lockMembershipCollection(tx, collectionId);
         await tx.storeCollection.update({
@@ -7358,7 +7001,6 @@ export class CollectionsService {
       };
     }
 
-    // Verify collection and ownership
     const collection = (await this.prisma.collection.findUnique({
       where: { id: collectionId },
       include: { medias: { include: { file: true } } },
@@ -7413,7 +7055,6 @@ export class CollectionsService {
       });
     }
 
-    // Create notification for successful deletion (informational, no action link)
     if (this.notifications) {
       try {
         await this.notifications.create(
@@ -7998,9 +7639,6 @@ export class CollectionsService {
     return { success: true, permanentlyDeleted: true };
   }
 
-  /**
-   * Delete a single collection item. If it was the only item, delete the collection as well.
-   */
   async deleteCollectionItem(
     collectionId: string,
     itemId: string,
@@ -8026,9 +7664,6 @@ export class CollectionsService {
     return { success: true, deletedCollection: result.deletedCollection };
   }
 
-  /**
-   * Improved listing with better performance
-   */
   async listCollections({
     cursor,
     limit = 20,
@@ -8087,7 +7722,6 @@ export class CollectionsService {
     const hasNext = items.length > limit;
     const data = hasNext ? items.slice(0, -1) : items;
 
-    // Hydrate isThreaded for requester when available
     let isThreadedMap: Record<string, boolean> = {};
     if (requesterId) {
       const ids = data.map((c) => c.id);
@@ -8132,9 +7766,6 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * Simplified reaction toggle - your existing logic is good
-   */
   async toggleReaction(
     collectionId: string,
     userId: string,
@@ -8199,7 +7830,6 @@ export class CollectionsService {
         const dislikeDelta =
           Number(nextType === ReactionType.DISLIKE) -
           Number(existing?.type === ReactionType.DISLIKE);
-        // The target lock makes these constant-time deltas safe across different users.
         const updated = await tx.collection.update({
           where: { id: collectionId },
           data: {
@@ -8215,7 +7845,6 @@ export class CollectionsService {
       }),
     );
 
-    // Update analytics daily threads if changed
     if (this.analytics && delta !== 0) {
       await this.analytics.updateDailyThread(
         ContentTarget.COLLECTION,
@@ -8224,7 +7853,6 @@ export class CollectionsService {
       );
     }
 
-    // Notify owner when a new THREAD is added
     if (nowThreaded && userId !== collection.ownerId && this.notifications) {
       try {
         await this.notifications.create(
@@ -8243,7 +7871,6 @@ export class CollectionsService {
       } catch {}
     }
 
-    // Notify patchers about engagement on brand content
     if (
       nowThreaded &&
       this.notifications &&
@@ -8309,39 +7936,6 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * Track views with IP-based deduplication
-   */
-  /**
-   * Record one design view.
-   *
-   * Replaces a version that could not count. Its dedupe read
-   * `OR: [{ viewerId: viewerId || undefined }, { ipHash: ipHash || undefined }]`
-   * — with both undefined that is `OR: [{}, {}]`, which matches every row, so
-   * an anonymous viewer with no resolvable IP was always discarded as a
-   * duplicate. For a signed-in viewer the IP clause still matched on its own,
-   * so one person on shared wifi suppressed everyone else on that network for a
-   * full day. It then recomputed the total with a `COUNT(*)` per view. The
-   * result was zero rows in `View`, ever.
-   *
-   * Identity, dedupe, self-view/operator/bot exclusion and buffering now live
-   * in `ViewCountingService`, so designs and products count the same way.
-   * The `View` row is still written when the view is counted — the
-   * date-ranged analytics endpoint reads it — but it is no longer what the
-   * count is derived from.
-   */
-  /**
-   * Count one design view.
-   *
-   * Private, and called only from `getCollection`, so there is exactly one
-   * place that decides what a design view is. Every public route that reads a
-   * design funnels through that method, which is what stopped web and native
-   * needing the behaviour wired separately.
-   *
-   * Access has already been checked by the caller. The `View` row is still
-   * written when a view counts, because the date-ranged analytics endpoint
-   * reads it, but it is no longer what the count derives from.
-   */
   private async recordDesignView(
     collectionId: string,
     viewerId: string | undefined,
@@ -8379,9 +7973,6 @@ export class CollectionsService {
     return { viewed: outcome.counted, reason: outcome.reason };
   }
 
-  // ============================================
-  // CONTRIBUTIONS
-  // ============================================
 
   async requestContribution(
     requesterId: string,
@@ -8416,7 +8007,6 @@ export class CollectionsService {
       throw new BadRequestException('Cannot contribute to your own collection');
     }
 
-    // Check if requester is a brand (optional, but likely desired)
     const requester = await this.prisma.user.findUnique({
       where: { id: requesterId },
     });
@@ -8432,7 +8022,6 @@ export class CollectionsService {
       if (existing.status === PatchStatus.PENDING) {
         throw new BadRequestException('Contribution request already pending');
       }
-      // Allow re-request if rejected?
       await this.prisma.contributionRequest.update({
         where: { id: existing.id },
         data: { status: PatchStatus.PENDING, message, updatedAt: new Date() },
@@ -8456,7 +8045,6 @@ export class CollectionsService {
       throw new BadRequestException('Contribution request already pending');
     }
 
-    // Notify owner
     if (this.notifications) {
       try {
         await this.notifications.create(
@@ -8505,7 +8093,6 @@ export class CollectionsService {
       data: { status, updatedAt: new Date() },
     });
 
-    // Notify requester
     if (this.notifications) {
       try {
         const type =
@@ -8539,20 +8126,12 @@ export class CollectionsService {
     });
   }
 
-  // ============================================
-  // HELPER METHODS
-  // ============================================
 
-  /**
-   * COLLECTION COLLABS - Scalable approach
-   * Collabs are similar to "reposts" that boost visibility
-   */
   async createCollectionCollab(
     collectionId: string,
     collabBrandId: string,
     weight = 1,
   ) {
-    // Object-level view gate (public/approved private only — not drafts).
     const canView = await this.canViewCollection(collectionId, collabBrandId);
     if (!canView) {
       throw new NotFoundException('Collection not found');
@@ -8573,14 +8152,12 @@ export class CollectionsService {
       throw new NotFoundException('Collection not found');
     }
 
-    // Collabs amplify visibility; only allow on public published collections.
     if (collection.visibility !== CollectionVisibility.PUBLIC) {
       throw new ForbiddenException(
         'Collabs are only allowed on public collections',
       );
     }
 
-    // Verify patching user is a brand
     const brand = await this.prisma.user.findUnique({
       where: { id: collabBrandId },
     });
@@ -8589,8 +8166,6 @@ export class CollectionsService {
       throw new ForbiddenException('Only brands can collab collections');
     }
 
-    // The duplicate check and the recount both depend on the last collab, so
-    // collabs on one collection take turns.
     const collab = await this.prisma.$transaction(async (tx) => {
       await lockForTransaction(tx, `collection-collab-${collectionId}`);
       const existingCollab = await tx.collectionCollab.findFirst({
@@ -8631,7 +8206,6 @@ export class CollectionsService {
       return created;
     });
 
-    // Optional: Create notification for collection owner
     if (collection.ownerId !== collabBrandId && this.notifications) {
       try {
         await this.notifications.create(
@@ -8654,9 +8228,6 @@ export class CollectionsService {
     return collab;
   }
 
-  /**
-   * Get collabs for a collection (who collabed)
-   */
   async getCollectionCollabs(
     collectionId: string,
     { cursor, limit = 20 }: { cursor?: string; limit?: number },
@@ -8689,9 +8260,6 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * Get collections collabed by a specific brand
-   */
   async getBrandCollectionCollabs(
     brandId: string,
     { cursor, limit = 20 }: { cursor?: string; limit?: number },
@@ -8765,9 +8333,6 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * Remove collab
-   */
   async removeCollectionCollab(collectionId: string, collabBrandId: string) {
     const collab = await this.prisma.collectionCollab.findFirst({
       where: {
@@ -8782,7 +8347,6 @@ export class CollectionsService {
 
     await this.prisma.collectionCollab.delete({ where: { id: collab.id } });
 
-    // Update denormalized count
     const totalCollabs = await this.prisma.collectionCollab.count({
       where: { collectionId },
     });
@@ -8795,9 +8359,6 @@ export class CollectionsService {
     return { success: true };
   }
 
-  /**
-   * Get reactions for a collection
-   */
   async getReactions(collectionId: string, limit = 20) {
     const ok = await this.canViewCollection(collectionId);
     if (!ok) throw new NotFoundException('Collection not found');
@@ -8828,9 +8389,6 @@ export class CollectionsService {
     };
   }
 
-  /**
-   * Helper method to create notifications
-   */
   private async createNotification(data: {
     recipientId: string;
     actorId: string;
@@ -8852,20 +8410,6 @@ export class CollectionsService {
       console.warn('Failed to create notification:', error);
     }
   }
-  // =============================
-  // Media-level threads (per upload)
-  // =============================
-  /**
-   * Thread or unthread one media item.
-   *
-   * `desired` makes it a SET rather than a flip. A flip is only right when the
-   * caller knows the current state, and the app did not always: a carousel
-   * image it had no thread state for was assumed unthreaded, so a tap on an
-   * image the shopper HAD threaded removed their thread and dropped the count.
-   * With `desired`, a request for the state that already holds writes
-   * nothing, notifies nobody, and returns the truth. Omitted, it still flips,
-   * for app builds that predate it.
-   */
   async toggleMediaThread(mediaId: string, userId: string, desired?: boolean) {
     const can = await this.canViewMedia(mediaId, userId);
     if (!can) throw new NotFoundException('Media not found');
@@ -9084,7 +8628,6 @@ export class CollectionsService {
     return { collectionThreads, mediaThreads, totalThreads };
   }
 
-  /** Category moderation never changes a design's publication or media-review state. */
   async applyCategoryDecision(
     suggestionId: string,
   ): Promise<{ updated: number; notified: number }> {
@@ -9123,7 +8666,6 @@ export class CollectionsService {
     );
   }
 
-  /** The pending link is the durable retry instruction; clearing it and notices commit together. */
   @Cron(CronExpression.EVERY_MINUTE)
   async reconcileCategoryDecisions(): Promise<void> {
     const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
@@ -9144,7 +8686,6 @@ export class CollectionsService {
     }
   }
 
-  // ===================== Invite Links (Feature-flagged) =====================
   private getInviteSecret() {
     const key = process.env.INVITE_TOKEN_SIGNING_KEY;
     if (!key) throw new Error('Missing INVITE_TOKEN_SIGNING_KEY');
@@ -9195,8 +8736,6 @@ export class CollectionsService {
     }
     if (!payload?.cid || !payload?.exp)
       throw new BadRequestException('Invalid token');
-    // A link is never honoured beyond 14 days from issue, including links
-    // issued before that limit existed.
     const now = Date.now() / 1000;
     const issuedAt = Number(payload.iat);
     if (
@@ -9220,7 +8759,6 @@ export class CollectionsService {
     return { success: true };
   }
 
-  // ===================== Metrics =====================
   async getAccessMetrics(
     collectionId: string,
     ownerId: string,
@@ -9291,7 +8829,6 @@ export class CollectionsService {
     };
   }
 
-  // ===================== Categories =====================
   async listCategories() {
     const rows = await this.prisma.collectionCategory.findMany({
       where: { isActive: true },
@@ -9358,7 +8895,6 @@ export class CollectionsService {
     }));
   }
 
-  // ===================== Update collection (owner only) =====================
   async updateCollection(
     collectionId: string,
     ownerId: string,
@@ -9671,7 +9207,6 @@ export class CollectionsService {
       data.title = body.title || null;
     if (typeof body.description === 'string' || body.description === null)
       data.description = body.description || null;
-    // Published designs keep the 30-day title/description cooldown.
     if (
       existing.status === 'PUBLISHED' &&
       (titleChanged || descriptionChanged)
@@ -9836,8 +9371,6 @@ export class CollectionsService {
           owner: {
             select: this.selectCollectionOwnerDisplay(),
           },
-          // coverMedia relation may not be generated yet until migration applied; comment out include safely
-          // coverMedia: { include: { file: true } },
           _count: { select: { medias: true, views: true, comments: true } },
         },
       });
@@ -9911,11 +9444,6 @@ export class CollectionsService {
     return updated;
   }
 
-  // ===================== Cart Preview for Collections =====================
-  /**
-   * Get cart preview showing available and unavailable products in a collection
-   * Used before "Add Entire Collection to Cart"
-   */
   async getCollectionCartPreview(collectionId: string, requesterId?: string) {
     const canView = await this.canViewStoreCollection(
       collectionId,
@@ -9951,8 +9479,6 @@ export class CollectionsService {
       const p = link.product;
       if (!p) continue;
 
-      // Deleted/archived/inactive products should no longer participate in
-      // customer-facing collection cart previews.
       if (p.deletedAt || p.archivedAt || !p.isActive) {
         continue;
       }
@@ -9994,7 +9520,6 @@ export class CollectionsService {
         allowBackorders: canBackorder,
       };
 
-      // Determine availability
       if (p.publishAt && p.publishAt > now) {
         unavailable.push({
           ...item,
@@ -10032,10 +9557,6 @@ export class CollectionsService {
     };
   }
 
-  // ===================== Price Change Preview =====================
-  /**
-   * Preview how a product price change will affect collection price ranges
-   */
   async getProductPriceChangePreview(
     productId: string,
     newPrice: number,
@@ -10129,11 +9650,6 @@ export class CollectionsService {
     };
   }
 
-  // ===================== Bulk Upload (Scaffold) =====================
-  /**
-   * Initialize bulk upload job
-   * Processed asynchronously via BullMQ worker
-   */
   async initiateBulkUpload(
     collectionId: string,
     ownerId: string,
@@ -10300,8 +9816,6 @@ export class CollectionsService {
           take: BULK_IMPORT_BATCH_SIZE,
         });
         if (!rows.length) break;
-        // Reauthorize current staff/brand state once per bounded page. No primary-
-        // brand lookup per product, and no permission snapshot across jobs/pages.
         const createProduct =
           await this.storeService.prepareBulkProductCreation(
             job.ownerId,
@@ -10331,7 +9845,6 @@ export class CollectionsService {
           } catch (error) {
             const message =
               error instanceof Error ? error.message : 'Row failed';
-            // A stale worker cannot overwrite a recovered worker's result.
             await this.prisma.$transaction(async (tx) => {
               await lockBulkImportCheckpoint(tx, checkpoint);
               await tx.collectionBulkUploadRow.update({
@@ -10358,8 +9871,6 @@ export class CollectionsService {
         retriedCount,
       };
     } finally {
-      // Release on infrastructure failure; a crashed process is reclaimed after
-      // the DB lease, and token fencing protects a replacement worker.
       await this.prisma.collectionBulkUploadJob.updateMany({
         where: { id: jobId, processingToken: token },
         data: {
@@ -10469,11 +9980,6 @@ export class CollectionsService {
     return this.runBulkProductImport(jobId, ownerId, rowIndices);
   }
 
-  // ===================== Custom Fit Inquiry (Scaffold) =====================
-  /**
-   * Submit a custom fit inquiry for a collection/product
-   * TODO: Implement with messaging system
-   */
   async submitCustomFitInquiry(
     collectionId: string,
     requesterId: string,
@@ -10662,10 +10168,6 @@ export class CollectionsService {
     }
   }
 
-  // ===================== Draft Conflict Detection =====================
-  /**
-   * Check for draft editing conflicts (multi-device)
-   */
   async checkDraftConflict(
     draftId: string,
     ownerId: string,
@@ -10747,23 +10249,6 @@ export class CollectionsService {
         orderBy: { lastHeartbeatAt: 'desc' },
       });
 
-      /**
-       * An idle session is an abandoned one — reclaim it silently.
-       *
-       * `ownerId` here is the JWT subject and the query filters on it, so EVERY
-       * conflict this method can raise is the same human against themselves;
-       * there is no cross-user path and never was. The session TTL is 30 minutes
-       * and nothing heartbeats it except another draft write, so simply opening
-       * the editor, backing out, and opening it again — the ordinary way anyone
-       * edits on a phone — left a live-looking session behind and the owner was
-       * told their own draft belonged to "another device". They then could not
-       * save or publish at all.
-       *
-       * A session is only treated as live if it was touched inside this window.
-       * Past it, the previous editor is gone and this request takes the draft
-       * over. Cross-device protection is unchanged for genuinely concurrent
-       * editing: a session touched seconds ago still reports the conflict.
-       */
       const staleAfterMinutes = Math.max(
         1,
         parseInt(process.env.DRAFT_SESSION_STALE_MINUTES || '3', 10),
@@ -10817,10 +10302,6 @@ export class CollectionsService {
     });
   }
 
-  // ===================== Cover Media Reassignment =====================
-  /**
-   * Delete collection media and reassign cover if needed
-   */
   async deleteCollectionMedia(
     collectionId: string,
     mediaId: string,
@@ -11093,10 +10574,6 @@ export class CollectionsService {
     };
   }
 
-  // ===================== Visibility Change Cart Cleanup =====================
-  /**
-   * When collection becomes private, clean up carts of non-approved users
-   */
   async handleVisibilityChange(
     collectionId: string,
     newVisibility: 'PUBLIC' | 'PRIVATE',
@@ -11104,7 +10581,6 @@ export class CollectionsService {
   ) {
     if (newVisibility !== 'PRIVATE') return { cleaned: 0 };
 
-    // Get product IDs in this collection
     const productLinks = await this.prisma.storeCollectionProduct.findMany({
       where: { collectionId },
       select: { productId: true },
@@ -11113,14 +10589,12 @@ export class CollectionsService {
 
     if (productIds.length === 0) return { cleaned: 0 };
 
-    // Get approved viewer IDs
     const approvedAccess = await this.prisma.collectionAccess.findMany({
       where: { collectionId, state: 'APPROVED' },
       select: { viewerId: true },
     });
     const approvedViewerIds = approvedAccess.map((a) => a.viewerId);
 
-    // Remove cart items from non-approved users
     const deleted = await this.prisma.cartItem.deleteMany({
       where: {
         productId: { in: productIds },

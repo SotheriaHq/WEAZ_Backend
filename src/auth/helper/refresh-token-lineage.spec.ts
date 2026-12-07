@@ -7,11 +7,6 @@ import {
   TokenService,
 } from './general.helper';
 
-/**
- * Refresh-token lineage and reuse detection (C08-01), against an in-memory
- * store with Prisma's where semantics. The same guarantees are proven on real
- * PostgreSQL with concurrent connections in scripts/verify-cycle-c-concurrency.cjs.
- */
 describe('refresh-token lineage and reuse detection', () => {
   const ORIGINAL_ENV = process.env;
   let rows: Map<string, any>;
@@ -187,7 +182,6 @@ describe('refresh-token lineage and reuse detection', () => {
       code: 'REFRESH_ROTATED',
     });
     expect(rows.has(sessionOf(first))).toBe(true);
-    // The successor still works, and is still the only one.
     await expect(refresh(second)).resolves.toMatchObject({
       accessToken: 'access-token',
     });
@@ -208,7 +202,6 @@ describe('refresh-token lineage and reuse detection', () => {
         }),
       }),
     ]);
-    // The thief's (or the owner's) successor is dead too.
     await expect(caught(refresh(second))).resolves.toBeInstanceOf(
       UnauthorizedException,
     );
@@ -218,8 +211,6 @@ describe('refresh-token lineage and reuse detection', () => {
     const t0 = await signIn();
     const t1 = (await refresh(t0)).refreshToken!;
     await refresh(t1);
-    // t0 is two generations old; the crossing-refresh allowance covers only the
-    // immediately previous secret.
     await expect(caught(refresh(t0))).resolves.toBeInstanceOf(
       UnauthorizedException,
     );
@@ -247,7 +238,6 @@ describe('refresh-token lineage and reuse detection', () => {
     expect(history[0].where.id.in).toEqual(
       expect.arrayContaining([sessionOf(root), sessionOf(child)]),
     );
-    // Another device of the same account is untouched.
     expect(rows.has(sessionOf(elsewhere))).toBe(true);
   });
 
@@ -287,7 +277,6 @@ describe('refresh-token lineage and reuse detection', () => {
     await refresh(theirs);
     ageRotation(theirs);
 
-    // Their consumed secret, presented against my session id.
     const crossed = `${sessionOf(mine)}.${theirs.split('.')[1]}`;
     await expect(caught(refresh(crossed))).resolves.toBeInstanceOf(
       UnauthorizedException,
@@ -327,7 +316,6 @@ describe('refresh-token lineage and reuse detection', () => {
 
     const renewed = await refresh(`${sessionOf(token)}.${legacySecret}`);
     expect(rows.get(sessionOf(token)).refreshGeneration).toBe(1);
-    // A rotated-away legacy secret carries no lineage tag: refused, not "reuse".
     ageRotation(token);
     await expect(
       caught(refresh(`${sessionOf(token)}.${legacySecret}`)),
@@ -339,8 +327,6 @@ describe('refresh-token lineage and reuse detection', () => {
   });
 
   it('refuses a secret from before a password change as invalid, never as reuse', async () => {
-    // A password change re-issues the session under the next account revision
-    // (rotatePasswordSessionInTransaction). Emulated here on the row itself.
     const changer = {
       ...user,
       id: '33333333-3333-4333-8333-333333333333',
@@ -365,10 +351,8 @@ describe('refresh-token lineage and reuse detection', () => {
         authVersion: changer.authVersion + 1,
       });
 
-      // Inside the crossing window: 401, not 409.
       const early = await caught(refresh(before));
       expect(early).toBeInstanceOf(UnauthorizedException);
-      // After it: still 401, and the newly secured session survives.
       ageRotation(before);
       await expect(caught(refresh(before))).resolves.toBeInstanceOf(
         UnauthorizedException,

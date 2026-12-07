@@ -33,7 +33,6 @@ export class CollectionBagAcknowledgementsDto {
   staleFittingsAccepted?: boolean;
 }
 
-/** Optional sourceSection/sourcePosition: where in Market the collection was opened. */
 export class BagCollectionAllDto extends DiscoveryAttributionDto {
   @IsOptional()
   @IsObject()

@@ -108,7 +108,6 @@ export class AdminMarketGovernanceService {
       where: { sectionKey: normalizedKey },
     });
     if (existing?.publishedVersionId) {
-      // The served row must equal its published snapshot (database trigger).
       throw new ConflictException({
         code: 'SECTION_PUBLISHED',
         message: 'Published sections change through draft and publish.',
@@ -321,7 +320,6 @@ export class AdminMarketGovernanceService {
     );
   }
 
-  /** Runs inside the write, before the row lock, under the shared rails lock. */
   private async assertPrimarySectionRemainsEnabled(
     tx: Prisma.TransactionClient,
     sectionKey: string,

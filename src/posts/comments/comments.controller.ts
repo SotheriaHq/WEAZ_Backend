@@ -67,7 +67,6 @@ export class CommentsController {
     return this.commentsService.delete(id, req.user.id);
   }
 
-  // Toggle thread/dislike on a comment
   @Post(':id/reactions/:type')
   @ApiOperation({ summary: 'Toggle thread/dislike on a comment' })
   @ApiResponse({ status: 200, description: 'Reaction toggled' })
@@ -80,7 +79,6 @@ export class CommentsController {
     return this.commentsService.toggleReaction(id, req.user.id, reactionType);
   }
 
-  // Thread alias for explicit thread action
   @Post(':id/reactions/thread')
   @ApiOperation({ summary: 'Toggle thread on a comment' })
   @ApiResponse({ status: 200, description: 'Reaction toggled' })
@@ -92,7 +90,6 @@ export class CommentsController {
     );
   }
 
-  // Get users who threaded a comment
   @Get(':id/reactions')
   @ApiOperation({ summary: 'Get reactions for a comment' })
   @ApiResponse({ status: 200, description: 'Reactions list' })

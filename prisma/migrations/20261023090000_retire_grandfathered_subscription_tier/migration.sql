@@ -1,5 +1,3 @@
--- Retire the old-data-only tier without converting any financial agreement.
--- Existing references must be resolved by the explicitly authorized test reset.
 BEGIN;
 
 LOCK TABLE "Brand", "BrandSubscription", "SubscriptionTier", "CustomOrder" IN ACCESS EXCLUSIVE MODE;

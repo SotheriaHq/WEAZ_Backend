@@ -22,7 +22,6 @@ export class SystemTagsService {
 
   async upsertTags(tags: Array<string | null | undefined>): Promise<void> {
     void tags;
-    // Note: systemTag table not in schema, skipping operations
     console.warn(
       'SystemTagsService.upsertTags called but systemTag table not available',
     );
@@ -34,7 +33,6 @@ export class SystemTagsService {
   ): Promise<void> {
     void previousTags;
     void nextTags;
-    // Note: systemTag table not in schema, skipping operations
     console.warn(
       'SystemTagsService.syncTags called but systemTag table not available',
     );

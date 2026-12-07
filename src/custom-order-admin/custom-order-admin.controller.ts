@@ -231,7 +231,6 @@ export class CustomOrderAdminController {
     return this.service.remindBrand(id, dto, req.user.id);
   }
 
-  /** A private, read-only note to the shopper, the brand, or each of them. */
   @Post('custom-orders/:id/notices')
   @RequirePermissions(
     ADMIN_PERMISSIONS.MODERATION_WRITE,
@@ -330,15 +329,6 @@ export class CustomOrderAdminController {
     return this.service.listDisputes(query);
   }
 
-  /*
-    ── The dispute queue ───────────────────────────────────────────────────
-
-    Every dispute this platform raises lands in `CustomOrderDispute`, and until
-    now none of them were reachable from the console: `/admin/disputes` reads
-    the unrelated generic `Dispute` table, and the endpoint above had no caller
-    anywhere in the web app. These are the routes behind a queue that actually
-    shows them and takes them to an outcome.
-  */
 
   @Get('dispute-queue')
   @RequirePermissions(ADMIN_PERMISSIONS.DISPUTES_READ)
@@ -365,7 +355,6 @@ export class CustomOrderAdminController {
     return this.disputes.claim(id, req.user.id);
   }
 
-  /** Ask to hand this on. Needs a named successor and a SuperAdmin's approval. */
   @Post('dispute-queue/:id/handover')
   @RequirePermissions(ADMIN_PERMISSIONS.DISPUTES_HANDOVER_REQUEST)
   async requestDisputeHandover(
@@ -388,13 +377,6 @@ export class CustomOrderAdminController {
     );
   }
 
-  /**
-   * Take a dispute off an admin who has gone quiet.
-   *
-   * Same permission as approving a handover: both decide another admin's
-   * accountability. Without this the stale-claim alert would tell a SuperAdmin
-   * to do something the API gave them no way to do.
-   */
   @Post('dispute-queue/:id/reassign')
   @RequirePermissions(ADMIN_PERMISSIONS.DISPUTES_HANDOVER_APPROVE)
   async reassignDispute(
@@ -434,15 +416,6 @@ export class CustomOrderAdminController {
     return this.disputes.decideHandover(id, req.user.id, dto);
   }
 
-  /**
-   * Put a resolution to the parties, or apply it.
-   *
-   * Which of the two happens is decided by the remedy, not by the admin — see
-   * `custom-order-dispute-resolution.policy.ts`. The refund permission is
-   * passed through rather than enforced by a second decorator because only
-   * SOME resolutions move money, and a blanket requirement here would stop a
-   * handler closing a dispute that costs nothing.
-   */
   @Post('dispute-queue/:id/resolution')
   @RequirePermissions(ADMIN_PERMISSIONS.DISPUTES_RESOLVE)
   async proposeDisputeResolution(

@@ -75,13 +75,6 @@ export class CollectionsController {
     private readonly events: EventsGateway,
   ) {}
 
-  // ============================================
-  // STEP 1: Initialize Collection (Get Presigned URLs)
-  // ============================================
-  // LEGACY_COMPAT_COLLECTION_BACKED_DESIGN:
-  // Existing web/mobile clients still use collection-backed paths for design
-  // creation. These paths must remain until clients migrate to explicit
-  // DesignApi and /designs endpoints.
   @UseGuards(JwtAuthGuard)
   @Post('initialize')
   @ApiOperation({
@@ -168,12 +161,6 @@ export class CollectionsController {
     return this.collectionsService.initializeCollection(req.user.id, dto);
   }
 
-  // ============================================
-  // STEP 2: Finalize Collection (Confirm Uploads)
-  // ============================================
-  // LEGACY_COMPAT_COLLECTION_BACKED_DESIGN:
-  // Existing web/mobile clients still use collection-backed paths for design
-  // publishing. Do not remove this endpoint until compatibility clients move.
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(IdempotencyInterceptor)
   @Post(':collectionId/finalize')
@@ -229,9 +216,6 @@ export class CollectionsController {
     );
   }
 
-  // ============================================
-  // Store Collection Product Membership
-  // ============================================
 
   @UseGuards(JwtAuthGuard)
   @Post(':collectionId/add-products')
@@ -303,9 +287,6 @@ export class CollectionsController {
     );
   }
 
-  // ============================================
-  // Archive / Unarchive
-  // ============================================
 
   @UseGuards(JwtAuthGuard)
   @Patch(':collectionId/archive')
@@ -351,9 +332,6 @@ export class CollectionsController {
     );
   }
 
-  // ============================================
-  // STATIC ROUTES (must come before :id dynamic route)
-  // ============================================
 
   @IsPublic()
   @Throttle({ default: { limit: 90, ttl: 60000 } })
@@ -412,8 +390,6 @@ export class CollectionsController {
     @Query('anchorDesignId') anchorDesignId?: string,
     @Req() req?: any,
   ) {
-    // SEARCH-CORE-4: search-pinned Runway feed. Default behaviour is fully
-    // preserved when feedMode is missing or 'default'.
     if (feedMode === 'searchPinned') {
       return this.collectionsService.getRunwayPinnedFeed({
         query,
@@ -515,7 +491,6 @@ export class CollectionsController {
     @Query('status') status?: string,
     @Req() req?: any,
   ) {
-    // If the requester is the same as the userId, include drafts; otherwise only published
     const requesterId = req?.user?.id;
     try {
       console.log(
@@ -539,9 +514,6 @@ export class CollectionsController {
     });
   }
 
-  // ============================================
-  // DYNAMIC ROUTE (must come after static routes)
-  // ============================================
 
   @IsPublic()
   @Throttle({ default: { limit: 90, ttl: 60000 } })
@@ -564,9 +536,6 @@ export class CollectionsController {
       );
     } catch {}
 
-    // Passing a view context is what asks for the view to be counted. The
-    // counting itself lives in the service, below the fork between this route
-    // and `GET /designs/:id`, so web and native cannot drift apart.
     return this.collectionsService.getCollection(
       id,
       req.user?.id,
@@ -575,9 +544,6 @@ export class CollectionsController {
     );
   }
 
-  // ============================================
-  // INTERACTION OPERATIONS
-  // ============================================
   @UseGuards(JwtAuthGuard)
   @Post(':id/reactions/:type')
   @ApiOperation({
@@ -618,7 +584,6 @@ export class CollectionsController {
       req.user.id,
       reactionType,
     );
-    // Emit realtime only for THREAD (dislikes optional)
     if (reactionType === ReactionType.THREAD) {
       this.events.emitThread(
         result.threaded ? 'thread.created' : 'thread.removed',
@@ -723,9 +688,6 @@ export class CollectionsController {
     );
   }
 
-  // ============================================
-  // ANALYTICS ENDPOINT
-  // ============================================
   @IsPublic()
   @Get(':id/stats')
   @ApiOperation({ summary: 'Get collection statistics' })
@@ -772,9 +734,6 @@ export class CollectionsController {
     };
   }
 
-  // ============================================
-  // DELETE COLLECTION / DELETE ITEM
-  // ============================================
   @UseGuards(JwtAuthGuard)
   @Delete(':id')
   @ApiOperation({ summary: 'Delete entire collection (owner only)' })
@@ -821,11 +780,6 @@ export class CollectionsController {
       req.user.id,
     );
   }
-  /**
-   * Body `{ threaded: boolean }` sets that state; no body flips (older apps).
-   * Counted per account. The app coalesces rapid taps into one request for the
-   * final state, so 30 a minute only ever stops a script or a stuck client.
-   */
   @UseGuards(JwtAuthGuard)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   @Post('media/:mediaId/reaction/thread')
@@ -841,7 +795,6 @@ export class CollectionsController {
       req.user.id,
       desired,
     );
-    // Nothing changed, nothing to tell anyone.
     if (!res.changed) return res;
     this.events.emitThread(res.threaded ? 'thread.created' : 'thread.removed', {
       contentType: 'COLLECTION_MEDIA',
@@ -886,7 +839,6 @@ export class CollectionsController {
 
   @IsPublic()
   @UseGuards(OptionalJwtAuthGuard)
-  // Threads summary for a collection (collection threads + media threads)
   @Get(':id/threads/summary')
   @ApiOperation({ summary: 'Get threads summary for a collection' })
   async getThreadsSummary(
@@ -899,7 +851,6 @@ export class CollectionsController {
     );
   }
 
-  // ===================== Access Management =====================
   @UseGuards(JwtAuthGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post(':id/access-requests')
@@ -1006,7 +957,6 @@ export class CollectionsController {
     );
   }
 
-  // Invite links (feature-flagged)
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Post(':id/access/invite-link')
   @ApiOperation({ summary: 'Create invite link token (owner only)' })
@@ -1029,7 +979,6 @@ export class CollectionsController {
     return this.collectionsService.acceptInvite(body?.token, req.user.id);
   }
 
-  // Metrics
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Get(':id/metrics/access')
   @ApiOperation({ summary: 'Access request metrics for a collection' })
@@ -1064,7 +1013,6 @@ export class CollectionsController {
     );
   }
 
-  // ===================== Update collection meta (price/tags/discount) =====================
   @UseGuards(JwtAuthGuard)
   @Patch(':id')
   @ApiOperation({ summary: 'Update collection fields (owner only)' })
@@ -1083,7 +1031,6 @@ export class CollectionsController {
   }
 
   @IsPublic()
-  // ===================== Cart Preview =====================
   @UseGuards(OptionalJwtAuthGuard)
   @Get(':id/cart-preview')
   @ApiOperation({
@@ -1101,7 +1048,6 @@ export class CollectionsController {
     );
   }
 
-  // ===================== Bulk Upload (Store Products) =====================
   @UseGuards(JwtAuthGuard)
   @Post(':id/bulk-upload')
   @UseInterceptors(FileInterceptor('file', collectionBulkUploadMulterOptions()))
@@ -1151,7 +1097,6 @@ export class CollectionsController {
     );
   }
 
-  // ===================== Custom Fit Inquiry (Scaffold) =====================
   @UseGuards(JwtAuthGuard)
   @Post(':id/custom-fit-inquiry')
   @ApiOperation({
@@ -1170,7 +1115,6 @@ export class CollectionsController {
     );
   }
 
-  // ===================== Draft Conflict Detection =====================
   @UseGuards(JwtAuthGuard)
   @Post(':id/draft-session')
   @ApiOperation({
@@ -1191,7 +1135,6 @@ export class CollectionsController {
     );
   }
 
-  // ===================== Restore Deleted Collection =====================
   @UseGuards(JwtAuthGuard)
   @Post(':id/restore')
   @ApiOperation({
@@ -1220,7 +1163,6 @@ export class CollectionsController {
     );
   }
 
-  // ===================== Delete Collection Media =====================
   @UseGuards(JwtAuthGuard)
   @Delete(':id/media/:mediaId')
   @ApiOperation({
@@ -1239,7 +1181,6 @@ export class CollectionsController {
     );
   }
 
-  // ===================== Contributions =====================
 
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Post(':id/contribute')

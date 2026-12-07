@@ -10,32 +10,15 @@ import {
   marketFacetVocabularySql,
 } from './market-facets.sql';
 
-/**
- * Default facet counts (no filters, no trusted scope, no hides) are the one
- * filter-panel read every visitor makes, and on a large catalogue the cold
- * statement outgrows the API's 1.5 s statement budget. The worker computes
- * them on the existing 10-minute price sweep and keeps one bounded Redis
- * value; an API miss for the default key reads it instead of the database.
- */
 export const MARKET_DEFAULT_FACETS_KEY = 'mkt:facets:default:v1';
-/** One missed sweep is tolerated; older counts fall back to a live read. */
 export const MARKET_DEFAULT_FACETS_MAX_AGE_MS = 15 * 60_000;
 export const MARKET_DEFAULT_FACETS_MAX_BYTES = 512 * 1024;
 export const MARKET_DEFAULT_FACETS_READ_TIMEOUT_MS = 50;
 export const MARKET_DEFAULT_FACETS_WRITE_TIMEOUT_MS = 1_000;
-/** After a Redis failure the API skips the store this long (live reads only). */
 export const MARKET_DEFAULT_FACETS_OPEN_MS = 30_000;
-/** Worker statement budget; the API's own limit stays 1.5 s. */
 export const MARKET_DEFAULT_FACETS_STATEMENT_MS = 20_000;
 const CLOCK_SKEW_MS = 60_000;
-/**
- * The public size and colour vocabularies, stored beside the default counts
- * from the same snapshot. Filtered facet reads use them instead of rebuilding
- * them from every public product (about 280 ms on 9.4k products). Same age,
- * size and circuit rules as the default counts; a miss reads live.
- */
 export const MARKET_FACET_VOCABULARY_KEY = 'mkt:facets:vocabulary:v1';
-/** Per kind. A larger catalogue vocabulary is not cached (reads stay live). */
 export const MARKET_FACET_VOCABULARY_MAX_TOKENS = 4_000;
 const MARKET_FACET_TOKEN_MAX_LENGTH = 120;
 
@@ -65,7 +48,6 @@ function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** Null for anything missing, malformed, oversized or older than the limit. */
 export function parseStoredDefaultFacets(
   raw: unknown,
   now: number,
@@ -107,7 +89,6 @@ const tokenList = (value: unknown): readonly string[] | null =>
     ? (value as string[])
     : null;
 
-/** Null for anything missing, malformed, oversized or older than the limit. */
 export function parseStoredFacetVocabulary(
   raw: unknown,
   now: number,
@@ -149,12 +130,10 @@ export class MarketDefaultFacetsStore {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  /** Never throws: a slow or failed Redis means a live database read. */
   async read(): Promise<MarketFacetsResponse | null> {
     return this.readKey(MARKET_DEFAULT_FACETS_KEY, parseStoredDefaultFacets);
   }
 
-  /** Never throws: a slow or failed Redis means live vocabularies. */
   async readVocabulary(): Promise<MarketFacetVocabulary | null> {
     return this.readKey(
       MARKET_FACET_VOCABULARY_KEY,
@@ -212,8 +191,6 @@ export class MarketDefaultFacetsStore {
   }
 }
 
-/** Reuses the existing search-queue Redis connection in both the API and the
- * worker; no extra client or connection loop is introduced. */
 export function createMarketDefaultFacetsStore(
   queue: Pick<Queue, 'client'>,
 ): MarketDefaultFacetsStore {
@@ -231,7 +208,6 @@ export const marketDefaultFacetsStoreProvider: FactoryProvider<MarketDefaultFace
     useFactory: createMarketDefaultFacetsStore,
   };
 
-/** Worker only: one bounded, read-only, repeatable-read transaction. */
 export async function computeDefaultMarketFacets(
   prisma: Pick<PrismaClient, '$transaction'>,
 ): Promise<{
@@ -259,7 +235,6 @@ export async function computeDefaultMarketFacets(
           viewer: {},
         }),
       });
-      // Same snapshot and clock as the counts above.
       const lists = await tx.$queryRaw<
         Array<{ kind: string; values: string[] }>
       >(marketFacetVocabularySql(row.asOf));

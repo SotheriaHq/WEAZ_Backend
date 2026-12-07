@@ -16,7 +16,6 @@ export class LocationListQueryDto {
   state?: string;
 }
 
-/** Public, cacheable lists for address and profile forms. */
 @Controller('locations')
 export class LocationsController {
   constructor(private readonly locations: LocationsService) {}

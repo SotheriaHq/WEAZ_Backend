@@ -6,7 +6,6 @@ type TagTransaction = Pick<
   '$queryRaw' | '$executeRaw'
 >;
 
-/** Binding writers must lock all affected tags before modifying their bindings. */
 export async function lockTagRows(
   tx: TagTransaction,
   tagIds: readonly string[],
@@ -30,7 +29,6 @@ export async function lockTagRows(
   return rows;
 }
 
-/** A separate post-lock statement observes previously committed binding changes. */
 export async function refreshTagUsageCounts(
   tx: TagTransaction,
   tagIds: readonly string[],

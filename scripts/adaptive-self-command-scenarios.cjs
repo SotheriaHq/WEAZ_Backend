@@ -15,8 +15,6 @@ module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
     const route = kind === 'all-sessions' ? '/auth/logout-all' : '/auth/security/sessions/fixture';
     const operation = { actor: owner.actor, method: 'POST', path: route, route, body: {}, requiredAdminPermissions: [],
       policy: { scope: 'SELF', sensitivity: 'ACCOUNT', action: 'account.access' }, requestId: randomUUID(), operationDigest: 'fixture' };
-    // A request admitted with revision0 must not reuse a retained SID after a
-    // separate verified password command advances it to revision1.
     await prisma.$transaction(async tx => {
       await tx.user.update({ where: { id: owner.actor.id }, data: { authVersion: { increment: 1 } } });
       await tx.refreshToken.update({ where: { id: owner.actor.sid }, data: { issuedAuthVersion: 1 } });
@@ -73,7 +71,6 @@ module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
         : tokens.revokeAllRefreshTokens(owner.actor.id);
       const pending = firstValueFrom(guardCommandResponse(() => from(work()), operation,
         () => kind === 'all-sessions' ? Promise.resolve() : access.revalidateCommand(operation), {}, {}));
-      // Attach rejection immediately while the deterministic write barrier is held.
       const outcome = pending.then(value => ({ value }), error => ({ error }));
       const realNow = Date.now;
       try {

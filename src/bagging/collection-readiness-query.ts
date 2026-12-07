@@ -39,7 +39,6 @@ export type CollectionReadinessRow = {
   customOrders: CustomOrder[];
 };
 
-/** One indexed projection per bounded group; history is reduced by duplicate class. */
 export async function loadCollectionReadiness(
   prisma: PrismaService,
   productIds: string[],

@@ -4,8 +4,6 @@ import { PaymentService } from 'src/payment/payment.service';
 import { AdminPayoutsService } from 'src/admin/payouts/admin-payouts.service';
 import { IsPublic } from 'src/auth/decorator/is-public.decorator';
 
-// External payment-provider callbacks (no JWT); authenticity is verified by
-// signature/rawBody inside the payment pipeline, not by an auth guard.
 @IsPublic()
 @Controller('webhooks')
 export class PaystackWebhookController {

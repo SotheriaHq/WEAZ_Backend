@@ -54,10 +54,6 @@ export class AdminAuditService {
     return this.sanitizeValue(value) as Prisma.InputJsonValue;
   }
 
-  /**
-   * Write an immutable audit log entry.
-   * Designed to be called within a Prisma transaction or standalone.
-   */
   async log(entry: AuditLogEntry, req?: Request) {
     await this.prisma.adminAuditLog.create({
       data: {
@@ -85,9 +81,6 @@ export class AdminAuditService {
     }
   }
 
-  /**
-   * Write audit log inside a Prisma transaction.
-   */
   async logInTransaction(
     tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0],
     entry: AuditLogEntry,
@@ -123,9 +116,6 @@ export class AdminAuditService {
     }
   }
 
-  /**
-   * Paginated audit log retrieval.
-   */
   async findMany(params: {
     cursor?: string;
     limit?: number;

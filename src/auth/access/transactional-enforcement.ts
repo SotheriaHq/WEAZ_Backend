@@ -11,8 +11,6 @@ import { isSecurityTransactionConflict } from './security-transaction-error';
 import { evaluateAccessPolicy } from './access-policy.engine';
 import { hasSuperAdminTestMfaException } from './mfa-environment-policy';
 
-/** Ordinary administrator commands still need current authority at execution.
- * Only critical changes consume an exact-action proof. */
 export async function enforceAdministrativeTransaction(tx: Prisma.TransactionClient, operation: AdaptiveOperation) {
   const context = getLiveSecurityContext();
   if (!context || context.operation !== operation || operation.policy.scope !== 'ADMIN')
@@ -63,7 +61,6 @@ export async function assertMandatoryAdaptiveScope(tx: Prisma.TransactionClient,
   }
 }
 
-/** One request can contain several transactions; another request cannot reuse its proof. */
 export async function enforceCriticalTransaction(tx: Prisma.TransactionClient, operation: AdaptiveOperation) {
   const context = getLiveSecurityContext();
   if (!context || context.operation !== operation) throw new ForbiddenException('A live authorized request is required');
@@ -81,14 +78,12 @@ export async function enforceCriticalTransaction(tx: Prisma.TransactionClient, o
   if (consumed.count !== 1) throw new HttpException({ code: 'STEP_UP_REQUIRED', message: 'This approval expired or was already used. Verify again.' }, 428);
 }
 
-/** Workers and ordinary account writes retain their existing unit of work. */
 export function withSecurityWrite<T>(prisma: PrismaService, work: (client: Prisma.TransactionClient) => Promise<T>): Promise<T> {
   const context = getLiveSecurityContext();
   if (!context || (context.operation.policy.sensitivity !== 'CRITICAL_CHANGE' && context.operation.policy.scope !== 'ADMIN')) return work(prisma);
   return withSecurityTransaction(prisma, work);
 }
 
-/** Explicit unit of work; do not hold a DB transaction around network I/O. */
 export async function withSecurityTransaction<T>(prisma: PrismaService, work: (client: Prisma.TransactionClient) => Promise<T>,
   options?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel }): Promise<T> {
   const context = getLiveSecurityContext();
@@ -101,7 +96,6 @@ export async function withSecurityTransaction<T>(prisma: PrismaService, work: (c
       const transactionLease = createSecurityLease();
       try {
         const result = await securityRequestContext.run({ ...context, transaction: tx, transactionLease }, () => work(tx));
-        // Abort/completion during awaited work must roll back before commit.
         getLiveSecurityContext();
         if (context.operation.policy.sensitivity !== 'CRITICAL_CHANGE')
           await enforceAdministrativeTransaction(tx, context.operation);

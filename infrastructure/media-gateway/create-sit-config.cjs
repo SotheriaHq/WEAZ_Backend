@@ -5,7 +5,6 @@ const WORKER_NAME = 'wiez-sit-media-gateway';
 const BUCKET_NAME = 'wiez-sit-media';
 const ALLOWED_ORIGINS = require('../../docs/storage/r2-sit-cors.json')[0].AllowedOrigins;
 
-/** Generate a concrete config only after the account's public endpoint is known. */
 function createSitGatewayConfig({ baseUrl, transport, zoneName, jurisdiction }) {
   const url = new URL(baseUrl);
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) throw new Error('The gateway requires an HTTPS URL without credentials, port, query or fragment');

@@ -1,4 +1,3 @@
-// Production deletion commands against a fresh loopback database; never contacts storage.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -13,7 +12,6 @@ if (pushSimulationUrl) {
   const url = new URL(pushSimulationUrl);
   assert(['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
   assert.equal(url.protocol, 'http:');
-  // The installed SDK reads this documented test override on first import.
   process.env.EXPO_BASE_URL = url.toString().replace(/\/$/, '');
   process.env.EXPO_ACCESS_TOKEN = '';
 }
@@ -824,7 +822,6 @@ async function main() {
             dataJson: { fixture: true },
           })),
       });
-      // Restore the real SDK factory; the SDK sends real HTTP only to Postman.
       delete push.getExpoClient;
       queries.length = 0;
       await push.dispatchPendingPush();

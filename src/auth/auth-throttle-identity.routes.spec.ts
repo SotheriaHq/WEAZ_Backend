@@ -4,14 +4,6 @@ import { AuthController } from './auth.controller';
 import { IS_PUBLIC_KEY } from './decorator/is-public.decorator';
 import { THROTTLE_BY_CLIENT_ADDRESS_KEY } from './decorator/throttle-by-client-address.decorator';
 
-/**
- * Which public authentication routes are counted by client address only.
- *
- * Routes that check a guessable credential must not let an attached access
- * token buy a per-account budget. Routes whose secret is a high-entropy token
- * keep the default so signed-in users behind a shared carrier address are not
- * pooled. A new public route has to be placed in one list or the other.
- */
 describe('AuthController rate-limit identity per route', () => {
   const ADDRESS_ONLY = [
     'login',
@@ -39,8 +31,6 @@ describe('AuthController rate-limit identity per route', () => {
     'app-link/reset-password',
   ];
 
-  // Descriptors, not property reads: the controller has getters that must not
-  // run without an instance.
   const handlers = Object.values(
     Object.getOwnPropertyDescriptors(AuthController.prototype),
   )

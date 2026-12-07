@@ -105,7 +105,6 @@ module.exports = async function verifyCustomThreads({ prisma, admin, order, owne
 
   const rollback = await createOrder(await buyer());
   assert(/^[a-f0-9-]{36}$/.test(rollback.id));
-  // Prisma requires the unprepared DDL API; only a validated generated fixture UUID is interpolated.
   await prisma.$executeRawUnsafe(`ALTER TABLE "MessageNotificationOutbox" ADD CONSTRAINT "fixture_custom_placement_failure" CHECK (("payloadJson"->>'customOrderId') IS DISTINCT FROM '${rollback.id}')`);
   try { await assert.rejects(service.ensureOrderPlacedThread(params(rollback))); }
   finally { await prisma.$executeRawUnsafe('ALTER TABLE "MessageNotificationOutbox" DROP CONSTRAINT "fixture_custom_placement_failure"'); }

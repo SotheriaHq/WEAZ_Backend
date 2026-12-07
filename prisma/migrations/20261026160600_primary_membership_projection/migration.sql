@@ -1,7 +1,3 @@
--- Product.collectionId is the read projection of the product's single primary
--- StoreCollectionProduct row (both absent, or both naming the same collection).
--- Checked when the writing transaction commits, so canonical writers may update
--- the pointer and the flags in any statement order.
 DO $$
 BEGIN
   IF EXISTS (
@@ -31,9 +27,6 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'PRODUCT_PRIMARY_COLLECTION_PROJECTION_MISMATCH' USING ERRCODE = '23514';
   END IF;
-  -- An UPDATE that moves a membership to another product also re-checks the old one.
-  -- Branch before resolving table-specific record fields. Boolean short-circuit
-  -- evaluation cannot protect OLD.productId while this trigger runs on Product.
   IF TG_TABLE_NAME = 'StoreCollectionProduct' AND TG_OP = 'UPDATE' THEN
     IF OLD."productId" <> NEW."productId" AND EXISTS (
       SELECT 1 FROM "Product" p

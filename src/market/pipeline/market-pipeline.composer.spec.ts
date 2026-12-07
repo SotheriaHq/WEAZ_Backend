@@ -154,7 +154,6 @@ function spec(patch: Record<string, unknown> = {}) {
     ...patch,
   });
 }
-/** Deterministic page clock: a slow test host never drops a section. */
 function composer(
   io: PipelinePorts,
   options: MarketPipelineComposerOptions = {},
@@ -216,8 +215,6 @@ describe('Market pipeline immutable evidence and retention', () => {
       ),
     ).toBe('Lagos favourites');
     expect(() => pipelineSource(regional, context())).toThrow();
-    // No rail for shoppers it does not apply to; popular rail when the
-    // shopper's state is below the floor.
     expect(defaultPipelineFallbacks(regional, 'REGIONAL_UNAVAILABLE')).toEqual(
       [],
     );
@@ -348,7 +345,6 @@ describe('Market pipeline bounded composition', () => {
       context(),
     );
     const io = ports();
-    // Simulate capture: hydration knows only the planned cards.
     io.hydrate.mockImplementation(
       async (values: readonly PipelineCandidate[]) =>
         values

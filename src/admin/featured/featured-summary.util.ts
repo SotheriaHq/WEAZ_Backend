@@ -9,7 +9,6 @@ export type FeaturedSummary = {
   threadsDelta: number | null;
 };
 
-/** Hydrate only the already-authorized page; LEFT JOINs retain deleted targets. */
 export async function loadFeaturedSummaries(
   prisma: Pick<PrismaClient, '$queryRaw'>,
   items: readonly { id: string; entityType: string; entityId: string }[],
@@ -44,7 +43,6 @@ export async function loadFeaturedSummaries(
       LEFT JOIN "FileUpload" cover_file ON cover_file."_id" = cover."fileUploadId"
     `);
     for (const row of rows) {
-      // Prisma Decimal.toString() does not retain insignificant trailing zeroes.
       if (row.entityPrice) {
         row.entityPrice.price = new Prisma.Decimal(row.entityPrice.price).toString();
         if (row.entityPrice.salePrice !== null) {

@@ -4,7 +4,6 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 
-// Deterministic stress fixtures, not a substitute for a consented fashion-photo corpus.
 function fixture(kind, width = 512, height = 768) {
   const channels = kind === 'alpha' ? 4 : 3;
   const pixels = Buffer.alloc(width * height * channels);
@@ -27,8 +26,6 @@ function fixture(kind, width = 512, height = 768) {
   return { pixels, width, height, channels };
 }
 
-// Mean RGB SSIM with non-overlapping 8x8 box windows and population covariance.
-// This is an explicit diagnostic metric, not a percentage of human perception.
 function metrics(reference, result, width, height, channels) {
   let total = 0;
   let windows = 0;

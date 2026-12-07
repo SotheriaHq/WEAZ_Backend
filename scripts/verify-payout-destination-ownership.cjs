@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-/**
- * PAY-P03 destination ownership on real PostgreSQL: revision races, the payout
- * admission fence, the transfer share lock, stale and duplicate reviewer
- * decisions, read-time expiry, database CHECKs, bounded review-queue queries
- * and the read-only historical inventory. Disposable database, dropped after.
- */
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -102,7 +96,6 @@ async function main() {
       }
       return { ownerId, brandId, fingerprint };
     };
-    /** The sync finalize's revision step, in its lock order: brand, then account. */
     const finalize = (brandId, fingerprint, hold) =>
       prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id"=${brandId}::uuid FOR UPDATE`;
@@ -126,7 +119,6 @@ async function main() {
         reason: 'Reviewed bank statement against the owner identity.', ...overrides,
       }), { timeout: 20000 });
 
-    // 1. Concurrent changes to two different accounts serialize on the brand lock.
     {
       const brand = await makeBrand();
       assert.equal(await finalize(brand.brandId, brand.fingerprint), 1);
@@ -140,7 +132,6 @@ async function main() {
       evidence.cases.push('two concurrent account changes serialize on the brand lock: revisions 2 and 3 open once each, older proofs are superseded with history kept, and exactly one current row remains');
     }
 
-    // 2. Re-saving the same account (five concurrent retries) never opens a revision.
     {
       const brand = await makeBrand();
       const revisions = await Promise.all(Array.from({ length: 5 }, () => finalize(brand.brandId, brand.fingerprint)));
@@ -149,7 +140,6 @@ async function main() {
       evidence.cases.push('five concurrent re-saves of an unchanged account keep revision 1 with a single PENDING row (full unique index plus skipDuplicates)');
     }
 
-    // 3. Payout admission authorised for revision 1 waits for, then refuses, a concurrent account change.
     {
       const brand = await makeBrand();
       await finalize(brand.brandId, brand.fingerprint);
@@ -166,7 +156,6 @@ async function main() {
       hold.release.resolve();
       assert.equal(await change, 2);
       assert.equal(code(await admissionOutcome), 'PAYOUT_DESTINATION_CHANGED');
-      // Enforcement off (the SIT default): the current revision is still admitted.
       assert.deepEqual(
         await prisma.$transaction((tx) => assertDestinationEligible(tx, brand.brandId, 2)),
         { revision: 2, ownershipId: (await rowsFor(brand.brandId))[1].id },
@@ -174,7 +163,6 @@ async function main() {
       evidence.cases.push('a payout authorised for revision 1 waits on the brand lock while the account changes, then is refused PAYOUT_DESTINATION_CHANGED; with enforcement off the current revision is admitted unchanged');
     }
 
-    // 4. Enforcement on: only an unexpired verification on the current revision is eligible.
     {
       const brand = await makeBrand();
       await finalize(brand.brandId, brand.fingerprint);
@@ -200,7 +188,6 @@ async function main() {
       evidence.cases.push('with enforcement on, PENDING is refused, a reviewer approval admits only its revision, and a verification past expiresAt reads EXPIRED and is refused with no background job');
     }
 
-    // 5. A decision racing an account change: either order leaves no verified stale destination.
     {
       const first = await makeBrand();
       await finalize(first.brandId, first.fingerprint);
@@ -228,7 +215,6 @@ async function main() {
       evidence.cases.push('a decision for a replaced revision is refused STALE_DESTINATION_DECISION whether the change committed first or while the decision waited; an approval made before a change is superseded, never carried to the new account');
     }
 
-    // 6. Two reviewers deciding the same revision at once: exactly one decision lands.
     {
       const brand = await makeBrand();
       await finalize(brand.brandId, brand.fingerprint);
@@ -242,7 +228,6 @@ async function main() {
       evidence.cases.push('two concurrent reviewer decisions on one revision produce exactly one decision and one audit row; the other is refused DESTINATION_ALREADY_DECIDED');
     }
 
-    // Reviewer approval lasts exactly 24 hours and can be renewed after expiry.
     {
       const brand = await makeBrand();
       await finalize(brand.brandId, brand.fingerprint);
@@ -262,7 +247,6 @@ async function main() {
       evidence.cases.push('reviewer approval expires at 24 hours and an expired decision can be reviewed again with both decisions audited');
     }
 
-    // 7. Separation of duties and assignment.
     {
       const brand = await makeBrand();
       await finalize(brand.brandId, brand.fingerprint);
@@ -278,7 +262,6 @@ async function main() {
       evidence.cases.push('owners and brand members can never decide their own payout account, an assigned review accepts only its assignee, and a company approval needs a reviewed legal name');
     }
 
-    // 8. A late automatic evaluation never overwrites a newer revision.
     {
       const brand = await makeBrand();
       await finalize(brand.brandId, brand.fingerprint);
@@ -305,7 +288,6 @@ async function main() {
       evidence.cases.push('an evaluation whose destination changed before its write leaves the new revision untouched; with identity execution off (SIT) evaluation records UNVERIFIED IDENTITY_EVIDENCE_UNAVAILABLE, never VERIFIED');
     }
 
-    // 9. The transfer's share lock holds back an account change until the transfer commits.
     {
       const brand = await makeBrand();
       await finalize(brand.brandId, brand.fingerprint);
@@ -326,7 +308,6 @@ async function main() {
       evidence.cases.push('an account change waits on the transfer admission FOR SHARE lock, so a transfer never sends to an account replaced mid-admission');
     }
 
-    // 10. Database CHECKs refuse impossible rows.
     {
       const brand = await makeBrand();
       const base = { brandId: brand.brandId, bankFingerprint: 'fp-check', paystackMerchantId: 'fixture', policyVersion: 'check' };
@@ -336,7 +317,6 @@ async function main() {
       evidence.cases.push('database CHECKs refuse a live environment, a non-positive revision and a VERIFIED row without provenance and subject');
     }
 
-    // 11. The review queue costs the same queries for 5 rows as for 25.
     {
       for (let i = 0; i < 30; i++) {
         const brand = await makeBrand();
@@ -359,7 +339,6 @@ async function main() {
       evidence.cases.push(`review queue uses ${large.queries} queries for 5 and 25 rows alike, pages by cursor without repeats and returns no bank fingerprint`);
     }
 
-    // 12. The historical inventory reads in aggregate and cannot write.
     {
       const client = new Client({ connectionString: testUrl.toString() });
       await client.connect();

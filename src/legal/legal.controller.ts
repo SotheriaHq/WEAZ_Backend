@@ -18,10 +18,6 @@ import { LegalService } from './legal.service';
 export class LegalController {
   constructor(private readonly legalService: LegalService) {}
 
-  // Must stay public: signup reads the current document versions BEFORE the
-  // account exists (see the web/mobile `getRequiredLegalAcceptances` call that
-  // builds the `legalAcceptances` payload for POST /auth/signup). Requiring a
-  // token here makes registration impossible.
   @IsPublic()
   @Get('versions')
   getVersions() {

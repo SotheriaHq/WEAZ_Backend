@@ -39,40 +39,12 @@ export type PasswordSessionRotation = {
   replacementActor: SecurityActor;
 };
 
-/**
- * Prefix marking a refresh-token hash as HMAC-SHA256 rather than legacy bcrypt.
- *
- * Refresh secrets are `randomBytes(32)` — 256 bits from a CSPRNG. bcrypt's work
- * factor exists to make GUESSING expensive for low-entropy human passwords; a
- * 256-bit random secret is not guessable at any work factor, so the cost bought
- * nothing and was paid on every single refresh: one `bcrypt.compare` to verify
- * plus one `bcrypt.hash` to rotate, ~80-100ms each on a small box. That is the
- * dominant cost of the most frequently called endpoint in the whole API.
- *
- * HMAC keyed with a server-side pepper gives the property that actually
- * matters — someone who reads the `refresh_tokens` table still cannot derive a
- * usable token — because the key lives in the environment, not the database. If
- * that key also leaks, the attacker can mint access tokens directly, so bcrypt
- * would not have saved the session either.
- *
- * Existing bcrypt rows keep verifying (see `verifyRefreshSecret`) and are
- * rewritten in the new format the first time they rotate. No migration, no
- * forced logout.
- */
 const HMAC_REFRESH_HASH_PREFIX = 'hmac1:';
 
-/** Domain separation for the generation tag inside refresh secrets. */
 const REFRESH_LINEAGE_CONTEXT = 'aru.refresh-lineage.v1';
 
-/**
- * A request still carrying the immediately previous secret this soon after a
- * rotation is two refreshes of one session crossing in flight (tabs, retries),
- * not theft. It is answered 409 REFRESH_ROTATED and given nothing. No secret
- * other than the current one ever produces a successor.
- */
 export const REFRESH_ROTATION_RACE_WINDOW_MS = 30_000;
 
-/** `SecuritySessionHistory.endedReason` for a session family ended by reuse. */
 export const REFRESH_REUSE_ENDED_REASON = 'REFRESH_REUSE_DETECTED';
 
 type PresentedRefresh =
@@ -127,12 +99,6 @@ export class TokenService {
     );
   }
 
-  /**
-   * Secure in production, and on any request that arrived over HTTPS. SIT runs
-   * behind TLS without `NODE_ENV=production`, so keying on the environment
-   * alone sent session cookies there without `Secure` (ZAP, CWE-614). Plain
-   * http on localhost still gets a cookie the browser will keep.
-   */
   private isSecureCookieFor(res: Response): boolean {
     return (
       this.configService.get<string>('NODE_ENV', '').toLowerCase() ===
@@ -161,23 +127,6 @@ export class TokenService {
     );
   }
 
-  /**
-   * HMAC key used to WRITE refresh-token hashes.
-   *
-   * This used to fall back to `JWT_ACCESS_SECRET` in every environment, on the
-   * reasoning that it is the same trust boundary and already mandatory. That
-   * reasoning missed something the codebase states outright: the access secret
-   * is designed to be ROTATED. `common/config/jwt-secrets.ts` exists to make
-   * rotation zero-downtime, accepting `JWT_ACCESS_SECRET_PREVIOUS` during the
-   * window. Peppering refresh hashes with that same value silently coupled the
-   * two, so rotating the access secret — an operation that is supposed to be
-   * invisible — would have invalidated every stored refresh hash and signed
-   * every user out.
-   *
-   * A deployed environment must therefore configure its own key. Local dev
-   * still falls back, because there is nothing to protect and no rotation
-   * story, and forcing the variable would just be a setup tax.
-   */
   private get refreshTokenHashSecret(): string {
     const configured = this.configService
       .get<string>('REFRESH_TOKEN_HASH_SECRET')
@@ -185,9 +134,6 @@ export class TokenService {
     if (configured) return configured;
 
     if (isNonLocalEnvironment()) {
-      // Loud, not silent. Borrowing the JWT secret here is exactly the coupling
-      // this property exists to prevent, so a deployed environment that has not
-      // set the key must be told, not quietly given the wrong default.
       this.logger.error(
         'REFRESH_TOKEN_HASH_SECRET is not configured. Refusing to pepper refresh tokens with JWT_ACCESS_SECRET: rotating that secret would sign out every user.',
       );
@@ -197,22 +143,6 @@ export class TokenService {
     return this.accessTokenSecret;
   }
 
-  /**
-   * Every key a stored HMAC hash could legitimately have been written with.
-   *
-   * Ordered current-first. Three sources, and each is here for a reason:
-   *   1. the current key;
-   *   2. `REFRESH_TOKEN_HASH_SECRET_PREVIOUS`, so this key can itself be
-   *      rotated the same zero-downtime way the JWT secret already can;
-   *   3. the access secrets, because hashes written before this change used
-   *      `JWT_ACCESS_SECRET` as the pepper. Without this, the very act of
-   *      adopting a proper key would log out everyone holding a session — the
-   *      outage the change is meant to prevent.
-   *
-   * Only ever used to VERIFY. Writes always use the current key, so each
-   * session migrates onto it at its next rotation and the legacy path drains
-   * on its own.
-   */
   private get refreshTokenHashVerificationSecrets(): string[] {
     const candidates = [
       this.configService.get<string>('REFRESH_TOKEN_HASH_SECRET')?.trim(),
@@ -243,9 +173,6 @@ export class TokenService {
   ): Promise<boolean> {
     if (storedHash?.startsWith(HMAC_REFRESH_HASH_PREFIX)) {
       const actual = Buffer.from(storedHash);
-      // Compare against every accepted key. `timingSafeEqual` on each keeps the
-      // comparison constant-time per candidate; the candidate list is at most
-      // four entries and is not attacker-influenced.
       let matched = false;
       for (const key of this.refreshTokenHashVerificationSecrets) {
         const expected = Buffer.from(this.hashRefreshSecretWith(secret, key));
@@ -258,13 +185,9 @@ export class TokenService {
       }
       return matched;
     }
-    // Session issued before the format change. Still valid; rotation below
-    // rewrites it as HMAC, so each session pays the bcrypt cost at most once
-    // more.
     return bcrypt.compare(secret, storedHash);
   }
 
-  /** Keys a generation tag may have been minted with, current first. */
   private get refreshLineageKeys(): string[] {
     const previous = this.configService
       .get<string>('REFRESH_TOKEN_HASH_SECRET_PREVIOUS')
@@ -278,10 +201,6 @@ export class TokenService {
     );
   }
 
-  // The tag also binds the session's issued account revision. A credential
-  // change (password change) re-issues the session under a new revision, so
-  // secrets from before it stop verifying: they are refused as invalid, and
-  // never mistaken for reuse that would end the newly secured session.
   private refreshLineageTag(
     key: string,
     sessionId: string,
@@ -297,13 +216,6 @@ export class TokenService {
       .subarray(0, 16);
   }
 
-  /**
-   * A refresh secret is still 32 bytes as 64 hex, so clients see no change:
-   * generation (uint32, big-endian) | 12 random bytes | 16-byte HMAC tag over
-   * the session id, generation and nonce. The tag lets the server recognise
-   * an authentic secret from an earlier generation of this one session —
-   * proof of reuse — without keeping any history of consumed secrets.
-   */
   private mintRefreshSecret(
     sessionId: string,
     generation: number,
@@ -329,11 +241,6 @@ export class TokenService {
     return Buffer.concat([prefix, nonce, tag]).toString('hex');
   }
 
-  /**
-   * The generation of a secret minted for THIS session, or null. The embedded
-   * generation is never trusted without its tag, and the tag binds the session
-   * id, so a secret from another session or another account never qualifies.
-   */
   private authenticRefreshGeneration(
     sessionId: string,
     secret: string,
@@ -364,11 +271,6 @@ export class TokenService {
     return matched ? generation : null;
   }
 
-  /**
-   * current: the session's live secret. replayed: an authentic secret from an
-   * earlier generation of this session, already consumed. invalid: anything
-   * else, including pre-lineage secrets that have since rotated.
-   */
   private async classifyPresentedRefresh(
     secret: string,
     stored: RefreshToken,
@@ -386,12 +288,6 @@ export class TokenService {
     return { kind: 'invalid' };
   }
 
-  /**
-   * Confirmed reuse: end the presented session and the Studio sessions derived
-   * from it (FK cascade). Other devices of the account are untouched. Access
-   * tokens bound to the ended sessions stop working on their next request,
-   * because every request resolves its session row (current-principal).
-   */
   private async containRefreshReuse(
     tx: Prisma.TransactionClient,
     stored: RefreshToken,
@@ -401,8 +297,6 @@ export class TokenService {
       select: { id: true },
     });
     const familyIds = [stored.id, ...children.map((child) => child.id)];
-    // The history trigger keeps a reason that is already set, so the device
-    // list records why these sessions ended.
     await tx.securitySessionHistory.updateMany({
       where: { id: { in: familyIds }, userId: stored.userId, endedAt: null },
       data: { endedAt: new Date(), endedReason: REFRESH_REUSE_ENDED_REASON },
@@ -541,8 +435,6 @@ export class TokenService {
     const expiresAt = new Date(
       Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity),
     );
-    // Compare-and-swap on the consumed secret AND its generation: exactly one
-    // successor can ever exist for a given secret.
     const rotation = await tx.refreshToken.updateMany({
       where: {
         id: currentToken.id,
@@ -577,7 +469,6 @@ export class TokenService {
 
   private async createBoundSession(userId: string, req: Request, res: Response, handoffId?: string, expectedAuthVersion?: number) {
     const tokens = await withSecurityTransaction(this.prisma, async (tx) => {
-      // Account-first lock order is shared by refresh, handoff and logout-all.
       const user = await this.lockAccount(tx, userId);
       if (!handoffId && (!Number.isSafeInteger(expectedAuthVersion) || expectedAuthVersion !== user.authVersion)) {
         throw new UnauthorizedException('Account security changed. Please sign in again.');
@@ -651,19 +542,12 @@ export class TokenService {
         throw expired();
       }
 
-      // Cheap filter before any lock. A secret that is neither this session's
-      // current one nor an authentic earlier one is refused here, so invalid
-      // or unrelated tokens never revoke anything.
       const firstLook = await this.classifyPresentedRefresh(secret, snapshot);
       if (firstLook.kind === 'invalid') throw rejected();
 
       if (snapshot.sessionVersion !== 1)
         throw new UnauthorizedException({ message: 'Sign in again to secure this session', code: 'AUTH_REAUTH_REQUIRED' });
       const outcome = await withSecurityTransaction(this.prisma, async (tx) => {
-        // Account row lock first (the established order): every refresh,
-        // rotation, logout and revocation for this account queues here, across
-        // processes and instances. The decision below uses only state read
-        // under this lock.
         const user = await this.lockAccount(tx, snapshot.userId);
         const storedToken = await tx.refreshToken.findUnique({
           where: { id: sessionId },
@@ -745,8 +629,6 @@ export class TokenService {
         };
       });
       if (outcome.kind === 'reuse') {
-        // Logged after commit, so a rolled-back containment is never reported.
-        // Identifiers only; no secret or hash.
         this.logger.warn(
           `Refresh token reuse detected; session family ended: userId=${outcome.storedToken.userId} ` +
             `sessionId=${outcome.storedToken.id} presentedGeneration=${outcome.presentedGeneration} ` +
@@ -774,14 +656,10 @@ export class TokenService {
   async revokeCurrentSession(userId: string, sessionId: string) {
     return withSecurityTransaction(this.prisma, async (tx) => {
       await this.lockAccount(tx, userId);
-      // A native/root logout revokes its Studio children through the FK. A
-      // Studio child logout does not revoke the native/root session.
       await tx.refreshToken.deleteMany({ where: { id: sessionId, userId } });
     });
   }
 
-  /** Revocation-only credential verification. Expiry never grants API access;
-   * an authentic, bound access token may only destroy its own session. */
   private revocationClaims(raw: unknown): { sub: string; sid: string; authVersion: number } | null {
     if (typeof raw !== 'string' || raw.length > 16384) return null;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -818,7 +696,6 @@ export class TokenService {
     let actor: { sub: string; sid: string; authVersion: number } | null = null;
     let expectedHash: string | undefined;
     if (authorization !== undefined) {
-      // An explicit account credential must never fall back to another tab's cookies.
       const bearer = typeof authorization === 'string' ? /^Bearer ([^\s]+)$/i.exec(authorization)?.[1] : null;
       actor = this.revocationClaims(bearer);
       if (!actor) return null;
@@ -850,7 +727,6 @@ export class TokenService {
         issuedAuthVersion: target.authVersion, ...(expectedHash ? { tokenHash: expectedHash } : {}) } });
     });
     if (!result) return null;
-    // A consumed refresh credential cannot authorize even revocation after it rotates.
     if (expectedHash && result.count === 0) return null;
     const cookieSessions: string[] = [];
     const refreshCookie = req.cookies?.[this.refreshTokenCookieName];
@@ -864,7 +740,6 @@ export class TokenService {
   }
 
   async revokeAllRefreshTokens(userId: string) {
-    // One transaction: a failed revocation must never report success.
     await withSecurityTransaction(this.prisma, async (tx) => {
       const operation = getLiveSecurityContext()?.operation ?? getLiveCommandOperation();
       const finish = operation?.policy.scope === 'SELF' || operation?.actor.id === userId
@@ -894,8 +769,6 @@ export class TokenService {
     return transaction ? work(transaction) : withSecurityTransaction(this.prisma, work);
   }
 
-  /** A verified password change is an explicit authority transition, never an
-   * ordinary refresh adopting whatever account revision happens to exist. */
   async rotatePasswordSessionInTransaction(
     tx: Prisma.TransactionClient,
     userId: string,
@@ -959,9 +832,6 @@ export class TokenService {
       throw new ConflictException(
         'This session changed. No password change was committed.',
       );
-    // This one explicit transition has already verified the old actor and
-    // advanced exactly one revision. Ordinary revocation helpers must never
-    // adopt the replacement revision on behalf of an older request.
     await tx.refreshToken.deleteMany({ where: { userId, id: { not: sessionId } } });
     await tx.studioHandoffCode.deleteMany({ where: { userId } });
     await tx.securityStepUpChallenge.deleteMany({ where: { userId } });
@@ -974,8 +844,6 @@ export class TokenService {
   }
 
   async deliverPasswordSessionRotation(rotation: PasswordSessionRotation, req: Request, res: Response) {
-    // Use the explicitly committed replacement binding, not an arbitrary latest
-    // revision. A concurrent logout/role change must withhold the credentials.
     try {
       const current = await this.prisma.$transaction(tx => lockCurrentSecurityActor(tx, rotation.replacementActor));
       if (current.session.riskState !== 'NORMAL') throw new Error('Replacement session requires verification');

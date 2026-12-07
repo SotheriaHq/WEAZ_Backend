@@ -1,4 +1,3 @@
-// Fixture writes are restricted to a fresh, generated loopback PostgreSQL database.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -93,7 +92,6 @@ async function main() {
       await db.query(`CREATE TABLE ${table} ("_id" uuid PRIMARY KEY,"createdAt" timestamp NOT NULL,"seenAt" timestamp,"userId" uuid);
         CREATE INDEX ON ${table}("createdAt","_id"); CREATE INDEX ON ${table}("userId","createdAt")`);
     }
-    // Execute the exact production SQL guards, without invoking a migration runner.
     for (const migration of [
       '20261115090100_product_effective_price',
       '20261115090200_market_item_features',
@@ -261,7 +259,6 @@ async function main() {
     )[0];
     check(() => assert.equal(floor.count, 50));
 
-    // Admission counts actual serialized evidence and preserves the live data on refusal.
     await db.query(
       'INSERT INTO "Product"("_id","brandId") SELECT gen_random_uuid(),$1 FROM generate_series(1,1000)',
       [brand],
@@ -393,7 +390,6 @@ async function main() {
     result = await service.refreshFeatures();
     check(() => assert.equal(result.status, 'completed'));
 
-    // A failure after the first 500-row page rolls back feature writes and watermark.
     const beforeFailure = (
       await db.query(
         "SELECT value FROM system_config WHERE key='market.features.watermark'",
@@ -431,7 +427,6 @@ async function main() {
     );
     await db.query('DELETE FROM "Product" WHERE "_id"<>$1', [product]);
 
-    // Clock advancement repairs the cache even without a new product mutation.
     await db.query(
       'UPDATE "Product" SET "salePrice"=50,"saleEndAt"=(statement_timestamp() AT TIME ZONE \'UTC\')+interval \'100 milliseconds\' WHERE "_id"=$1',
       [product],
@@ -447,7 +442,6 @@ async function main() {
     ).rows[0].price;
     check(() => assert.equal(effective, '100.00'));
 
-    // A catalogue above measured capacity is refused before any feature write.
     const capacityWatermark = (
       await db.query(
         "SELECT value FROM system_config WHERE key='market.features.watermark'",
@@ -469,7 +463,6 @@ async function main() {
     check(() => assert.equal(refusedWatermark, capacityWatermark));
     await db.query('DELETE FROM "Product" WHERE "_id"<>$1', [product]);
 
-    // Expired identities are deleted while current events and global totals survive.
     const old = randomUUID(),
       fresh = randomUUID();
     for (const table of [
@@ -523,12 +516,9 @@ async function main() {
     ).rows[0].count;
     check(() => assert.equal(aggregates, 1));
     check(() => assert.equal(profiles, 0));
-    // Restore-safety: a second sweep is idempotent and retains the fresh events/global totals.
     result = await service.cleanupPrivacy();
     check(() => assert.equal(result.rows, 0));
 
-    // Fresh rows of inactive, vanished and erased identities go before 24h,
-    // across more identities than one bounded actor scan examines.
     const vanished = randomUUID();
     for (const table of [
       'user_feed_signals',
@@ -569,7 +559,6 @@ async function main() {
       );
     }
 
-    // Malformed cache proof is removed without a version-specific cast.
     const cacheUsers = Array.from({ length: 4 }, () => randomUUID());
     await db.query(
       'INSERT INTO "User"("_id",status,role) SELECT id,\'ACTIVE\',\'User\' FROM unnest($1::uuid[]) id',
@@ -610,8 +599,6 @@ async function main() {
       ),
     );
 
-    // One failing class neither stops the erasure classes after it nor hides
-    // its failure: the status record names it and the result is failed.
     await db.query(
       `INSERT INTO market_section_signals("_id","createdAt") VALUES ($1,statement_timestamp()-interval '25h')`,
       [randomUUID()],
@@ -649,7 +636,6 @@ async function main() {
     check(() => assert.equal(result.status, 'completed'));
     check(() => assert.deepEqual(result.failedClasses, []));
     if (process.argv.includes('--heap')) {
-      // Only this generated disposable database is reset; accepted app generations are never touched.
       assert(/^aru_market_intelligence_[a-f0-9]{32}$/.test(name));
       await db.query(
         'TRUNCATE market_feature_state,market_feature_epochs CASCADE',

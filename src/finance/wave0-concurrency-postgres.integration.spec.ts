@@ -10,18 +10,6 @@ const { Client } = require('pg');
 const integration =
   process.env.RUN_WAVE0_CONCURRENCY_PG_TESTS === '1' ? describe : describe.skip;
 
-/**
- * Wave 0 concurrency harness (WP-19, W0-02). Real, throwaway local PostgreSQL;
- * synthetic rows only; current production code is exercised unchanged.
- *
- * Run: RUN_WAVE0_CONCURRENCY_PG_TESTS=1 DATABASE_URL=postgres://…@localhost:…/postgres
- *      npx jest wave0-concurrency-postgres
- *
- * Tables are hand-built to mirror prisma/schema.prisma for the columns these
- * paths touch (no migrations are run). A test marked `it.failing` states an
- * invariant the current code does NOT hold: it is a recorded finding, and it
- * will start to fail (prompting its conversion to a plain test) once fixed.
- */
 integration('Wave 0 concurrency harness on isolated local PostgreSQL (WP-19)', () => {
   jest.setTimeout(180_000);
   let admin: any;
@@ -100,8 +88,6 @@ integration('Wave 0 concurrency harness on isolated local PostgreSQL (WP-19)', (
     await setup.end();
     prisma = new PrismaClient({
       adapter: new PrismaPg({ connectionString: withUtcDatabaseUrl(testUrl.toString()), max: 20 }),
-      // Ten transactions queue on one brand row lock; the 5 s default would
-      // abort the later ones on a slow machine and hide the real result.
       transactionOptions: { maxWait: 60_000, timeout: 60_000 },
     } as any);
   });
@@ -157,11 +143,6 @@ integration('Wave 0 concurrency harness on isolated local PostgreSQL (WP-19)', (
         )[0].n,
       );
 
-    /**
-     * Holds each transaction after its "does a receipt exist?" read until both
-     * have read, so the check-then-insert window is exercised every run
-     * instead of by chance.
-     */
     const pausedAfterExistenceCheck = (parties: number) => {
       let arrived = 0;
       let release!: () => void;
@@ -191,7 +172,6 @@ integration('Wave 0 concurrency harness on isolated local PostgreSQL (WP-19)', (
           ),
         );
         const count = await receiptsFor(paymentAttemptId);
-        // Recorded so the report can quote the observed value.
         process.stdout.write(`[W0-02] receipts without brand lock: ${count}\n`);
         expect(count).toBe(1);
       },

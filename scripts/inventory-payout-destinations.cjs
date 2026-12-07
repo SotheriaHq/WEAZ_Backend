@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-/**
- * PAY-P03 historical payout-destination inventory. READ ONLY.
- *
- * Reports, in aggregate, what enforcing destination ownership would mean for
- * existing payout accounts and in-flight payouts, before anyone switches
- * PAYOUT_DESTINATION_OWNERSHIP_ENFORCED on. It changes nothing: the whole run
- * is one READ ONLY transaction with a statement timeout, and it prints counts,
- * sums and brand UUIDs only. No account numbers, names, emails or phone
- * numbers are selected.
- *
- * Usage: DATABASE_URL=... node scripts/inventory-payout-destinations.cjs [--out file.json]
- * Works before the PAY-P03 migration too (ownership figures are then reported as unavailable).
- */
 const fs = require('fs');
 const { Client } = require('pg');
 

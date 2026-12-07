@@ -23,11 +23,6 @@ function overlay(
   return [...byKey.values()];
 }
 
-/**
- * The set an admin write is checked against: code defaults, each overridden by
- * its published spec, plus an optional candidate. Throws on any invalid spec or
- * a broken fallback graph, so a publish can never strand another section.
- */
 export function mergePipelineSpecsStrict(
   published: readonly unknown[],
   candidate?: PipelineSpec,
@@ -41,11 +36,6 @@ export function mergePipelineSpecsStrict(
   return specs;
 }
 
-/**
- * The set serving uses. Published specs were validated when they were
- * published; if a later deploy makes the combined graph invalid, serving falls
- * back to the code defaults rather than failing a shopper's request.
- */
 export function servingPipelineSpecs(
   defaults: readonly PipelineSpec[],
   published: readonly PipelineSpec[],
@@ -60,12 +50,6 @@ export function servingPipelineSpecs(
   }
 }
 
-/**
- * Published Market section specs, read with one tiny query and cached in this
- * process for 30 s. Concurrent callers share one read. A failed read keeps the
- * last good set (or none), so serving never fails on admin data. Admin writes
- * call `invalidate()`; other processes catch up within the TTL.
- */
 @Injectable()
 export class MarketPublishedSpecsService {
   private readonly logger = new Logger(MarketPublishedSpecsService.name);
@@ -92,7 +76,6 @@ export class MarketPublishedSpecsService {
     return this.loading.promise;
   }
 
-  /** Called after a publish, pause, resume, archive or restore commits. */
   invalidate(): void {
     this.generation += 1;
     this.cached = null;
@@ -140,7 +123,6 @@ export class MarketPublishedSpecsService {
     specs: readonly PipelineSpec[],
     ttlMs: number,
   ): void {
-    // A publish that landed while this read was in flight wins.
     if (generation !== this.generation) return;
     this.cached = { expires: Date.now() + ttlMs, specs };
   }

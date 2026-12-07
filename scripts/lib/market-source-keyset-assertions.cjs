@@ -10,8 +10,6 @@ async function runMarketSourceKeysetAssertions({db,prisma,now,brand,owner,chosen
   const equal=(actual,expected,label)=>{assert.deepEqual(actual,expected,label);checks++;};
   const products=Array.from({length:70},(_,position)=>({id:randomUUID(),brandId:brand.id,name:'Beyond preview '+position,price:9000,totalStock:1,standardCheckoutEnabled:true,isActive:true,publicationStatus:'PUBLISHED',thumbnail:firstFile.s3Url,images:[firstFile.s3Url],firstPublishedAt:new Date(now.getTime()-1000)}));
   await prisma.product.createMany({data:products});
-  // Product sources only serve cards with an approved, renderable cover, so
-  // the paging fixture needs its media before the first seek.
   await prisma.productMedia.createMany({data:products.map(product=>({productId:product.id,fileUploadId:firstFile.id,brandId:brand.id,createdById:owner.id,viewSlot:'FRONT',reviewStatus:'APPROVED'}))});
   const productIds=[chosen.id,...products.map(product=>product.id)];
   await prisma.featuredItem.createMany({data:productIds.map((entityId,position)=>({id:randomUUID(),entityType:'PRODUCT',entityId,brandId:brand.id,placementKey:'SCOPE_LONG',position,startsAt:now,expiresAt:new Date(now.getTime()+60000),isActive:true,featuredById:owner.id}))});
@@ -60,8 +58,6 @@ async function runMarketSourceKeysetAssertions({db,prisma,now,brand,owner,chosen
   await prisma.product.update({where:{id:products[0].id},data:{publicationStatus:'DRAFT'}});
   equal((await epochRead()).epoch.intentProductCount,2,'A newly drafted product is excluded from the live evidence floor');
   await prisma.product.update({where:{id:products[0].id},data:{publicationStatus:'PUBLISHED'}});
-  // Exercise the real two-phase public read and report every physical Prisma
-  // query event. Transaction controls are reported separately, never hidden.
   const {createMarketCatalogScope,marketCatalogScopeSql}=require('../../src/market/catalog/market-catalog-scope');
   const {Prisma}=require('@prisma/client');
   const trendScope=floor=>createMarketCatalogScope({key:'custom-trend-proof',version:'1',viewer:{},trendEvidence:{epochId:manifest.id,actorFloor:floor}});
@@ -85,15 +81,11 @@ async function runMarketSourceKeysetAssertions({db,prisma,now,brand,owner,chosen
   const secondTrend=await scopedCatalogue.getPage(new URLSearchParams('sort=newest&limit=1&cursor='+encodeURIComponent(firstTrend.pagination.nextCursor)),{},{scope:trendScope(8),fixedFilters:{}});
   equal(secondTrend.items.length,1,'An ordered trend cursor can restore its pinned immutable evidence');
   equal(secondTrend.items[0].id===firstTrend.items[0].id,false,'Pinned evidence continuation retains source keyset order');
-  // Every statement the driver sends is counted, including BEGIN/COMMIT/SET.
-  // An N+1 read makes the count grow with the number of cards or rows served,
-  // so the same request at two result sizes must issue identical counts.
   const measure=async work=>{
     const before=queryStats(),started=performance.now();
     const result=await work();
     const after=queryStats();
     const total=after.total-before.total,controls=after.controls-before.controls;
-    // wire = statements the pg driver actually sent (includes the adapter's BEGIN).
     const wire=Number.isFinite(after.wire)?after.wire-before.wire:null;
     return{result,total,wire,controls,data:total-controls,elapsedMs:Math.round(performance.now()-started),statements:after.statementsSince?.(before.total)??[],wireStatements:after.wireSince?.(before.wire)??[]};
   };
@@ -127,7 +119,6 @@ async function runMarketSourceKeysetAssertions({db,prisma,now,brand,owner,chosen
     }
   }
   if(process.env.MARKET_QUERY_TRACE==='1')for(const row of await prisma.$queryRawUnsafe(`SELECT substring(statement from '/\\*market-plan:([a-z-]+)') AS label,generic_plans::int AS generic,custom_plans::int AS custom FROM pg_prepared_statements WHERE name LIKE 'market_%' ORDER BY 1`))console.log(`REUSED ${row.label} generic=${row.generic} custom=${row.custom}`);
-  // Planning and execution are reported separately: they need different fixes.
   if(process.env.MARKET_QUERY_TRACE==='1')await db.query('ANALYZE');
   const hotNodes=plan=>{
     const nodes=[];

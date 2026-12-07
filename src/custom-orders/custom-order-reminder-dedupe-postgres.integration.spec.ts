@@ -8,13 +8,7 @@ const { Client } = require('pg');
 const integration =
   process.env.RUN_REMINDER_DEDUPE_PG_TESTS === '1' ? describe : describe.skip;
 
-/**
- * WIEZ-P02-0001 on a real, throwaway local PostgreSQL database.
- * Run: RUN_REMINDER_DEDUPE_PG_TESTS=1 DATABASE_URL=postgres://…@localhost:…/postgres npx jest custom-order-reminder-dedupe-postgres
- * Creates its own database with only the outbox table, and drops it afterwards.
- */
 integration('custom-order reminder dedupe on isolated local PostgreSQL', () => {
-  // Creating and dropping a database can take well over Jest's 5 s default.
   jest.setTimeout(120_000);
   const HOUR = 60 * 60 * 1000;
   let admin: any;
@@ -82,7 +76,6 @@ integration('custom-order reminder dedupe on isolated local PostgreSQL', () => {
     prisma.$queryRaw<Array<{ recipientId: string; status: string }>>`
       SELECT "recipientId"::text AS "recipientId", "status"::text AS "status"
       FROM "CustomOrderNotificationOutbox" WHERE "customOrderId" = ${customOrderId}::uuid`;
-  // Simulate the passage of time by ageing every stored row.
   const age = async (customOrderId: string, ms: number) =>
     prisma.$executeRaw`UPDATE "CustomOrderNotificationOutbox"
       SET "createdAt" = "createdAt" - (${ms}::int * INTERVAL '1 millisecond')

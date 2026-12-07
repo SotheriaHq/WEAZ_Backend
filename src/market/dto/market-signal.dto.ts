@@ -38,7 +38,6 @@ export const MARKET_SIGNAL_MAX_POLICY_VERSION_LENGTH = 40;
 export const MARKET_SIGNAL_POLICY_VERSION_PATTERN =
   /^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,39}$/;
 
-// Optional telemetry instants must be complete ISO-8601 timestamps.
 const STRICT_ISO = { strict: true, strictSeparator: true } as const;
 
 export class MarketSignalEventDto {
@@ -92,23 +91,19 @@ export class MarketSignalEventDto {
   @IsObject()
   metadata?: Record<string, unknown>;
 
-  // Optional telemetry: absent on existing clients, always validated when sent.
 
-  /** Device-clock instant of the interaction. */
   @IsOptional()
   @IsString()
   @MaxLength(MARKET_SIGNAL_MAX_INSTANT_LENGTH)
   @IsISO8601(STRICT_ISO)
   occurredAt?: string;
 
-  /** Milliseconds the card was visible when the impression was recorded. */
   @IsOptional()
   @IsInt()
   @Min(0)
   @Max(MARKET_SIGNAL_MAX_VISIBLE_MS)
   visibleMs?: number;
 
-  /** Feature epoch the item was served from, echoed from the server. */
   @IsOptional()
   @IsString()
   @MaxLength(MARKET_SIGNAL_MAX_INSTANT_LENGTH)
@@ -142,7 +137,6 @@ export class MarketSignalBatchDto {
   @MaxLength(MARKET_SIGNAL_MAX_TARGET_ID_LENGTH)
   sessionId?: string;
 
-  /** Device-clock send instant; lets the server measure delivery delay. */
   @IsOptional()
   @IsString()
   @MaxLength(MARKET_SIGNAL_MAX_INSTANT_LENGTH)

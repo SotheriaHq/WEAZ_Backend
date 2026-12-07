@@ -21,7 +21,6 @@ function invalid(
   throw new BadRequestException({ code, message });
 }
 
-/** Validate the entire boundary; never strip unknown keys before filter parsing. */
 export function parseMarketCatalogRequest(
   query: URLSearchParams,
 ): MarketCatalogRequest {

@@ -11,8 +11,6 @@ import { CustomOrderQueueService } from './custom-order-queue.service';
 import { CustomOrderQueueRefundsService } from './custom-order-queue-refunds.service';
 import { AdminCustomOrderQueueController } from './custom-order-queue.controller';
 
-// Authentication is replaced with explicit fixture principals; production role,
-// permission, UUID and DTO guards run through the real HTTP pipeline.
 describe('admin queue HTTP authorization boundary', () => {
   let app: INestApplication;
   const id = 'b16208ed-705e-44bf-86f8-682cb5eeb573';

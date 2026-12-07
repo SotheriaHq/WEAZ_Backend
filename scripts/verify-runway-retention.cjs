@@ -52,7 +52,6 @@ async function main() {
       return result.rowCount;
     },
   });
-  // A blocked row cannot stall cleanup on another application instance.
   await reader.query("SET statement_timeout = '3s'");
   await service.expireSessions();
   await service.expireSessions();

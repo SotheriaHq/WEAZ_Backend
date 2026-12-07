@@ -12,9 +12,6 @@ import { Type } from 'class-transformer';
 import { MAX_COMMERCE_AMOUNT } from '../../common/pricing/commerce-amount';
 import { RequestDecimal } from '../../common/decorators/request-scalar';
 
-// STORE_COLLECTION_GROUPING:
-// These DTOs manage explicit product membership inside a StoreCollection
-// grouping/container. They do not make collection own product inventory.
 export class AddProductsDto {
   @IsArray()
   @IsString({ each: true })
@@ -45,10 +42,6 @@ export class ReorderItemDto {
   orderIndex: number;
 }
 
-// STORE_COLLECTION_PRODUCT_TEMPLATE_COMPAT:
-// Applies product defaults to products grouped by a StoreCollection. This is a
-// deferred legacy workflow and should not be treated as collection-owned SKU,
-// stock, or variant behavior in new code.
 export class ApplyTemplateDto {
   @IsOptional()
   @IsString()

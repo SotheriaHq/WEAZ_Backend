@@ -2,8 +2,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as ts from 'typescript';
 
-// These are writes, commercial-action checks, and an existing display default;
-// none is a public discovery query. Newly introduced copies require review.
 const allowed = new Set([
   'src/store/store.service.ts:handleScheduledProductPublishNotifications',
   'src/store/store.service.ts:createProductWithContext',
@@ -42,8 +40,6 @@ function findCopies(filename: string, text: string): string[] {
           ? owner.name?.getText(source)
           : '<top-level>';
       const key = `${filename}:${name}`;
-      // Draft lifecycle writes are outside public retrieval. PUBLISHED copies
-      // are checked individually rather than exempting the whole Store file.
       if (
         /PUBLISHED/.test(node.initializer.getText(source)) &&
         !allowed.has(key)

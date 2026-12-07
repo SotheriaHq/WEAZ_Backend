@@ -6,12 +6,6 @@ import { isHomePlacement } from './featured-placements';
 
 const PENALTY_MONTHS = 2;
 
-/**
- * Provides auto-removal hooks for the featured system.
- * These methods should be called from relevant services when
- * products/designs are deactivated, deleted, archived, or when
- * brand owners are suspended.
- */
 @Injectable()
 export class FeaturedAutoRemovalService {
   private readonly logger = new Logger(FeaturedAutoRemovalService.name);
@@ -21,26 +15,14 @@ export class FeaturedAutoRemovalService {
     private readonly notifications: NotificationsService,
   ) {}
 
-  /**
-   * Call when a product is deactivated, deleted, or archived.
-   * Applies a 2-month penalty to the brand.
-   */
   async onProductDeactivated(productId: string, reason: string) {
     await this.removeAndPenalize('PRODUCT', productId, reason);
   }
 
-  /**
-   * Call when a design (Collection) is unpublished, deleted, or archived.
-   * Applies a 2-month penalty to the brand.
-   */
   async onDesignDeactivated(collectionId: string, reason: string) {
     await this.removeAndPenalize('DESIGN', collectionId, reason);
   }
 
-  /**
-   * Call when a brand owner is suspended or deactivated.
-   * Removes ALL featured items for that brand with penalty.
-   */
   async onBrandOwnerSuspended(brandId: string) {
     const activeItems = await this.prisma.featuredItem.findMany({
       where: { brandId, isActive: true },
@@ -73,7 +55,6 @@ export class FeaturedAutoRemovalService {
       `Auto-removed ${activeItems.length} featured item(s) for brand ${brandId}: BRAND_SUSPENDED. Penalty until ${penaltyUntil.toISOString()}`,
     );
 
-    // Notify brand owner
     const brand = await this.prisma.brand.findUnique({
       where: { id: brandId },
       select: { ownerId: true },
@@ -109,7 +90,6 @@ export class FeaturedAutoRemovalService {
     }
   }
 
-  // ── Private ──
 
   private async removeAndPenalize(
     entityType: string,
@@ -121,7 +101,6 @@ export class FeaturedAutoRemovalService {
       select: { id: true, brandId: true, placementKey: true },
     });
     if (!rows.length) return;
-    // The penalty and notice answer a pulled home promotion, not an editorial pick.
     const active = rows.find((row) => isHomePlacement(row.placementKey));
 
     const penaltyUntil = new Date();
@@ -154,7 +133,6 @@ export class FeaturedAutoRemovalService {
       `Auto-removed featured ${entityType} ${entityId}: ${reason}. Brand ${active.brandId} penalized until ${penaltyUntil.toISOString()}`,
     );
 
-    // Notify brand owner
     this.notifyBrandOwner(active.brandId, entityType, entityId, reason).catch(
       (err) =>
         this.logger.warn(

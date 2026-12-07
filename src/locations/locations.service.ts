@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { COUNTRY_CURRENCIES } from 'src/payment/country-currencies';
 
-/** CLDR regions that are not countries a person lives in. */
 const NOT_COUNTRIES = new Set(['EU', 'AC', 'DG', 'EA', 'IC', 'TA']);
 const SUCCESS_TTL_MS = 24 * 60 * 60 * 1000;
 const FAILURE_TTL_MS = 5 * 60 * 1000;
@@ -12,14 +11,6 @@ const NAME = /^[\p{L}\p{M} .,'’()&-]{2,80}$/u;
 
 export type CountryOption = { iso2: string; name: string };
 
-/**
- * Country, state and city lists for address and profile forms.
- *
- * Browsers and the app used to fetch these from third-party services, which
- * showed every visitor's IP address to them. They now ask ARU: countries come
- * from the bundled CLDR list, and states and cities are fetched here, cached,
- * and never stored. An empty list means "type it in"; it is never an error.
- */
 @Injectable()
 export class LocationsService {
   private readonly logger = new Logger(LocationsService.name);
@@ -69,7 +60,6 @@ export class LocationsService {
     );
   }
 
-  /** A known code or name resolves to its CLDR name; other plain names pass through. */
   private countryName(input: string): string | null {
     const value = String(input ?? '').trim();
     if (!value) return null;
@@ -111,7 +101,6 @@ export class LocationsService {
     }
   }
 
-  /** Null means the source failed: cached briefly, answered as an empty list. */
   private async fetchList(
     path: string,
     params: Record<string, string>,

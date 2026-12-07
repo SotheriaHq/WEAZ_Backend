@@ -17,14 +17,6 @@ export const REPORT_SCHEDULER_IDS = {
 export const WATCHDOG_SCHEDULER_ID = 'telegram-infra-watchdog';
 const WATCHDOG_EVERY_MS = 5 * 60_000;
 
-/**
- * Registers the repeatable jobs in Redis (BullMQ job schedulers).
- *
- * `upsertJobScheduler` is idempotent by scheduler id, so every worker restart
- * re-asserts the same three schedulers instead of adding new ones — the
- * restart-duplication guard at the scheduling layer. The per-window record in
- * MonitoringReportService is the guard at the delivery layer.
- */
 @Injectable()
 export class TelegramMonitoringScheduler implements OnApplicationBootstrap {
   private readonly logger = new Logger(TelegramMonitoringScheduler.name);
@@ -38,7 +30,6 @@ export class TelegramMonitoringScheduler implements OnApplicationBootstrap {
     try {
       await this.sync();
     } catch (error) {
-      // Never block worker boot on monitoring.
       this.logger.error(
         `Telegram monitoring schedulers not synced: ${describe(error)}`,
       );

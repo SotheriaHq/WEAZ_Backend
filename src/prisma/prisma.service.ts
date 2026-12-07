@@ -22,9 +22,6 @@ export class PrismaService
       throw new Error('DATABASE_URL is required to initialize PrismaClient.');
     }
 
-    // A server-ended session (transaction_timeout, terminate, restart) must not
-    // crash the process; the pool attaches a permanent client error listener.
-    // disposeExternalPool keeps $disconnect closing the pool, as before.
     const connectionLogger = new Logger('PostgresConnection');
     const pool = createResilientPgPool(datasourceUrl, (error) =>
       connectionLogger.warn({

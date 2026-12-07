@@ -22,7 +22,6 @@ describe('BrandAccessService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    // The legal owner is in good standing unless a test says otherwise.
     prisma.user.findUnique.mockResolvedValue({
       status: 'ACTIVE',
       adminSuspendedReason: null,

@@ -3,9 +3,6 @@ import { CollectionStatus, TagStatus } from '@prisma/client';
 import { SearchController } from './search.controller';
 import { RECENT_SEARCH_TTL_SECONDS, SearchService } from './search.service';
 
-// OD-E1 (owner decision, 3 December): Market reads require an owner in good
-// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
-// ACTIVE. Admin suspension and deactivation stay excluded.
 const OWNER_IN_GOOD_STANDING = {
   OR: [
     { status: 'ACTIVE' },
@@ -304,8 +301,6 @@ describe('SearchService', () => {
       ([sql]: any[]) => sql.values,
     );
 
-    // WP17: the stored flag carries publication, archive and store rules;
-    // publishAt depends on the clock and stays live.
     expect(sqlText).toContain('p."marketEligibleBase" = true');
     expect(sqlText).toContain('p."publishAt"');
     expect(sqlValues.some((value: unknown) => value instanceof Date)).toBe(
@@ -429,7 +424,6 @@ describe('SearchService', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ total: 0 }]);
 
-    // "avery cotour" must not match a Jaff product purely on the shared word "cotour".
     await (service as any).searchProductsPage(
       'avery cotour',
       ['avery', 'cotour'],
@@ -550,14 +544,11 @@ describe('SearchService', () => {
       limit: 20,
     });
 
-    // Identity (tier 0) outranks the higher-scoring product (tier 4).
     expect(response.items[0].id).toBe('user-avery');
     expect(response.items[0].type).toBe('profile');
-    // Owner brand collapsed into the profile identity.
     expect(response.items.some((item) => item.id === 'brand-avery')).toBe(
       false,
     );
-    // The commerce row still appears, just below identity.
     expect(response.items.map((item) => item.id)).toEqual([
       'user-avery',
       'prod-1',
@@ -660,7 +651,6 @@ describe('SearchService', () => {
     );
 
     expect(item.matchTier).toBe(0);
-    // "avery cotour" compacts to the handle "averycotour" -> exact handle match.
     expect(item.matchReason).toBe('exact-handle');
   });
 

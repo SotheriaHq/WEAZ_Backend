@@ -264,7 +264,6 @@ ${jsonLd}
         take: 10000,
         orderBy: { updatedAt: 'desc' },
       }),
-      // Designs are DESIGN-domain collections (→ /designs/:id).
       this.prisma.collection.findMany({
         where: {
           domain: 'DESIGN',
@@ -276,7 +275,6 @@ ${jsonLd}
         take: 10000,
         orderBy: { updatedAt: 'desc' },
       }),
-      // Store collections are STORE-domain collections (→ /collections/:id).
       this.prisma.collection.findMany({
         where: {
           domain: 'STORE',
@@ -487,7 +485,6 @@ ${jsonLd}
         `Shop ${product.name} on ARU.`,
     );
 
-    // Active sale price only counts while inside the sale window.
     const now = new Date();
     const saleActive =
       product.salePrice !== null &&

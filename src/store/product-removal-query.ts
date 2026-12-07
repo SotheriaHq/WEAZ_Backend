@@ -36,7 +36,6 @@ export async function loadProductRemovalContext(
   return { ...product, brand: { ownerId: brandOwnerId, name: brandName } };
 }
 
-/** Current collection and wishlist identity; no product media/variants are hydrated. */
 export async function loadProductRemovalEffects(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   id: string,
@@ -71,7 +70,6 @@ export type ProductActiveOrder = {
   paymentStatus: string;
 };
 
-/** Product-specific active orders; normalized rows take precedence over old JSON snapshots. */
 export function loadProductActiveOrders(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   brandId: string,
@@ -94,10 +92,6 @@ export function loadProductActiveOrders(
   `);
 }
 
-/**
- * Checkouts that may still turn into an order for this product: awaiting
- * payment and not expired, or with a payment still being confirmed.
- */
 export async function countProductCheckoutsInProgress(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   productId: string,

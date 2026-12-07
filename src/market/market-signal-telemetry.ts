@@ -5,27 +5,13 @@ import {
   MARKET_SIGNAL_POLICY_VERSION_PATTERN,
 } from './dto/market-signal.dto';
 
-/**
- * Proposed rollback flag for optional signal enrichment. Owner confirmation of
- * the name is still required. It controls only whether validated optional
- * telemetry and server enrichment are stored with the raw event. Validation,
- * authentication, throttles, replay/skew handling, owner and staff exclusion,
- * caps, impression gating and hard-signal refusal never depend on it.
- */
 export const MARKET_SIGNAL_ENRICHMENT_FLAG = 'MARKET_SIGNAL_ENRICHMENT_V1';
 
-/** Reserved metadata key written only by the server. */
 export const MARKET_SIGNAL_SERVER_METADATA_KEY = '$server';
 export const MARKET_SIGNAL_ENRICHMENT_VERSION = 1;
 
 export const MARKET_SIGNAL_REPLAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const MARKET_SIGNAL_CLOCK_SKEW_TOLERANCE_MS = 10 * 60 * 1000;
-/**
- * Event identifiers are deduplicated for the 24-hour replay window only. An
- * event delivered later than this could already have been accepted and then
- * purged by retention, so counting it again would double count. The skew
- * tolerance keeps the bound safely inside the replay window.
- */
 export const MARKET_SIGNAL_MAX_DELIVERY_DELAY_MS =
   MARKET_SIGNAL_REPLAY_WINDOW_MS - MARKET_SIGNAL_CLOCK_SKEW_TOLERANCE_MS;
 
@@ -34,7 +20,6 @@ export type MarketSignalEnrichmentFlag = {
   invalid: boolean;
 };
 
-/** Only the exact strings `true` and `false` are accepted; anything else is off. */
 export function readMarketSignalEnrichmentFlag(
   env: NodeJS.ProcessEnv = process.env,
 ): MarketSignalEnrichmentFlag {
@@ -45,13 +30,9 @@ export function readMarketSignalEnrichmentFlag(
 }
 
 export type MarketSignalTiming = {
-  /** Interaction instant on the server clock. */
   occurredAt: Date;
-  /** Device clock disagreed beyond tolerance; the receipt instant was used. */
   clockSkewed: boolean;
-  /** Measured client queue delay, when the batch carried `sentAt`. */
   deliveryDelayMs: number | null;
-  /** Delivered too late to be safely deduplicated; never stored or counted. */
   stale: boolean;
 };
 
@@ -84,12 +65,6 @@ export function parseMarketSignalInstant(
   return parsed;
 }
 
-/**
- * Places a client instant on the server clock. With `sentAt`, only the device's
- * own queue delay matters, so a wrong device clock cannot move the event. With
- * no `sentAt`, a timestamp outside the skew tolerance cannot be trusted and the
- * receipt instant is used instead.
- */
 export function resolveMarketSignalTiming(
   occurredAt: Date | null,
   sentAt: Date | null,
@@ -125,7 +100,6 @@ export function resolveMarketSignalTiming(
   };
 }
 
-/** Defensive re-validation; the HTTP DTO enforces the same limits first. */
 export function normalizeMarketSignalTelemetry(input: {
   visibleMs?: unknown;
   epoch?: unknown;

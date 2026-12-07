@@ -23,7 +23,6 @@ import { describe, TelegramDeliveryService } from './telegram-delivery.service';
 import { TELEGRAM_MAX_TEXT, TelegramClient } from './telegram.client';
 import { TelegramMonitoringConfig } from './telegram-monitoring.config';
 
-/** Server-side cap per report query: a slow count must not hold the DB. */
 const QUERY_TIMEOUT_MS = 5_000;
 const SENDING_LEASE_MS = 10 * 60_000;
 const REPORT_LOG_LENGTH = 60;
@@ -53,7 +52,6 @@ export type ReportData = {
       }
     | { available: false; reason: string };
   infra: InfraSnapshot | null;
-  /** WP13 Market discovery aggregates; null when unreadable. */
   market: MarketReportRow | null;
   queryMs: number;
 };
@@ -113,7 +111,6 @@ export class MonitoringReportService {
     };
   }
 
-  /** WP13: one bounded read-only aggregate; never fails the report. */
   private async marketMetrics(
     window: ReportWindow,
   ): Promise<MarketReportRow | null> {
@@ -132,12 +129,6 @@ export class MonitoringReportService {
     }
   }
 
-  /**
-   * Scheduled delivery with duplicate protection keyed on (kind, window end).
-   * A worker restart, a BullMQ retry or a second scheduler firing for the same
-   * window all find the record and stop; a crash mid-send resumes from the
-   * first unsent part instead of repeating the ones already delivered.
-   */
   async deliverScheduled(
     kind: ReportKind,
     now = new Date(),
@@ -234,10 +225,8 @@ export class MonitoringReportService {
     return rows.map((row) => JSON.parse(row) as ReportRecord);
   }
 
-  // ---------------------------------------------------------------- metrics
 
   private async bounded<T>(query: Prisma.PrismaPromise<T>): Promise<T> {
-    // One short transaction per metric so SET LOCAL scopes the timeout to it.
     const [, result] = await this.prisma.$transaction([
       this.prisma.$executeRawUnsafe(
         `SET LOCAL statement_timeout = ${QUERY_TIMEOUT_MS}`,
@@ -358,9 +347,6 @@ export class MonitoringReportService {
       result[label] = values[index];
     });
 
-    // Distinct users whose session was created or refreshed in the window.
-    // RefreshToken.lastUsedAt is overwritten on rotation, so a user active
-    // both inside and after the window is missed: a LOWER BOUND, labelled so.
     try {
       const rows = await this.bounded(
         this.prisma.$queryRaw<Array<{ n: number }>>`
@@ -382,8 +368,6 @@ export class MonitoringReportService {
   private async paymentMetrics(
     window: ReportWindow,
   ): Promise<ReportData['payments']> {
-    // createdAt lower bound lets Postgres use @@index([status, createdAt]);
-    // checkout attempts expire well within two days.
     const createdFloor = new Date(
       window.start.getTime() - 2 * 24 * 60 * 60_000,
     );
@@ -513,7 +497,6 @@ export class MonitoringReportService {
     };
   }
 
-  // ---------------------------------------------------------------- render
 
   render(data: ReportData): string[] {
     const tz = this.config.reportTimeZone;
@@ -587,8 +570,6 @@ export class MonitoringReportService {
         `• Alerts received via webhook: ${data.counters['sentry.alert'] ?? 0}`,
       );
     }
-    // `in` narrowing: this project compiles without strictNullChecks, where
-    // boolean-discriminant narrowing does not apply.
     if ('reason' in data.sentry) {
       sentry.push(
         `• Issue statistics: UNAVAILABLE — ${cleanText(data.sentry.reason, 160)}`,
@@ -661,7 +642,6 @@ export class MonitoringReportService {
       footer,
     ];
 
-    // Pack sections into as few Telegram messages as fit.
     const parts: string[] = [];
     let current = '';
     for (const section of sections) {

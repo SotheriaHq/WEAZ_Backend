@@ -1,5 +1,4 @@
 BEGIN;
--- Do not discard active rows if historical data violates the brand quota.
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM "FeaturedItem" WHERE "isActive" GROUP BY "brandId" HAVING COUNT(*) > 1) THEN
     RAISE EXCEPTION 'Featured active-brand duplicates require review before migration';

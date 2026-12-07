@@ -1,4 +1,3 @@
-// Read-only schema preflight. Never log database URLs or application records.
 const fs = require('node:fs');
 const path = require('node:path');
 const { Client } = require('pg');

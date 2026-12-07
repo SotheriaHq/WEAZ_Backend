@@ -1,12 +1,5 @@
 import { CollectionStatus } from '@prisma/client';
 
-/**
- * Add-to-bag's offer rule, applied again when checkout loads the bag: a line is
- * payable only while its product is still published and, when it belongs to
- * collections, at least one of them is published, not deleted and offered in
- * the store. Without this, an item bagged while offered stays payable after the
- * brand withdraws it.
- */
 export const CHECKOUT_OFFER_SELECT = {
   publicationStatus: true,
   collections: {

@@ -1,5 +1,3 @@
--- Baseline migration to reconcile drift without data loss.
--- Adds missing enums/tables/columns and aligns constraints to current Prisma schema.
 
 DO $$ BEGIN
   CREATE TYPE "PatchMode" AS ENUM ('USER_TO_BRAND', 'BRAND_TO_BRAND');

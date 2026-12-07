@@ -9,8 +9,6 @@ const chunkSize = 100;
 const batches = function* <T>(items: T[]) { for (let start = 0; start < items.length; start += chunkSize) yield items.slice(start, start + chunkSize); };
 const denied = () => { throw new ForbiddenException('Access to this content changed. Refresh before continuing.'); };
 
-/** Re-evaluate the exact successful domain checks before a read emits. IDs are
- * grouped by entity and queried in batches, never one query per returned item. */
 export async function assertCurrentReadContent(prisma: PrismaService, resources: ReadResource[], depth = 0): Promise<void> {
   if (!resources.length) return;
   if (resources.length > 1024 || depth > 2 || resources.some(resource => !resourceUuid.test(resource.id))) denied();

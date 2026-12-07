@@ -35,16 +35,6 @@ type AuthedRequest = Request & { user?: { id?: string } };
 
 const actorId = (req: AuthedRequest): string => String(req.user?.id ?? '');
 
-/**
- * The verification agent's console.
- *
- * Every route here is behind its own permission rather than a blanket
- * "brands.verify", so an account can hold exactly these and nothing else: a
- * verification AGENT who visits workspaces and records what they found, with
- * no power to approve documents, suspend a brand, or read the rest of the
- * brand console. Granting both sets is still possible and is how a reviewer
- * who also does visits is set up.
- */
 @ApiTags('verification/physical')
 @ApiBearerAuth()
 @Controller('verification/physical')
@@ -75,7 +65,6 @@ export class PhysicalVerificationAdminController {
     return this.service.getDetail(id);
   }
 
-  /** Handing someone else the visit — SuperAdmin only, by permission. */
   @Post(':id/assign')
   @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_ASSIGN)
   @ApiOperation({ summary: 'Assign a visit to an agent' })
@@ -87,7 +76,6 @@ export class PhysicalVerificationAdminController {
     return this.service.assign(id, dto.agentId, actorId(req));
   }
 
-  /** Taking an unowned visit off the queue yourself. */
   @Post(':id/claim')
   @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_CLAIM)
   @ApiOperation({ summary: 'Claim an unassigned visit' })
@@ -160,14 +148,6 @@ export class PhysicalVerificationAdminController {
   }
 }
 
-/**
- * The brand's side: see the request, and answer it.
- *
- * The answer is three choices and nothing else — agree to one of the offered
- * times, ask for a different one of them, or decline. That constraint is
- * enforced HERE rather than in the UI, because a scheduling negotiation that
- * accepts arbitrary input is one an agent cannot plan a day around.
- */
 @ApiTags('verification/physical')
 @ApiBearerAuth()
 @Controller('brand/verification/physical')

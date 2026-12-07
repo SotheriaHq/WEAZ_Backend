@@ -7,7 +7,6 @@ export type ContentReviewTarget = {
   legacyCollectionId?: string | null;
 };
 
-/** Creation/edit writers lock the same source before changing submissions. */
 export async function lockContentReviewTarget(
   tx: Prisma.TransactionClient,
   target: ContentReviewTarget,

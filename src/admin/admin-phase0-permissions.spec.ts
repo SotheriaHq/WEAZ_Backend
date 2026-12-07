@@ -37,11 +37,6 @@ describe('Phase 0 admin permissions', () => {
     );
   });
 
-  /**
-   * `createAdmin` seeds this set, so an empty or un-grantable baseline would put
-   * every new admin back in front of a dead console. The dashboard is the
-   * landing route, so its read must be in there.
-   */
   it('seeds new admins with a non-empty, grantable baseline', () => {
     expect(BASELINE_ADMIN_PERMISSIONS.length).toBeGreaterThan(0);
     expect(BASELINE_ADMIN_PERMISSIONS).toContain(
@@ -49,7 +44,6 @@ describe('Phase 0 admin permissions', () => {
     );
     for (const code of BASELINE_ADMIN_PERMISSIONS) {
       expect(ALL_PERMISSION_CODES).toContain(code);
-      // A baseline the API would refuse to grant is not a baseline.
       expect(SUPERADMIN_ONLY_PERMISSIONS).not.toContain(code);
     }
   });

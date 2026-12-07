@@ -7,7 +7,6 @@ import { randomUUID } from 'crypto';
 import { FILTER_TAG_SUGGESTIONS } from '../src/categories/default-taxonomy';
 import { normalizeTag } from '../src/common/utils/tag-validator';
 
-/** Shared, idempotent platform-tag bootstrap. Existing moderation decisions are never overwritten. */
 
 const ADDITIONAL_TAGS = [
   'african-fashion',
@@ -49,17 +48,12 @@ export async function seedPlatformTags(prisma: PrismaClient): Promise<number> {
   const allTags = Array.from(tagSet);
   console.log(`Seeding ${allTags.length} platform tags...`);
 
-  // Seed names use the same normalizer as runtime tagging, so a shopper's
-  // "#african-fashion" matches the approved platform tag.
   const canonical = allTags.map((tagName) => ({
     tagName,
     name: normalizeTag(tagName),
     legacy: tagName.toLowerCase().replace(/[^a-z0-9]/g, ''),
   }));
 
-  // Bounded repair of rows an older seed wrote with separators stripped: only
-  // seed-owned (no creator), never used, approved rows whose canonical name is
-  // still free. Anything else is left for a person to decide.
   let renamed = 0;
   for (const tag of canonical) {
     if (tag.legacy === tag.name) continue;

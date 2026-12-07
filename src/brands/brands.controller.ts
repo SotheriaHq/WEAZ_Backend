@@ -56,7 +56,6 @@ export class BrandsController {
     private readonly customersService: BrandCustomersService,
   ) {}
 
-  // ... existing methods ...
 
   @UseGuards(JwtAuthGuard)
   @Get('brands/:id/customers')
@@ -78,7 +77,6 @@ export class BrandsController {
     return this.customersService.updateSettings(req.user.id, id, dto.minimumOrders);
   }
 
-  // ===================== Brand Patching =====================
 
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Post('brands/:id/patches/request')
@@ -86,7 +84,6 @@ export class BrandsController {
     @Param('id') brandId: string, // Target brand ID
     @Req() req: any,
   ) {
-    // req.user.id is the requester
     return this.brandsService.requestBrandPatch(req.user.id, brandId);
   }
 
@@ -111,7 +108,6 @@ export class BrandsController {
     @Query('limit') limit?: string,
     @Req() req?: any,
   ) {
-    // Patches are brand-owner scoped; resolve Brand UUID or owner user id.
     const { ownerId } = await this.brandAccessService.assertBrandOwnerAndResolve(
       req.user.id,
       brandId,
@@ -191,7 +187,6 @@ export class BrandsController {
     return this.brandsService.updateBrandProfile(id, dto);
   }
 
-  // ===================== Private Access (Brand-scoped) =====================
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Get('brands/:id/private-access/requests')
   async listBrandAccessRequests(
@@ -297,7 +292,6 @@ export class BrandsController {
     );
   }
 
-  // ===================== Private Access (User-scoped) =====================
 
   @UseGuards(JwtAuthGuard)
   @Get('users/me/private-access/requests')
@@ -352,7 +346,6 @@ export class BrandsController {
     return this.collectionsService.userRevokeOwnAccess(accessId, userId);
   }
 
-  // ===================== Dashboard Endpoints =====================
 
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Get('brands/:id/dashboard/overview')
@@ -399,7 +392,6 @@ export class BrandsController {
     );
   }
 
-  // ===================== Brand Verification =====================
 
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Post('brands/:id/verification/uploads/presign')

@@ -10,12 +10,10 @@ import {
 export interface MarketReadContext {
   readonly asOf: Date;
   readonly snapshot: string;
-  /** Only when requested; null means the Market has no current epoch. */
   readonly currentEpoch?: CatalogEpoch | null;
 }
 const transactions = new WeakMap<MarketReadContext, object>();
 
-/** A captured clock belongs to exactly one bounded read transaction. */
 export async function captureMarketReadContext(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   withSnapshot = true,

@@ -21,7 +21,6 @@ const MAX_KEY_LEN = 200;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 
 function stableStringify(value: unknown, depth = -1): string {
-  // The outer hash envelope adds one level around the request body.
   if (depth > MAX_REQUEST_NESTING) throw new BadRequestException('Request contains too many nested levels');
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map((entry) => stableStringify(entry, depth + 1)).join(',')}]`;
@@ -48,7 +47,6 @@ export class IdempotencyInterceptor implements NestInterceptor {
         ? userIdCandidate.trim()
         : undefined;
     if (!userId) {
-      // Only support authenticated idempotency for now.
       return next.handle();
     }
 
@@ -112,7 +110,6 @@ export class IdempotencyInterceptor implements NestInterceptor {
               return { replay: true, body: existing.responseBody };
             }
 
-            // In-flight request with same key; best-effort: treat as conflict.
             this.logger.warn(
               `Idempotency conflict: in-flight request for user=${userId} method=${method} path=${path}`,
             );
@@ -134,7 +131,6 @@ export class IdempotencyInterceptor implements NestInterceptor {
               },
             });
           } catch {
-            // Race: another request created it first.
             const raced = await idempotencyKeyModel.findUnique({
               where: { userId_key_method_path: { userId, key, method, path } },
             });
@@ -151,7 +147,6 @@ export class IdempotencyInterceptor implements NestInterceptor {
             );
           }
 
-          // Opportunistic cleanup (1% of calls)
           if (Math.random() < 0.01) {
             void idempotencyKeyModel.deleteMany({
               where: { expiresAt: { lt: new Date() } },
@@ -178,8 +173,6 @@ export class IdempotencyInterceptor implements NestInterceptor {
                   data: { responseBody: body, statusCode },
                 })
                 .catch(async (persistErr: unknown) => {
-                  // If we cannot persist the final response, remove the pending key so
-                  // callers can safely retry instead of getting stuck on "in progress".
                   await idempotencyKeyModel
                     .deleteMany({ where: { userId, key, method, path } })
                     .catch((cleanupErr: unknown) => {
@@ -202,14 +195,6 @@ export class IdempotencyInterceptor implements NestInterceptor {
             ).pipe(map(() => body));
           }),
           catchError((err) => {
-            // On error: delete the idempotency key record so the caller can
-            // retry with the same key. We do NOT persist error responses because
-            // a transient failure (Paystack timeout, network blip, validation error)
-            // should be retryable with the same idempotency key — not permanently
-            // cached as a failure for 24 hours.
-            //
-            // If the delete itself fails, the key will expire naturally after TTL.
-            // We use void + .catch() to not block the error response.
             void idempotencyKeyModel
               .deleteMany({
                 where: { userId, key, method, path },

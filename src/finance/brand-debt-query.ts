@@ -4,11 +4,6 @@ import {
   loadBrandPosition,
 } from './brand-position-query';
 
-/**
- * Canonical debt summary and owner for one brand, in its settlement currency.
- * What is owed is the negative part of the brand's position; the open debt
- * rows only say why. Two bounded reads, no per-debt hydration.
- */
 export async function loadBrandDebtContext(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   brandId: string,

@@ -2,12 +2,6 @@ import { ConfigService } from '@nestjs/config';
 
 import { TokenService } from './general.helper';
 
-/**
- * The refresh-token pepper: rotation and the refusal to borrow the JWT secret.
- *
- * Both behaviours guard against the same outage — every logged-in user being
- * signed out because a key they never see changed underneath them.
- */
 describe('refresh-token HMAC pepper', () => {
   const ORIGINAL_ENV = process.env;
 
@@ -41,9 +35,6 @@ describe('refresh-token HMAC pepper', () => {
     process.env.APP_ENV = 'sit';
     const service = buildService({ JWT_ACCESS_SECRET: 'jwt-secret' });
 
-    // Rotating JWT_ACCESS_SECRET is meant to be invisible. If it also peppered
-    // refresh hashes, rotation would sign everyone out — so an unset pepper is
-    // a configuration error, not a default.
     expect(() => service.hashRefreshSecret('refresh-secret')).toThrow(
       'Authentication configuration error',
     );
@@ -68,7 +59,6 @@ describe('refresh-token HMAC pepper', () => {
     await expect(rotated.verifyRefreshSecret(secret, oldHash)).resolves.toBe(
       true,
     );
-    // …and writes with the new one, so sessions migrate on next rotation.
     expect(rotated.hashRefreshSecret(secret)).toBe(
       buildService({ REFRESH_TOKEN_HASH_SECRET: 'pepper-v2' }).hashRefreshSecret(
         secret,
@@ -78,7 +68,6 @@ describe('refresh-token HMAC pepper', () => {
 
   it('accepts legacy hashes peppered with JWT_ACCESS_SECRET', async () => {
     const secret = 'refresh-secret';
-    // Written before a dedicated pepper existed: the JWT secret was the key.
     const legacyHash = buildService({
       JWT_ACCESS_SECRET: 'jwt-secret',
     }).hashRefreshSecret(secret);
@@ -88,7 +77,6 @@ describe('refresh-token HMAC pepper', () => {
       JWT_ACCESS_SECRET: 'jwt-secret',
     });
 
-    // Adopting a real pepper must not itself be the mass-logout event.
     await expect(adopted.verifyRefreshSecret(secret, legacyHash)).resolves.toBe(
       true,
     );

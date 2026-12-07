@@ -19,7 +19,6 @@ export type CatalogEpoch = Prisma.MarketFeatureEpochGetPayload<{
   select: typeof catalogEpochSelect;
 }>;
 
-/** The current epoch as one JSON column, so it can travel with another read. */
 export function marketCurrentEpochJsonSql(): Prisma.Sql {
   return Prisma.sql`(SELECT jsonb_build_object('id',epoch.id,'stateKey',epoch."stateKey",'generation',epoch.generation::text,'status',epoch.status,
       'epochStart',epoch."epochStart",'epochEnd',epoch."epochEnd",'acceptUntil',epoch."acceptUntil",'sourceAsOf',epoch."sourceAsOf",'readyAt',epoch."readyAt",
@@ -35,7 +34,6 @@ const instant = (value: unknown): Date => {
   return date;
 };
 
-/** Restores the exact Prisma payload; a malformed row is an error, not "none". */
 export function parseCatalogEpoch(value: unknown): CatalogEpoch | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'object' || Array.isArray(value))

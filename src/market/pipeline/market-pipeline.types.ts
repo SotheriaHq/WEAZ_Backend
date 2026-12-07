@@ -89,7 +89,6 @@ export interface PipelineSpec {
   readonly cache: { readonly sharedTtlSeconds: number };
 }
 
-/** All feature values belong to this immutable READY generation, never mutable rows. */
 export interface PipelineEpoch {
   readonly id: string;
   readonly epochStart: string;
@@ -182,25 +181,19 @@ export interface PipelineSuppression {
   readonly sectionKeys: ReadonlySet<string>;
 }
 export interface PipelineContext {
-  /** Monotonic request deadline; shared by capture, media and composition. */
   readonly deadline?: number;
-  /** Captured database time from the same read context as the epoch/suppressions. */
   readonly asOf: Date;
   readonly epoch: PipelineEpoch | null;
   readonly surface: PipelineSurface;
   readonly signedIn: boolean;
-  /** Server-resolved public context; never accepts arbitrary SQL or actor history. */
   readonly productId?: string;
   readonly filters: CanonicalMarketFilters;
   readonly suppression: PipelineSuppression;
   readonly retentionHours: number;
   readonly personalEnabled: boolean;
-  /** The authenticated viewer, present only while personalEnabled is true. */
   readonly personalViewerId?: string;
   readonly regionalEnabled: boolean;
-  /** The viewer's declared state, present only while regionalEnabled is true. */
   readonly regionalState?: string;
-  /** The declared state as written, used only in the regional title. */
   readonly regionalStateLabel?: string;
   readonly tenure: ReadonlyMap<
     string,
@@ -222,9 +215,7 @@ export interface PipelineSourceRequest {
   readonly epoch: PipelineEpoch | null;
   readonly limit: number;
   readonly signal: AbortSignal;
-  /** Anonymous IDs only; adapter rechecks original membership and live eligibility. */
   readonly cachedIds?: readonly string[];
-  /** Server-captured exact cover associations for the final authorization read. */
   readonly capturedCovers?: readonly {
     readonly productId: string;
     readonly fileId: string;
@@ -234,7 +225,6 @@ export interface PipelineSourceRequest {
 export interface PipelineHydrated {
   readonly item: MarketSectionItemDto;
   readonly product?: ProductEligibilityRow;
-  /** Live SKU proof; required for LOW_STOCK, never inferred from aggregate totalStock. */
   readonly scarcity?: {
     readonly trackInventory: boolean;
     readonly standardCheckoutEnabled: boolean;
@@ -242,9 +232,7 @@ export interface PipelineHydrated {
   };
 }
 export interface PipelinePorts {
-  /** Bounded, cancellable, read-only. Apply canonical eligibility and source restriction BEFORE limiting. */
   retrieve(input: PipelineSourceRequest): Promise<readonly PipelineCandidate[]>;
-  /** Uses WP03 captured-time capture + public batch signing. Missing/unauthorized media is omitted. */
   hydrate(
     candidates: readonly PipelineCandidate[],
     asOf: Date,
@@ -277,7 +265,6 @@ export interface PipelineSection {
     readonly effectiveTemplate: PipelineTemplate;
     readonly availableSorts: readonly PipelineSort[];
   };
-  /** Internal trusted scope for the facade; omit this object from public JSON. */
   readonly scope: {
     readonly source: PipelineSource;
     readonly fixedFilterLayers: readonly CanonicalMarketFilters[];

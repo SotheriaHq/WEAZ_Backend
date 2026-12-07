@@ -14,10 +14,6 @@ import { BOT_HTML_CONTENT_SECURITY_POLICY, SeoController } from './seo.controlle
 import { SeoService } from './seo.service';
 import type { SeoPageMeta } from './seo.types';
 
-/**
- * Cycles F and G: brand-written content must stay data wherever it is
- * rendered, and the bag must show the price checkout charges.
- */
 
 const BREAKOUT = '</script><script>fetch("/api/v1/auth/me")</script>';
 

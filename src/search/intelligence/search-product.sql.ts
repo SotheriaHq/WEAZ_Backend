@@ -21,7 +21,6 @@ export const SEARCH_PRODUCT_SORTS = [
 export type SearchProductSort = (typeof SEARCH_PRODUCT_SORTS)[number];
 
 export const SEARCH_PRODUCT_LIMITS = Object.freeze({
-  /** Relevance-gated result window; offset paging never reads beyond it. */
   window: 200,
   pageSize: 50,
   facetColors: 64,
@@ -35,23 +34,14 @@ export const SEARCH_PRODUCT_LIMITS = Object.freeze({
 
 export interface SearchProductQuery {
   readonly now: Date;
-  /** [explicit request filters, parsed hard attributes, fixed brand scope]. */
   readonly layers: readonly CanonicalMarketFilters[];
   readonly residual: string;
   readonly residualGroups: readonly (readonly string[])[];
-  /** The whole normalized query, for exact product-name matches. */
   readonly fullQuery: string;
-  /**
-   * Layers that still bind a product whose whole name equals the query
-   * (explicit request filters and brand scope; never parsed attributes), so
-   * typing a product's exact name finds it even when the name contains a
-   * colour or fabric word the product does not have. Omit to disable.
-   */
   readonly exactNameLayers?: readonly CanonicalMarketFilters[];
   readonly boosts: SearchSoftBoosts;
   readonly showLessBrandIds: readonly string[];
   readonly sort: SearchProductSort;
-  /** Current READY feature epoch, required for the popular order. */
   readonly epochId: string | null;
   readonly limit: number;
   readonly offset: number;
@@ -72,7 +62,6 @@ const audienceGenders = (values: readonly string[]) => {
   }
   return [...genders];
 };
-/** SQL twin of the JavaScript normalizer used for names and queries. */
 export const searchNameSql = (value: Prisma.Sql) =>
   Prisma.sql`btrim(regexp_replace(lower(immutable_unaccent(${value})),'[^[:alnum:]]+',' ','g'))`;
 
@@ -106,7 +95,6 @@ function assertInput(input: SearchProductQuery): void {
     throw new RangeError('Invalid product search');
 }
 
-/** Soft attribute matches, each worth 15 points; never a filter. */
 function attributeScore(input: SearchProductQuery): Prisma.Sql {
   const { boosts, now } = input;
   const terms: Prisma.Sql[] = [];
@@ -116,7 +104,6 @@ function attributeScore(input: SearchProductQuery): Prisma.Sql {
     add(Prisma.sql`p."categoryId" = ANY(${uuids(boosts.categoryIds)})`);
   if (boosts.categoryTypeIds.length)
     add(Prisma.sql`p."categoryTypeId" = ANY(${uuids(boosts.categoryTypeIds)})`);
-  // A brand named in the query: the textual brand bonus.
   if (boosts.brandIds.length)
     add(Prisma.sql`p."brandId" = ANY(${uuids(boosts.brandIds)})`, 25);
   if (boosts.colors.length)
@@ -151,7 +138,6 @@ function attributeScore(input: SearchProductQuery): Prisma.Sql {
       bounds.push(Prisma.sql`(${effective}) <= ${boosts.price.max}::numeric`);
     if (bounds.length) add(Prisma.join(bounds, ' AND '));
   }
-  // A size asked for but not applied: +15 when sellable in it, -15 otherwise.
   if (boosts.sizes.length)
     terms.push(
       Prisma.sql`CASE WHEN ${marketStockSelectionSql([{ sizes: boosts.sizes }], 'p')} THEN 15 ELSE -15 END`,
@@ -159,13 +145,6 @@ function attributeScore(input: SearchProductQuery): Prisma.Sql {
   return terms.length ? Prisma.join(terms, ' + ') : Prisma.sql`0`;
 }
 
-/**
- * One statement: canonical catalogue eligibility and every hard filter, the
- * relevance tier (FTS, then trigram, then ILIKE), the section 4.2 score, the
- * requested order inside the bounded window, the exact total and, when
- * requested, conjunctive facets over the whole matched set. Statement count
- * and transferred rows do not grow with the number of matches.
- */
 export function searchProductSql(input: SearchProductQuery): Prisma.Sql {
   assertInput(input);
   const { now } = input;
@@ -218,7 +197,6 @@ export function searchProductSql(input: SearchProductQuery): Prisma.Sql {
     OR immutable_unaccent(COALESCE(p.description,'')) ILIKE sp.pattern
     OR immutable_unaccent(COALESCE(p."brandNameCache",'')) ILIKE sp.pattern)`;
   const fts = Prisma.sql`COALESCE(p.search_vector @@ sp.tsq, false)`;
-  // A non-relevance sort never shows ILIKE-only matches.
   const textPredicate = !text
     ? Prisma.sql`true`
     : input.sort === 'relevance'
@@ -310,7 +288,6 @@ export function searchProductSql(input: SearchProductQuery): Prisma.Sql {
       ${facets} AS facets`;
 }
 
-/** One extra row source: the product whose whole normalized name is the query. */
 function exactNamePattern(input: SearchProductQuery): string | null {
   const words = input.fullQuery.split(' ').filter(Boolean);
   if (!input.exactNameLayers || !words.length) return null;
@@ -323,13 +300,6 @@ function exactNamePattern(input: SearchProductQuery): string | null {
   );
 }
 
-/**
- * Text candidates from indexed routes only: the search_vector GIN index
- * (name, description, tags, brand), the name and brand trigram indexes for
- * similarity and substring, and the exact-name lookup. Scoring and every
- * filter then run on this set instead of the whole catalogue. Literal
- * arguments (not CTE columns) keep each route an index scan.
- */
 function candidateSql(input: SearchProductQuery, tsq: Prisma.Sql): Prisma.Sql {
   const routes: Prisma.Sql[] = [];
   const q = Prisma.sql`immutable_unaccent(${input.residual})`;
@@ -365,7 +335,6 @@ function candidateSql(input: SearchProductQuery, tsq: Prisma.Sql): Prisma.Sql {
 function exactNameSql(input: SearchProductQuery): Prisma.Sql {
   const pattern = exactNamePattern(input);
   if (!pattern || !input.exactNameLayers) return Prisma.empty;
-  // An indexed ILIKE prefilter before the normalizing comparison.
   return Prisma.sql` OR (immutable_unaccent(p.name) ILIKE ${pattern}
       AND ${searchNameSql(Prisma.sql`p.name`)} = ${input.fullQuery}
       AND ${marketCatalogProductFiltersSql(input.exactNameLayers, input.now, 'p')})`;

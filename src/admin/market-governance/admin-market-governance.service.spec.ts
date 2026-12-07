@@ -69,7 +69,6 @@ describe('AdminMarketGovernanceService', () => {
       $transaction: jest.fn((callback) => callback(tx)),
       ...overrides.prisma,
     };
-    // The rail check reads through the transaction under an advisory lock.
     Object.assign(tx, { $executeRaw: jest.fn().mockResolvedValue(1) });
     Object.assign(tx.marketSectionConfig, {
       findMany: (...args: unknown[]) =>
@@ -131,7 +130,6 @@ describe('AdminMarketGovernanceService', () => {
     await expect(
       service.patchSection('fresh-drops', { enabled: false }, actorId, req),
     ).rejects.toThrow('At least one active market section must remain enabled');
-    // Checked under the lock lifecycle publishes share, before any row write.
     expect((tx as any).$executeRaw).toHaveBeenCalledTimes(1);
     expect(tx.marketSectionConfig.upsert).not.toHaveBeenCalled();
   });
@@ -314,8 +312,6 @@ describe('AdminMarketGovernanceService', () => {
         phase14Required: true,
       }),
     );
-    // Ranking profile and formula tables are no longer read (the harness has
-    // no mocks for them, so a read would throw).
     expect(status).not.toHaveProperty('activeRankingProfile');
     expect(status).not.toHaveProperty('activeFormulaVersion');
     expect(status).not.toHaveProperty('lastRollback');

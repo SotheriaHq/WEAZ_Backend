@@ -1,10 +1,7 @@
--- CreateEnum
 CREATE TYPE "LedgerAccountType" AS ENUM ('ASSET', 'LIABILITY', 'REVENUE', 'EXPENSE');
 
--- CreateEnum
 CREATE TYPE "LedgerEntryDirection" AS ENUM ('DEBIT', 'CREDIT');
 
--- CreateEnum
 CREATE TYPE "LedgerTransactionType" AS ENUM (
   'PAYMENT_RECEIVED',
   'ESCROW_RELEASE',
@@ -13,7 +10,6 @@ CREATE TYPE "LedgerTransactionType" AS ENUM (
   'REVERSAL'
 );
 
--- CreateTable
 CREATE TABLE "LedgerAccount" (
   "id" UUID NOT NULL,
   "code" TEXT NOT NULL,
@@ -33,7 +29,6 @@ CREATE TABLE "LedgerAccount" (
   CONSTRAINT "LedgerAccount_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "LedgerTransaction" (
   "id" UUID NOT NULL,
   "idempotencyKey" TEXT NOT NULL,
@@ -53,7 +48,6 @@ CREATE TABLE "LedgerTransaction" (
   CONSTRAINT "LedgerTransaction_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "LedgerEntry" (
   "id" UUID NOT NULL,
   "transactionId" UUID NOT NULL,
@@ -66,55 +60,42 @@ CREATE TABLE "LedgerEntry" (
   CONSTRAINT "LedgerEntry_pkey" PRIMARY KEY ("id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "LedgerAccount_code_key" ON "LedgerAccount"("code");
 
--- CreateIndex
 CREATE INDEX "LedgerAccount_entityType_entityId_idx" ON "LedgerAccount"("entityType", "entityId");
 
--- CreateIndex
 CREATE INDEX "LedgerAccount_type_subType_idx" ON "LedgerAccount"("type", "subType");
 
--- CreateIndex
 CREATE UNIQUE INDEX "LedgerTransaction_idempotencyKey_key" ON "LedgerTransaction"("idempotencyKey");
 
--- CreateIndex
 CREATE INDEX "LedgerTransaction_type_createdAt_idx" ON "LedgerTransaction"("type", "createdAt");
 
--- CreateIndex
 CREATE INDEX "LedgerTransaction_referenceType_referenceId_idx" ON "LedgerTransaction"("referenceType", "referenceId");
 
--- CreateIndex
 CREATE INDEX "LedgerEntry_transactionId_idx" ON "LedgerEntry"("transactionId");
 
--- CreateIndex
 CREATE INDEX "LedgerEntry_accountId_createdAt_idx" ON "LedgerEntry"("accountId", "createdAt");
 
--- AddForeignKey
 ALTER TABLE "LedgerAccount"
 ADD CONSTRAINT "LedgerAccount_parentAccountId_fkey"
 FOREIGN KEY ("parentAccountId") REFERENCES "LedgerAccount"("id")
 ON DELETE SET NULL ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "LedgerTransaction"
 ADD CONSTRAINT "LedgerTransaction_fxRateSnapshotId_fkey"
 FOREIGN KEY ("fxRateSnapshotId") REFERENCES "ExchangeRateSnapshot"("id")
 ON DELETE SET NULL ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "LedgerTransaction"
 ADD CONSTRAINT "LedgerTransaction_createdById_fkey"
 FOREIGN KEY ("createdById") REFERENCES "User"("_id")
 ON DELETE SET NULL ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "LedgerEntry"
 ADD CONSTRAINT "LedgerEntry_transactionId_fkey"
 FOREIGN KEY ("transactionId") REFERENCES "LedgerTransaction"("id")
 ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "LedgerEntry"
 ADD CONSTRAINT "LedgerEntry_accountId_fkey"
 FOREIGN KEY ("accountId") REFERENCES "LedgerAccount"("id")

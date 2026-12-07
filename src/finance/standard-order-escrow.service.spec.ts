@@ -192,7 +192,6 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
   const sqlText = (query: any) =>
     Array.isArray(query) ? query.join('?') : String(query?.sql ?? query);
   const tx: any = {
-    // Row locks return the current row, as `SELECT * … FOR UPDATE` does.
     $queryRaw: jest.fn(async (query: any, ...values: any[]) => {
       const sql = sqlText(query);
       if (sql.includes('"EscrowHold" WHERE "orderId"'))
@@ -355,7 +354,6 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
 
   const prisma: any = {
     ...tx,
-    // The delivery-candidate scan; row locks go through `tx.$queryRaw`.
     $queryRaw: jest.fn(async () =>
       holds
         .filter((hold) => {
@@ -464,8 +462,6 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
     ledgerService as unknown as LedgerService,
     calculatorService as unknown as SettlementCalculatorService,
     snapshotService as unknown as SettlementSnapshotService,
-    // A refund on an order the brand was already paid for now records what it
-    // owes back, so later earnings can settle it.
     brandBalanceService as unknown as BrandBalanceService,
   );
 
@@ -703,7 +699,6 @@ describe('StandardOrderEscrowService', () => {
     );
     expect(brandBalanceService.raiseAdjustment).not.toHaveBeenCalled();
 
-    // A pending refund freezes release.
     await service.releaseFinalPortionNow(tx, 'order_1');
     expect(ledgerService.postStandardOrderFinalRelease).not.toHaveBeenCalled();
 
@@ -719,7 +714,6 @@ describe('StandardOrderEscrowService', () => {
       1,
     );
 
-    // Replays change nothing.
     await service.reserveRefund(tx, {
       orderId: 'order_1',
       refundId: 'refund_1',

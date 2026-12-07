@@ -12,17 +12,6 @@ import { TelegramDeliveryService } from './telegram-delivery.service';
 import { TelegramEventsService } from './telegram-events.service';
 import { TelegramMonitoringConfig } from './telegram-monitoring.config';
 
-/**
- * Shared by the API, the worker and the CLI.
- *
- * @Global so business services can inject TelegramEventsService without each
- * feature module importing this one. It depends only on leaf modules (Queue,
- * Prisma), so it cannot close a module cycle. Global scope is per application
- * graph: AppModule AND QueueWorkerModule both import it.
- *
- * The queue processor and the scheduler are NOT here; they are registered in
- * QueueWorkerModule only, so only the worker consumes jobs.
- */
 @Global()
 @Module({
   imports: [PrismaModule, QueueModule],

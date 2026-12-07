@@ -1,4 +1,3 @@
--- CreateTable
 CREATE TABLE "OperationalAlert" (
     "_id" UUID NOT NULL,
     "category" VARCHAR(40) NOT NULL,
@@ -31,26 +30,18 @@ CREATE TABLE "OperationalAlert" (
     CONSTRAINT "OperationalAlert_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "OperationalAlert_dedupeKey_key" ON "OperationalAlert"("dedupeKey");
 
--- CreateIndex
 CREATE INDEX "OperationalAlert_status_severity_lastSeenAt_idx" ON "OperationalAlert"("status", "severity", "lastSeenAt");
 
--- CreateIndex
 CREATE INDEX "OperationalAlert_category_status_lastSeenAt_idx" ON "OperationalAlert"("category", "status", "lastSeenAt");
 
--- CreateIndex
 CREATE INDEX "OperationalAlert_event_lastSeenAt_idx" ON "OperationalAlert"("event", "lastSeenAt");
 
--- CreateIndex
 CREATE INDEX "OperationalAlert_correlationId_idx" ON "OperationalAlert"("correlationId");
 
--- CreateIndex
 CREATE INDEX "OperationalAlert_entityType_entityId_idx" ON "OperationalAlert"("entityType", "entityId");
 
--- CreateIndex
 CREATE INDEX "OperationalAlert_actorId_lastSeenAt_idx" ON "OperationalAlert"("actorId", "lastSeenAt");
 
--- CreateIndex
 CREATE INDEX "OperationalAlert_userId_lastSeenAt_idx" ON "OperationalAlert"("userId", "lastSeenAt");

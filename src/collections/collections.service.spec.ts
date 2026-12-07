@@ -135,7 +135,6 @@ describe('CollectionsService brand catalog access', () => {
       cartItem: {
         deleteMany: jest.fn(),
       },
-      // Collection lock; the soft delete and primary re-sync share a transaction.
       $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn(async (run: (tx: unknown) => unknown) =>
         run(prisma),
@@ -412,7 +411,6 @@ describe('CollectionsService brand catalog access', () => {
       const service = new CollectionsService(
         prisma as any,
         {} as any,
-        // ViewCountingService — this test does not exercise view recording.
         {} as any,
         uploadService as any,
         {} as any,
@@ -704,7 +702,6 @@ describe('CollectionsService brand catalog access', () => {
         expect(result.anchorIncluded).toBe(true);
         expect(result.items[0].collectionId).toBe('anchor_col');
         expect(result.items[1].collectionId).toBe('m_col');
-        // Anchor must never be re-queried in the matched set.
         const matchedWhere = prisma.collection.findMany.mock.calls[0][0].where;
         expect(matchedWhere.AND).toEqual(
           expect.arrayContaining([{ id: { not: anchorId } }]),
@@ -738,7 +735,6 @@ describe('CollectionsService brand catalog access', () => {
         });
 
         expect(result.anchorIncluded).toBe(false);
-        // findFirst must not be called for a malformed anchor id.
         expect(prisma.collection.findFirst).not.toHaveBeenCalled();
         const matchedWhere = prisma.collection.findMany.mock.calls[0][0].where;
         const hasIdExclusion = matchedWhere.AND.some(
@@ -800,7 +796,6 @@ describe('CollectionsService brand catalog access', () => {
           limit: 2,
         });
 
-        // Second page must use a keyset OR(updatedAt<,id<) filter, never OFFSET.
         const secondWhere = prisma.collection.findMany.mock.calls[1][0].where;
         const hasKeyset = secondWhere.AND.some(
           (clause: any) => Array.isArray(clause.OR) && clause.OR.length === 2,

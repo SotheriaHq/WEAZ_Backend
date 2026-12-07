@@ -1,13 +1,9 @@
-/** Facet counts stay fresh this long; afterwards the first read refreshes. */
 export const MARKET_FACETS_FRESH_MS = 60_000;
-/** A stale entry is served (while one refresh runs) at most this long. */
 export const MARKET_FACETS_STALE_MS = 300_000;
-/** Distinct filter/scope/viewer-fingerprint combinations kept per process. */
 export const MARKET_FACETS_MAX_ENTRIES = 256;
 
 export interface MarketFacetsLoad<T> {
   readonly value: T;
-  /** False when the inputs changed while loading; the value is still served. */
   readonly cacheable: boolean;
 }
 
@@ -16,12 +12,6 @@ interface Entry<T> {
   storedAt: number;
 }
 
-/**
- * Bounded, per-process stale-while-revalidate cache for facet counts.
- * Concurrent misses for one key share a single load, so a burst of identical
- * filter-panel opens costs one database statement. A stale hit is served at
- * once and refreshed in the background. Failures never become cached data.
- */
 export class MarketFacetsCache<T> {
   private readonly entries = new Map<string, Entry<T>>();
   private readonly loading = new Map<string, Promise<MarketFacetsLoad<T>>>();

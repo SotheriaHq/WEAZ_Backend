@@ -39,8 +39,6 @@ module.exports = async function verifyProductBulkActions({ prisma, queries, noti
   const unavailable=await prisma.notification.findMany({where:{recipientId:shopperId,type:'WISHLIST_PRODUCT_UNAVAILABLE'}});
   assert.equal(unavailable.filter(row=>ids.includes(row.payload.productId)).length,26);
   const collection=await prisma.storeCollection.findUniqueOrThrow({where:{id:collectionId}});
-  // Other earlier import rows can still be active; the actual SQL recomputes from
-  // current active memberships rather than subtracting stale cached prices.
   assert(!collection.minPrice||Number(collection.minPrice)>=0);
   assert.equal(await prisma.tagBinding.count({where:{entityType:'PRODUCT',entityId:{in:ids}}}),0);
   const repeat=await store.bulkArchiveProducts(ownerId,{productIds:ids});

@@ -12,7 +12,6 @@ export interface MarketPriceKey {
   readonly id: string;
 }
 
-/** Check actual validated metadata and valid indexes, not an environment claim. */
 export function marketPriceCacheReadinessSql(): Prisma.Sql {
   return Prisma.sql`SELECT (
     EXISTS (SELECT 1 FROM pg_constraint constraint_row
@@ -54,13 +53,6 @@ function dirtyIds(ids: readonly string[]): Prisma.Sql {
     : Prisma.sql`IN (NULL::uuid)`;
 }
 
-/**
- * Prerequisite: the Product price-cache metadata constraint is validated. A
- * LIMIT+1 sentinel means "not safe to page", never "ignore remaining rows".
- * Each branch needs its boundary/computed-time index; the branches are disjoint.
- * Only canonically eligible products can be priced live into a page, so stale
- * caches on drafts, archived or deleted products never count toward the limit.
- */
 export function marketPriceDirtyIdsSql(now: Date): Prisma.Sql {
   const time = instant(now),
     limit = MARKET_PRICE_DIRTY_LIMIT + 1,
@@ -77,7 +69,6 @@ export function marketPriceDirtyIdsSql(now: Date): Prisma.Sql {
   ) dirty LIMIT ${limit}`;
 }
 
-/** Global conservative boundary includes products leaving the old filter. */
 export function marketNextPriceBoundarySql(
   now: Date,
   dirty: readonly string[],
@@ -93,11 +84,6 @@ export function marketNextPriceBoundarySql(
   ) AS boundary`;
 }
 
-/**
- * Merge two globally ordered prefixes in SQL: valid indexed cache, plus the
- * bounded expired/clock-anomalous set priced live. Hydrating cached order with
- * fresh prices afterward would be wrong. No whole-catalogue application sort.
- */
 export function marketPricePageSql(input: {
   readonly filters: CanonicalMarketFilters;
   readonly fixedFilters?: CanonicalMarketFilters;

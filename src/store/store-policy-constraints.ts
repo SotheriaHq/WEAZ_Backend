@@ -1,14 +1,6 @@
 const ALLOWED_RETURN_WINDOWS = new Set(['7', '14']);
 const ALLOWED_RESPONSE_TIME_SLAS = new Set(['2h', 'same-day', '24h']);
 const ALLOWED_CUSTOM_ORDER_LEAD_TIMES = new Set(['1-2', '2-4', '4-7']);
-/**
- * Nothing a brand promises to MAKE or DISPATCH may exceed 7 days.
- *
- * Custom-order lead time was capped here; order processing time was not capped
- * anywhere on the server and the web wizard still offered "7-14 business days",
- * so one store could advertise a 4-7 day bespoke garment and a 7-14 day
- * dispatch on stock it already holds.
- */
 const ALLOWED_PROCESSING_TIMES = new Set(['1-2', '3-5', '5-7']);
 const DISALLOWED_SHIPPING_REGIONS = new Set(['international']);
 
@@ -19,8 +11,6 @@ const LEGACY_LEAD_TIME_MAP: Record<string, string> = {
   '30-plus': '4-7',
 };
 
-// Pulled down to the longest option still allowed, not reset to the default:
-// a brand that chose the slowest bracket stays on the slowest bracket.
 const LEGACY_PROCESSING_TIME_MAP: Record<string, string> = {
   '7-14': '5-7',
   '14-21': '5-7',

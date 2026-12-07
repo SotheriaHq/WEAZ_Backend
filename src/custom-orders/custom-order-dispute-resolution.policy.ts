@@ -1,33 +1,3 @@
-/**
- * Who owns a dispute, what they may do with it, and what a resolution costs.
- *
- * Three rules shape everything here, and each one came from a real failure.
- *
- * 1. OWNERSHIP IS NAMED. `assignedAdminId` existed on the model and nothing ever
- *    wrote it, so every dispute the platform raised — a rejected extension, a
- *    reported delay, a delivery complaint — sat in the queue belonging to
- *    nobody. A dispute without an owner is a dispute without an answer, and the
- *    shopper waiting on it has no one to chase.
- *
- * 2. OWNERSHIP CANNOT BE DROPPED, ONLY HANDED OVER. A free "release" turns a
- *    hard case into a hot potato: the admin who looked at it, understood it and
- *    found it difficult is exactly the one with the context, and letting them
- *    put it back anonymously loses that and restarts the clock. So leaving
- *    means naming a successor and getting a SuperAdmin to agree.
- *
- * 3. AN ADMIN BROKERS BEFORE THEY RULE. The interesting outcome of a delay
- *    dispute is usually not a verdict but an agreement — the shopper who
- *    rejected two extra days will often take three if someone explains why.
- *    So a resolution that moves a date or moves money is PROPOSED to the party
- *    it binds and applied only once they accept. Admin can still decide alone
- *    where no one's consent is implicated.
- *
- * The budget rule is load-bearing: a mediated extension is still an extension.
- * `DISPUTE_RESPONSE_CANNOT_MOVE_DATES` exists because a brand that can promise
- * a new date inside a dispute response has unlimited time. Routing the mediated
- * case through the same budget keeps that closed — including the rush bar,
- * which is absolute.
- */
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import {
   CustomOrderDisputeResolution,
@@ -51,32 +21,12 @@ export function statusAfterPartialRefund(order: { status: CustomOrderStatus; lan
 }
 
 export const DISPUTE_CLAIM_POLICY = {
-  /**
-   * How long a new dispute may sit unclaimed before a SuperAdmin is told.
-   *
-   * Five hours. Long enough that a team working a queue is not pinged for
-   * something they were always going to pick up; short enough that a shopper
-   * with an overdue order is not waiting a working day for a human to exist.
-   */
   claimWithinHours: 5,
-  /** How often to re-escalate while it STAYS unclaimed. Silence is not consent. */
   escalationRepeatHours: 4,
-  /**
-   * How long a party has to answer a proposed resolution.
-   *
-   * Matches the extension flow's own buyer window, because for a mediated
-   * extension it is literally the same decision being put a second time.
-   */
   consentWithinHours: 48,
-  /**
-   * A claimed dispute that has not moved in this long is reported too. Claiming
-   * is not the same as handling, and an owner who has gone quiet is the failure
-   * mode a claim requirement otherwise hides.
-   */
   staleClaimHours: 48,
 } as const;
 
-/** Statuses in which a dispute is still somebody's job. */
 export const ACTIVE_DISPUTE_STATUSES: ReadonlySet<CustomOrderDisputeStatus> =
   new Set([
     CustomOrderDisputeStatus.OPEN,
@@ -85,22 +35,11 @@ export const ACTIVE_DISPUTE_STATUSES: ReadonlySet<CustomOrderDisputeStatus> =
     CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT,
   ]);
 
-/** Reasons that describe an absence rather than a defective object. */
 const DELAY_CLASS: ReadonlySet<CustomOrderIssueType> = new Set([
   CustomOrderIssueType.UNREASONABLE_DELAY,
   CustomOrderIssueType.NON_DELIVERY,
 ]);
 
-/**
- * Whose agreement each resolution needs.
- *
- * The test is not "who is affected" but "whose rights does this give away".
- * A refund costs the brand money they have not earned, and the platform may
- * impose that — brands accept it at onboarding and it is what the debt ledger
- * is for. Extra TIME, by contrast, is the shopper's to give: it is the exact
- * thing they already refused, and overriding that would make the rejection
- * meaningless and the whole extension flow theatre.
- */
 const CONSENT_REQUIRED: Partial<
   Record<CustomOrderDisputeResolution, DisputeConsentParty>
 > = {
@@ -114,7 +53,6 @@ export function consentPartyFor(
   return CONSENT_REQUIRED[resolution] ?? null;
 }
 
-/** Resolutions that move money, so they sit behind their own permission. */
 export const MONEY_MOVING_RESOLUTIONS: ReadonlySet<CustomOrderDisputeResolution> =
   new Set([
     CustomOrderDisputeResolution.FULL_REFUND,
@@ -125,32 +63,19 @@ export const MONEY_MOVING_RESOLUTIONS: ReadonlySet<CustomOrderDisputeResolution>
 export interface ResolutionOption {
   resolution: CustomOrderDisputeResolution;
   label: string;
-  /** Null when the admin may simply decide it. */
   consentFrom: DisputeConsentParty | null;
   movesMoney: boolean;
-  /** Present when the option is offered but currently unusable, and why. */
   blockedReason?: string;
 }
 
 export interface ResolutionContext {
   reasonType: CustomOrderIssueType;
-  /** From `readExtensionBudget` — what the order has left. */
   approvedExtensionCount: number;
   totalExtensionDaysGranted: number;
-  /** Rush orders never get more time, in a dispute or out of one. */
   isRushOrder: boolean;
-  /** Already delivered: a delay remedy is no longer the question. */
   hasBeenDelivered: boolean;
 }
 
-/**
- * What this particular dispute can actually end in.
- *
- * Returned as a list with reasons rather than a filtered set, so the console can
- * show an admin WHY the obvious remedy is unavailable — "no extension days
- * left", "shopper paid a rush fee" — instead of silently omitting it and
- * leaving them to guess.
- */
 export function resolutionOptionsFor(
   context: ResolutionContext,
 ): ResolutionOption[] {
@@ -170,7 +95,6 @@ export function resolutionOptionsFor(
   });
 
   if (isDelay) {
-    // The mediated extension, and every reason it might not be on the table.
     let blocked: string | undefined;
     if (context.isRushOrder) {
       blocked =
@@ -215,7 +139,6 @@ export function resolutionOptionsFor(
   return options;
 }
 
-/** The remaining extension days a mediated extension may use. */
 export function remainingExtensionDays(context: ResolutionContext): number {
   return Math.max(
     0,
@@ -267,7 +190,6 @@ export function assertResolutionAllowed(params: {
   }
 }
 
-/* ── Ownership ──────────────────────────────────────────────────────────── */
 
 export interface DisputeOwnershipState {
   status: CustomOrderDisputeStatus;
@@ -287,10 +209,6 @@ export function assertClaimAllowed(
     throw new BadRequestException('CUSTOM_ORDER_DISPUTE_ALREADY_YOURS');
   }
   if (dispute.claimedByAdminId) {
-    // Taking work off a colleague is a different act with a different
-    // permission. Two admins racing for the same row resolve here, not in a
-    // silent overwrite — the conditional update in the service is what makes
-    // the race safe; this is what makes it legible.
     throw new ForbiddenException('CUSTOM_ORDER_DISPUTE_CLAIMED_BY_ANOTHER_ADMIN');
   }
 }
@@ -321,13 +239,11 @@ export function assertHandoverDecisionAllowed(
   if (!dispute.handoverRequestedAt || !dispute.handoverToAdminId) {
     throw new BadRequestException('CUSTOM_ORDER_DISPUTE_NO_PENDING_HANDOVER');
   }
-  // The admin asking to be let go cannot be the one who agrees to it.
   if (dispute.claimedByAdminId === approverAdminId) {
     throw new ForbiddenException('CUSTOM_ORDER_DISPUTE_HANDOVER_SELF_APPROVAL');
   }
 }
 
-/** Only the admin holding the dispute may act on its substance. */
 export function assertOwnedBy(
   dispute: DisputeOwnershipState,
   adminId: string,
@@ -340,14 +256,12 @@ export function assertOwnedBy(
   }
 }
 
-/** When a newly opened dispute must be claimed by. */
 export function resolveClaimDueAt(openedAt: Date): Date {
   return new Date(
     openedAt.getTime() + DISPUTE_CLAIM_POLICY.claimWithinHours * 60 * 60 * 1000,
   );
 }
 
-/** When a party must answer a proposal by. */
 export function resolveConsentDueAt(proposedAt: Date): Date {
   return new Date(
     proposedAt.getTime() +
@@ -355,13 +269,6 @@ export function resolveConsentDueAt(proposedAt: Date): Date {
   );
 }
 
-/**
- * Has this party's answer completed the proposal?
- *
- * `BOTH` means both, and a single decline is enough to end it — there is no
- * partial agreement to apply, and waiting for the second answer after the first
- * has said no just delays telling everyone.
- */
 export function evaluateConsent(params: {
   consentBy: DisputeConsentParty;
   buyerConsentAt: Date | null;

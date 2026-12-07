@@ -22,15 +22,8 @@ export const MARKET_RAW_RETENTION_MS = 24 * 60 * 60_000;
 export const MARKET_FEATURE_CHUNK = 500;
 export const MARKET_WRITE_CHUNK = 2_000;
 export const MARKET_JOB_BUDGET_MS = 90_000;
-/** Slowest measured local rate per product per transaction: 10,000 products
- * took 13,175 ms to refresh and 13,360 ms to snapshot. */
 export const MARKET_MEASURED_MS_PER_PRODUCT = 1.336;
-/** A concurrent-load run already hit the 3-second statement limit at that
- * size, so capacity assumes work can run three times slower under contention. */
 export const MARKET_CONTENTION_FACTOR = 3;
-/** 90,000 / (1.336 x 3) = 22,455 products, rounded down to 20,000. That is
- * about 26.7 s of uncontended work per transaction. Raising it requires new
- * capacity evidence, never a longer transaction timeout. */
 export const MARKET_MAX_PRODUCTS = 20_000;
 export const MARKET_FEATURE_MAX_SOURCE_AGE_MS = 2 * 60 * 60_000;
 export const MARKET_SNAPSHOT_MIN_PUBLICATION_MS = 10 * 60_000;
@@ -39,7 +32,6 @@ export const MARKET_SNAPSHOT_MAX_RETAINED_GENERATIONS = 64;
 export const MARKET_SNAPSHOT_ROW_ALLOWANCE_BYTES = 1_536;
 export const MARKET_LEXICON_REBUILDER = Symbol('MARKET_LEXICON_REBUILDER');
 
-/** WP-06 supplies the real bounded, atomic lexicon implementation. */
 export interface MarketLexiconRebuilder {
   rebuild(input: { deadline: Date; maxRows: number }): Promise<void>;
 }
@@ -70,8 +62,6 @@ export interface MarketSnapshotReadSummary {
   }>;
 }
 
-/** Current-epoch-only, identity-bound summary; absent/old/corrupt metadata is
- * unavailable. A summary never replaces live eligibility evidence floors. */
 export function parseMarketSnapshotReadSummary(
   input: unknown,
   expected: {
@@ -141,7 +131,6 @@ export function parseMarketSnapshotReadSummary(
   }) as unknown as MarketSnapshotReadSummary;
 }
 
-/** Larger budgets require a recorded workload-sizing reference, never a guessed default. */
 export function marketSnapshotStorageBudget(
   env: NodeJS.ProcessEnv = process.env,
 ): number | null {
@@ -205,19 +194,9 @@ export function marketSnapshotAdmissionReason(
   return null;
 }
 
-/** Hours of raw history personal templates need (AFFINITY, FOLLOWED_BRANDS). */
 export const MARKET_PERSONAL_REQUIRED_RETENTION_HOURS = 720;
-/** R2 taste profiles are deleted 90 days after their last refresh (policy v1.8 §11.1). */
 export const MARKET_PROFILE_RETENTION_MS = 90 * 24 * 60 * 60_000;
 
-/**
- * The two retention modes the owner approved (27 Nov 2026):
- * - R1: raw events 24 h, no taste profiles. The default.
- * - R2: raw events 30 days, taste profiles 90 days. Only together with
- *   MARKET_PERSONAL_V1, and only after the policy text is published.
- * Any other combination is invalid: it blocks feature production and the
- * privacy sweep falls back to the stricter R1 windows.
- */
 export type MarketRetentionMode = 'R1' | 'R2';
 export function marketRetentionMode(
   env: NodeJS.ProcessEnv = process.env,
@@ -230,19 +209,12 @@ export function marketRetentionMode(
   return null;
 }
 
-/** Raw-event window the privacy sweep enforces; invalid configuration uses R1. */
 export function marketRawRetentionMs(mode: MarketRetentionMode | null): number {
   return mode === 'R2'
     ? MARKET_PERSONAL_REQUIRED_RETENTION_HOURS * 60 * 60_000
     : MARKET_RAW_RETENTION_MS;
 }
 
-/**
- * Whether WP11/WP12 surfaces may be offered to shoppers. Personal needs the
- * valid R2 mode (flag plus 720 h retention). Regional needs its own flag and
- * R2 as well, because its 28-day window reads raw events that R1 deletes
- * after 24 hours. Both default to off.
- */
 export function marketActivationState(env: NodeJS.ProcessEnv = process.env) {
   const r2 = marketRetentionMode(env) === 'R2';
   return Object.freeze({
@@ -252,8 +224,6 @@ export function marketActivationState(env: NodeJS.ProcessEnv = process.env) {
 }
 
 export function marketIntelligenceConfig(env: NodeJS.ProcessEnv = process.env) {
-  // An invalid retention mode blocks everything; the regional flag outside R2
-  // is a configuration error and blocks too (WP12).
   const mode = marketRetentionMode(env);
   const activationBlocked =
     mode === null ||
@@ -285,7 +255,6 @@ export type MarketMetricCoverage = Record<
   }
 >;
 
-/** No rolling distinct counts can be inferred from scalar daily totals. */
 export function r1FeatureCoverage(sourceAsOf: Date): MarketMetricCoverage {
   if (!Number.isFinite(sourceAsOf.getTime()))
     throw new RangeError('Invalid source instant');
@@ -316,7 +285,6 @@ export function r1FeatureCoverage(sourceAsOf: Date): MarketMetricCoverage {
       requiredWindowEnd: end,
     };
   }
-  // This is the current saved-item set, not a fabricated 28-day event history.
   coverage.savesCount = {
     completeness: 'COMPLETE',
     reason: 'SOURCE_COMPLETE',
@@ -333,7 +301,6 @@ export interface MarketSalesSourceCoverage {
   knownEmptyBefore?: string;
 }
 
-/** Source history is attested explicitly, never inferred from the oldest order. */
 export function parseMarketSalesCoverage(
   value: string | null,
   now: Date,

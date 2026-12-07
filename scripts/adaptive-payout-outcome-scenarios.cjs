@@ -9,7 +9,6 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-/** Real database, committed-intent fixture, synthetic provider only. */
 module.exports = async ({ prisma, tokenService, makeUser, record }) => {
   const previousEnvironment = process.env;
   process.env = { ...previousEnvironment, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',

@@ -169,8 +169,6 @@ describe('PushNotificationsService', () => {
     expect(client.sendPushNotificationsAsync).toHaveBeenCalledWith([
       expect.objectContaining({
         to: 'ExponentPushToken[abcdef1234567890]',
-        // The type's own title and a per-type line; never the old
-        // "Something new for you on ARU" (SIT, Nov 2026).
         title: 'New thread 🧵',
         body: 'Aru 👋 Someone threaded your work.',
         sound: 'default',

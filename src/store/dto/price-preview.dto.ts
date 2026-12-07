@@ -9,7 +9,6 @@ export class ProductPricePreviewDto {
   @Max(MAX_COMMERCE_AMOUNT)
   newPrice!: number;
 
-  /** `null` clears the sale price. */
   @IsOptional()
   @IsNumber(MONEY)
   @Min(0)

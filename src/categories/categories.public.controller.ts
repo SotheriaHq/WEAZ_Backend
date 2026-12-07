@@ -3,10 +3,6 @@ import { IsPublic } from 'src/auth/decorator/is-public.decorator';
 import { CategoriesService } from './categories.service';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 
-/**
- * Public-facing category endpoints (no auth required).
- * Used by frontend creation forms to populate dropdowns and filters.
- */
 @ApiTags('categories')
 @IsPublic()
 @Controller('categories')

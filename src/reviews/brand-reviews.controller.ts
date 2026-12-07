@@ -30,10 +30,6 @@ import {
 export class BrandReviewsController {
   constructor(private readonly reviewsService: ReviewsService) {}
 
-  /**
-   * GET /brands/reviews/lifecycle
-   * Brand-owned lifecycle review dashboard feed.
-   */
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Get('reviews/lifecycle')
   async getLifecycleDashboard(
@@ -65,10 +61,6 @@ export class BrandReviewsController {
     });
   }
 
-  /**
-   * POST /brands/reviews/lifecycle/:reviewId/report
-   * Brand escalates an own-brand lifecycle review for admin moderation.
-   */
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @UseInterceptors(IdempotencyInterceptor)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -85,10 +77,6 @@ export class BrandReviewsController {
     );
   }
 
-  /**
-   * GET /brands/:brandId/reviews
-   * Public brand review feed.
-   */
   @UseGuards(OptionalJwtAuthGuard)
   @Get(':brandId/reviews')
   async getBrandReviews(
@@ -100,10 +88,6 @@ export class BrandReviewsController {
     return this.reviewsService.getBrandReviews(brandId, query, viewerId);
   }
 
-  /**
-   * PATCH /brands/reviews/:reviewId/reply
-   * Brand owner replies to a review.
-   */
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @UseInterceptors(IdempotencyInterceptor)
   @Patch('reviews/:reviewId/reply')
@@ -116,10 +100,6 @@ export class BrandReviewsController {
     return this.reviewsService.replyToReview(brandId, reviewId, dto);
   }
 
-  /**
-   * POST /brands/reviews/:reviewId/report
-   * Brand reports a review.
-   */
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @UseInterceptors(IdempotencyInterceptor)
   @Throttle({ default: { limit: 10, ttl: 60000 } })

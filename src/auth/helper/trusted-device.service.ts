@@ -27,7 +27,6 @@ export class TrustedDeviceService {
   private normalizeIp(ip: string): string {
     const normalized = ip.trim();
     if (normalized.includes(':')) {
-      // IPv6: keep coarse first four segments
       const segments = normalized.split(':').filter(Boolean);
       return segments.slice(0, 4).join(':');
     }
@@ -59,11 +58,6 @@ export class TrustedDeviceService {
     return this.hash(`${userAgent}|${platform}|${acceptLanguage}`);
   }
 
-  /**
-   * Snapshot the request fields this service needs.
-   *
-   * Keep request fields independent of socket lifetime while database work runs.
-   */
   captureSignals(req: Request): DeviceSignals {
     return {
       ip: this.extractClientIp(req),

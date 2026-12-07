@@ -22,7 +22,6 @@ export class BrandCommerceAccessService {
       ) s ON TRUE WHERE b."_id" = ${brandId}::uuid
     `);
     if (!state) throw new NotFoundException('Brand not found');
-    // A slow query must not grant access using the time before it started.
     const now = asOf ?? new Date();
     const active =
       state.status === 'ACTIVE' && state.tierKey !== null && state.currentPeriodEnd !== null && state.currentPeriodEnd > now;

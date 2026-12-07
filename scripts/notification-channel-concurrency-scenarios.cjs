@@ -26,7 +26,6 @@ module.exports = async function verifyNotificationChannels({ prisma, queries }) 
     return service;
   };
   const worker = build(), paused = build();
-  // Simulate the API process ending after its commit and before the immediate optimization.
   paused.dispatchNotificationChannelsForId = async () => {};
   const recipient = async () => {
     const id = randomUUID(), settings = JSON.parse(JSON.stringify(DEFAULT_NOTIFICATION_SETTINGS));

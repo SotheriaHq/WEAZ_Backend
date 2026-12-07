@@ -1,6 +1,3 @@
-// Proves WP12 "Popular in your state" against real PostgreSQL. Uses a new
-// loopback-only database built from the full migration history and drops it
-// afterwards; never touches an app database.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -110,32 +107,23 @@ async function main() {
     const brandA = await makeBrand();
     const p1 = await makeProduct(brandA.id);
     const p2 = await makeProduct(brandA.id);
-    // A Lagos shopper who also owns a brand: their activity on their own
-    // product is left out, on other brands' products it counts.
     const owner = await shopper('lagos');
     const brandO = await makeBrand(owner);
     const p3 = await makeProduct(brandO.id);
 
-    // 20 Lagos shoppers (spelled three ways) open P1; the owner opens P1 too.
     const lagos = [];
     for (let i = 0; i < 20; i += 1)
       lagos.push(await shopper(i === 0 ? '  Lagos ' : i % 2 ? 'lagos' : 'LAGOS'));
     for (const id of lagos) await open(id, p1);
     await open(owner, p1);
-    // Repeat opens on one day count once.
     await open(lagos[0], p1, new Date(ago(24 * HOUR).getTime() + 60_000));
-    // Two Lagos shoppers save P2: stored, but below the 3-shopper serving bar.
     for (const id of lagos.slice(0, 2))
       await prisma.wishlistItem.create({ data: { id: randomUUID(), userId: id, productId: p2 } });
-    // Only the owner touches P3.
     await prisma.cartItem.create({ data: { id: randomUUID(), userId: owner, productId: p3 } });
-    // Shoppers who must not count: not opted in, no 18+ confirmation.
     const notOptedIn = await makeUser({ marketRegionalOptIn: false, marketAdultConfirmedAt: new Date(), state: 'lagos' });
     const noAdult = await makeUser({ marketRegionalOptIn: true, marketAdultConfirmedAt: null, state: 'lagos' });
     for (const id of [notOptedIn, noAdult]) await open(id, p2);
-    // 19 Abuja shoppers: one short of the floor.
     for (let i = 0; i < 19; i += 1) await open(await shopper('Abuja'), p1);
-    // Activity older than 28 days is out of the window.
     const late = await shopper('Kano');
     for (let i = 0; i < 25; i += 1) await open(await shopper('Kano'), p1, ago(29 * 24 * HOUR));
     await open(late, p1);
@@ -185,8 +173,6 @@ async function main() {
     });
 
     await check('the viewer gets the regional section only with the flag, the opt-in and a state', async () => {
-      // Personalisation is on by default, so the same 18+ shopper also gets
-      // personal sections; regional needs its own flag and opt-in.
       assert.deepEqual(await readPipelinePersonalState(prisma, { userId: lagos[0] }, R2), {
         retentionHours: 720,
         personalEnabled: true,
@@ -203,7 +189,6 @@ async function main() {
       });
       for (const viewer of [notOptedIn, noAdult])
         assert.equal((await readPipelinePersonalState(prisma, { userId: viewer }, R2_REGIONAL)).regionalEnabled, false);
-      // The flag without R2 never switches it on.
       assert.equal(
         (await readPipelinePersonalState(prisma, { userId: lagos[0] }, { MARKET_REGIONAL_V1: 'true' })).regionalEnabled,
         false,

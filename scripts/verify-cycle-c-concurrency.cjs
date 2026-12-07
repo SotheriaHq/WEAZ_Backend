@@ -1,11 +1,3 @@
-// Authentication concurrency proof: runs the production services against a
-// disposable loopback PostgreSQL database (fresh migrations, synthetic data,
-// separate pooled connections) and drops it afterwards.
-//
-//   node scripts/verify-cycle-c-concurrency.cjs [--env <path to .env>] [--out <evidence.json>]
-//
-// Only a loopback DATABASE_URL is accepted. Nothing here touches a shared or
-// remote database.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -65,7 +57,6 @@ const settle = (promise) =>
   );
 const quietLogger = { log() {}, warn() {}, error() {}, debug() {} };
 
-/** Wraps verifyPassword to count evaluations and their overlap. */
 function instrumentedPasswords() {
   const real = new PasswordService();
   const stats = { evaluations: 0, inFlight: 0, maxInFlight: 0 };
@@ -109,7 +100,6 @@ function buildAuthService(prisma, passwordService, sent = []) {
   return service;
 }
 
-/** A view of `prisma` whose $transaction waits for `gate` before starting. */
 function gatedTransactions(prisma, gate, reached) {
   return new Proxy(prisma, {
     get(target, key) {
@@ -153,7 +143,6 @@ async function loginLeaseScenarios(prisma, cases) {
   const hash = await real.hashPassword(password);
   const auth = buildAuthService(prisma, passwords);
 
-  // a. Fresh account, 12 simultaneous wrong passwords.
   const freshId = await createUser(prisma, { password: hash });
   const fresh = await prisma.user.findUniqueOrThrow({ where: { id: freshId } });
   passwords.reset();
@@ -185,7 +174,6 @@ async function loginLeaseScenarios(prisma, cases) {
     },
   });
 
-  // b. One failure from suspension: 10 simultaneous wrong passwords.
   const edgeId = await createUser(prisma, {
     password: hash,
     failedLoginAttempts: 6,
@@ -213,8 +201,6 @@ async function loginLeaseScenarios(prisma, cases) {
     },
   });
 
-  // c. Negative control: the same burst with the claim disabled (the code
-  //    path before this change) evaluates more than the one remaining attempt.
   const controlId = await createUser(prisma, {
     password: hash,
     failedLoginAttempts: 6,
@@ -239,7 +225,6 @@ async function loginLeaseScenarios(prisma, cases) {
     },
   });
 
-  // d. A lease left by a crashed request expires on its own.
   const staleId = await createUser(prisma, {
     password: hash,
     loginLockedUntil: new Date(Date.now() - 1000),
@@ -305,9 +290,6 @@ async function codeAttemptScenarios(prisma, cases) {
     },
   });
 
-  // Final permitted attempt: four wrong guesses already spent, the fifth
-  // submission is the right code. The attempt is reserved before the
-  // comparison, so the last reservation must still be able to succeed.
   const lastUserId = await createUser(prisma);
   await prisma.userProfile.create({
     data: { userId: lastUserId, firstName: 'Synthetic', lastName: 'User' },
@@ -347,9 +329,6 @@ async function codeAttemptScenarios(prisma, cases) {
   });
 }
 
-// ---------------------------------------------------------------------------
-// D-2: refresh-token rotation and reuse detection
-// ---------------------------------------------------------------------------
 
 const proofSecrets = {
   JWT_ACCESS_SECRET: randomBytes(32).toString('hex'),
@@ -365,7 +344,6 @@ const mobileRequest = () => ({
 });
 const discardResponse = () => ({ cookie() {}, clearCookie() {} });
 
-/** A TokenService on its own Prisma client: one "application instance". */
 function buildTokenService(client, warnings) {
   const service = new TokenService(new JwtService({}), client, proofConfig);
   Object.defineProperty(service, 'logger', {
@@ -404,8 +382,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
     return token;
   };
 
-  // a. 12 refreshes of one token, split across two application instances
-  //    (separate Prisma clients and connection pools), fired together.
   {
     const userId = await createUser(prisma);
     const { refreshToken: t0 } = await signIn(userId);
@@ -437,8 +413,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
     });
   }
 
-  // b. Reuse after the race window: the family ends, the access token dies,
-  //    other devices keep working, and the device history records why.
   {
     const userId = await createUser(prisma, { type: 'BRAND' });
     const first = await signIn(userId);
@@ -449,7 +423,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
     assert.equal(rotated.ok, true, JSON.stringify(rotated));
     const current = remember(rotated.value.refreshToken);
     const sessionId = sessionOf(current);
-    // A Studio session derived from this one (same shape as a handoff child).
     const childToken = await prisma.$transaction(async (tx) => {
       const parent = await tx.refreshToken.findUniqueOrThrow({ where: { id: sessionId } });
       const user = await tx.user.findUniqueOrThrow({ where: { id: userId } });
@@ -495,8 +468,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
     });
   }
 
-  // c. Reuse and the legitimate refresh race each other on two instances.
-  //    Whatever the order, no live credential may survive.
   {
     const orderings = { reuseFirst: 0, refreshFirst: 0 };
     let survivors = 0;
@@ -534,7 +505,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
     });
   }
 
-  // d. Tokens that prove nothing must revoke nothing.
   {
     const userId = await createUser(prisma);
     const victim = await signIn(userId);
@@ -543,8 +513,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
     const stranger = await signIn(otherUserId);
     remember(stranger.refreshToken);
     const victimSession = sessionOf(victim.refreshToken);
-    // An authentic secret from an earlier generation of the victim, with its
-    // embedded generation edited (tag no longer matches).
     const stepped = await refresh(instanceA, victim.refreshToken);
     assert.equal(stepped.ok, true);
     const live = remember(stepped.value.refreshToken);
@@ -581,9 +549,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
     });
   }
 
-  // e. Expired and revoked sessions are refused; a pre-lineage (bcrypt)
-  //    session keeps working and moves onto the lineage format, while its old
-  //    legacy secret is refused without ending the session.
   {
     const userId = await createUser(prisma);
     const expiredSession = await signIn(userId);
@@ -645,7 +610,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
     });
   }
 
-  // f. Database constraints back the lineage.
   {
     const userId = await createUser(prisma);
     const { refreshToken } = await signIn(userId);
@@ -672,7 +636,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
     });
   }
 
-  // g. Nothing secret reached the logs, and no raw secret is stored.
   {
     const logged = warnings.join('\n');
     const leaked = issuedSecrets.filter((secret) => logged.includes(secret));
@@ -696,9 +659,6 @@ async function refreshScenarios(prisma, otherPrisma, cases) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// D-1: sign-in does not disclose whether an account exists
-// ---------------------------------------------------------------------------
 
 async function enumerationScenarios(prisma, cases) {
   const { service: passwords, stats, real } = instrumentedPasswords();
@@ -714,7 +674,6 @@ async function enumerationScenarios(prisma, cases) {
   };
   const codes = (results) => [...new Set(results.map((r) => `${r.status}:${r.code}`))].sort();
 
-  // a. First failure: identical body for a real account and an unknown one.
   const realId = await createUser(prisma, { password: hash });
   const realEmail = (await prisma.user.findUniqueOrThrow({ where: { id: realId } })).email;
   const unknownEmail = `nobody-${randomUUID()}@example.invalid`;
@@ -723,7 +682,6 @@ async function enumerationScenarios(prisma, cases) {
   assert.deepEqual(unknownFirst.body, realFirst.body);
   assert.equal(unknownFirst.status, realFirst.status);
 
-  // b. 12 simultaneous guesses: same lease and lock behaviour.
   const realBurstId = await createUser(prisma, { password: hash });
   const realBurstEmail = (await prisma.user.findUniqueOrThrow({ where: { id: realBurstId } })).email;
   const realBurst = await burst(realBurstEmail, 12);
@@ -732,7 +690,6 @@ async function enumerationScenarios(prisma, cases) {
   assert.ok(unknownBurst.evaluations >= 1 && unknownBurst.evaluations <= 3);
   assert.deepEqual(codes(unknownBurst.results), codes(realBurst.results));
 
-  // c. One failure from suspension: exactly one evaluation, then suspended.
   const edgeId = await createUser(prisma, {
     password: hash,
     failedLoginAttempts: 6,
@@ -756,7 +713,6 @@ async function enumerationScenarios(prisma, cases) {
   const shadowLater = await signIn(shadowEmail);
   assert.deepEqual(shadowLater.body, realLater.body);
 
-  // d. The mirror table holds no address.
   const rows = await prisma.loginIdentifierLockout.findMany({ select: { identifierHash: true } });
   assert.ok(rows.length >= 3);
   assert.ok(rows.every((r) => /^[a-f0-9]{64}$/.test(r.identifierHash)));
@@ -786,9 +742,6 @@ async function enumerationScenarios(prisma, cases) {
   });
 }
 
-// ---------------------------------------------------------------------------
-// D-3: the current address is told about an email-change request
-// ---------------------------------------------------------------------------
 
 async function emailChangeNoticeScenarios(prisma, cases) {
   const { service: passwords, real } = instrumentedPasswords();
@@ -823,8 +776,6 @@ async function emailChangeNoticeScenarios(prisma, cases) {
       orderBy: { createdAt: 'asc' },
     });
 
-  // a. A request commits the pending change and the notice to the current
-  //    address together; the confirmation goes to the new address.
   const a = await newAccount();
   const requested = `new-${a.userId}@example.invalid`;
   const okRequest = await settle(authWith(prisma).requestEmailChange(a.userId, requested, a.password));
@@ -849,7 +800,6 @@ async function emailChangeNoticeScenarios(prisma, cases) {
   assert.ok(!/token=/.test(notice.text) && !/token=/.test(notice.html));
   assert.match(notice.text, /has not changed/i);
 
-  // b. If the notice cannot be queued, nothing is recorded.
   const b = await newAccount();
   const failed = await settle(
     authWith(prisma, true).requestEmailChange(b.userId, `new-${b.userId}@example.invalid`, b.password),
@@ -861,7 +811,6 @@ async function emailChangeNoticeScenarios(prisma, cases) {
   assert.equal(bUser.pendingEmailTokenHash, null);
   assert.equal(bRows.length, 0, 'the notice row rolled back and no confirmation was queued');
 
-  // c. A password reset commits between the request's checks and its write.
   const c = await newAccount();
   const gate = deferred();
   const reached = deferred();
@@ -951,7 +900,6 @@ async function emailChangeScenarios(prisma, cases) {
   const currentEmail = async () =>
     (await prisma.user.findUniqueOrThrow({ where: { id: userId } })).email;
 
-  // a. A password reset after the request retires the link.
   await auth.requestEmailChange(userId, `a-${userId}@example.invalid`, password);
   const firstToken = tokenFromLastMail();
   await prisma.user.update({
@@ -962,7 +910,6 @@ async function emailChangeScenarios(prisma, cases) {
   assert.equal(retired.ok, false);
   assert.equal(await currentEmail(), original);
 
-  // b. A reset that commits between the confirmation's read and its write.
   await auth.requestEmailChange(userId, `b-${userId}@example.invalid`, password);
   const secondToken = tokenFromLastMail();
   const racingPrisma = new Proxy(prisma, {
@@ -995,7 +942,6 @@ async function emailChangeScenarios(prisma, cases) {
   assert.equal(raced.ok, false);
   assert.equal(await currentEmail(), original);
 
-  // c. Control: an untouched link still applies.
   await auth.requestEmailChange(userId, `c-${userId}@example.invalid`, password);
   const applied = await settle(auth.confirmEmailChange(tokenFromLastMail()));
   assert.equal(applied.ok, true, JSON.stringify(applied));
@@ -1055,7 +1001,6 @@ async function inviteScenarios(prisma, cases) {
     ),
   });
 
-  // a. The owner cancels between the acceptance checks and its write.
   {
     const { staffId, token, invite } = await freshInvite();
     const gate = deferred();
@@ -1083,7 +1028,6 @@ async function inviteScenarios(prisma, cases) {
     });
   }
 
-  // b. The acceptance commits between the cancel's read and its write.
   {
     const { staffId, token, invite } = await freshInvite();
     const gate = deferred();
@@ -1110,7 +1054,6 @@ async function inviteScenarios(prisma, cases) {
     });
   }
 
-  // c. Unscripted: 15 invites, accept and cancel fired together.
   const outcomes = { accepted: 0, cancelled: 0 };
   await Promise.all(
     Array.from({ length: 15 }, async () => {

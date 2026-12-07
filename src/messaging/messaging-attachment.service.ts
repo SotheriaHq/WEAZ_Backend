@@ -45,7 +45,6 @@ export class MessagingAttachmentService {
       );
     }
 
-    // Per-file limits: check each file against its type-specific config limit
     const imageLimit = await this.systemConfigService.getMaxFileSize(
       'upload.maxSize.messageImage',
     );

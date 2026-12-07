@@ -1,12 +1,5 @@
 import { NotificationType } from '@prisma/client';
 
-/**
- * Every link in every email is an absolute https link on the web app's host.
- *
- * A mail client cannot follow a relative href, and an absolute link on the web
- * host is what lets the Android app claim it (App Links): the same button opens
- * the installed app on a phone and the website everywhere else.
- */
 const WEB = 'https://app.wiez.test';
 const ORIGINAL_ENV = process.env;
 
@@ -57,7 +50,6 @@ describe('email links', () => {
       EMAIL_BRAND_LOGO_URL: undefined,
       MOBILE_APP_URL: undefined,
     };
-    // The templates resolve some URLs at import time, so import after the env.
     jest.isolateModules(() => {
       templates = jest.requireActual('./email.templates');
       policy = jest.requireActual('../notifications/email.policy');
@@ -165,7 +157,6 @@ describe('email links', () => {
           'new@wiez.test',
           app,
         ),
-      // Notification payloads usually carry a path, not a URL.
       collectionPublishedEmail: templates.collectionPublishedEmail(
         'Ada Studio',
         'Indigo Agbada',
@@ -200,7 +191,6 @@ describe('email links', () => {
       ),
     };
 
-    // A new template must be added here too.
     const exported = Object.keys(templates).filter((name) =>
       name.endsWith('Email'),
     );

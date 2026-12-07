@@ -1,4 +1,3 @@
-// Actual service locks/guards and generated Prisma in a disposable PostgreSQL DB.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -105,8 +104,6 @@ async function main() {
       child.once('close', resolve);
     });
     assert.equal(code, 0, 'Disposable migrations must succeed');
-    // The adapter owns this pool and closes it on $disconnect. Passing an
-    // external pg.Pool relies on instanceof across dependency copies in CI.
     const queries = [];
     prisma = new PrismaClient({
       adapter: new PrismaPg({ connectionString: testUrl.toString() }),
@@ -357,8 +354,6 @@ async function main() {
     evidence.refundAttentionPaymentHydrationReadsFor26 = selectQueries.filter(
       (query) => /FROM "public"\."PaymentAttempt"/.test(query),
     ).length;
-    // One scalar context before claiming and one fresh context under the owned
-    // refund lock. Parent/owner locks are concurrency guards, not ORM hydration.
     assert.equal(evidence.refundAttentionContextJoinsFor26, 2 * 26);
     assert.equal(evidence.refundAttentionPaymentHydrationReadsFor26, 0);
     evidence.refundAttentionTotalSelectsFor26 = selectQueries.length;
@@ -486,8 +481,6 @@ async function main() {
     const queue = new CustomOrderQueueService(prisma, {}, {}, {});
     const capacityNow = new Date();
     queries.length = 0;
-    // Owner, Nov 2026: no paid plan in force = the free plan — custom orders
-    // open, ONE Active at a time (it used to be no intake at all).
     const freeCap = await queue.capacity(prisma, brand.id, capacityNow);
     assert.equal(freeCap.intakeAllowed, true);
     assert.equal(freeCap.active, 1);
@@ -515,7 +508,6 @@ async function main() {
       data: { currentPeriodEnd: capacityNow },
     });
     const expiredCap = await queue.capacity(prisma, brand.id, capacityNow);
-    // An expired paid period falls back to the free plan, not to no intake.
     assert.equal(expiredCap.intakeAllowed, true);
     assert.equal(expiredCap.active, 1);
     assert.equal(expiredCap.tierKey, 'FREE');
@@ -865,9 +857,6 @@ async function main() {
       },
       { timeout: 30000 },
     );
-    // Owner, Nov 2026: an expired agreement falls back to the free plan —
-    // intake stays open with ONE Active seat. The order already Active keeps
-    // it; waiting paid work keeps its place until that seat frees.
     const lapsedCap = await actualQueue.capacity(prisma, brand.id);
     assert.equal(lapsedCap.intakeAllowed, true);
     assert.equal(lapsedCap.active, 1);
@@ -974,20 +963,15 @@ async function main() {
     const releaseOrders = await Promise.all(Array.from({ length: 26 }, () => createOrder()));
     const releaseIds = releaseOrders.map(row => row.id);
     await prisma.customOrder.updateMany({ where: { id: { in: releaseIds } }, data: { status: 'COMPLETED', lane: 'TERMINAL' } });
-    // Earlier sections left eligible earnings. Record them as already paid out,
-    // so this brand's position is exactly the release below.
     assert.equal(await prisma.brandBalanceAdjustment.count({ where: { brandId: brand.id, status: { in: ['OUTSTANDING', 'PARTIALLY_RECOVERED'] } } }), 0);
     const earlierPosition = (await loadBrandPosition(prisma, brand.id, 'NGN')).position;
     assert(!earlierPosition.isNegative());
     if (earlierPosition.greaterThan(0)) await prisma.payout.create({ data: { id: randomUUID(), brandId: brand.id, amount: earlierPosition, currency: 'NGN', status: 'PAID', reference: `fixture-${randomUUID()}` } });
     await prisma.customOrderLedgerAllocation.createMany({ data: releaseOrders.map(row => ({ customOrderId: row.id, allocationType: 'FINAL_COMPLETION_PORTION', amount: 10, commissionAmount: 1, netBrandAmount: 9, currency: 'NGN', status: 'PAYOUT_ELIGIBLE', eligibleAt: new Date() })) });
-    // Manual debits reduce the position; refund clawbacks are a statement of refunds already netted there.
     const debts = await Promise.all(['10.01','4.99'].map((amount,index) => prisma.brandBalanceAdjustment.create({ data: { brandId: brand.id, type: 'MANUAL_DEBIT', amount, currency: 'NGN', reason: 'Debt query fixture', createdAt: new Date(Date.now() - (2-index)*3600000) } })));
     const balance = new BrandBalanceService(prisma);
     const adminFinance = Object.assign(Object.create(CustomOrderAdminService.prototype), { prisma, brandBalance: balance });
     const releaseAllocationIds = (await prisma.customOrderLedgerAllocation.findMany({ where: { customOrderId: { in: releaseIds } }, select: { id: true } })).map(row => row.id);
-    // Payouts are held while the owner is suspended (an earlier section left
-    // this owner SUSPENDED): the release is refused and nothing is paid.
     assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).status, 'SUSPENDED');
     await assert.rejects(adminFinance.releaseEligibleLedgerAllocations({ allocationIds: releaseAllocationIds }, owner.id), error => error?.response?.code === 'PAYOUT_SAFETY_HOLD');
     assert.equal(await prisma.payout.count({ where: { brandId: brand.id, status: 'PENDING_APPROVAL' } }), 0);
@@ -1090,8 +1074,6 @@ async function main() {
       process.env.NODE_ENV = 'test'; process.env.CUSTOM_ORDER_QUEUE_REFUND_SIMULATION_ENABLED = 'true';
       try {
         queries.length = 0;
-        // These siblings share one capture. SKIP LOCKED intentionally yields
-        // busy siblings; subsequent bounded sweeps must finish every refund.
         let processAttempts = 0;
         const processOne = processor.processOne.bind(processor);
         processor.processOne = async id => { processAttempts++; return processOne(id); };
@@ -1124,7 +1106,6 @@ async function main() {
       evidence.cases.push('26 explicit internal-simulation refunds execute real claims/reservations/ledger/completion with one scalar context per attempt plus three owned-transition contexts per successful refund/zero eager payment-order hydration, leave parent capture paid, notify correct buyers and replay safely; no provider transport is reached');
       const callbackRefunds = await makeRefundPage('test', 'PROCESSING');
       queries.length = 0;
-      // A Paystack callback is accepted only for captures taken by the merchant whose signature verified it.
       for (const foreign of [null, 'other-merchant']) assert.equal(await processor.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { transaction_reference: callbackRefunds.capture.reference } }, foreign), false);
       queries.length = 0;
       const accepted = await processor.handleWebhook('PAYSTACK', { event: 'refund.processed', data: { transaction_reference: callbackRefunds.capture.reference } }, 'fixture');

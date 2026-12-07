@@ -1,4 +1,3 @@
-/** Retry only a Product.slug conflict, after the entire attempt has rolled back. */
 export function isProductSlugConflict(error: unknown): boolean {
   const failure = error as {
     code?: string;

@@ -20,7 +20,6 @@ export class BagReadinessPresenter {
     customEnabled: boolean;
     publicSource: boolean;
     isOwner: boolean;
-    /** Brand accounts (UserType.BRAND) must never bag — buyer-only commerce. */
     isBrandAccount?: boolean;
     authenticated: boolean;
     inStock: boolean;

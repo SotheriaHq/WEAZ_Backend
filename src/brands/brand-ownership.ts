@@ -12,10 +12,6 @@ export function isActiveOwnerMembership(member: { role: BrandMemberRole; status:
   return member?.role === BrandMemberRole.OWNER && member.status === BrandMemberStatus.ACTIVE;
 }
 
-/**
- * Canonical ownership rule shared by domain checks and locked authorization.
- * A co-owner loses owner powers while the legal owner is suspended.
- */
 export async function hasBrandOwnership(
   client: Pick<Prisma.TransactionClient, 'brandMember' | 'user'>,
   userId: string,

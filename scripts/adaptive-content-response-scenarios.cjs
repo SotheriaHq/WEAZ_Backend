@@ -11,8 +11,6 @@ const { AdaptiveAccessInterceptor } = require('../src/auth/access/adaptive-acces
 const { SessionRiskService } = require('../src/auth/access/session-risk.service');
 const { canViewContent, canViewStoreContent } = require('../src/common/content-audience');
 
-// Real HTTP metadata/guards/interceptor and canonical domain ACLs. Bodies and
-// identities are synthetic; this is not a claim that every app route was tested.
 module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
   assert(/^wiez_adaptive_test_[a-f0-9]{32}$/.test((await prisma.$queryRaw`SELECT current_database() AS name`)[0].name));
   const owner = await makeUser(), viewer = await makeUser();
@@ -50,8 +48,6 @@ module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
   class FixtureModule {}
   Module({ controllers: [ContentReadFixture] })(FixtureModule);
   const config = tokenService.configService, risk = new SessionRiskService(prisma, config);
-  // Record only dependency state/error codes, never connection strings or
-  // exception messages that could contain credentials.
   const riskDependency = [];
   risk.redis.on('error', error => riskDependency.push({ event: 'connection', code: error.code ?? null }));
   const evaluateCounters = risk.redis.eval.bind(risk.redis);

@@ -1,4 +1,3 @@
-/* Storage-only probe. This never starts the app or changes its active environment. */
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -94,7 +93,6 @@ async function main() {
     report.untrustedOriginDenied = untrusted.headers.get('access-control-allow-origin') !== 'https://untrusted.invalid' &&
       untrusted.headers.get('access-control-allow-origin') !== '*';
   } catch (error) {
-    // Never log exception messages/stacks: SDK and fetch errors may contain bearer URLs.
     report.failure = { phase, code: /^[A-Z0-9_]+$/.test(error?.message ?? '') ? error.message : String(error?.code ?? error?.name ?? 'Error'),
       httpStatus: error?.$metadata?.httpStatusCode ?? report.httpStatus ?? null };
   } finally {

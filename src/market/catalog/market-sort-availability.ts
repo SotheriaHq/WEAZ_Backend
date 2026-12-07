@@ -25,12 +25,6 @@ export const MARKET_SORT_FLOORS = Object.freeze({
   paid: 50,
 });
 
-/**
- * Every Market-wide floor in one statement. Rows arrive best first, so a floor
- * of N is met exactly when the first N rows all qualify, and each ranked read
- * stops there. Paid orders sit in a CASE arm, counted only when a ranked sales
- * product exists.
- */
 export function marketSortEvidenceSql(epochId: string, now: Date): Prisma.Sql {
   const ranked = (
     sort: 'popular' | 'trending' | 'most_saved' | 'best_selling',
@@ -54,18 +48,12 @@ export function marketSortEvidenceSql(epochId: string, now: Date): Prisma.Sql {
   );
 }
 
-/**
- * `probe: false` validates the epoch but skips the whole-catalogue evidence
- * read. Use it only when a verified cursor already fixes an ordered sort; the
- * result then lists just the always-available ordered sorts.
- */
 export async function marketSortAvailability(
   tx: Tx,
   now: Date,
   cursor: MarketCursorState | null,
   options: {
     readonly probe: boolean;
-    /** Read with the request clock; undefined means it was not captured. */
     readonly currentEpoch?: CatalogEpoch | null;
   } = { probe: true },
 ) {
@@ -120,8 +108,6 @@ export async function marketSortAvailability(
   const available: CatalogSort[] = [...ordered];
   if (!epoch) return { available, epoch: null, currentMissing: true };
   if (!options.probe) return { available, epoch, currentMissing: false };
-  // Owner decision: sample floors use the whole eligible Market, not a filter's
-  // narrowed result count. The eventual results still use every selected filter.
   const evidence = await tx.$queryRaw<
     Array<{ popular: number; trending: number; saved: number; paid: number }>
   >(marketSortEvidenceSql(epoch.id, now));

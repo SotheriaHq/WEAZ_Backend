@@ -8,14 +8,6 @@ import {
   resolveCompanyLogoUrl,
 } from './email.branding';
 
-/**
- * Transactional email was the last surface still dressed as the old brand.
- *
- * It drew a gold rule across the top, a gold subtitle, and — instead of the
- * logo — the company's first letter in a rounded tile, which was a fourth
- * distinct "logo" beside the two files that shipped under one filename stem.
- * Emails are the one surface nobody sees while developing, so nothing caught it.
- */
 describe('email branding', () => {
   const shell = () =>
     renderEmailShell({
@@ -31,8 +23,6 @@ describe('email branding', () => {
   });
 
   it('serves the mark as a raster', () => {
-    // A good share of email clients strip or refuse remote SVG, which is how a
-    // logo can be present in the markup and absent in the inbox.
     expect(resolveCompanyLogoUrl()).toMatch(/\.png$/);
   });
 
@@ -54,11 +44,6 @@ describe('email branding', () => {
   });
 
   it('does not paint the light-ground violet on the dark header', () => {
-    /*
-     * The header block sits on `brandDark`. `brandPrimary` is 1.9:1 against it
-     * — the same failure that made the old logo vanish on the dark theme — so
-     * anything drawn on the header has to use `brandOnDark`.
-     */
     const html = shell();
     const headerStart = html.indexOf(EMAIL_COLORS.brandDark);
     const headerEnd = html.indexOf('background:#ffffff');

@@ -23,27 +23,6 @@ export class PatchingService {
     private readonly notifications?: NotificationsService,
   ) {}
 
-  /**
-   * Resolve a `:brandId` path param to the brand OWNER'S USER ID.
-   *
-   * `PatchConnection.targetId` is a User id — every read and write in this
-   * service assumes it. But a brand has TWO ids, and callers legitimately hold
-   * either: `User.id` (what `GET /users/:id/patches` returns) and `Brand.id`
-   * (what the market feed puts in `brand.id`, via
-   * `owner.brand?.id ?? owner.id`).
-   *
-   * Handed a `Brand.id`, the old code looked it up in `prisma.user`, found
-   * nothing, and threw "Brand not found" — a 404 on every patch attempted from
-   * the Runway feed, on web and native alike. `checkPatchStatus` failed more
-   * quietly still: it matched no `PatchConnection` and returned
-   * `isPatched: false`, so the button also showed "not patched" for brands the
-   * user had already patched.
-   *
-   * `BrandsService.getBrandOrThrow` has always accepted both ids, so both are
-   * already part of this API's `:brandId` contract; this brings patching into
-   * line with it. Doing it here rather than in the clients also repairs app
-   * builds already installed, which cannot be updated on our schedule.
-   */
   private async resolveBrandUserId(brandId: string): Promise<string> {
     const direct = await this.prisma.user.findUnique({
       where: { id: brandId },
@@ -60,13 +39,6 @@ export class PatchingService {
     throw new NotFoundException('Brand not found');
   }
 
-  /**
-   * Batch form of `resolveBrandUserId`, for `checkPatchBatch`.
-   *
-   * Two queries total rather than two per id — the feed checks a screenful of
-   * brands at once. Ids that resolve to nothing are simply left out; a batch
-   * status check must not 404 the whole screen because one item is stale.
-   */
   private async resolveBrandUserIds(
     brandIds: string[],
   ): Promise<Map<string, string>> {
@@ -108,13 +80,10 @@ export class PatchingService {
       throw new ForbiddenException('Only end users can patch brands');
     }
 
-    // Compared against the RESOLVED user id: an owner holding their own
-    // `Brand.id` would not match their `User.id` and would slip past this.
     if (requesterId === brandId) {
       throw new BadRequestException('Cannot patch yourself');
     }
 
-    // Check if target user is a brand
     const targetUser = await this.prisma.user.findUnique({
       where: { id: brandId },
       include: { brand: { select: { name: true } } },
@@ -128,7 +97,6 @@ export class PatchingService {
       throw new BadRequestException('Can only patch brand accounts');
     }
 
-    // Check if patch connection already exists
     let patchConnection = await this.prisma.patchConnection.findUnique({
       where: {
         requesterId_targetId: {
@@ -139,7 +107,6 @@ export class PatchingService {
     });
 
     if (patchConnection) {
-      // If already patched, return as is (idempotent operation)
       if (patchConnection.status === PatchStatus.ACCEPTED) {
         return patchConnection;
       }
@@ -154,7 +121,6 @@ export class PatchingService {
         });
       }
     } else {
-      // Create new patch connection
       await this.prisma.patchConnection.createMany({
         data: [
           {
@@ -174,7 +140,6 @@ export class PatchingService {
 
     const brandName = targetUser.brand?.name || targetUser.username || 'the brand';
 
-    // Notify brand owner of the patch
     if (this.notifications && requesterId !== brandId) {
       try {
         await this.notifications.create(brandId, NotificationType.PATCH, {
@@ -189,8 +154,6 @@ export class PatchingService {
         });
       } catch {}
 
-      // Confirm the patch back to the requester (buyer) with a routeable
-      // notification that deep-links to the brand's catalog.
       try {
         await this.notifications.create(requesterId, NotificationType.PATCH, {
           actorId: brandId,
@@ -218,9 +181,6 @@ export class PatchingService {
       },
     });
 
-    // Idempotent, like patchBrand: unpatching a brand you no longer patch is
-    // the state you asked for, not an error. A double tap, or an unpatch made
-    // on another device first, used to come back as a 404 and an error toast.
     if (!existing) {
       return { message: 'Brand is not patched', isPatched: false };
     }
@@ -285,7 +245,6 @@ export class PatchingService {
       },
     });
 
-    // Format the response
     return patchConnections.map((connection) => {
       const target = connection.target;
       const profileImage = resolveProfileImage(target);
@@ -351,8 +310,6 @@ export class PatchingService {
 
     const patchedSet = new Set(patched.map((item) => item.targetId));
     return {
-      // Keyed by the id the CALLER asked about, not the resolved one — the
-      // client looks results up by the id it holds.
       items: targetIds.map((id) => ({
         targetId: id,
         isPatched: patchedSet.has(resolvedByRequestedId.get(id) ?? id),

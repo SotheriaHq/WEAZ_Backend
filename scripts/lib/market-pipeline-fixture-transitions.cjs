@@ -12,7 +12,6 @@ async function runPipelineTransitions(f) {
   const has = (rows, id) => ids(rows).includes(id);
   let plans = 0;
 
-  // Each source must retain the intersection of caller filters and all fixed layers.
   for (const source of sources) {
     equal((await read(source, { filters: { categoryIds: [category.id] },
       fixedFilterLayers: [{ categoryIds: [categoryB.id] }] })).length, 0,
@@ -27,7 +26,6 @@ async function runPipelineTransitions(f) {
   equal((await read({ kind: 'complements', productId: draft.p.id })).length, 0, 'Draft complement target fails closed');
   equal((await read(sources[5])).some(row => row.candidate.id === a.p.id), false, 'Similarity excludes its target');
 
-  // Exact scheduled interval [startsAt, expiresAt), activity and removal gates.
   await prisma.featuredItem.update({ where: { id: featured.id }, data: { startsAt: now,
     expiresAt: new Date(now.getTime() + 1000), isActive: true, removedAt: null } });
   equal(ids(await read(sources[4])), [a.p.id], 'Curated includes exact start');
@@ -37,7 +35,6 @@ async function runPipelineTransitions(f) {
     await prisma.featuredItem.update({ where: { id: featured.id }, data: { isActive: true, removedAt: null } });
   }
 
-  // Approved canonical tags and active dimensions are the sole public evidence.
   await prisma.tagBinding.create({ data: { id: randomUUID(), tagId: tag.id,
     entityType: 'COLLECTION', entityId: design.id } });
   equal(ids(await read(sources[7], { filters: { tags: ['fixture-tag'] } })), [design.id], 'Runway approved tag filter');
@@ -78,7 +75,6 @@ async function runPipelineTransitions(f) {
       'Runway fails closed for product-only filter ' + Object.keys(filters)[0]);
   }
 
-  // Product eligibility and hydration exercise separate authority gates.
   for (const data of [{ isActive: false }, { archivedAt: now }, { deletedAt: now },
     { publishAt: new Date(now.getTime() + 1) }, { price: 0 }, { totalStock: 0 },
     { thumbnail: null, images: [] }]) {
@@ -108,13 +104,11 @@ async function runPipelineTransitions(f) {
   equal((await read(sources[7])).length, 0, 'Runway requires approved media');
   await prisma.collectionMedia.updateMany({ where: { collectionId: design.id }, data: { reviewStatus: 'APPROVED' } });
 
-  // Stock scarcity uses positive live SKU stock; custom-only stock is never scarcity.
   equal(has(await read(sources[3]), c.p.id), false, 'Custom-only product not low-stock');
   await prisma.productVariant.updateMany({ where: { productId: b.p.id }, data: { stock: 0 } });
   equal(has(await read(sources[3]), b.p.id), false, 'Zero variants never fall back to aggregate stock');
   await prisma.productVariant.updateMany({ where: { productId: b.p.id }, data: { stock: 2 } });
 
-  // Nonproduct metadata must never disclose profile, account or private content fields.
   const nonproductRows = [];
   for (const source of sources.slice(7)) nonproductRows.push(...await read(source));
   equal(/PRIVATE|owner@fixture|viewer@fixture|phoneNumber|contactEmail|address/.test(JSON.stringify(nonproductRows)), false,
@@ -131,7 +125,6 @@ async function runPipelineTransitions(f) {
   equal((await read(sources[8])).length, 0, 'Look requires at least two eligible products');
   await prisma.storeCollectionProduct.createMany({ data: [b, c].map(({ p }) => ({ id: randomUUID(), collectionId: publicLook.id, productId: p.id })) });
 
-  // A 7/10 look includes the exact 70-percent boundary, and 6/10 is rejected.
   const boundary = await prisma.storeCollection.create({ data: { id: randomUUID(), ownerId: user.id,
     title: 'Seventy-percent boundary', status: 'PUBLISHED', visibility: 'PUBLIC', isAvailableInStore: true } });
   const seven = [a, b, c];
@@ -153,7 +146,6 @@ async function runPipelineTransitions(f) {
     true, 'Look order survives candidate projection for composer');
   await prisma.featuredItem.delete({ where: { id: pin.id } });
 
-  // Caller identities are isolated for both account and anonymous suppressions.
   const anon = 'fixture_anonymous_viewer_0001';
   const suppression = await prisma.userContentSuppression.create({ data: { anonymousSessionId: anon,
     targetType: 'DESIGN', targetId: design.id, sectionKey: 'fixture', suppressionType: 'HIDE_ITEM' } });
@@ -165,8 +157,6 @@ async function runPipelineTransitions(f) {
     targetId: a.p.id, sectionKey: 'fixture', suppressionType: 'HIDE_ITEM' } });
   const current = await prisma.$transaction(tx => readCurrentPipelineSources(tx, capture), { isolationLevel: 'RepeatableRead', timeout: 10000 });
   equal(has(current, a.p.id), false, 'Final source gate applies new viewer suppression');
-  // Capture holds only the cards the planned page places (brand caps apply), so
-  // check every captured product other than the newly hidden one survives.
   const keptIds = [...capture.captureIds].filter((key) => key.startsWith('PRODUCT:'))
     .map((key) => key.slice('PRODUCT:'.length)).filter((id) => id !== a.p.id);
   equal(keptIds.length > 0, true, 'Capture holds unrelated products to recheck');

@@ -7,7 +7,6 @@ const aliases: Record<ProductPriceSqlAlias, Prisma.Sql> = {
   mp: Prisma.sql`mp`,
 };
 
-/** Live price authority; the persisted effective price is only a cache. */
 export function productEffectivePriceSql(
   now: Date,
   alias: ProductPriceSqlAlias = 'p',
@@ -15,8 +14,6 @@ export function productEffectivePriceSql(
   if (!Object.prototype.hasOwnProperty.call(aliases, alias))
     throw new RangeError('Unsupported product price alias');
   const product = aliases[alias];
-  // Explicit UTC text avoids driver-specific timestamp casts being interpreted
-  // in the connection timezone. Existing sale columns are UTC TIMESTAMP(3).
   const instant = Prisma.sql`(${now.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
   return Prisma.sql`
     CASE WHEN ${product}.price >= 0 AND ${product}.price < 'Infinity'::numeric

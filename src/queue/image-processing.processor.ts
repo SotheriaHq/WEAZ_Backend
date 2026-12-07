@@ -17,23 +17,6 @@ import type {
   ImageProcessSingleJob,
 } from './image-processing.queue.service';
 
-/**
- * Concurrency, measured rather than guessed.
- *
- * BullMQ's default is 1, so image jobs ran strictly one at a time. Measured on
- * SIT: 8 jobs drained in 90 seconds — **11.3s per job** for a 7.8KB PNG, with
- * the worker process sitting at ~0% CPU throughout. The time is not spent
- * resizing; it is spent waiting on S3, which is in a different region from the
- * box. A queue fed at 30 jobs/min against a 5 jobs/min ceiling backs up, which
- * is exactly what was observed.
- *
- * Work that is waiting on the network parallelises almost for free, so a small
- * concurrency multiplies throughput without multiplying CPU. It does not
- * multiply memory for free, though: `sharp` holds decoded bitmaps, and a real
- * user photo is megapixels rather than 64x64. On a 1.9GB host with ~314MB free
- * under load, 2 is the honest default — a meaningful gain with headroom left —
- * and the env var exists so a bigger box can raise it without a deploy.
- */
 const IMAGE_PROCESSING_CONCURRENCY = Math.max(
   1,
   Number(process.env.IMAGE_PROCESSING_CONCURRENCY ?? 2) || 2,
@@ -81,7 +64,6 @@ export class ImageProcessingProcessor extends WorkerHost {
     }
   }
 
-  /** Durable per-file lease; expensive encoding never holds a database connection. */
   private async processOne(fileId: string, force: boolean, newVersion = false): Promise<void> {
     const token = crypto.randomUUID();
     const claim = await this.prisma.fileUpload.updateMany({
@@ -129,7 +111,6 @@ export class ImageProcessingProcessor extends WorkerHost {
       });
       return;
     }
-    // Any force on a published image uses new immutable URLs, even for legacy callers.
     const reencode = file.processingStatus === 'READY' && Boolean(file.lastProcessedAt) && (force || newVersion);
     const uploadedKeys: string[] = [];
     let published = false;
@@ -142,9 +123,7 @@ export class ImageProcessingProcessor extends WorkerHost {
       for await (const variant of variants) {
         if (lostLease()) throw new Error('Image processing lease lost');
         const baseKey = this.uploadService.buildVariantS3Key({ variantKind: variant.kind, fileId, assetVersion: nextVersion, ext: variant.ext });
-        // A stale encoder cannot overwrite another attempt's objects, including after lease expiry.
         const key = baseKey.replace(/\/([^/]+)$/, `/${token}/$1`);
-        // Persist before uploading so a process crash or uncertain PUT response is recoverable.
         await this.prisma.storageObjectDeletion.createMany({ data: [{ s3Key: key,
           processingFileId: fileId, processingLeaseToken: token,
           nextAttemptAt: new Date(Date.now() + 86_400_000),
@@ -185,7 +164,6 @@ export class ImageProcessingProcessor extends WorkerHost {
           },
         });
         if (reencode) {
-          // Existing issued URLs can live for up to seven days. Retire old objects after that window.
           await tx.$executeRaw`
             INSERT INTO "StorageObjectDeletion" ("s3Key", "nextAttemptAt")
             SELECT "s3Key", (clock_timestamp() AT TIME ZONE 'UTC') + INTERVAL '8 days' FROM "FileVariant"

@@ -69,10 +69,6 @@ describe('auth link builders', () => {
     );
   });
 
-  // A raw `wiezmobile://` href in an email is stripped by Gmail and most other
-  // clients: the anchor survives, the link does not, and the user sees a button
-  // that renders perfectly and does nothing when tapped. Emails must only ever
-  // carry http(s).
   describe('mobile links must stay clickable in email clients', () => {
     it('uses the https bridge when one is known', () => {
       expect(
@@ -110,10 +106,6 @@ describe('auth link builders', () => {
     });
   });
 
-  // A base URL that is not absolute cannot be linkified: the client keeps the
-  // anchor and drops the destination, so the button renders and does nothing.
-  // The real incident was `APP_PUBLIC_URL=APP_PUBLIC_URL=https://…` — the whole
-  // KEY=value line pasted as the value.
   describe('malformed base URLs never reach an href', () => {
     it('ignores a bridge base that is not an absolute URL', () => {
       const link = buildEmailVerificationLink('tok', null, {
@@ -145,17 +137,12 @@ describe('auth link builders', () => {
 
     it('rejects a WEB_APP_URL that carries its own key', () => {
       resetEnv({ WEB_APP_URL: 'WEB_APP_URL=https://app.wiez.test' });
-      // Falls through to the local default rather than emitting a dead href.
       expect(buildEmailVerificationLink('tok')).toBe(
         'http://localhost:3000/verify-email?token=tok',
       );
     });
   });
 
-  // The bridge page is the surface the email button now lands on, so it owns
-  // the same failure mode the email did: a `wiezmobile://` anchor is a no-op in
-  // Chrome and in the Gmail in-app browser. Every VISIBLE link here must be
-  // http(s); the app hand-off happens in script, not in the only button.
   describe('open-in-app bridge page', () => {
     it('renders no custom-scheme anchor at all', () => {
       const html = buildAppLinkBridgeHtml('verify-email', {
@@ -192,7 +179,6 @@ describe('auth link builders', () => {
       expect(html).toContain('scheme=wiezmobile');
       expect(html).toContain('package=com.wiez.wiez');
       expect(html).toContain('S.browser_fallback_url=');
-      // …and still leaves a working https button behind.
       expect(html).toContain('href="https://app.wiez.test/reset-password?token=tok"');
     });
   });
@@ -216,7 +202,6 @@ describe('auth link builders', () => {
   });
 
   it('rejects next paths a browser would read as another site', () => {
-    // Browsers treat `\` as `/` and strip tabs/newlines inside URLs.
     for (const attack of [
       '/\\evil.com',
       '/\\/evil.com',
@@ -235,7 +220,6 @@ describe('auth link builders', () => {
       '/orders/abc?tab=open#top',
     );
     expect(sanitizeAuthNextPath('/a/../profile')).toBe('/profile');
-    // Encoded characters stay encoded: still a path on this site.
     expect(sanitizeAuthNextPath('/%2F%2Fevil.com')).toBe('/%2F%2Fevil.com');
     expect(sanitizeAuthNextPath('/%00/evil.com')).toBe('/%00/evil.com');
   });

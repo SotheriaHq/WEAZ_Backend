@@ -26,7 +26,6 @@ describe('SavedItemsService.checkSavedStatus', () => {
     ).resolves.toEqual({ isSaved: false });
   });
 
-  // Market rails sent these and each one crashed Prisma into an HTTP 500.
   it.each(['CATEGORY', 'BRAND', '', undefined])(
     'refuses the unsavable type %s without reaching the database',
     async (targetType) => {

@@ -20,7 +20,6 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     );
     const verificationSecrets = getJwtVerificationSecrets(configService);
     super({
-      // Explicit bearer identity wins over an unrelated or stale browser cookie.
       jwtFromRequest: ExtractJwt.fromExtractors([
         ExtractJwt.fromAuthHeaderAsBearerToken(),
         (req: any) => {

@@ -1,7 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { PaymentService } from './payment.service';
 
-// Synthetic sandbox merchant that captured the card (Phase 1/2 merchant isolation).
 const MERCHANT = 'fixture';
 const origin = { paystackMerchantId: MERCHANT, paystackEnvironment: 'test' };
 const initialEnvironment = process.env;
@@ -165,8 +164,6 @@ describe('checkout card saving', () => {
     requestSnapshot: { email: 'payer@example.com', saveNewCard: true },
     ...origin,
   };
-  // No paymentAttempt or paymentEvent delegate: any read of attempt history
-  // fails these tests with a TypeError.
   beforeEach(() => {
     useSandboxMerchant();
     process.env.PAYMENT_SAVED_METHODS_SECRET = 'isolated-unit-test-key';

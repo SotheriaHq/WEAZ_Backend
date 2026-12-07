@@ -4,7 +4,6 @@ import { UpdateProfilePrivacyDto } from './dto/update-profile-privacy.dto';
 import { UpdateSizeFitSettingsDto } from './dto/update-size-fit-settings.dto';
 import { ShareSizeFitDto } from './dto/share-size-fit.dto';
 
-// The production validation pipe (after input sanitization).
 const pipe: PipeTransform = createGlobalValidationPipes({ warn: () => undefined, error: () => undefined })[1];
 
 describe('privacy and sharing input', () => {

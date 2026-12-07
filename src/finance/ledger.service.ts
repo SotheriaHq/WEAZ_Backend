@@ -62,7 +62,6 @@ type PostLedgerTransactionParams = {
   lines: LedgerLine[];
 };
 
-/** Standard escrow split at the moment a refund is reserved. */
 export type StandardRefundSplit = {
   releasedGross: Prisma.Decimal;
   releasedCommission: Prisma.Decimal;
@@ -110,8 +109,6 @@ export class LedgerService {
       throw new BadRequestException('LEDGER_UNBALANCED_TRANSACTION');
     }
 
-    // A uniqueness violation aborts a PostgreSQL transaction, so do not catch
-    // P2002 and continue. ON CONFLICT elects one writer without aborting it.
     const transactionId = randomUUID();
     const claim = await tx.ledgerTransaction.createMany({
       skipDuplicates: true,
@@ -134,7 +131,6 @@ export class LedgerService {
       },
     });
     if (claim.count === 0) {
-      // Separate READ COMMITTED statement sees the winner after INSERT waits.
       const existing = await tx.ledgerTransaction.findUniqueOrThrow({
         where: { idempotencyKey: params.idempotencyKey },
         include: { entries: { include: { account: true } } },
@@ -183,7 +179,6 @@ export class LedgerService {
     }
     const codes = [...definitions.keys()].sort();
     if (codes.length > 0) {
-      // An account is one (code, currency): a USD posting never touches an NGN balance.
       const existing = await tx.ledgerAccount.findMany({
         where: { code: { in: codes }, currency },
         select: { code: true },
@@ -210,8 +205,6 @@ export class LedgerService {
           }),
         });
       }
-      // All accounts are locked in the same code order, regardless of debit /
-      // credit order. A separate statement reads balances after any wait.
       const accounts = await tx.$queryRaw<
         Array<{
           id: string;
@@ -585,10 +578,6 @@ export class LedgerService {
     });
   }
 
-  /**
-   * What of a standard escrow hold has already reached the brand and the
-   * platform, computed exactly. The refund reserves all of it back.
-   */
   standardRefundSplit(hold: {
     totalAmount: Prisma.Decimal;
     firstReleasedAt: Date | null;
@@ -619,11 +608,6 @@ export class LedgerService {
     return { releasedGross, releasedCommission, releasedNet, unreleasedGross };
   }
 
-  /**
-   * A standard refund was requested: everything the hold had paid out or still
-   * holds now belongs to the shopper and sits in refund payable until the
-   * provider confirms. Released brand money is clawed back here, once.
-   */
   async postStandardOrderRefundReserved(
     tx: Prisma.TransactionClient,
     params: {
@@ -688,7 +672,6 @@ export class LedgerService {
     });
   }
 
-  /** The provider confirmed the refund: the payable is paid from the gateway. */
   async postStandardOrderRefundSettled(
     tx: Prisma.TransactionClient,
     params: {

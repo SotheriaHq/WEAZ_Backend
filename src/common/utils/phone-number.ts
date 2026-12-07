@@ -3,17 +3,11 @@ import {
   type CountryCode,
 } from 'libphonenumber-js';
 
-/**
- * Canonical phone validation + E.164 normalization (libphonenumber-js).
- * Default country NG so local numbers like 0803… parse correctly.
- * Optional empty values are not invalid — callers decide required vs optional.
- */
 
 export const PHONE_DEFAULT_COUNTRY: CountryCode = 'NG';
 export const PHONE_INVALID_MESSAGE = 'Enter a valid phone number';
 export const PHONE_REQUIRED_MESSAGE = 'Phone number is required';
 
-/** E.164 max 15 digits + leading '+' → 16; 20 leaves headroom after transform. */
 export const PHONE_E164_MAX_LENGTH = 20;
 
 export type PhoneParseSuccess = {
@@ -74,9 +68,6 @@ export function isValidPhone(
   return parsePhone(input, defaultCountry).ok;
 }
 
-/**
- * Normalize to E.164. Returns null for empty or invalid input.
- */
 export function normalizePhoneToE164(
   input: unknown,
   defaultCountry: CountryCode = PHONE_DEFAULT_COUNTRY,
@@ -86,9 +77,6 @@ export function normalizePhoneToE164(
   return result.ok ? result.e164 : null;
 }
 
-/**
- * Format for display (national). Falls back to trimmed original if unparseable.
- */
 export function formatPhoneNational(
   input: unknown,
   defaultCountry: CountryCode = PHONE_DEFAULT_COUNTRY,
@@ -99,9 +87,6 @@ export function formatPhoneNational(
   return typeof input === 'string' ? input.trim() : '';
 }
 
-/**
- * Format for display (international). Falls back to trimmed original if unparseable.
- */
 export function formatPhoneInternational(
   input: unknown,
   defaultCountry: CountryCode = PHONE_DEFAULT_COUNTRY,
@@ -112,10 +97,6 @@ export function formatPhoneInternational(
   return typeof input === 'string' ? input.trim() : '';
 }
 
-/**
- * Soft input sanitizer for controlled fields — keeps typing friendly.
- * Real validation happens on blur/submit via isValidPhone / normalizePhoneToE164.
- */
 export function sanitizePhoneInput(value: string): string {
   return String(value ?? '').replace(/[^\d+\s().-]/g, '');
 }

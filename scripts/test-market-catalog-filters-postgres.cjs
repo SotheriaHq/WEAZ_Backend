@@ -1,4 +1,3 @@
-// Only newly created loopback databases receive fixture writes.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
@@ -99,8 +98,6 @@ async function main() {
       }),
       log: [{ level: 'query', emit: 'event' }],
     });
-    // The slowest statements are named on failure, so a CI timeout points at
-    // a statement instead of an anonymous raw query. No parameter values.
     prisma.$on('query', (event) => {
       slowest.push({
         ms: Number(event.duration),
@@ -137,7 +134,6 @@ async function main() {
         [id, brand, category, type],
       );
       for (const [key, value] of Object.entries(overrides)) {
-        // Only internal fixture column literals are permitted, never request keys.
         assert(
           [
             'gender',
@@ -658,7 +654,6 @@ async function main() {
   }
 }
 main().catch((error) => {
-  // Connection strings and parameter values are deliberately absent.
   console.error(error.name + ': ' + error.message);
   process.exitCode = 1;
 });

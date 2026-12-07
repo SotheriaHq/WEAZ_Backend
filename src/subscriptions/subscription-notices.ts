@@ -3,34 +3,19 @@ import {
   SUBSCRIPTION_TIERS,
 } from '../custom-orders/queue/subscription-queue.policy';
 
-/**
- * What a brand is told when its plan is about to end, has ended, or changes
- * (owner, Nov 2026: "ensure the user is notified as much as possible, giving
- * the user the option to subscribe or make plans … at least be aware on all
- * fronts").
- *
- * Every notice says the same three things: what is happening and when (in
- * Lagos time, the billing timezone), what the free plan means for custom
- * orders, and what the owner can do about it. The wording lives here, pure,
- * so it is tested once and every channel (inbox, push, email) says it alike.
- */
 
 export type BillingNotice = { heading: string; message: string };
 
 const DAY_MS = 86_400_000;
 
-/** Warn this many days before a renewal-cancelled plan ends. */
 export const PLAN_ENDING_WINDOWS_DAYS = [7, 3, 1] as const;
-/** Warn this many days before a failed renewal's recovery window closes. */
 export const RECOVERY_WINDOWS_DAYS = [3, 1] as const;
-/** Warn this many days before a scheduled lower tier takes over. */
 export const DOWNGRADE_WINDOWS_DAYS = [3, 1] as const;
 
 export function planCopy(tierKey: string | null | undefined): {
   name: string;
   active: number | null;
   activeLabel: string;
-  /** A bigger plan exists to move up to. */
   canUpgrade: boolean;
 } {
   const index = SUBSCRIPTION_TIERS.findIndex((entry) => entry.key === tierKey);
@@ -54,7 +39,6 @@ export function planCopy(tierKey: string | null | undefined): {
   };
 }
 
-/** A date as the billing pages show it: Lagos time, day month year. */
 export function lagosDate(date: Date): string {
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Africa/Lagos',
@@ -64,16 +48,10 @@ export function lagosDate(date: Date): string {
   }).format(date);
 }
 
-/** Whole days left, rounded up: anything under a day is one. */
 export function daysUntil(end: Date, now: Date): number {
   return Math.max(1, Math.ceil((end.getTime() - now.getTime()) / DAY_MS));
 }
 
-/**
- * The warning a moment falls into, or null when it is outside every window.
- * Windows are checked smallest first, so a plan ending in 2 days is in the
- * 3-day window, and each window sends once (its key carries the window).
- */
 export function reminderWindow(
   daysLeft: number,
   windows: readonly number[],
@@ -88,13 +66,7 @@ function whenLeft(daysLeft: number): string {
   return daysLeft <= 1 ? 'within a day' : `in ${daysLeft} days`;
 }
 
-/*
- * A cancelled renewal cannot be undone: choosing the same plan again while it
- * is still running changes nothing (the quote is UNCHANGED). So the notices
- * offer what does work — subscribe again once it ends, or move up now.
- */
 
-/** Renewal cancelled: the plan will end, and what happens then. */
 export function renewalCancelledNotice(
   tierKey: string | null | undefined,
   periodEnd: Date,
@@ -106,7 +78,6 @@ export function renewalCancelledNotice(
   };
 }
 
-/** Before a renewal-cancelled plan ends. */
 export function planEndingReminder(
   tierKey: string | null | undefined,
   periodEnd: Date,
@@ -120,7 +91,6 @@ export function planEndingReminder(
   };
 }
 
-/** The renewal failed: free plan now, and how to recover the paid one. */
 export function renewalFailedNotice(
   tierKey: string | null | undefined,
   recoveryUntil: Date,
@@ -132,7 +102,6 @@ export function renewalFailedNotice(
   };
 }
 
-/** Before a failed renewal's recovery window closes. */
 export function recoveryReminder(
   tierKey: string | null | undefined,
   recoveryUntil: Date,
@@ -146,7 +115,6 @@ export function recoveryReminder(
   };
 }
 
-/** The paid period is over: the brand is on the free plan now. */
 export function planEndedNotice(
   tierKey: string | null | undefined,
 ): BillingNotice {
@@ -157,7 +125,6 @@ export function planEndedNotice(
   };
 }
 
-/** Before a scheduled lower tier takes over at renewal. */
 export function downgradeReminder(
   fromTierKey: string | null | undefined,
   toTierKey: string | null | undefined,

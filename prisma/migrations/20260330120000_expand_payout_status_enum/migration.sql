@@ -1,9 +1,4 @@
--- Expand PayoutStatus safely for PostgreSQL shadow-db validation.
--- PostgreSQL does not allow a freshly-added enum value to be used in the
--- same transaction, so recreate the enum and cast existing rows instead.
 
--- Old enum: PENDING, PROCESSING, PAID, FAILED
--- New enum: PENDING_APPROVAL, APPROVED, PROCESSING, PAID, FAILED, REJECTED, ON_HOLD, RECONCILIATION_REVIEW
 
 ALTER TABLE "Payout" ALTER COLUMN "status" DROP DEFAULT;
 

@@ -92,11 +92,6 @@ const VALID_TRANSITIONS: Record<PayoutStatus, PayoutStatus[]> = {
   [PayoutStatus.REJECTED]: [],
   [PayoutStatus.ON_HOLD]: [PayoutStatus.APPROVED, PayoutStatus.REJECTED],
   [PayoutStatus.RECONCILIATION_REVIEW]: [
-    // PAID is intentionally excluded here.
-    // A payout can only reach PAID via a confirmed Paystack transfer (webhook or
-    // provider fetch). Manual status updates must never bypass that requirement.
-    // To close a reconciliation case: move back to APPROVED and re-initiate the
-    // transfer, or move to FAILED/REJECTED if the payout cannot proceed.
     PayoutStatus.APPROVED,
     PayoutStatus.FAILED,
     PayoutStatus.ON_HOLD,
@@ -572,8 +567,6 @@ export class AdminPayoutsService {
         throw new BadRequestException(
           'Paystack payouts are only enabled for NGN in this phase',
         );
-      // Share-lock the destination so a concurrent payout-account sync (which writes this row
-      // under its brand lock) cannot change it between this admission and its commit.
       await tx.$queryRaw`SELECT 1 FROM "StorePaymentAccount" WHERE "brandId"=${current.brandId}::uuid FOR SHARE`;
       const account = await tx.storePaymentAccount.findUnique({
         where: { brandId: current.brandId },
@@ -591,8 +584,6 @@ export class AdminPayoutsService {
         );
       }
       await this.assertTransferFunds(tx, current);
-      // An earlier ambiguous send is verified, never blindly repeated. A provider-
-      // confirmed failure retains Paystack's original reference when retried.
       if ((current.providerTransferReference || current.providerTransferCode || current.providerRecipientCode) &&
         (current.paystackMerchantId !== paystackMerchant() || current.paystackEnvironment !== 'test')) {
         throw new ConflictException('Existing transfer requires origin reconciliation.');
@@ -606,8 +597,6 @@ export class AdminPayoutsService {
             previousStatus ?? '',
           ),
       );
-      // A payout authorised for one destination revision is never silently retargeted. An
-      // initiated or uncertain transfer keeps its original recipient and reference (lookupOnly).
       if (!lookupOnly) {
         if (
           current.destinationRevision != null &&
@@ -738,7 +727,6 @@ export class AdminPayoutsService {
       );
       return { payout: saved, token };
     });
-    // OTP is transmitted only; never saved to the intent, event or audit log.
     return this.executeTransferIntent(
       payoutId,
       intent.token,
@@ -845,7 +833,6 @@ export class AdminPayoutsService {
     });
   }
 
-  /** Verify the committed command immediately before contacting the provider. */
   private async assertCommittedTransferCommand(
     payoutId: string, token: string, path: string,
     init: RequestInit & { bodyJson?: Record<string, unknown> },
@@ -891,7 +878,6 @@ export class AdminPayoutsService {
   ) {
     await this.assertCommittedTransferCommand(payoutId, token, path, init, source);
     try {
-      // No database transaction, source lock or connection is held over HTTP.
       const origin = await this.prisma.payout.findUniqueOrThrow({
         where: { id: payoutId }, select: { paystackMerchantId: true, paystackEnvironment: true, brandId: true, providerRecipientCode: true },
       });
@@ -903,10 +889,6 @@ export class AdminPayoutsService {
           origin.paystackMerchantId !== paystackMerchant()) throw new ConflictException('Payout destination requires review.');
       }
       const payload = await this.callPaystack(path, init, originatingPaystackSecret(origin.paystackMerchantId, origin.paystackEnvironment));
-      // Admission already committed the approved payout and transfer lease.
-      // Recording its provider result is service recovery, not a new human
-      // mutation. A signed-out/expired initiating session must not lose that
-      // result. Authority here is restricted by the locked payout/lease fence.
       return await securityRequestContext.exit(() => this.prisma.$transaction(async (tx) => {
         await this.lockPayoutForUpdate(tx, payoutId);
         const current = await tx.payout.findUnique({
@@ -941,8 +923,6 @@ export class AdminPayoutsService {
         return { ...updated, transferLeaseToken: null, transferLockedAt: null };
       }));
     } catch (error) {
-      // The same committed-intent fence permits marking an uncertain outcome
-      // after HTTP cancellation, without resubmitting money or spending proof.
       await securityRequestContext.exit(() => this.prisma.$transaction(async (tx) => {
         await this.lockPayoutForUpdate(tx, payoutId);
         const affected =
@@ -1297,9 +1277,6 @@ export class AdminPayoutsService {
       providerEventType,
       providerPayload?.status,
     );
-    // Signed webhooks and fetch replies may arrive in any order. A terminal
-    // result cannot be undone by a delayed nonterminal/failed response, and a
-    // reversal cannot pay the same payout a second time.
     if (payout.status === PayoutStatus.REJECTED) {
       if (nextStatus === PayoutStatus.PAID) {
         return reconcileLateSuccessAfterReleaseInTx(tx, {
@@ -1897,9 +1874,6 @@ export class AdminPayoutsService {
   }
 
   private extractRequestIps(context: WebhookContext) {
-    // SECURITY: Only use the resolved remoteAddress (req.ip from NestJS).
-    // See the equivalent method in payment.service.ts for the full explanation.
-    // Summary: using X-Forwarded-For with candidates.some() is bypassable via header injection.
     const directIp = this.normalizeIp(context.remoteAddress);
     return directIp ? [directIp] : [];
   }
@@ -2098,12 +2072,6 @@ export class AdminPayoutsService {
     }
   }
 
-  /**
-   * Release reserved brand earnings on payouts that ended in a confirmed
-   * terminal failure and remained un-retried past the configured retention window.
-   * Authoritatively verifies external Paystack transfer state outside DB locks;
-   * ambiguous, reversed, or active-lease transfers are never released.
-   */
   async reconcileStaleFailedPayouts(
     maxAgeHours = Number(process.env.FAILED_PAYOUT_AUTO_RELEASE_HOURS ?? 24),
     options?: {

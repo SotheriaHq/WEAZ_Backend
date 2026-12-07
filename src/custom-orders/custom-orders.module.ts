@@ -40,9 +40,6 @@ import { CustomOrderQueueModule } from './queue/custom-order-queue.module';
     CustomOrderRefundService,
     CustomOrderSideEffectsService,
     CustomOrderAccessService,
-    // Dispute ownership and resolution. Lives here because its dependencies do,
-    // and because both the admin console and the BUYER controller need it —
-    // the shopper's answer to a proposed resolution is not an admin action.
     CustomOrderDisputeService,
     BrandPermissionService,
     BagValidationService,

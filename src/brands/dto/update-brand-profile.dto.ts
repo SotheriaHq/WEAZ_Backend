@@ -16,7 +16,6 @@ import {
 import { PHONE_E164_MAX_LENGTH } from '../../common/utils/phone-number';
 import { IsNotReservedName } from '../../common/decorators/is-not-reserved-name.decorator';
 
-// Allow unicode letters (incl. accents), spaces, apostrophes, dots, and hyphens for locations.
 const NAME_REGEX = /^[\p{L}\p{M}\s'.-]+$/u;
 export const BRAND_PROFILE_TAG_LIMIT = 7;
 const trimToUndefined = ({ value }: { value: unknown }) => {
@@ -74,12 +73,6 @@ export class UpdateBrandProfileDto {
   })
   brandCity?: string;
 
-  /**
-   * Free-text street address. Deliberately NOT validated with `NAME_REGEX` like
-   * city/state/country: real addresses carry digits, commas, slashes and `#`,
-   * and rejecting them is how a validator becomes the thing standing between a
-   * brand and their own profile.
-   */
   @ApiPropertyOptional({
     description: 'Exact street address, e.g. "12 Adeola Odeku St, Victoria Island"',
   })

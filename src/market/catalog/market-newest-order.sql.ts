@@ -8,7 +8,6 @@ export interface MarketNewestKey {
   readonly id: string;
 }
 
-/** Both columns descend, including UUID ties; relisting never supplies this key. */
 export function marketNewestPageSql(input: {
   readonly filters: CanonicalMarketFilters;
   readonly fixedFilters?: CanonicalMarketFilters;

@@ -42,16 +42,6 @@ import { SearchLexiconRebuilder } from '../search/lexicon/search-lexicon.rebuild
     }),
     ClockModule,
     PrismaModule,
-    /*
-      Required, not optional. `@Global()` scopes a module to the application
-      graph that imports it, NOT to the process — and the worker boots
-      `QueueWorkerModule`, not `AppModule`. Since this module imports
-      StoreModule and provides CollectionsService directly, and both inject
-      ViewCountingService, leaving this out fails the worker at boot with an
-      unresolved dependency: the exact failure class that restarted the SIT
-      worker 74,771 times. Anything added to AppModule that these two services
-      depend on has to be added here as well.
-    */
     ViewCountingModule,
     EmailModule,
     UploadModule,
@@ -59,7 +49,6 @@ import { SearchLexiconRebuilder } from '../search/lexicon/search-lexicon.rebuild
     NotificationsModule,
     AnalyticsModule,
     QueueModule,
-    // The lexicon job itself runs only when SEARCH_LEXICON_V1 is exactly true.
     MarketIntelligenceWorkerModule.withLexicon({
       imports: [],
       provider: {
@@ -75,7 +64,6 @@ import { SearchLexiconRebuilder } from '../search/lexicon/search-lexicon.rebuild
     PaymentModule,
     AdminModule,
     CustomOrdersModule,
-    // Global in its own graph only: the worker needs its own import.
     TelegramMonitoringModule,
   ],
   providers: [

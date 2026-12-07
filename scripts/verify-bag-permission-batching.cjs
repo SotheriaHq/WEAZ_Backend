@@ -64,9 +64,6 @@ async function main() {
     const intake = Object.assign(Object.create(CustomOrderQueueService.prototype), { prisma: {
       ...prisma, user: { findUnique: async () => ({ type: 'REGULAR', status: 'ACTIVE' }) },
     } });
-    // Owner, Nov 2026: a free brand takes custom orders too (one Active at a
-    // time, enforced at admission). Free, expired and cancelled all qualify;
-    // blocks, verification and owner status still refuse.
     await intake.assertIntakeForBrands(stranger, [brand]);
     await client.query(`INSERT INTO "BrandSubscription" VALUES ($1,'THREAD','ACTIVE',now()+interval '1 day',now())`, [brand]);
     await intake.assertIntakeForBrands(stranger, [brand]);

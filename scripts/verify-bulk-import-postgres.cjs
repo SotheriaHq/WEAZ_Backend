@@ -1,4 +1,3 @@
-// Production bulk-import methods against an isolated, automatically removed PostgreSQL database.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -471,7 +470,6 @@ async function main() {
       'concurrent workers have one lease winner; expired lease recovers and fences the former worker',
     );
 
-    // PostgreSQL Read Committed must evaluate wall-clock expiry after waiting for the job lock.
     await prisma.$executeRawUnsafe(
       `UPDATE "CollectionBulkUploadJob" SET "leaseExpiresAt" = (clock_timestamp() AT TIME ZONE 'UTC') + interval '300 milliseconds' WHERE "_id" = $1::uuid`,
       leased.jobId,
@@ -603,7 +601,6 @@ async function main() {
     evidence.cases.push('scalar bulk slug probe preserves earliest suffix gaps over 1,000 matches, leading-zero/text/large suffixes and the unused base without transferring matching rows');
     const registry = { getConfig: () => undefined };
     const notifications = new NotificationsService(prisma, {}, { del: async () => {} }, registry, { getAppName: () => 'ARU', send: async () => {} }, {}, new PushNotificationsService(prisma, registry), { publishOrEmit: async () => true });
-    // This proof measures producers. Durable channel recovery has its own real PG/Redis scenarios.
     notifications.dispatchNotificationChannelsForIds = async () => {};
     notifications.logger = logger;
     const integrity = Object.assign(Object.create(ContentIntegrityService.prototype), { prisma, notifications, emitIntegrityAlert: () => {} });

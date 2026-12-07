@@ -3,7 +3,6 @@ const { randomUUID } = require('node:crypto');
 const { CollectionSchedulerService } = require('../src/collections/collection-scheduler.service');
 const { AdminUsersService } = require('../src/admin/users/admin-users.service');
 
-// Production cleanup entry points, real PostgreSQL, disposable fixture only.
 module.exports = async function verifyFileCleanup({ prisma, makeUser, record }) {
   const owner = await makeUser(), admin = await makeUser('SuperAdmin');
   const scheduler = Object.create(CollectionSchedulerService.prototype);
@@ -60,7 +59,6 @@ module.exports = async function verifyFileCleanup({ prisma, makeUser, record }) 
   const messageFiles = [await file({ fileType: 'MESSAGE_DOCUMENT' }), await file({ fileType: 'MESSAGE_DOCUMENT' })];
   await prisma.message.create({ data: { threadId: thread.id, senderUserId: owner.actor.id,
     senderRole: 'BUYER', attachments: { create: messageFiles.map(upload => ({ fileUploadId: upload.id, kind: 'DOCUMENT' })) } } });
-  // Another participant's message remains a legitimate reference to the first upload.
   await prisma.message.create({ data: { threadId: thread.id, senderUserId: recipient.actor.id,
     senderRole: 'BUYER', attachments: { create: { fileUploadId: messageFiles[0].id, kind: 'DOCUMENT' } } } });
   await prisma.userProfile.create({ data: { userId: owner.actor.id, firstName: 'Cleanup', lastName: 'Fixture' } });

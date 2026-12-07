@@ -203,7 +203,6 @@ describe('transaction-local market facets', () => {
       now,
     });
     expect(queries).toHaveLength(8);
-    // Each group counts through a matched set; every set keeps the scope.
     expect(scopes.length).toBeGreaterThan(0);
     for (const query of [...scopes, ...queries])
       expect(query.text).not.toContain("red'); SELECT 1; --");

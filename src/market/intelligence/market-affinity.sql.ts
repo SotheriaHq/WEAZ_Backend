@@ -1,23 +1,13 @@
 import { Prisma } from '@prisma/client';
 
-/**
- * WP11b taste profiles (R2 only). A profile is rebuilt from the last 30 days
- * of a shopper's own Market activity, never from anything before their latest
- * Market/All reset, and only while they are an active, 18+-confirmed shopper
- * who has not chosen "Don't personalise". Profiles expire after 90 days.
- */
 export const MARKET_AFFINITY_WATERMARK_KEY = 'market.affinity.watermark.v1';
-/** Signal rows read per run to find shoppers with new activity. */
 export const MARKET_AFFINITY_SCAN_ROWS = 2_000;
-/** Shoppers rebuilt per statement. */
 export const MARKET_AFFINITY_BATCH_USERS = 250;
-/** Profiles not rebuilt for this long are refreshed so decay stays current. */
 export const MARKET_AFFINITY_STALE_DAYS = 7;
 export const MARKET_AFFINITY_SOURCE_DAYS = 30;
 export const MARKET_AFFINITY_RECENT_DAYS = 7;
 export const MARKET_AFFINITY_HALF_LIFE_DAYS = 30;
 export const MARKET_AFFINITY_PROFILE_DAYS = 90;
-/** Signals newer than this may still be committing; the next run reads them. */
 export const MARKET_AFFINITY_SETTLE_SECONDS = 120;
 export const MARKET_AFFINITY_WEIGHTS = Object.freeze({
   open: 1,
@@ -38,7 +28,6 @@ export interface MarketAffinityScanRow {
 }
 export interface MarketAffinityBatch {
   readonly userIds: readonly string[];
-  /** Marker to commit with this batch; null leaves the marker where it is. */
   readonly watermark: MarketAffinityWatermark | null;
 }
 
@@ -65,7 +54,6 @@ export function parseMarketAffinityWatermark(
   return null;
 }
 
-/** Signals after the marker, oldest first, settled for two minutes. */
 export function marketAffinityScanSql(
   watermark: MarketAffinityWatermark | null,
   limit = MARKET_AFFINITY_SCAN_ROWS,
@@ -78,7 +66,6 @@ export function marketAffinityScanSql(
     ORDER BY "createdAt","_id" LIMIT ${limit}`;
 }
 
-/** Profiles whose last build is older than a week, oldest first (uses the expiry index). */
 export function marketAffinityStaleSql(
   limit = MARKET_AFFINITY_BATCH_USERS,
 ): Prisma.Sql {
@@ -87,18 +74,11 @@ export function marketAffinityStaleSql(
     ORDER BY "expiresAt","userId" LIMIT ${limit}`;
 }
 
-/**
- * Takes the profile rows first, in a statement of their own. Opt-out,
- * 18+ withdrawal and Market resets lock the same row, so once this returns
- * the build statement (a fresh READ COMMITTED snapshot) sees every change that
- * committed before it, and no new one can commit until the build does.
- */
 export function marketAffinityLockSql(userIds: readonly string[]): Prisma.Sql {
   return Prisma.sql`SELECT 1 FROM "UserProfile" WHERE "userId"=ANY(${[...userIds]}::uuid[])
     ORDER BY "userId" FOR SHARE`;
 }
 
-/** Top-N vector, normalised so the strongest entry is 1, four decimals. */
 function vectorSql(
   table: Prisma.Sql,
   column: Prisma.Sql,
@@ -112,10 +92,6 @@ function vectorSql(
     WHERE ranked.rank<=${max}),'[]'::jsonb)`;
 }
 
-/**
- * Rebuilds (or removes) the profiles of up to 250 shoppers in one statement.
- * Returns how many were written and how many were deleted.
- */
 export function marketAffinityRefreshSql(
   userIds: readonly string[],
 ): Prisma.Sql {
@@ -229,11 +205,6 @@ export function marketAffinityRefreshSql(
   SELECT (SELECT count(*) FROM upserted)::int AS written,(SELECT count(*) FROM removed)::int AS removed`;
 }
 
-/**
- * Orders shoppers by their first new signal and gives each batch the furthest
- * marker that only covers rows of shoppers already rebuilt, so a run cut short
- * by its deadline resumes without skipping anyone.
- */
 export function planMarketAffinityBatches(
   rows: readonly MarketAffinityScanRow[],
   stale: readonly string[],
@@ -259,7 +230,6 @@ export function planMarketAffinityBatches(
       ),
     });
   }
-  // Rows from guests alone still move the marker forward.
   if (!ordered.length && rows.length)
     batches.push({ userIds: [], watermark: marker(rows.length - 1) });
   const seen = new Set(ordered);

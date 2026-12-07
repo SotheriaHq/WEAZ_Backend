@@ -1,17 +1,3 @@
--- WP01/WP17: a withdrawal must reach shoppers at once even when the refresh
--- skips a product row another transaction holds.
---
--- aru_market_refresh_products never waits on a product lock (SKIP LOCKED), so a
--- store close, owner suspension, collection unpublish or cover rejection could
--- leave marketEligibleBase/marketCoverReady true until the 10-minute sweep.
--- Readers trusted the flag, so the product stayed visible for that window.
---
--- A skipped withdrawal is now recorded here. Writing this table never touches
--- the held product row: there is deliberately no foreign key, because the
--- KEY SHARE lock an FK check takes would wait on the holder's FOR UPDATE lock.
--- Readers exclude held products; the sweep releases a hold once the stored
--- flags are correct again or the product is gone. Only withdrawals are held:
--- a product becoming eligible may wait for the sweep, never the reverse.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
@@ -47,7 +33,6 @@ BEGIN
     FROM stale WHERE p."_id" = stale."_id"
     RETURNING p."_id"
   ), held AS (
-    -- A product that readers show but should not, and whose row was skipped.
     INSERT INTO market_product_flag_holds ("productId")
     SELECT computed."_id" FROM computed
     WHERE computed.shown AND NOT (computed.base AND computed.cover)
@@ -60,9 +45,6 @@ BEGIN
 END;
 $$;
 
--- Bounded drift repair for the scheduled sweep. Returns rows repaired. Then
--- releases holds whose product is gone or whose stored flags now match the
--- rule; a row still held by another transaction stays stale and keeps its hold.
 CREATE OR REPLACE FUNCTION aru_market_repair_product_flags(max_rows integer) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -94,8 +76,6 @@ BEGIN
 END;
 $$;
 
--- Readers anti-join this table on every eligible-product predicate. Analyzed
--- empty, the planner knows it is empty; never analyzed, it would assume pages.
 ANALYZE market_product_flag_holds;
 
 COMMIT;

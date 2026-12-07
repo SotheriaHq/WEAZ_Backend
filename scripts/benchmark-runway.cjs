@@ -1,4 +1,3 @@
-/* Isolated local PostgreSQL benchmark. Never connects to a remote database. */
 require('dotenv').config({ quiet: true });
 process.env.TS_NODE_TRANSPILE_ONLY = 'true';
 require('ts-node/register/transpile-only');

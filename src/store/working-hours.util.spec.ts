@@ -8,7 +8,6 @@ import {
 
 const LAGOS = 'Africa/Lagos'; // UTC+1, no DST
 
-// Mon–Sat 09:00–18:00, Sunday closed.
 const schedule: WorkingHoursSchedule = validateWorkingHours({
   monday: { open: '09:00', close: '18:00' },
   tuesday: { open: '09:00', close: '18:00' },
@@ -44,27 +43,22 @@ describe('businessHoursElapsedHours (Africa/Lagos, Mon–Sat 09:00–18:00)', ()
     businessHoursElapsedHours(new Date(startIso), new Date(endIso), schedule, LAGOS);
 
   it('counts working time within a single day', () => {
-    // Mon 10:00 → 15:00 Lagos (09:00Z → 14:00Z)
     expect(h('2024-01-01T09:00:00Z', '2024-01-01T14:00:00Z')).toBeCloseTo(5, 5);
   });
 
   it('excludes overnight closed hours', () => {
-    // Mon 17:00 → Tue 10:00 Lagos: 1h Mon + 1h Tue
     expect(h('2024-01-01T16:00:00Z', '2024-01-02T09:00:00Z')).toBeCloseTo(2, 5);
   });
 
   it('excludes a closed Sunday when spanning the weekend', () => {
-    // Sat 17:00 → Mon 10:00 Lagos: 1h Sat + 0 Sun + 1h Mon
     expect(h('2024-01-06T16:00:00Z', '2024-01-08T09:00:00Z')).toBeCloseTo(2, 5);
   });
 
   it('is zero entirely outside working hours', () => {
-    // Mon 07:00 → 08:30 Lagos (before 09:00 open)
     expect(h('2024-01-01T06:00:00Z', '2024-01-01T07:30:00Z')).toBe(0);
   });
 
   it('caps at the full working window when spanning open→close', () => {
-    // Mon 08:00 → 20:00 Lagos: full 9h day
     expect(h('2024-01-01T07:00:00Z', '2024-01-01T19:00:00Z')).toBeCloseTo(9, 5);
   });
 

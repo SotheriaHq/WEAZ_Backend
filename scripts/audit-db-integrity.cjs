@@ -1,4 +1,3 @@
-/** Metadata and aggregate counts only. Never changes data or prints connection secrets. */
 require('dotenv').config({ path: require('node:path').resolve(__dirname, '../.env'), quiet: true });
 const { Client } = require('pg');
 const { Prisma } = require('@prisma/client');
@@ -13,7 +12,6 @@ async function main() {
   await client.connect();
   try {
     await client.query('BEGIN READ ONLY');
-    // Prisma 7 runtime DMMF omits relationFromFields/dbName. Read actual constraints.
     const uuidColumns = (await client.query(`SELECT columns.table_name, columns.column_name,
       EXISTS (SELECT 1 FROM pg_constraint constraint_row
         JOIN pg_class relation ON relation.oid=constraint_row.conrelid
@@ -33,7 +31,6 @@ async function main() {
         jsonFields: models.flatMap((model) => model.fields.filter((field) => field.type === 'Json')).length,
         relationMetadataSource: 'PostgreSQL pg_constraint/pg_attribute; runtime DMMF omits relation fields',
         uuidColumnsInspected: uuidColumns.length,
-        // Polymorphic IDs and immutable actor/source snapshots can be intentional.
         unboundIdCandidates: uuidColumns.filter((column) => !column.bound && !['id','_id'].includes(column.column_name))
           .map((column) => `${column.table_name}.${column.column_name}`),
       }, counts: {}, migrationHealth: {},
@@ -72,7 +69,6 @@ async function main() {
         WHERE item."brandId" IS DISTINCT FROM orders."brandId" OR item."brandId" IS DISTINCT FROM product."brandId"
           OR item."buyerId" IS DISTINCT FROM orders."buyerId"`,
     };
-    // An older database may lack an audited feature. Preserve the read-only transaction after a missing-table error.
     for (const [key, sql] of Object.entries(queries)) {
       await client.query('SAVEPOINT audit_check');
       try { report.counts[key] = (await client.query(sql)).rows[0].count; }

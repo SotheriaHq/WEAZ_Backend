@@ -15,7 +15,6 @@ import {
   SEARCH_LEXICON_LIMITS,
 } from './search-lexicon.types';
 
-/** Per-statement ceiling inside the worker's overall deadline. */
 const SOURCE_STATEMENT_MS = 20_000;
 const WRITE_STATEMENT_MS = 5_000;
 const MIN_REMAINING_MS = 250;
@@ -29,12 +28,6 @@ export interface SearchLexiconRebuildResult {
   sourceAsOf: string;
 }
 
-/**
- * Worker-only rebuild. Reads one repeatable-read snapshot, validates and
- * serializes the whole lexicon in memory, then replaces the stored blob in one
- * statement. Any failure before that statement leaves the last good lexicon in
- * place; a newer stored snapshot is never overwritten by an older one.
- */
 @Injectable()
 export class SearchLexiconRebuilder implements MarketLexiconRebuilder {
   private readonly logger = new Logger(SearchLexiconRebuilder.name);
@@ -152,7 +145,6 @@ export class SearchLexiconRebuilder implements MarketLexiconRebuilder {
     );
   }
 
-  /** Compare-and-replace by source instant; malformed stored values are replaced. */
   private async replace(
     serialized: string,
     sourceAsOf: string,

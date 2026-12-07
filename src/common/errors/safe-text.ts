@@ -1,12 +1,3 @@
-/**
- * Guard for text that is about to reach a client (WP-03 PR-A).
- *
- * Exception messages are often built from whatever went wrong underneath: a
- * Prisma error, a provider response, a file path. This rejects text that looks
- * like internal detail so callers can fall back to a catalogue message. It is
- * deliberately conservative: a false positive costs a generic message, a false
- * negative leaks internals.
- */
 export const MAX_CLIENT_TEXT_LENGTH = 300;
 
 const INTERNAL_DETAIL_PATTERNS: readonly RegExp[] = [
@@ -31,7 +22,6 @@ export function isSafeClientText(value: unknown): value is string {
   return !INTERNAL_DETAIL_PATTERNS.some((pattern) => pattern.test(text));
 }
 
-/** Returns the text when it is safe to show, otherwise the fallback. */
 export function toSafeClientText(value: unknown, fallback: string): string {
   return isSafeClientText(value) ? value.trim() : fallback;
 }

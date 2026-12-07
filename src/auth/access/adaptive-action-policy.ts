@@ -14,7 +14,6 @@ export type AdaptiveActionPolicy = {
   scope: 'SELF' | 'ADMIN' | 'BRAND_OWNER' | 'BRAND_PAYOUT_READ';
   brandId?: string;
 };
-/** Server route templates, never user-supplied paths/roles or policy headers. */
 export function classifyAdaptiveAction(
   method: string,
   route: string,
@@ -34,8 +33,6 @@ export function classifyAdaptiveAction(
     return { sensitivity: critical ? 'CRITICAL_CHANGE' : 'SENSITIVE_READ',
       action: critical ? 'admin.critical-change' : 'admin.access', scope: 'ADMIN' };
   }
-  // The authenticated server principal, never a body/header role, selects
-  // the admin boundary on these otherwise shared owner/admin lookups.
   if (['Admin', 'SuperAdmin'].includes(state.actorRole ?? '') &&
     ((read && /^\/uploads\/(?:signed-url\/:fileId|signed-url-by-key|:fileId\/variants)$/.test(path)) ||
       (method === 'POST' && path === '/uploads/signed-urls-by-source')))

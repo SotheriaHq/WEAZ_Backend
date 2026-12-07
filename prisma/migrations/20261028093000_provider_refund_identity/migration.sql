@@ -21,7 +21,6 @@ CREATE INDEX "ProviderRefundIdentity_paymentAttemptId_idx" ON "ProviderRefundIde
 CREATE INDEX "ProviderRefundIdentity_standardRefundId_idx" ON "ProviderRefundIdentity"("standardRefundId");
 CREATE INDEX "ProviderRefundIdentity_customRefundId_idx" ON "ProviderRefundIdentity"("customRefundId");
 
--- Conflicts abort; never choose between two claimants or discard identity history.
 INSERT INTO "ProviderRefundIdentity"(provider,"providerRefundId","paymentAttemptId","standardRefundId","customRefundId")
 SELECT upper(p.provider),r."providerRefundId",r."paymentAttemptId",r.id,NULL::uuid
 FROM "StandardOrderRefund" r JOIN "PaymentAttempt" p ON p.id=r."paymentAttemptId" WHERE r."providerRefundId" IS NOT NULL

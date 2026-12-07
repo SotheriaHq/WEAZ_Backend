@@ -1,4 +1,3 @@
-/** Transport bounds only. The WebAuthn verifier still validates signatures, RP, origin and UV. */
 export function boundedPasskeyResponse(value: unknown, kind: 'registration' | 'authentication'): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const credential = value as Record<string, unknown>;

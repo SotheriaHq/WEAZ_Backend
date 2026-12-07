@@ -211,8 +211,6 @@ describe('server-owned catalogue scope', () => {
       expect.arrayContaining([[first], second, now.toISOString(), 3]),
     );
     expect(text).not.toContain(first);
-    // Both stock branches remain underneath the tracking and checkout gates;
-    // aggregate stock must not escape the other source restrictions via OR.
     expect(text).toMatch(
       /\(mp\."trackInventory"=true AND mp\."standardCheckoutEnabled"=true AND \(EXISTS/,
     );

@@ -45,7 +45,6 @@ describe('market signal telemetry', () => {
   });
 
   it('uses the device queue delay when sentAt is present, so a wrong device clock cannot move an event', () => {
-    // Device clock two days behind; event queued for 5 minutes.
     const deviceOffset = 2 * 86_400_000;
     const timing = resolveMarketSignalTiming(
       minus(deviceOffset + 5 * 60_000),

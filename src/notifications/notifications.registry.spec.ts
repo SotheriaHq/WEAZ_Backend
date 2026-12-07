@@ -93,9 +93,6 @@ describe('NotificationRegistry', () => {
     expect(error).toBeUndefined();
     expect(config?.formatter({ payload: value })).toBe(payload.message);
 
-    // With no server-composed message the formatter has to build the same
-    // sentence itself. It must name the item and the brand — clients render
-    // this string whole, and cannot reconstruct a subject from a type label.
     expect(
       config?.formatter({ payload: { ...payload, message: undefined } }),
     ).toBe(
@@ -148,7 +145,6 @@ describe('NotificationRegistry', () => {
     const { error, value } = config!.schema.validate(payload);
 
     expect(error).toBeUndefined();
-    // With no actor resolved, the brand-facing copy falls back to the generic form.
     expect(config?.formatter({ payload: value, actor: null })).toBe(
       'Your profile received a patch',
     );

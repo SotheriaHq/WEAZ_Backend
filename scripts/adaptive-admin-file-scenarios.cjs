@@ -14,7 +14,6 @@ module.exports = async function verifyAdministratorFiles({ prisma, makeUser, rec
   } });
   const privateFile = await makeFile();
   assert.equal((await lookup(privateFile)).status, 400);
-  // A claimed role at a service boundary cannot elevate a current database user.
   assert.equal((await loadAdministratorFileIds(prisma, [privateFile.id], owner.actor.id)).size, 0);
   record('generic private-file lookup refuses a bare Admin role and reads current database authority rather than a claimed role');
 
@@ -105,11 +104,7 @@ module.exports = async function verifyAdministratorFiles({ prisma, makeUser, rec
   const attempt = await prisma.brandVerificationAttempt.create({ data: { id: randomUUID(), brandId: owner.brandId,
     attemptNumber: 2, status: 'ADDITIONAL_INFO_REQUESTED', ownerPhotoKey: evidence.s3Key } });
   assert.equal((await lookup(evidence)).status, 200);
-  // A foreign key in an attempt is insufficient unless the original validated
-  // manifest includes this exact file identity and key.
   await prisma.fileUpload.update({ where: { id: evidence.id }, data: { userId: reviewer.actor.id } });
-  // Use the policy directly: this actor owns the file, so endpoint owner access
-  // must remain allowed independently of administrator-review permissions.
   assert.equal((await loadAdministratorFileIds(prisma, [evidence.id], reviewer.actor.id)).size, 0);
   await prisma.brandVerificationAttempt.update({ where: { id: attempt.id }, data: {
     evidenceManifest: [{ fileId: evidence.id, s3Key: evidence.s3Key }] } });

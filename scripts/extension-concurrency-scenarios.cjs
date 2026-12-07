@@ -63,7 +63,6 @@ module.exports=async function verifyExtensions({prisma,buyer,owner,brand,createO
     await Promise.all([budgetWriter,refusedAnswer]);
     assert.equal((await prisma.customOrder.findUniqueOrThrow({where:{id:budgetOrder.id}})).totalExtensionDaysGranted,6);
     assert.equal((await prisma.customOrderExtensionRequest.findUniqueOrThrow({where:{id:budgetRequest.id}})).buyerResponseStatus,'OPEN');
-    // Close the deliberately exhausted fixture so subsequent expiry scans stay isolated.
     await prisma.customOrderExtensionRequest.update({where:{id:budgetRequest.id},data:{buyerResponseStatus:'VOIDED'}});
     cases.push('a shopper waits behind a real budget writer and rechecks the committed exhausted budget before granting; no stale promise shift or request acceptance');
 
@@ -161,7 +160,6 @@ module.exports=async function verifyExtensions({prisma,buyer,owner,brand,createO
     assert.equal(await prisma.customOrderNotificationOutbox.count({where:{customOrderId:counterRollback.id,notificationType:'CUSTOM_ORDER_BUYER_COUNTERED',recipientId:owner.id}}),1);
     cases.push('shopper counter and brand notice roll back together when durable handoff fails, then retry persists one current counter notice');
 
-    // Isolate counter approval rollback from its already committed brand notice.
     await prisma.customOrderNotificationOutbox.deleteMany({where:{customOrderId:counterRollback.id}});
     const brandApproval=()=>service.respondToBuyerCounter(owner.id,brand.id,counterRollback.id,counterRequest.id,decision);
     await failNotice(counterRollback,brandApproval);

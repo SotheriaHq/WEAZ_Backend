@@ -102,8 +102,6 @@ module.exports=async function verifyCustomOutbox({prisma,order,buyerId,notificat
       lostAck.logger={warn(){},error(){}};
       assert.equal(await waitForCompletion(()=>lostAck.dispatchPendingNotifications(1)),0);
       assert.equal(await prisma.notification.count({where:{id:event.id}}),1);
-      // Production auto-removes completed jobs; wait for that removal so retry
-      // really exercises durable inbox identity, not just queue job dedupe.
       for(let turn=0;turn<200&&await realQueue.getJob(jobId);turn++)await new Promise(resolve=>setTimeout(resolve,5));
       assert.equal(await realQueue.getJob(jobId),undefined);
       await prisma.customOrderNotificationOutbox.update({where:{id:event.id},data:{availableAt:new Date(Date.now()-1000)}});

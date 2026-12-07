@@ -1,7 +1,3 @@
--- Ledger accounts are identified by (code, currency). Postings in different
--- currencies never share a balance, every entry's account currency equals its
--- transaction's currency, and every transaction balances when its database
--- transaction commits. Existing accounts keep their recorded currency.
 DO $$
 BEGIN
   IF EXISTS (
@@ -34,7 +30,6 @@ ALTER TABLE "LedgerTransaction" ADD CONSTRAINT "LedgerTransaction_amounts_non_ne
   CHECK ("totalAmount" >= 0 AND "baseCurrencyAmount" >= 0);
 ALTER TABLE "LedgerEntry" ADD CONSTRAINT "LedgerEntry_amount_positive" CHECK ("amount" > 0);
 
--- Entries are append-only and posted only to an account of the transaction's currency.
 CREATE FUNCTION ledger_entry_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'UPDATE' AND (
@@ -57,7 +52,6 @@ END $$;
 CREATE TRIGGER "LedgerEntry_guard" BEFORE INSERT OR UPDATE ON "LedgerEntry"
   FOR EACH ROW EXECUTE FUNCTION ledger_entry_guard();
 
--- Double entry is checked once all of a transaction's lines are written.
 CREATE FUNCTION ledger_transaction_balance_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   target uuid;

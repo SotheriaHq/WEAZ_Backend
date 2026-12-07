@@ -7,12 +7,6 @@ import { NotificationRegistry } from './notifications.registry';
 import { getPushPresentation } from './push-presentation';
 import { wiezGreeting } from './wiez-voice';
 
-/*
- * No push reads generically (owner, Nov 2026: "I don't want users getting
- * those"). SIT showed every content-review push as "ARU / Something new for
- * you on ARU 👀" because the recipient had previews off. Now every type has
- * its own title and its own preview-off line, and these checks keep it so.
- */
 
 const GENERIC = /something new|status updated|you have a notification/i;
 
@@ -23,7 +17,6 @@ describe('push copy: every notification type speaks for itself', () => {
     const presentation = getPushPresentation(type);
     expect(presentation.isFallback).not.toBe(true);
     expect(presentation.title).not.toBe('ARU');
-    // Good news opens with 🎉 (documents approved, verified); the rest wave.
     expect(presentation.hiddenBody).toMatch(/^Aru (👋|🎉) /);
     expect(presentation.hiddenBody).not.toMatch(GENERIC);
   });
@@ -130,11 +123,6 @@ describe('Aru is how ARU says hello', () => {
   });
 });
 
-/*
- * Brand verification says which step happened and what comes next (owner,
- * Nov 2026: the brand whose documents were approved got "There's news on
- * your brand verification", with no word that a physical visit is next).
- */
 describe('brand verification pushes say what happened and what is next', () => {
   const verificationTypes = Object.values(NotificationType).filter((type) =>
     String(type).startsWith('VERIFICATION_'),

@@ -1,19 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ClockMode, ClockEffectiveState } from './clock.types';
 
-/**
- * Restart-only fake clock for business/test time.
- *
- * Reads CLOCK_MODE, CLOCK_OFFSET_DAYS, CLOCK_OFFSET_HOURS, CLOCK_FIXED_TIME at
- * process startup. Changes require a full backend restart to take effect.
- *
- * Production safety: APP_ENV=production forces real mode and rejects fake config
- * at startup. SIT (APP_ENV=sit) may use offset/fixed after restart.
- *
- * ONLY use ClockService.now() for business expiry logic (collection draft TTL,
- * warning thresholds, soft-delete recovery window). Never replace real time for
- * auth tokens, presigned URLs, payments, queue locks, or audit timestamps.
- */
 @Injectable()
 export class ClockService {
   private readonly logger = new Logger(ClockService.name);
@@ -89,7 +76,6 @@ export class ClockService {
     }
   }
 
-  /** Effective business/test time. Use for draft expiry comparisons. */
   now(): Date {
     if (this.mode === 'fixed' && this.fixedTime) {
       return new Date(this.fixedTime.getTime());
@@ -100,7 +86,6 @@ export class ClockService {
     return new Date();
   }
 
-  /** Always returns real server wall-clock time. */
   realNow(): Date {
     return new Date();
   }

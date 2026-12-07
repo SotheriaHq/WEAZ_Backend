@@ -14,17 +14,6 @@ export type DeliveryOutcome =
   | { status: 'sent'; messageId: number }
   | { status: 'duplicate' };
 
-/**
- * Exactly-once-ish delivery on top of the Telegram client.
- *
- * Order is check → send → mark. The queue processor runs at concurrency 1, so
- * two jobs for one key cannot interleave; the only duplicate window left is a
- * crash between "sent" and "mark", which re-sends one message rather than
- * losing it. If Redis is down we still send: for an alerting channel a
- * duplicate is cheaper than silence.
- *
- * Redis is borrowed from the BullMQ queue connection; this adds no connection.
- */
 @Injectable()
 export class TelegramDeliveryService {
   private readonly logger = new Logger(TelegramDeliveryService.name);
@@ -79,10 +68,6 @@ export class TelegramDeliveryService {
     return { status: 'sent', messageId };
   }
 
-  /**
-   * True if the caller may proceed (first in `seconds`), false if suppressed.
-   * Fails OPEN when Redis is unavailable.
-   */
   async acquireCooldown(id: string, seconds: number): Promise<boolean> {
     const redis = await this.redis();
     if (!redis) return true;

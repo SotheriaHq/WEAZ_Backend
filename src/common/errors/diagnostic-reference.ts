@@ -1,11 +1,3 @@
-/**
- * The reference a person can quote to support so the matching server logs can
- * be found (WP-03 PR-A). It is the request id that requestLoggerMiddleware
- * already assigns, logs and returns in the `x-request-id` header.
- *
- * That id may come from the client, so only a short, plain token is echoed in
- * a response body; anything else is omitted rather than reflected.
- */
 const REFERENCE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
 
 type RequestWithId = {

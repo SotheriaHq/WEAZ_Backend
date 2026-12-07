@@ -180,7 +180,6 @@ describe('OrderService', () => {
       OrderStatus.SHIPPED,
     );
 
-    // Conditional on the status and PAID state the command validated.
     expect(prisma.order.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
@@ -246,7 +245,6 @@ describe('OrderService', () => {
         actorId: 'owner_1',
       }),
     );
-    // The shopper is told the refund is pending, never that it is done.
     expect(notifications.create).toHaveBeenCalledWith(
       'buyer_1',
       expect.anything(),

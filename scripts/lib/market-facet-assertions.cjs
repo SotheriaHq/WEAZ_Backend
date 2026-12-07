@@ -6,7 +6,6 @@ const {
   createMarketCatalogScope,
 } = require('../../src/market/catalog/market-catalog-scope');
 
-/** Invoked only by the guarded disposable database harness, never by app code. */
 async function runMarketFacetAssertions({ db, prisma, now }) {
   assert(
     /^aru_market_filters_[a-f0-9]{32}$/.test(db.connectionParameters.database),
@@ -159,8 +158,6 @@ async function runMarketFacetAssertions({ db, prisma, now }) {
   };
   const all = await read();
   if (process.env.MARKET_QUERY_TRACE === '1') {
-    // Planning and execution of the exact grouped facet statement, measured
-    // separately: statement_timeout covers both.
     const {
       marketFacetQueries,
       marketFacetStatementSql,
@@ -411,8 +408,6 @@ async function runMarketFacetAssertions({ db, prisma, now }) {
   await db.query('UPDATE "Product" SET "isActive"=false WHERE "_id"=$1', [
     normalized,
   ]);
-  // Malformed quantities cannot prove ready-to-wear stock, even when a public
-  // product advertises the same label in its declared size vocabulary.
   const invalidStock = await add({
     price: 25000,
     colors: ['Green'],
@@ -454,8 +449,6 @@ async function runMarketFacetAssertions({ db, prisma, now }) {
     undefined,
     'String JSON stock excluded',
   );
-  // More than twelve public brands prove deterministic top-N plus applied
-  // option retention and honest pre-limit cardinality.
   const capCategory = randomUUID(),
     extraBrands = [];
   await db.query(

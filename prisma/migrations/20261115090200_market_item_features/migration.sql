@@ -1,10 +1,8 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
--- CreateEnum
 CREATE TYPE "MarketFeatureEpochStatus" AS ENUM ('BUILDING', 'READY', 'FAILED');
 
--- CreateTable
 CREATE TABLE "market_item_features" (
     "productId" UUID NOT NULL,
     "featureSchemaVersion" INTEGER NOT NULL DEFAULT 1,
@@ -31,7 +29,6 @@ CREATE TABLE "market_item_features" (
     CONSTRAINT "market_item_features_pkey" PRIMARY KEY ("productId")
 );
 
--- CreateTable
 CREATE TABLE "market_item_features_regional" (
     "productId" UUID NOT NULL,
     "state" VARCHAR(64) NOT NULL,
@@ -44,7 +41,6 @@ CREATE TABLE "market_item_features_regional" (
     CONSTRAINT "market_item_features_regional_pkey" PRIMARY KEY ("productId","state")
 );
 
--- CreateTable
 CREATE TABLE "market_feature_state" (
     "key" VARCHAR(80) NOT NULL,
     "parameters" JSONB NOT NULL DEFAULT '{}',
@@ -55,7 +51,6 @@ CREATE TABLE "market_feature_state" (
     CONSTRAINT "market_feature_state_pkey" PRIMARY KEY ("key")
 );
 
--- CreateTable
 CREATE TABLE "market_feature_epochs" (
     "id" UUID NOT NULL,
     "stateKey" VARCHAR(80) NOT NULL,
@@ -78,7 +73,6 @@ CREATE TABLE "market_feature_epochs" (
     CONSTRAINT "market_feature_epochs_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "market_item_feature_snapshots" (
     "epochId" UUID NOT NULL,
     "productId" UUID NOT NULL,
@@ -105,43 +99,30 @@ CREATE TABLE "market_item_feature_snapshots" (
     CONSTRAINT "market_item_feature_snapshots_pkey" PRIMARY KEY ("epochId","productId")
 );
 
--- CreateIndex
 CREATE INDEX "market_item_features_trendEligible_trendScore_idx" ON "market_item_features"("trendEligible", "trendScore" DESC);
 
--- CreateIndex
 CREATE INDEX "market_item_features_decayedPopularity_idx" ON "market_item_features"("decayedPopularity" DESC);
 
--- CreateIndex
 CREATE INDEX "market_item_features_lowStockVariants_minVariantStock_idx" ON "market_item_features"("lowStockVariants", "minVariantStock");
 
--- CreateIndex
 CREATE INDEX "market_item_features_computedAt_productId_idx" ON "market_item_features"("computedAt", "productId");
 
--- CreateIndex
 CREATE INDEX "market_item_features_regional_state_intent28d_idx" ON "market_item_features_regional"("state", "intent28d" DESC);
 
--- CreateIndex
 CREATE UNIQUE INDEX "market_feature_state_key_currentEpochId_key" ON "market_feature_state"("key", "currentEpochId");
 
--- CreateIndex
 CREATE INDEX "market_feature_epochs_stateKey_status_epochStart_idx" ON "market_feature_epochs"("stateKey", "status", "epochStart" DESC);
 
--- CreateIndex
 CREATE INDEX "market_feature_epochs_cleanupAfter_status_idx" ON "market_feature_epochs"("cleanupAfter", "status");
 
--- CreateIndex
 CREATE UNIQUE INDEX "market_feature_epochs_stateKey_generation_key" ON "market_feature_epochs"("stateKey", "generation");
 
--- CreateIndex
 CREATE UNIQUE INDEX "market_feature_epochs_stateKey_id_key" ON "market_feature_epochs"("stateKey", "id");
 
--- CreateIndex
 CREATE INDEX "market_item_feature_snapshots_epochId_trendEligible_trendSc_idx" ON "market_item_feature_snapshots"("epochId", "trendEligible" DESC, "trendScore" DESC, "decayedPopularity" DESC, "productId");
 
--- CreateIndex
 CREATE INDEX "market_item_feature_snapshots_epochId_decayedPopularity_pro_idx" ON "market_item_feature_snapshots"("epochId", "decayedPopularity" DESC, "productId");
 
--- CreateIndex
 CREATE INDEX "market_item_feature_snapshots_epochId_lowStockVariants_minV_idx" ON "market_item_feature_snapshots"("epochId", "lowStockVariants", "minVariantStock", "productId");
 
 CREATE INDEX "market_item_feature_snapshots_epochId_savesCount_productId_idx"
@@ -149,26 +130,19 @@ CREATE INDEX "market_item_feature_snapshots_epochId_savesCount_productId_idx"
 CREATE INDEX "market_item_feature_snapshots_epochId_units28d_productId_idx"
   ON "market_item_feature_snapshots"("epochId","units28d" DESC,"productId");
 
--- AddForeignKey
 ALTER TABLE "market_item_features" ADD CONSTRAINT "market_item_features_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "market_item_features_regional" ADD CONSTRAINT "market_item_features_regional_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "market_feature_state" ADD CONSTRAINT "market_feature_state_key_currentEpochId_fkey" FOREIGN KEY ("key", "currentEpochId") REFERENCES "market_feature_epochs"("stateKey", "id") ON DELETE NO ACTION ON UPDATE NO ACTION;
 
--- AddForeignKey
 ALTER TABLE "market_feature_epochs" ADD CONSTRAINT "market_feature_epochs_stateKey_fkey" FOREIGN KEY ("stateKey") REFERENCES "market_feature_state"("key") ON DELETE RESTRICT ON UPDATE NO ACTION;
 
--- AddForeignKey
 ALTER TABLE "market_item_feature_snapshots" ADD CONSTRAINT "market_item_feature_snapshots_epochId_fkey" FOREIGN KEY ("epochId") REFERENCES "market_feature_epochs"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "market_item_feature_snapshots" ADD CONSTRAINT "market_item_feature_snapshots_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 
--- Coverage contains only bounded status/date evidence, never actor identifiers.
 CREATE FUNCTION wiez_market_coverage_valid(document jsonb) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE metric record; item record; value_text text;
@@ -263,8 +237,6 @@ ALTER TABLE market_feature_epochs
   ADD CONSTRAINT market_feature_epoch_parameters_check CHECK(wiez_market_parameters_valid(parameters)
     AND (NOT(parameters ? 'policyVersion') OR (parameters->>'policyVersion')::numeric="policyVersion")
     AND (NOT(parameters ? 'featureSchemaVersion') OR (parameters->>'featureSchemaVersion')::numeric="featureSchemaVersion"));
--- Generation IDs, rather than a unique time bucket, identify frozen views.
--- A later refresh may publish a new immutable generation in the same bucket.
 
 CREATE FUNCTION wiez_market_feature_state_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE target market_feature_epochs%ROWTYPE;
@@ -360,7 +332,6 @@ $$;
 CREATE TRIGGER trg_market_feature_epoch_guard BEFORE INSERT OR UPDATE OR DELETE ON market_feature_epochs
   FOR EACH ROW EXECUTE FUNCTION wiez_market_feature_epoch_guard();
 
--- One deferred check per manifest update, not one publication query per product.
 CREATE FUNCTION wiez_market_feature_build_complete() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE final_epoch market_feature_epochs%ROWTYPE;
 BEGIN
@@ -380,8 +351,6 @@ $$;
 CREATE CONSTRAINT TRIGGER trg_market_feature_build_complete AFTER INSERT OR UPDATE ON market_feature_epochs
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION wiez_market_feature_build_complete();
 
--- Transition tables validate the complete batch with joins instead of one
--- parent lookup per copied product.
 CREATE FUNCTION wiez_market_snapshot_write_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE parent record;
 BEGIN

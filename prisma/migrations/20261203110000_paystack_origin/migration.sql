@@ -86,7 +86,6 @@ CREATE TRIGGER preserve_origin BEFORE UPDATE OF "paystackMerchantId","paystackEn
 CREATE TRIGGER preserve_origin BEFORE UPDATE OF "paystackMerchantId","paystackEnvironment" ON "Payout" FOR EACH ROW EXECUTE FUNCTION aru_preserve_paystack_origin();
 CREATE TRIGGER preserve_origin BEFORE UPDATE OF "paystackMerchantId","paystackEnvironment" ON "BrandSubscriptionInvoice" FOR EACH ROW EXECUTE FUNCTION aru_preserve_paystack_origin();
 CREATE TRIGGER preserve_origin BEFORE UPDATE OF "paystackMerchantId","paystackEnvironment" ON "BrandSubscriptionPaymentCapture" FOR EACH ROW EXECUTE FUNCTION aru_preserve_paystack_origin();
--- Verified legacy assignments must preserve the refund registry in the same transaction.
 CREATE OR REPLACE FUNCTION wiez_refund_identity_is_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP='UPDATE' THEN

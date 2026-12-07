@@ -13,28 +13,19 @@ import type {
 
 export interface SearchLexiconMatch {
   readonly entry: SearchLexiconEntry;
-  /** The form is the entry's whole label, not an alias or a label part. */
   readonly full: boolean;
 }
 
 export interface SearchLexiconCorrection {
   readonly word: string;
   readonly similarity: number;
-  /** Another candidate scored the same; never strong enough to filter. */
   readonly ambiguous: boolean;
 }
 
-/** Shortest token that may be corrected; shorter typos are too ambiguous. */
 const FUZZY_MIN_LENGTH = 4;
-/** Bounded candidate scan per token, whatever the vocabulary size. */
 const FUZZY_MAX_CANDIDATES = 512;
 const SIMILARITY_EPSILON = 0.001;
 
-/**
- * Typo similarity. pg_trgm similarity scores a one-letter slip in a six-letter
- * word ("agbda") at 0.44, under every threshold, so a bounded edit distance is
- * blended in: one edit on 5+ letters, two edits on 8+ letters.
- */
 export function lexiconSimilarity(left: string, right: string): number {
   if (left === right) return 1;
   const trigram = trigramSimilarity(trigrams(left), trigrams(right));
@@ -46,7 +37,6 @@ export function lexiconSimilarity(left: string, right: string): number {
   return Math.round(Math.max(trigram, edit) * 1000) / 1000;
 }
 
-/** Immutable request-side view of one stored lexicon. */
 export class SearchLexiconIndex {
   readonly version: string;
   readonly sourceAsOf: string;
@@ -72,9 +62,6 @@ export class SearchLexiconIndex {
       list.push(entry);
       this.entriesByKind.set(entry.kind, list);
       const label = entry.kind === 'size' ? null : formKey(entry.label);
-      // "blue" also finds "royal blue" and "sky blue" (never the reverse).
-      // Only the colour's own label gives a head: the alias "off white" of
-      // cream must not make a plain "white" mean cream.
       const heads =
         entry.kind === 'color'
           ? entry.forms
@@ -133,7 +120,6 @@ export class SearchLexiconIndex {
     return this.forms.get(key) ?? [];
   }
 
-  /** "tshirt" finds "t shirt"; "aso ebi" finds "asoebi". */
   compact(key: string): string | null {
     const joined = key.replace(/ /g, '');
     if (joined.length < 5) return null;
@@ -154,7 +140,6 @@ export class SearchLexiconIndex {
     return this.entriesByKind.get(kind) ?? [];
   }
 
-  /** Best lexicon word for an unknown token, or null below the floor. */
   correct(word: string, floor: number): SearchLexiconCorrection | null {
     if (
       word.length < FUZZY_MIN_LENGTH ||

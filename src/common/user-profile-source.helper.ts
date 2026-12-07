@@ -178,10 +178,6 @@ export function resolveProfileVisibility(
   return user.userProfile?.profileVisibility ?? ProfileVisibility.UNLOCKED;
 }
 
-/**
- * Public-display privacy toggles. Missing profile rows resolve to the
- * schema defaults (visible), so pre-migration data keeps current behavior.
- */
 export function resolveShowUsername(user: UserProfileSource): boolean {
   return user.userProfile?.showUsername ?? true;
 }
@@ -190,27 +186,12 @@ export function resolveShowLocation(user: UserProfileSource): boolean {
   return user.userProfile?.showLocation ?? true;
 }
 
-/** Owner-only. Never put this on a public profile response. */
 export function resolveProfileGender(
   user: UserProfileSource,
 ): ProfileGender | null {
   return user.userProfile?.gender ?? user.gender ?? null;
 }
 
-/**
- * "City, State, Country" from whatever parts exist, or null when none do.
- *
- * One definition because there were already two spellings of this idea in the
- * codebase — `getPatchedBrands` builds it inline, and `Brand.companyLocation`
- * stores a hand-written version of the same sentence — and a third was about to
- * appear for shoppers. The order is fixed most-specific-first, which is how a
- * place is said aloud and how every existing caller already wrote it.
- *
- * The STREET address is deliberately not a parameter. `location` is rendered
- * under a name on profiles, cards and comments; a house number does not belong
- * in any of those places, and joining it in is how a private address leaks onto
- * a public surface.
- */
 export function composeLocationLine(parts: {
   city?: string | null;
   state?: string | null;

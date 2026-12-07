@@ -1,4 +1,3 @@
-// One-time release preparation. Never logs bank data, ciphertext, tokens or secret values.
 require('dotenv').config({ quiet: true });
 require('ts-node').register({ transpileOnly: true });
 require('tsconfig-paths/register');

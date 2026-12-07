@@ -126,7 +126,6 @@ export class AdminContentReviewController {
     return this.reviewService.getBrandAutoPublish(brandId);
   }
 
-  /** On: the brand's listings go live without review. SuperAdmin always may. */
   @Put('brands/:brandId/auto-publish')
   @RequirePermissions(ADMIN_PERMISSIONS.CONTENT_AUTO_PUBLISH_MANAGE)
   setBrandAutoPublish(

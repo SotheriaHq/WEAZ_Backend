@@ -45,8 +45,6 @@ describe('price-reader admission boundaries', () => {
   });
   it('counts only canonically eligible stale prices toward the refresh limit', () => {
     const sql = marketPriceDirtyIdsSql(now);
-    // Both disjoint stale-cache branches carry the shared eligibility gate,
-    // bound to the same captured clock (placeholders are renumbered inline).
     const gate = eligibleProductSql(now, 'p').text.replace(/\$\d+/g, '$n');
     expect(sql.text.replace(/\$\d+/g, '$n').split(gate)).toHaveLength(3);
     expect(sql.values.filter((value) => value === now)).toHaveLength(2);

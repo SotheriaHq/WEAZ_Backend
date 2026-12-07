@@ -1,19 +1,5 @@
 import { StoreService } from './store.service';
 
-/**
- * What a product COST the brand is the brand's business, and nobody else's.
- *
- * `transformProduct` is the single serializer behind `GET /products/:id` and
- * `GET /brands/:brandId/products`. Both answer
- * an unauthenticated request, and they were emitting `costPerItem` and
- * `profitMargin` — so any shopper browsing the market, or a competitor with
- * curl, could read every brand's unit cost and margin straight out of the
- * public feed.
- *
- * The fields are now absent unless the caller has established brand ownership.
- * Absent, not null: "you may not see this" must not be confusable with "the
- * brand has not set a cost".
- */
 const transform = (
   product: any,
   options?: { includeOwnerFinancials?: boolean },
@@ -56,7 +42,6 @@ describe('product owner financials', () => {
     const view = transform(product);
     expect('costPerItem' in view).toBe(false);
     expect('profitMargin' in view).toBe(false);
-    // The public price is untouched — this is about cost, not about pricing.
     expect(view.price).toBe(50000);
   });
 
@@ -69,7 +54,6 @@ describe('product owner financials', () => {
   it('gives the owner the cost and the margin derived from it', () => {
     const view = transform(product, { includeOwnerFinancials: true });
     expect(view.costPerItem).toBe(18000);
-    // (50000 - 18000) / 50000 = 64%
     expect(view.profitMargin).toBe(64);
   });
 

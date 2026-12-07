@@ -1,4 +1,3 @@
-// Actual production services; all data belongs to one fresh loopback database.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { Client } = require('pg');
@@ -10,8 +9,6 @@ const {
 } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
 require('dotenv').config({ quiet: true });
-// Explicit constructors below need no Nest reflection graph. Source semantics
-// and full typechecking are validated separately by the integrated backend gate.
 require('ts-node').register({
   transpileOnly: true,
   compilerOptions: { emitDecoratorMetadata: false },
@@ -56,8 +53,6 @@ async function main() {
     await db.query(
       "SET statement_timeout='10s'; SET lock_timeout='1s'; SET timezone='UTC'; CREATE EXTENSION IF NOT EXISTS pg_trgm",
     );
-    // Minimal current column/enum contract, not a migration replay. These tests
-    // execute real production Prisma/service writes and PostgreSQL row locks.
     for (const [name, values] of Object.entries({
       MarketSignalType,
       MarketSignalSurface,
@@ -122,8 +117,6 @@ async function main() {
     const isBusy = (error) =>
       error.getStatus?.() === 503 &&
       error.getResponse?.().code === 'MARKET_SIGNALS_BUSY';
-    // Clients keep a batch queued after a busy 503 and send it again. Only that
-    // response is retried here; any other failure still fails the proof.
     const ingestAsClient = async (...args) => {
       for (let attempt = 0; ; attempt++) {
         try {
@@ -201,8 +194,6 @@ async function main() {
         status: 'ACTIVE',
       },
     });
-    // Deletion wins the account row lock first. Ingest must inspect the freshly
-    // committed state after waiting, not a stale pre-lock actor snapshot.
     await db.query('BEGIN');
     await db.query('SELECT "_id" FROM "User" WHERE "_id"=$1 FOR UPDATE', [
       user.id,
@@ -232,8 +223,6 @@ async function main() {
       'Deletion-first never acknowledges a receipt',
     );
 
-    // Ingestion wins first. Deletion must wait on the same account row until
-    // ingestion commits, then remove that entire actor's freshly committed rows.
     const survivor = await createUser({
       data: {
         id: randomUUID(),
@@ -299,8 +288,6 @@ async function main() {
     );
     checks++;
 
-    // Global counters retain totals while old arrivals cannot move freshness
-    // backwards, and reversed bucket batches share one deterministic lock order.
     const aggregateEvent = {
       targetType: MarketSignalTargetType.PRODUCT,
       targetId: 'latest-fixture',
@@ -370,7 +357,6 @@ async function main() {
       'Opposite input orders increment both shared buckets without deadlock',
     );
 
-    // Rejected projection must roll back canonical inserts, counters and receipt.
     await db.query(
       `ALTER TABLE user_seen_items ADD CONSTRAINT fixture_reject_projection CHECK("clientEventId"<>'reject-projection')`,
     );
@@ -404,7 +390,6 @@ async function main() {
       'ALTER TABLE user_seen_items DROP CONSTRAINT fixture_reject_projection',
     );
 
-    // Aggregate failure occurs after projections; every earlier write rolls back.
     await db.query(
       `ALTER TABLE market_signal_aggregate_daily ADD CONSTRAINT fixture_reject_aggregate CHECK("targetId"<>'reject-aggregate')`,
     );
@@ -447,7 +432,6 @@ async function main() {
       'ALTER TABLE market_signal_aggregate_daily DROP CONSTRAINT fixture_reject_aggregate',
     );
 
-    // Lock timeout is bounded and leaves no partial receipt; next request works.
     const blocked = await createUser({
       data: {
         id: randomUUID(),
@@ -544,7 +528,6 @@ main().catch((error) => {
   const redact = (text) =>
     String(text ?? '').replace(/postgres(?:ql)?:\/\/\S+/g, '[redacted]');
   console.error(error.name + ': ' + redact(error.message));
-  // Frames only: they name the failing step without repeating SQL or values.
   console.error(
     redact(error.stack)
       .split('\n')

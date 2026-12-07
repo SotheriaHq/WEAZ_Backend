@@ -151,7 +151,6 @@ describe('source-bound section cursors and full-set keysets', () => {
     expect(sql.text).not.toContain('hashtextextended');
     expect(sql.text).not.toMatch(/OFFSET|row_number\(\) OVER/);
     expect(sql.values).toContain(21);
-    // Source keys exclude public card tag/dimension arrays over the universe.
     expect(sql.text).not.toContain("'brandCreatedAt'");
     expect(sql.text).toContain('jsonb_build_array');
   });

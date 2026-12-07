@@ -18,7 +18,6 @@ const fields = {
 } as const;
 export type MarketFacetKey = keyof typeof fields | `dim.${string}`;
 
-/** Standard disjunctive faceting removes only this selected facet's key. */
 export function filtersForMarketFacet(
   filters: CanonicalMarketFilters,
   facet: MarketFacetKey,
@@ -43,7 +42,6 @@ export function filtersForMarketFacet(
   return Object.freeze(result);
 }
 
-/** A section's server-owned constraints survive the user's disjunctive count. */
 export function marketFacetProductSql(
   filters: CanonicalMarketFilters,
   facet: MarketFacetKey,

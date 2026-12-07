@@ -24,12 +24,6 @@ import {
 } from './owner-standing';
 import { BRAND_PERMISSIONS } from './brand-permissions';
 
-/*
-  OD-E1 (owner decision, 3 December): an automatic login lockout must not
-  independently hide Market listings, stop purchases or custom-order intake,
-  disable authorised staff work, or interrupt existing commercial activity.
-  Admin suspension and deactivation keep every restriction.
-*/
 const OWNERS = [
   ['active', { status: 'ACTIVE', adminSuspendedReason: null }, true],
   [
@@ -144,7 +138,6 @@ describe('OD-E1 owner standing for commerce', () => {
       'utf8',
     );
     const literal = `LIKE '${AUTO_LOCKOUT_REASON_MARKER}%'`;
-    // Function body and backfill both use it; nothing else decides standing.
     expect(migration.split(literal).length - 1).toBe(2);
     expect(migration).toContain(
       'AFTER UPDATE OF status, "adminSuspendedReason" ON "User"',
@@ -185,7 +178,6 @@ describe('OD-E1 owner standing for commerce', () => {
       ];
       const kept = delegatePermissionsUnderOwner(all, owner);
       expect(kept.includes(BRAND_PERMISSIONS.CATALOG_WRITE)).toBe(expected);
-      // Orders and messages always survive, so open orders are still served.
       expect(kept).toEqual(expect.arrayContaining([BRAND_PERMISSIONS.ORDERS_READ]));
     },
   );

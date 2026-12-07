@@ -91,9 +91,6 @@ export class ProductMediaInputDto {
 }
 
 export class CreateProductDto {
-  // Product boundary: collectionId means optional StoreCollection membership
-  // for merchandising/grouping. It is not design draft or collection creation
-  // behavior.
   @IsOptional()
   @IsUUID('4')
   collectionId?: string;
@@ -151,7 +148,6 @@ export class CreateProductDto {
   @IsDateString()
   saleEndAt?: string;
 
-  // Product details
   @IsOptional()
   @IsString()
   @MaxLength(100)
@@ -183,7 +179,6 @@ export class CreateProductDto {
   @RequestDecimal()
   costPerItem?: number;
 
-  // Variants
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
@@ -255,7 +250,6 @@ export class CreateProductDto {
   @IsOptional()
   colorHexCodes?: Record<string, string>;
 
-  // Media
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(6)
@@ -273,7 +267,6 @@ export class CreateProductDto {
   @Type(() => ProductMediaInputDto)
   media?: ProductMediaInputDto[];
 
-  // Inventory
   @IsOptional()
   @IsNumber()
   @Min(0)
@@ -306,7 +299,6 @@ export class CreateProductDto {
   @RequestBoolean()
   customOrderEnabled?: boolean;
 
-  // Metadata
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
@@ -326,7 +318,6 @@ export class CreateProductDto {
   @RequestBoolean()
   isActive?: boolean;
 
-  // isFeatured removed — featuring is now admin-only via FeaturedItem table
 
   @IsOptional()
   @IsBoolean()
@@ -338,13 +329,11 @@ export class CreateProductDto {
   @MaxLength(10)
   customsRegion?: string;
 
-  // Policies
   @IsOptional()
   @IsBoolean()
   @RequestBoolean()
   returnsEligible?: boolean;
 
-  // SEO
   @IsOptional()
   @IsString()
   @MaxLength(70)
@@ -355,7 +344,6 @@ export class CreateProductDto {
   @MaxLength(160)
   metaDescription?: string;
 
-  // Scheduling
   @IsOptional()
   @IsDateString()
   publishAt?: string;

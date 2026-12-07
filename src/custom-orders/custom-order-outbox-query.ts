@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 export const CUSTOM_ORDER_OUTBOX_MAX_ATTEMPTS = 8;
 export const CUSTOM_ORDER_OUTBOX_LEASE_MS = 60_000;
 
-/** Claim only the immediately processed bounded group, using database UTC time. */
 export function claimCustomOrderOutbox(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   limit: number,
@@ -30,7 +29,6 @@ export function claimCustomOrderOutbox(
   `);
 }
 
-/** Bounded dead-letter transition for a worker that died on its final attempt. */
 export function reapExhaustedCustomOrderOutbox(
   tx: Pick<Prisma.TransactionClient, '$executeRaw'>,
   limit: number,

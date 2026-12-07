@@ -21,8 +21,6 @@ const sameActor = (left: SecurityActor, right: SecurityActor) => left.id === rig
 export const responseWithheld = () => new ConflictException({ code: 'SECURITY_RESPONSE_WITHHELD',
   message: 'This action may have completed, but your access changed before its response could be delivered. Check its status before trying again.' });
 
-/** Only these server-owned transitions may intentionally end the admitted
- * authority. Register after commit, within the same live HTTP request. */
 export function rememberTerminalCommand(kind: 'LOGOUT_ALL' | 'ACCOUNT_DELETED', userId: string, finishHeaders?: () => void): void {
   const scope = commandResponseContext.getStore();
   if (!scope) return;
@@ -33,8 +31,6 @@ export function rememberTerminalCommand(kind: 'LOGOUT_ALL' | 'ACCOUNT_DELETED', 
   scope.completion = Object.freeze({ kind, finishHeaders });
 }
 
-/** Headers are deliberately delayed until the final replacement-principal
- * check. A failed response gate must not leak credentials through Set-Cookie. */
 export function rememberPasswordCommand(original: SecurityActor, replacement: SecurityActor, finishHeaders: () => void): boolean {
   const scope = commandResponseContext.getStore();
   if (!scope) return false;
@@ -47,9 +43,6 @@ export function rememberPasswordCommand(original: SecurityActor, replacement: Se
   return true;
 }
 
-/** Authenticated command handlers are finite JSON/204 responses, not SSE.
- * Buffer their single result until completion, including EMPTY/204. Never
- * resubscribe, rerun a handler, mint a challenge, or replay its side effects. */
 export function guardCommandResponse<T>(source: () => Observable<T>, operation: AdaptiveOperation,
   validate: (replacement?: Readonly<SecurityActor>) => Promise<void>,
   request: Parameters<typeof guardReadResponse>[2], response: Parameters<typeof guardReadResponse>[3]): Observable<unknown> {

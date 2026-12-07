@@ -51,25 +51,12 @@ const p = (text: string) =>
 const muted = (text: string) =>
   `<p style="color:${TEXT_MUTED};font-size:13px;line-height:1.6;margin:6px 0 0">${text}</p>`;
 
-/**
- * A secondary, labelled way through when the button does not work.
- *
- * This printed the raw URL, on the reasoning that a visible URL survives a
- * client that strips hrefs. In practice it showed the reader a 200-character
- * token — ugly, alarming, and wrapped across three lines. The raw URL still
- * exists where copy-paste actually belongs: the `text` part of every one of
- * these emails already contains it on its own line, and any client that mangles
- * the HTML part falls back to exactly that.
- */
 const linkFallback = (url: string, label: string) =>
   `<p style="color:${TEXT_MUTED};font-size:12px;line-height:1.6;margin:14px 0 0">Button not working?
       <a href="${escapeHtml(toEmailHref(url))}" style="color:${BRAND_PRIMARY};font-weight:700;text-decoration:underline">${escapeHtml(label)}</a></p>`;
 
 const VERIFICATION_WORKSPACE_URL = resolveAppUrl('/studio/verification');
 
-// ─────────────────────────────────────────────
-// AUTH
-// ─────────────────────────────────────────────
 
 export function passwordResetEmail(
   resetLink: string,
@@ -114,12 +101,6 @@ export function emailVerificationEmail(
   };
 }
 
-/**
- * Which one-time email code is being sent. A `DIRECT_LOGIN` code signs the user
- * straight in; a `PASSWORD_SETUP` code starts the flow to create a first
- * password for a Google-created (passwordless) account. They are deliberately
- * worded differently so a plain sign-in is never mistaken for a password reset.
- */
 export type EmailLoginCodeVariant = 'PASSWORD_SETUP' | 'DIRECT_LOGIN';
 
 const renderCodeBox = (safeCode: string) =>
@@ -131,12 +112,6 @@ const CODE_EXPIRY_WARNING = warningBox(
   `<p style="margin:0;color:#9a3412;font-size:13px">This code expires in <strong>10 minutes</strong> and can only be used once. If you didn't request it, ignore this email.</p>`,
 );
 
-/**
- * Six-digit code authorising a phone-number change.
- *
- * Shows the number being added so the reader can tell a change they started
- * apart from one they did not — the code alone gives them nothing to check.
- */
 export function phoneChangeCodeEmail(
   code: string,
   newPhoneNumber: string,
@@ -161,14 +136,6 @@ export function phoneChangeCodeEmail(
   };
 }
 
-/**
- * The code that authorises a payout, with the amount in it.
- *
- * The amount is not decoration. This email is the last point at which someone
- * who did NOT start the payout can notice it, so it has to state what is being
- * moved and where — a bare "here is your code" gives a victim nothing to
- * recognise. It is also what makes the warning at the end actionable.
- */
 export function payoutRequestCodeEmail(
   code: string,
   amountLabel: string,
@@ -344,9 +311,6 @@ export function brandStaffInviteEmail(args: {
   };
 }
 
-// ─────────────────────────────────────────────
-// BRAND VERIFICATION
-// ─────────────────────────────────────────────
 
 export function brandVerificationApprovedEmail(
   brandName: string,
@@ -519,9 +483,6 @@ export function verificationNudgeEmail(
   };
 }
 
-// ─────────────────────────────────────────────
-// ACCOUNT
-// ─────────────────────────────────────────────
 
 export function accountSuspendedEmail(
   firstName: string,
@@ -617,12 +578,6 @@ export function emailChangedSecurityAlertEmail(
   };
 }
 
-/**
- * Sent to the CURRENT address when someone signed in to the account asks to
- * move it to another address. Nothing has changed yet. It carries no token,
- * code or sign-in link: the only destinations are ARU's own password reset
- * and account security pages, reached by the reader's normal sign-in.
- */
 export function emailChangeRequestedSecurityAlertEmail(
   currentEmail: string,
   requestedEmail: string,
@@ -649,9 +604,6 @@ export function emailChangeRequestedSecurityAlertEmail(
   };
 }
 
-// ─────────────────────────────────────────────
-// CONTENT
-// ─────────────────────────────────────────────
 
 export function collectionPublishedEmail(
   brandName: string,
@@ -683,9 +635,6 @@ export function collectionPublishedEmail(
   };
 }
 
-// ─────────────────────────────────────────────
-// ORDERS & FINANCE
-// ─────────────────────────────────────────────
 
 export function disputeResolvedEmail(
   disputeId: string,
@@ -736,9 +685,6 @@ export function payoutProcessedEmail(
   };
 }
 
-// ─────────────────────────────────────────────
-// ADMIN EMAIL CHANGE WORKFLOW
-// ─────────────────────────────────────────────
 
 export function adminEmailChangeOtpEmail(
   otp: string,

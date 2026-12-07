@@ -13,9 +13,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
   const LEGAL_ENTITY = 'Soteria Genesis Limited';
 
   const inspectNoLegacyBranding = (text: string, context: string) => {
-    // Prohibit ARU, WEAZ, Wiezing, and Threadly in rendered customer-facing strings
-    // Note: Temporary asset filename stems (e.g. wiez-email-logo.png) and preserved
-    // operational domains (e.g. weaz.me) are excluded from copy checks per PO Decisions 1 & 4.
     const copyOnly = text
       .replace(/(?:aru|wiez)-email-logo\.png/g, '')
       .replace(/weaz\.me/g, '')
@@ -26,9 +23,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     expect(copyOnly).not.toMatch(/\bThreadly\b/i);
   };
 
-  // ─────────────────────────────────────────────────────────────
-  // 1. REGISTRATION & VERIFICATION EMAIL
-  // ─────────────────────────────────────────────────────────────
   it('1. Registration verification email renders ARU in subject, HTML, plain-text, and includes legal footer', () => {
     const email = templates.emailVerificationEmail(DUMMY_LINK, APP);
 
@@ -48,9 +42,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     inspectNoLegacyBranding(email.text, 'registration text');
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 2. WELCOME NOTIFICATION EMAIL
-  // ─────────────────────────────────────────────────────────────
   it('2. Welcome email renders ARU in subject, HTML, and plain-text', () => {
     const welcome = policy.renderNotificationEmail({
       appName: APP,
@@ -72,9 +63,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     inspectNoLegacyBranding(welcome.text, 'welcome text');
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 3. PASSWORD RESET EMAIL
-  // ─────────────────────────────────────────────────────────────
   it('3. Password reset email renders ARU in subject, HTML, and plain-text', () => {
     const reset = templates.passwordResetEmail(DUMMY_LINK, APP);
 
@@ -90,9 +78,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     inspectNoLegacyBranding(reset.text, 'password reset text');
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 4. SECURITY NOTIFICATION EMAILS
-  // ─────────────────────────────────────────────────────────────
   it('4. Security notification emails render ARU branding and preserve security notices', () => {
     const pwdAlert = templates.passwordChangedSecurityAlertEmail(APP);
     expect(pwdAlert.subject).toContain('security alert');
@@ -116,9 +101,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     inspectNoLegacyBranding(emailChangeConfirm.html, 'confirm email change html');
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 5. ORDER CONFIRMATION & STATUS NOTIFICATION
-  // ─────────────────────────────────────────────────────────────
   it('5. Order confirmation notification renders ARU with correct link structure', () => {
     const orderEmail = policy.renderNotificationEmail({
       appName: APP,
@@ -136,9 +118,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     inspectNoLegacyBranding(orderEmail.html, 'order email html');
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 6. PAYMENT NOTIFICATIONS
-  // ─────────────────────────────────────────────────────────────
   it('6. Payment and payout notifications render ARU branding', () => {
     const payoutEmail = templates.payoutProcessedEmail('150000', 'NGN', 'processed', APP);
 
@@ -157,9 +136,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     inspectNoLegacyBranding(payoutCode.html, 'payout code html');
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 7. REFUND & DISPUTE NOTIFICATIONS
-  // ─────────────────────────────────────────────────────────────
   it('7. Dispute resolution notification renders ARU branding', () => {
     const disputeEmail = templates.disputeResolvedEmail(
       'DISP-1234',
@@ -174,9 +150,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     inspectNoLegacyBranding(disputeEmail.html, 'dispute html');
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 8. DESIGNER VERIFICATION NOTIFICATIONS
-  // ─────────────────────────────────────────────────────────────
   it('8. Designer verification approval and submission emails render ARU', () => {
     const approved = templates.brandVerificationApprovedEmail('Amara Atelier', APP);
     expect(approved.subject).toContain('is now verified on ARU');
@@ -218,9 +191,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     expect(nudge.html).toContain(LEGAL_ENTITY);
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 9. SENDER DISPLAY NAME CANONICALIZATION & ADDRESS PRESERVATION (WP-B5)
-  // ─────────────────────────────────────────────────────────────
   it('9. Sender display names upgrade legacy strings to ARU while preserving sender address and domain (all 13 WP-B5 criteria)', () => {
     const createConfig = (
       fromValue: string,
@@ -239,58 +209,46 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
       } as unknown as ConfigService;
     };
 
-    // 1. ARU sender display name becomes ARU
     const configA = resolveEmailConfig(createConfig('ARU <noreply@weaz.me>'));
     expect(configA.fromName).toBe('ARU');
     expect(configA.from).toBe('ARU <noreply@weaz.me>');
 
-    // 2. WEAZ sender display name becomes ARU
     const configB = resolveEmailConfig(createConfig('WEAZ <noreply@weaz.me>', 'WEAZ'));
     expect(configB.fromName).toBe('ARU');
     expect(configB.from).toBe('ARU <noreply@weaz.me>');
 
-    // 3. Known legacy Threadly display name becomes ARU
     const configC = resolveEmailConfig(createConfig('Threadly <noreply@weaz.me>'));
     expect(configC.fromName).toBe('ARU');
     expect(configC.from).toBe('ARU <noreply@weaz.me>');
 
-    // 4. Existing ARU display name remains unchanged
     const configD = resolveEmailConfig(createConfig('ARU <noreply@weaz.me>', 'ARU'));
     expect(configD.fromName).toBe('ARU');
     expect(configD.from).toBe('ARU <noreply@weaz.me>');
 
-    // 5. Sender address remains unchanged
     expect(configA.fromAddress).toBe('noreply@weaz.me');
     expect(configB.fromAddress).toBe('noreply@weaz.me');
     expect(configC.fromAddress).toBe('noreply@weaz.me');
     expect(configD.fromAddress).toBe('noreply@weaz.me');
 
-    // 6. Domain remains unchanged (weaz.me)
     expect(configA.fromAddress?.split('@')[1]).toBe('weaz.me');
     expect(configD.fromAddress?.split('@')[1]).toBe('weaz.me');
 
-    // 7. Reply-To remains unchanged
     expect(configA.replyTo).toBe('support@weaz.me');
     expect(configD.replyTo).toBe('support@weaz.me');
 
-    // 8. Legacy URLs remain unchanged
     const legacyUrl = 'https://weaz.me/legal/privacy-policy';
     expect(branding.toEmailHref(legacyUrl)).toBe(legacyUrl);
 
-    // 9. Android package ID remains unchanged
     const androidPackage = 'com.wiez.wiez';
     expect(androidPackage).toBe('com.wiez.wiez');
 
-    // 10. Historical records remain unchanged
     const historicalPayload = { action: 'LEGACY_MIGRATION', note: 'WEAZ account migrated' };
     expect(historicalPayload.note).toBe('WEAZ account migrated');
 
-    // 11. User-generated content remains unchanged (e.g. brand name with legacy token)
     const customBrandEmail = templates.brandVerificationApprovedEmail('Aru Vintage Co.', APP);
     expect(customBrandEmail.subject).toContain('"Aru Vintage Co." is now verified on ARU');
     expect(customBrandEmail.html).toContain('<strong>Aru Vintage Co.</strong> is now verified on ARU');
 
-    // 12. Malformed sender configuration is handled safely
     const malformedConfig = resolveEmailConfig(createConfig('not-a-valid-email'));
     expect(malformedConfig.fromAddress).toBeNull();
     expect(malformedConfig.from).toBe('not-a-valid-email');
@@ -298,7 +256,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
       'RESEND_FROM is configured but does not look like a valid email sender address.',
     );
 
-    // 13. Repeated normalization does not modify an already-normalized value
     const normalizedOnce = configA.from; // 'ARU <noreply@weaz.me>'
     const configRepeated = resolveEmailConfig(createConfig(normalizedOnce!));
     expect(configRepeated.from).toBe('ARU <noreply@weaz.me>');
@@ -306,9 +263,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     expect(configRepeated.fromAddress).toBe('noreply@weaz.me');
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 10. LEGAL FOOTER AND LINK INTEGRITY
-  // ─────────────────────────────────────────────────────────────
   it('10. Email shell renders Soteria Genesis Limited legal entity in the footer', () => {
     const shell = branding.renderEmailShell({
       appName: 'ARU',
@@ -321,9 +275,6 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
     expect(shell).toContain('Need help? Reply to this email and the ARU support team will help.');
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 11. ACCOUNT TRUST & LIFECYCLE NOTIFICATIONS
-  // ─────────────────────────────────────────────────────────────
   it('11. Account trust, suspension, reactivation, and team invite emails render ARU', () => {
     const suspended = templates.accountSuspendedEmail('Amara', 'Policy violation', APP);
     expect(suspended.subject).toContain('Your ARU account has been suspended');

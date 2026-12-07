@@ -173,9 +173,6 @@ export class ReviewsService {
     };
   }
 
-  // ──────────────────────────────────────────────
-  // CREATE REVIEW (BRD §10.1)
-  // ──────────────────────────────────────────────
   async createReview(
     userId: string,
     dto: CreateProductReviewDto,
@@ -184,7 +181,6 @@ export class ReviewsService {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.WRITE);
     const { productId, orderItemId, rating, title, content, mediaIds } = dto;
 
-    // 1. Load order item + order in one query
     const orderItem = await this.prisma.orderItem.findUnique({
       where: { id: orderItemId },
       include: {
@@ -196,7 +192,6 @@ export class ReviewsService {
       throw new BadRequestException(REVIEW_ERRORS.NOT_ELIGIBLE);
     }
 
-    // 2. Verify ownership + delivered status
     if (orderItem.order.buyerId !== userId) {
       throw new ForbiddenException(REVIEW_ERRORS.NOT_ELIGIBLE);
     }
@@ -207,7 +202,6 @@ export class ReviewsService {
       throw new BadRequestException(REVIEW_ERRORS.NOT_ELIGIBLE);
     }
 
-    // 3. Check for active review (userId, productId)
     const existingReview = await this.prisma.productReview.findFirst({
       where: {
         userId,
@@ -219,18 +213,14 @@ export class ReviewsService {
       throw new ConflictException(REVIEW_ERRORS.ALREADY_EXISTS);
     }
 
-    // 4. Dispute gate (SizingDispute)
     await this.checkDisputeGate(orderItemId);
 
-    // 4b. OD-FG-2: the owner and staff of the selling brand may not review it.
     await this.assertNotBrandInsider(userId, orderItem.brandId);
 
-    // 5. Validate media ownership + type
     if (mediaIds?.length) {
       await this.validateMedia(userId, mediaIds);
     }
 
-    // 6. Create the review with purchase snapshots
     let review;
     try {
       review = await this.prisma.productReview.create({
@@ -264,7 +254,6 @@ export class ReviewsService {
       `Review created: reviewId=${review.id} userId=${userId} productId=${productId}`,
     );
 
-    // 7. Enqueue aggregate recalculation (async, non-blocking)
     this.enqueueAggregateRecalc(productId, orderItem.brandId);
 
     this.observability.recordWrite({
@@ -276,9 +265,6 @@ export class ReviewsService {
     return this.mapReviewWithMedia(review, userId);
   }
 
-  // ──────────────────────────────────────────────
-  // UPDATE REVIEW (BRD §10.2)
-  // ──────────────────────────────────────────────
   async updateReview(
     userId: string,
     reviewId: string,
@@ -301,10 +287,8 @@ export class ReviewsService {
     }
     await this.assertNotBrandInsider(userId, review.brandId);
 
-    // Dispute gate on original orderItemId
     await this.checkDisputeGate(review.orderItemId);
 
-    // Validate media if updating
     if (dto.mediaIds?.length) {
       await this.validateMedia(userId, dto.mediaIds);
     }
@@ -331,7 +315,6 @@ export class ReviewsService {
       `Review updated: reviewId=${reviewId} ratingChanged=${ratingChanged}`,
     );
 
-    // Only recompute aggregates if rating changed
     if (ratingChanged) {
       this.enqueueAggregateRecalc(review.productId, review.brandId);
     }
@@ -368,9 +351,6 @@ export class ReviewsService {
     return this.mapReviewWithMedia(review, userId);
   }
 
-  // ──────────────────────────────────────────────
-  // DELETE REVIEW (BRD §10.3)
-  // ──────────────────────────────────────────────
   async deleteReview(userId: string, reviewId: string): Promise<void> {
     const startedAt = Date.now();
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.WRITE);
@@ -407,9 +387,6 @@ export class ReviewsService {
     });
   }
 
-  // ──────────────────────────────────────────────
-  // GET PRODUCT REVIEWS (BRD §14.1)
-  // ──────────────────────────────────────────────
   async getProductReviews(
     productId: string,
     query: ReviewQueryDto,
@@ -437,7 +414,6 @@ export class ReviewsService {
       ? buildReviewCursor(query.sort, items[items.length - 1])
       : null;
 
-    // Get cached aggregates from Product
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
       select: { avgRating: true, totalReviews: true, ratingBreakdown: true },
@@ -479,9 +455,6 @@ export class ReviewsService {
     return response;
   }
 
-  // ──────────────────────────────────────────────
-  // GET BRAND REVIEWS
-  // ──────────────────────────────────────────────
   async getBrandReviews(
     brandId: string,
     query: ReviewQueryDto,
@@ -551,15 +524,11 @@ export class ReviewsService {
     return response;
   }
 
-  // ──────────────────────────────────────────────
-  // HELPFUL VOTE (BRD §10.4)
-  // ──────────────────────────────────────────────
   async addHelpfulVote(userId: string, reviewId: string): Promise<void> {
     const startedAt = Date.now();
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.WRITE);
     const review = await this.findPublishedReview(reviewId);
 
-    // Don't let user vote on own review
     if (review.userId === userId) {
       throw new BadRequestException('Cannot vote on your own review');
     }
@@ -627,9 +596,6 @@ export class ReviewsService {
     });
   }
 
-  // ──────────────────────────────────────────────
-  // REPORT REVIEW (BRD §11.3)
-  // ──────────────────────────────────────────────
   async reportReview(
     userId: string,
     reviewId: string,
@@ -677,9 +643,6 @@ export class ReviewsService {
     });
   }
 
-  // ──────────────────────────────────────────────
-  // BRAND REPLY (BRD §4.7)
-  // ──────────────────────────────────────────────
   async replyToReview(
     brandId: string,
     reviewId: string,
@@ -738,9 +701,6 @@ export class ReviewsService {
     return this.mapReviewWithMedia(updated);
   }
 
-  // ──────────────────────────────────────────────
-  // ADMIN MODERATION (BRD §11.4)
-  // ──────────────────────────────────────────────
   async adminModerateReview(
     adminId: string,
     reviewId: string,
@@ -762,7 +722,6 @@ export class ReviewsService {
 
     switch (dto.action) {
       case ModerationAction.KEEP:
-        // No status change, just acknowledge
         break;
 
       case ModerationAction.HIDE:
@@ -868,9 +827,6 @@ export class ReviewsService {
     return { status: 'OK' };
   }
 
-  // ──────────────────────────────────────────────
-  // ADMIN LIST REVIEWS
-  // ──────────────────────────────────────────────
   async adminGetReviews(query: ReviewQueryDto & { status?: string }) {
     const startedAt = Date.now();
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.ADMIN_MODERATION);
@@ -922,9 +878,6 @@ export class ReviewsService {
     return response;
   }
 
-  // ──────────────────────────────────────────────
-  // ADMIN GET REPORTS
-  // ──────────────────────────────────────────────
   async adminGetReports(query: { cursor?: string; limit?: number }) {
     const startedAt = Date.now();
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.ADMIN_MODERATION);
@@ -972,9 +925,6 @@ export class ReviewsService {
     return response;
   }
 
-  // ──────────────────────────────────────────────
-  // AGGREGATE RECALCULATION (BRD §7)
-  // ──────────────────────────────────────────────
   async recalculateProductAggregate(productId: string): Promise<void> {
     const startedAt = Date.now();
     const stats = await this.prisma.productReview.aggregate({
@@ -1589,7 +1539,6 @@ export class ReviewsService {
     },
   ) {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.CAPTURE);
-    // Reviews come from orders: every role that may read orders sees them.
     const brandId = await this.resolveBrandIdForUser(
       userId,
       BRAND_PERMISSIONS.ORDERS_READ,
@@ -1633,7 +1582,6 @@ export class ReviewsService {
     dto: ReportReviewDto,
   ) {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.CAPTURE);
-    // Reporting speaks for the brand to customers: the reply permission.
     const brandId = await this.resolveBrandIdForUser(
       userId,
       BRAND_PERMISSIONS.MESSAGES_REPLY,
@@ -2017,16 +1965,7 @@ export class ReviewsService {
     return this.mapLifecycleReview(updated, adminId);
   }
 
-  // ──────────────────────────────────────────────
-  // PRIVATE HELPERS
-  // ──────────────────────────────────────────────
 
-  /**
-   * The brand whose reviews the actor works on: their own brand, otherwise the
-   * one membership that carries `permission` under the canonical brand rule
-   * (role defaults, grants, suspended-owner restriction). Several qualifying
-   * memberships are refused rather than guessed.
-   */
   private async resolveBrandIdForUser(
     userId: string,
     permission: BrandPermissionCode,
@@ -2475,11 +2414,6 @@ export class ReviewsService {
     return Number.isFinite(value) && value > 0 ? value : 24;
   }
 
-  /**
-   * OD-FG-2: the owner and ACTIVE or SUSPENDED staff of a brand may not
-   * review it. Applied to writing AND editing a review, so a buyer who later
-   * joins the brand cannot re-rate an older review from the inside.
-   */
   private async assertNotBrandInsider(
     userId: string,
     brandId: string | null | undefined,
@@ -2514,7 +2448,6 @@ export class ReviewsService {
     userId: string,
     mediaIds: string[],
   ): Promise<void> {
-    // Check for duplicates
     if (new Set(mediaIds).size !== mediaIds.length) {
       throw new BadRequestException('Duplicate media IDs are not allowed');
     }
@@ -2597,7 +2530,6 @@ export class ReviewsService {
   }
 
   private enqueueAggregateRecalc(productId: string, brandId: string): void {
-    // Fire-and-forget — don't block user writes
     this.aggregateQueue
       .enqueueProductAggregate(productId)
       .catch((err) =>

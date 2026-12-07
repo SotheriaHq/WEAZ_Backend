@@ -44,7 +44,6 @@ export class BrandAccessService {
     return (await this.resolveBrand(brandIdOrOwnerId)).id;
   }
 
-  /** Resolve Brand table id + owner user id from either identifier. */
   async resolveBrandContext(
     brandIdOrOwnerId: string,
   ): Promise<{ brandId: string; ownerId: string }> {
@@ -158,11 +157,6 @@ export class BrandAccessService {
     }
   }
 
-  /**
-   * Owner-only gate that also returns resolved Brand.id + owner User.id.
-   * Use when legacy services still key off owner user id while path params
-   * may be either Brand UUID or owner user id.
-   */
   async assertBrandOwnerAndResolve(
     userId: string,
     brandIdOrOwnerId: string,

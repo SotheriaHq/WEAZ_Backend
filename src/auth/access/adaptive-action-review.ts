@@ -4,7 +4,6 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const amount = (value: unknown) => typeof value === 'string' && /^\d{1,10}(?:\.\d{1,2})?$/.test(value) ? value : undefined;
 
-/** Public verification summary: whitelist server-approved fields, never echo request bodies. */
 export function adaptiveActionReview(operation: AdaptiveOperation) {
   const action = operation.policy.action;
   if (action === 'brand.billing.change' && operation.route.endsWith('/checkout')) {

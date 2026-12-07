@@ -3,13 +3,11 @@ import { ownerInGoodStandingSqlFor } from '../../brands/permissions/owner-standi
 import { eligibleProductSql } from '../eligibility/market-eligibility';
 import { marketPlan } from './market-read-plans';
 
-/** A product's captured cover or gallery file, at its captured asset version. */
 export interface MarketMediaCover {
   readonly fileId: string;
   readonly assetVersion: number;
   readonly productId: string;
 }
-/** A brand owner's profile logo; `brandId` also requires that store to be open. */
 export interface MarketMediaLogo {
   readonly fileId: string;
   readonly ownerId: string;
@@ -19,18 +17,14 @@ export interface MarketMediaCandidates {
   readonly asOf: Date;
   readonly covers: readonly MarketMediaCover[];
   readonly logos: readonly MarketMediaLogo[];
-  /** Files whose parent authority is proven entirely by the guard rows. */
   readonly guardedFileIds: readonly string[];
-  /** Server-owned parent revalidation, evaluated in the same snapshot. */
   readonly guard: Prisma.Sql | null;
-  /** The guard's text does not depend on user filters, so its plan is reused. */
   readonly reusablePlan?: boolean;
 }
 export interface MarketMediaFileRow {
   readonly id: string;
   readonly s3Key: string;
   readonly assetVersion: number;
-  /** Products that currently prove this exact file version, and its owners. */
   readonly productIds: readonly string[];
   readonly ownerIds: readonly string[];
 }
@@ -46,13 +40,6 @@ export interface MarketMediaAuthorityRow {
   readonly variants: readonly MarketMediaVariantRow[];
 }
 
-/**
- * Parent revalidation, current files and their variants in one statement, so
- * all three share one snapshot and cost one round trip. A file row names every
- * product and owner that proves it: the caller grants a file only for a parent
- * that the guard also returned, never because some other row uses that file.
- * Lists travel as single parameters, so the text does not grow with the page.
- */
 export function marketMediaAuthoritySql(
   input: MarketMediaCandidates,
   maxFiles: number,

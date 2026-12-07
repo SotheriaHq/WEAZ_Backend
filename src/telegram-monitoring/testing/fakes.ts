@@ -1,4 +1,3 @@
-/* Test-only fakes for the telegram-monitoring specs. Not imported by runtime code. */
 import { TelegramMonitoringConfig } from '../telegram-monitoring.config';
 
 export const VALID_TOKEN = '1234567890:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
@@ -18,7 +17,6 @@ export function fakeConfig(
   return new TelegramMonitoringConfig(configService);
 }
 
-/** Minimal in-memory Redis covering the commands this module uses. */
 export class FakeRedis {
   strings = new Map<string, string>();
   hashes = new Map<string, Map<string, string>>();

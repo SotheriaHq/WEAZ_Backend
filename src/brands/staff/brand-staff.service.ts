@@ -401,8 +401,6 @@ export class BrandStaffService {
       throw new BadRequestException('Only pending invites can be cancelled');
     }
 
-    // Conditional on PENDING: an acceptance that committed after the read
-    // above must not be relabelled CANCELLED while its membership stays active.
     const updated = await withSecurityTransaction(this.prisma, async (tx) => {
       const cancelled = await tx.brandStaffInvite.updateMany({
         where: { id: invite.id, status: BrandStaffInviteStatus.PENDING },
@@ -474,10 +472,6 @@ export class BrandStaffService {
     }
 
     return withSecurityTransaction(this.prisma, async (tx) => {
-      // Claim first, with the same predicate the checks above used. An owner
-      // cancelling the invite (or it expiring) between those checks and this
-      // write must win; a claim that touches no row rolls the whole
-      // acceptance back, so no membership is created.
       const acceptedAt = new Date();
       const claimed = await tx.brandStaffInvite.updateMany({
         where: {
@@ -576,7 +570,6 @@ export class BrandStaffService {
       );
     }
 
-    // Same rule as cancel: only a still-pending invite can be rejected.
     const updated = await withSecurityTransaction(this.prisma, async (tx) => {
       const rejected = await tx.brandStaffInvite.updateMany({
         where: { id: invite.id, status: BrandStaffInviteStatus.PENDING },

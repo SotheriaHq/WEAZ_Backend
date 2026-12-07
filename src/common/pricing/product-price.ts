@@ -15,7 +15,6 @@ export interface ResolvedProductPrice {
   nextChangeAt: Date | null;
 }
 
-/** One captured clock and decimal arithmetic for display, writes and ordering. */
 export function resolveProductPrice(
   input: ProductPriceInput,
   now = new Date(),
@@ -34,7 +33,6 @@ export function resolveProductPrice(
     try {
       sale = new Prisma.Decimal(input.salePrice);
     } catch {
-      // Malformed promotion metadata cannot change a valid catalogue price.
       sale = null;
     }
   }
@@ -58,8 +56,6 @@ export function resolveProductPrice(
     validSale &&
     (start === null || start <= time) &&
     (end === null || end >= time);
-  // Existing sale windows include their ending millisecond. A price cursor or
-  // cache must expire before using that price in a later window.
   const nextTime = !validSale
     ? null
     : start !== null && start > time

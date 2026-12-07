@@ -55,7 +55,6 @@ async function main() {
       } finally {
         await client.query('ROLLBACK');
         await client.query('SET search_path TO public');
-        // Only the random schema created by this process is ever removed.
         await client.query(`DROP SCHEMA "${schema}" CASCADE`);
       }
     }

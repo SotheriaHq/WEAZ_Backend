@@ -7,7 +7,6 @@ import {
 } from 'src/content-integrity/content-review-copy';
 import { wiezGreeting } from './wiez-voice';
 
-/** What the content-review copy needs, read from any (old or new) payload. */
 function contentReviewCopyInput(n: any): ContentReviewCopyInput {
   const payload = (n?.payload ?? {}) as Record<string, unknown>;
   const text = (value: unknown) =>
@@ -45,7 +44,6 @@ const NT_VERIFICATION_INFO_REQUESTED =
 const NT_VERIFICATION_INFO_RESUBMITTED =
   'VERIFICATION_INFO_RESUBMITTED' as NotificationType;
 const NT_VERIFICATION_APPROVED = 'VERIFICATION_APPROVED' as NotificationType;
-// The visit — the last step of verification.
 const NT_VERIFICATION_PHYSICAL_REQUIRED =
   'VERIFICATION_PHYSICAL_REQUIRED' as NotificationType;
 const NT_VERIFICATION_VISIT_PROPOSED =
@@ -194,10 +192,6 @@ const formatCustomOrderCode = (customOrderId: unknown) => {
   return `#CO-${customOrderId.slice(0, 8).toUpperCase()}`;
 };
 
-/**
- * Human-readable reason for an admin-review nudge. Returns null for unknown /
- * free-text reasons so the copy falls back to a clean generic line.
- */
 const describeAdminReviewReason = (reason: unknown): string | null => {
   switch (String(reason || '').toUpperCase()) {
     case 'STALE_OPERATIONAL_STATUS':
@@ -272,12 +266,7 @@ const toContentLabel = (targetType: unknown): string => {
 export interface NotificationConfig {
   type: NotificationType;
   schema: Joi.ObjectSchema;
-  /** The inbox line (and the push body when there is no `pushFormatter`). */
   formatter: (notification: any) => string;
-  /**
-   * A short push body for types whose inbox line is long. A lock screen shows
-   * two lines; the full story belongs in the inbox the push opens.
-   */
   pushFormatter?: (notification: any) => string;
 }
 
@@ -296,11 +285,9 @@ export class NotificationRegistry {
     return Array.from(this.configs.keys());
   }
 
-  // Pre-register existing types
   static createDefault(): NotificationRegistry {
     const registry = new NotificationRegistry();
 
-    // LOGIN
     registry.register({
       type: NotificationType.LOGIN,
       schema: Joi.object({
@@ -331,21 +318,18 @@ export class NotificationRegistry {
       },
     });
 
-    // LOGOUT
     registry.register({
       type: NotificationType.LOGOUT,
       schema: Joi.object({}),
       formatter: () => 'You logged out',
     });
 
-    // LOGOUT_ALL
     registry.register({
       type: NotificationType.LOGOUT_ALL,
       schema: Joi.object({}),
       formatter: () => 'You logged out from all devices',
     });
 
-    // SIGNUP
     registry.register({
       type: NotificationType.SIGNUP,
       schema: Joi.object({
@@ -366,14 +350,12 @@ export class NotificationRegistry {
           return 'Your email is verified. Your account is now secured and ready.';
         }
         if (n.payload?.action === 'VERIFY_EMAIL') {
-          // Never put the code here: push text is visible on the lock screen.
           return 'Verify your email to enjoy ARU. Your code is in your inbox.';
         }
         return 'Welcome! Your account was created';
       },
     });
 
-    // ORDER_PLACED
     registry.register({
       type: NotificationType.ORDER_PLACED,
       schema: Joi.object({
@@ -405,7 +387,6 @@ export class NotificationRegistry {
       },
     });
 
-    // ORDER_STATUS_UPDATED
     registry.register({
       type: NotificationType.ORDER_STATUS_UPDATED,
       schema: Joi.object({
@@ -465,8 +446,6 @@ export class NotificationRegistry {
       },
     });
 
-    // ORDER_FULFILLMENT_REMINDER — escalating brand nudge to move an unshipped
-    // paid order forward. In-app + push only (kept out of the email default set).
     registry.register({
       type: NotificationType.ORDER_FULFILLMENT_REMINDER,
       schema: Joi.object({
@@ -491,8 +470,6 @@ export class NotificationRegistry {
       },
     });
 
-    // ORDER_FULFILLMENT_OVERDUE — SLA breach: escalation to admin/brand, or an
-    // auto-cancel+refund notice to the buyer. In-app + push only.
     registry.register({
       type: NotificationType.ORDER_FULFILLMENT_OVERDUE,
       schema: Joi.object({
@@ -508,14 +485,12 @@ export class NotificationRegistry {
         if (n.payload?.message) return n.payload.message;
         const orderCode = formatOrderCode(n.payload?.orderId);
         if (n.payload?.autoCancelled) {
-          // The refund is confirmed later by the payment provider, with its own notice.
           return `Order ${orderCode} passed its fulfilment window and was cancelled. Your refund is being processed with the payment provider. Tap for the details.`;
         }
         return `👀 Order ${orderCode} is overdue and needs a look — no dispatch within the fulfilment window yet. Tap to review.`;
       },
     });
 
-    // BAG_ITEM_ADDED
     registry.register({
       type: NT_BAG_ITEM_ADDED,
       schema: Joi.object({
@@ -525,9 +500,6 @@ export class NotificationRegistry {
         productName: Joi.string().optional(),
         productNames: Joi.array().items(Joi.string()).optional(),
         brandName: Joi.string().optional(),
-        // The brand the row links to. Without an id the brand name can only be
-        // printed, not opened — and the payload is stripped of unknown keys, so
-        // it has to be declared here to survive validation.
         brandId: Joi.string().optional(),
         collectionId: Joi.string().optional(),
         collectionName: Joi.string().optional(),
@@ -576,7 +548,6 @@ export class NotificationRegistry {
       },
     });
 
-    // BAG_CHECKOUT_REMINDER
     registry.register({
       type: NT_BAG_CHECKOUT_REMINDER,
       schema: Joi.object({
@@ -609,7 +580,6 @@ export class NotificationRegistry {
       },
     });
 
-    // FOLLOW (legacy -> Patch copy)
     registry.register({
       type: NotificationType.FOLLOW,
       schema: Joi.object({
@@ -623,7 +593,6 @@ export class NotificationRegistry {
       },
     });
 
-    // COMMENT
     registry.register({
       type: NotificationType.COMMENT,
       schema: Joi.object({
@@ -658,7 +627,6 @@ export class NotificationRegistry {
       },
     });
 
-    // THREAD
     registry.register({
       type: NotificationType.THREAD,
       schema: Joi.object({
@@ -700,7 +668,6 @@ export class NotificationRegistry {
       },
     });
 
-    // PATCH
     registry.register({
       type: NotificationType.PATCH,
       schema: Joi.object({
@@ -715,7 +682,6 @@ export class NotificationRegistry {
       formatter: (n: any) => {
         const actorName = formatActorDisplayName(n.actor, null);
         const action = n.payload?.action;
-        // Requester (buyer) confirmation of their own patch (user-to-brand)
         if (action === 'USER_PATCH_CONFIRMED') {
           const brandName =
             (typeof n.payload?.brandName === 'string' && n.payload.brandName) ||
@@ -723,7 +689,6 @@ export class NotificationRegistry {
             'this brand';
           return `You have successfully patched on ${brandName}. Keep shopping and patching.`;
         }
-        // Profile patch (user-to-brand)
         if (action === 'PROFILE_PATCHED') {
           return actorName
             ? `${actorName} patched on your profile`
@@ -734,13 +699,11 @@ export class NotificationRegistry {
             ? `${actorName} unpatched from your profile`
             : 'A user unpatched your profile';
         }
-        // Collection collab (brand-to-collection)
         if (action === 'COLLECTION_COLLAB') {
           return actorName
             ? `${actorName} collabed your collection`
             : 'Your collection received a collab';
         }
-        // Fallback for legacy payloads
         const targetType = n.payload?.target?.type;
         const patchLabel = targetType === 'USER' ? 'profile' : 'collection';
         return actorName
@@ -749,7 +712,6 @@ export class NotificationRegistry {
       },
     });
 
-    // PRIVATE ACCESS REQUESTED
     registry.register({
       type: NotificationType.PRIVATE_ACCESS_REQUESTED,
       schema: Joi.object({
@@ -764,7 +726,6 @@ export class NotificationRegistry {
       },
     });
 
-    // PRIVATE ACCESS APPROVED
     registry.register({
       type: NotificationType.PRIVATE_ACCESS_APPROVED,
       schema: Joi.object({
@@ -781,7 +742,6 @@ export class NotificationRegistry {
       },
     });
 
-    // PRIVATE ACCESS REJECTED
     registry.register({
       type: NotificationType.PRIVATE_ACCESS_REJECTED,
       schema: Joi.object({
@@ -799,7 +759,6 @@ export class NotificationRegistry {
       },
     });
 
-    // PRIVATE ACCESS REVOKED
     registry.register({
       type: NotificationType.PRIVATE_ACCESS_REVOKED,
       schema: Joi.object({
@@ -809,7 +768,6 @@ export class NotificationRegistry {
       formatter: () => 'Your access to a private collection was revoked',
     });
 
-    // COLLECTION_UPLOAD
     registry.register({
       type: NotificationType.COLLECTION_UPLOAD,
       schema: Joi.object({
@@ -835,7 +793,6 @@ export class NotificationRegistry {
       },
     });
 
-    // PRODUCT_UPLOAD
     registry.register({
       type: NotificationType.PRODUCT_UPLOAD,
       schema: Joi.object({
@@ -902,7 +859,6 @@ export class NotificationRegistry {
       },
     });
 
-    // COLLECTION_DELETED (informational, no action link)
     registry.register({
       type: NotificationType.COLLECTION_DELETED,
       schema: Joi.object({
@@ -910,14 +866,12 @@ export class NotificationRegistry {
         message: Joi.string().optional(),
       }),
       formatter: (n: any) => {
-        // Use custom message if provided, otherwise default
         if (n.payload?.message) return n.payload.message;
         const name = n.payload?.collectionName || 'Collection';
         return `${name} has been successfully deleted`;
       },
     });
 
-    // BRAND_PATCH_REQUEST
     registry.register({
       type: NotificationType.BRAND_PATCH_REQUEST,
       schema: Joi.object({
@@ -929,7 +883,6 @@ export class NotificationRegistry {
       },
     });
 
-    // BRAND_PATCH_ACCEPTED
     registry.register({
       type: NotificationType.BRAND_PATCH_ACCEPTED,
       schema: Joi.object({
@@ -941,7 +894,6 @@ export class NotificationRegistry {
       },
     });
 
-    // BRAND_PATCH_REJECTED
     registry.register({
       type: NotificationType.BRAND_PATCH_REJECTED,
       schema: Joi.object({
@@ -953,14 +905,6 @@ export class NotificationRegistry {
       },
     });
 
-    /*
-      BRAND_BALANCE_ADJUSTED
-
-      Raised when ARU refunds a shopper money the brand had already been paid,
-      and again when later earnings pay that debt down. Both directions are
-      announced: a brand discovering either by noticing its balance is short is
-      the failure this exists to prevent.
-    */
     registry.register({
       type: NotificationType.BRAND_BALANCE_ADJUSTED,
       schema: Joi.object({
@@ -988,7 +932,6 @@ export class NotificationRegistry {
       },
     });
 
-    // CONTRIBUTION_REQUEST
     registry.register({
       type: NotificationType.CONTRIBUTION_REQUEST,
       schema: Joi.object({
@@ -1001,7 +944,6 @@ export class NotificationRegistry {
       },
     });
 
-    // CONTRIBUTION_ACCEPTED
     registry.register({
       type: NotificationType.CONTRIBUTION_ACCEPTED,
       schema: Joi.object({
@@ -1014,7 +956,6 @@ export class NotificationRegistry {
       },
     });
 
-    // CONTRIBUTION_REJECTED
     registry.register({
       type: NotificationType.CONTRIBUTION_REJECTED,
       schema: Joi.object({
@@ -1027,7 +968,6 @@ export class NotificationRegistry {
       },
     });
 
-    // SIZE_FIT_UPDATE_REMINDER
     registry.register({
       type: NT_SIZE_FIT_UPDATE_REMINDER,
       schema: Joi.object({
@@ -1039,7 +979,6 @@ export class NotificationRegistry {
         'Time to update your custom size/fits profile.(recommended every 2 weeks)',
     });
 
-    // SIZE_FIT_SHARED
     registry.register({
       type: NT_SIZE_FIT_SHARED,
       schema: Joi.object({
@@ -1051,7 +990,6 @@ export class NotificationRegistry {
         n.payload?.message || 'A size fitting profile was shared with you',
     });
 
-    // SIZE_FIT_SHARE_REQUEST
     registry.register({
       type: NT_SIZE_FIT_SHARE_REQUEST,
       schema: Joi.object({
@@ -1066,7 +1004,6 @@ export class NotificationRegistry {
       },
     });
 
-    // SIZE_FIT_SHARE_APPROVED
     registry.register({
       type: NT_SIZE_FIT_SHARE_APPROVED,
       schema: Joi.object({
@@ -1077,7 +1014,6 @@ export class NotificationRegistry {
         n.payload?.message || 'Your size fit share request was approved',
     });
 
-    // SIZE_FIT_SHARE_REJECTED
     registry.register({
       type: NT_SIZE_FIT_SHARE_REJECTED,
       schema: Joi.object({
@@ -1088,7 +1024,6 @@ export class NotificationRegistry {
         n.payload?.message || 'Your size fit share request was rejected',
     });
 
-    // SIZE_FIT_RESHARED
     registry.register({
       type: NT_SIZE_FIT_RESHARED,
       schema: Joi.object({
@@ -1100,7 +1035,6 @@ export class NotificationRegistry {
         n.payload?.message || 'Your size fitting profile was shared again',
     });
 
-    // TAG_MENTION
     registry.register({
       type: NT_TAG_MENTION,
       schema: Joi.object({
@@ -1125,7 +1059,6 @@ export class NotificationRegistry {
       },
     });
 
-    // ITEM_FEATURED
     registry.register({
       type: NT_ITEM_FEATURED,
       schema: Joi.object({
@@ -1144,7 +1077,6 @@ export class NotificationRegistry {
       },
     });
 
-    // FEATURED_AUTO_REMOVED
     registry.register({
       type: NT_FEATURED_AUTO_REMOVED,
       schema: Joi.object({
@@ -1167,7 +1099,6 @@ export class NotificationRegistry {
       },
     });
 
-    // VERIFICATION_SUBMITTED
     registry.register({
       type: NT_VERIFICATION_SUBMITTED,
       schema: Joi.object({
@@ -1179,7 +1110,6 @@ export class NotificationRegistry {
       formatter: () => 'Your verification request was submitted',
     });
 
-    // VERIFICATION_IN_REVIEW
     registry.register({
       type: NT_VERIFICATION_IN_REVIEW,
       schema: Joi.object({
@@ -1190,7 +1120,6 @@ export class NotificationRegistry {
       formatter: () => 'Your verification request is now under review',
     });
 
-    // VERIFICATION_INFO_REQUESTED
     registry.register({
       type: NT_VERIFICATION_INFO_REQUESTED,
       schema: Joi.object({
@@ -1203,7 +1132,6 @@ export class NotificationRegistry {
         'More information is needed to continue your verification review',
     });
 
-    // VERIFICATION_INFO_RESUBMITTED
     registry.register({
       type: NT_VERIFICATION_INFO_RESUBMITTED,
       schema: Joi.object({
@@ -1217,7 +1145,6 @@ export class NotificationRegistry {
           : 'Requested verification updates were submitted',
     });
 
-    // VERIFICATION_APPROVED
     registry.register({
       type: NT_VERIFICATION_APPROVED,
       schema: Joi.object({
@@ -1228,15 +1155,6 @@ export class NotificationRegistry {
       formatter: () => 'Your brand verification was approved',
     });
 
-    /*
-      The visit.
-
-      Document approval no longer means verified, so the brand hears that the
-      paperwork passed and a visit is what is left — and then hears each beat of
-      arranging it. Every one of these carries `targetUrl`, because a
-      notification about an appointment the reader has to answer is useless if
-      it does not land them on the answer.
-    */
     registry.register({
       type: NT_VERIFICATION_PHYSICAL_REQUIRED,
       schema: Joi.object({
@@ -1246,13 +1164,6 @@ export class NotificationRegistry {
         documentsApprovedAt: Joi.string().optional(),
         targetUrl: Joi.string().optional(),
       }),
-      /*
-        Says what passed AND what happens next (owner, Nov 2026: "we are
-        supposed to move to the next which is physical, but the system did not
-        indicate like a next phase thing"). The brand does nothing until an
-        agent proposes times, so the next step is to expect them.
-      */
-      // Free brands also hear they may choose a live video call instead.
       formatter: (n: any) =>
         n?.payload?.videoCallAllowed === true
           ? 'Your brand documents are approved. Last step: a short physical verification visit, or a live video call if you prefer — we’ll send you times to choose from in ARU.'
@@ -1318,14 +1229,6 @@ export class NotificationRegistry {
           : 'The brand asked for a different visit time',
     });
 
-    /*
-      The agent's answer to a reschedule request.
-
-      Asking for another time is a QUESTION, and before these the brand heard
-      nothing back — they asked and the screen went quiet. Accepting confirms
-      their pick; declining postpones with no date, which has to say so plainly
-      rather than leave a confirmed-looking appointment on the screen.
-    */
     registry.register({
       type: NT_VERIFICATION_VISIT_RESCHEDULE_ACCEPTED,
       schema: Joi.object({
@@ -1353,10 +1256,6 @@ export class NotificationRegistry {
           : 'Your verification visit is postponed. New times will be offered.',
     });
 
-    /*
-      Reminders. The slot is stored, so neither side has to remember it.
-      One payload serves both audiences; `targetUrl` is what differs.
-    */
     registry.register({
       type: NT_VERIFICATION_VISIT_REMINDER,
       schema: Joi.object({
@@ -1446,7 +1345,6 @@ export class NotificationRegistry {
           : 'Your verification visit did not pass',
     });
 
-    // To the agent, not the brand.
     registry.register({
       type: NT_VERIFICATION_VISIT_ASSIGNED,
       schema: Joi.object({
@@ -1461,7 +1359,6 @@ export class NotificationRegistry {
           : 'A verification visit was assigned to you',
     });
 
-    // To the agent: a free brand asked for a video call instead of a visit.
     registry.register({
       type: NT_VERIFICATION_VIDEO_CALL_REQUESTED,
       schema: Joi.object({
@@ -1477,7 +1374,6 @@ export class NotificationRegistry {
           : 'A brand asked for a video call instead of a visit. Send call times with a link.',
     });
 
-    // VERIFICATION_REJECTED
     registry.register({
       type: NT_VERIFICATION_REJECTED,
       schema: Joi.object({
@@ -1490,7 +1386,6 @@ export class NotificationRegistry {
       formatter: () => 'Your brand verification was rejected',
     });
 
-    // VERIFICATION_CANCELLED
     registry.register({
       type: NT_VERIFICATION_CANCELLED,
       schema: Joi.object({
@@ -1501,7 +1396,6 @@ export class NotificationRegistry {
       formatter: () => 'Your verification request was cancelled',
     });
 
-    // VERIFICATION_CANCELLED_ADMIN
     registry.register({
       type: NT_VERIFICATION_CANCELLED_ADMIN,
       schema: Joi.object({
@@ -1723,9 +1617,6 @@ export class NotificationRegistry {
 
     registry.register({
       type: NT_CUSTOM_ORDER_EXTENSION_REQUESTED,
-      // Payloads are validated with `stripUnknown`, so anything the clients need
-      // to route on has to be declared here or it is silently dropped. The
-      // request id is what lets a tap land on the decision screen.
       schema: Joi.object({
         customOrderId: Joi.string().required(),
         requestId: Joi.string().optional(),
@@ -1853,14 +1744,6 @@ export class NotificationRegistry {
         `A dispute was opened on ${formatCustomOrderCode(n.payload?.customOrderId)} — let's get it sorted.`,
     });
 
-    /*
-      The dispute queue's own notifications.
-
-      Every key a formatter reads has to be DECLARED here: payloads are
-      validated with `stripUnknown`, so an undeclared field is silently dropped
-      and the message falls back to its generic sentence. That is exactly what
-      happened to `CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED`'s `reason` above.
-    */
     registry.register({
       type: NT_CUSTOM_ORDER_DISPUTE_UNCLAIMED,
       schema: Joi.object({
@@ -1976,9 +1859,6 @@ export class NotificationRegistry {
       type: NT_CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED,
       schema: Joi.object({
         customOrderId: Joi.string().required(),
-        // The formatter has always read `reason`, but it was not declared, so
-        // `stripUnknown` removed it and every one of these read as the generic
-        // sentence.
         reason: Joi.string().optional(),
         requestId: Joi.string().optional(),
         targetUrl: Joi.string().optional(),
@@ -2080,8 +1960,6 @@ export class NotificationRegistry {
               ? n.payload.message.trim()
               : '';
           if (detailed) return detailed;
-          // An older or partial payload gets the same voice, never
-          // "Content review status updated".
           return contentReviewInboxMessage(type, contentReviewCopyInput(n));
         },
         pushFormatter: (n: any) =>

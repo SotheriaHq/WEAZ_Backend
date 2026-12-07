@@ -64,7 +64,6 @@ export class DesignResponseMapper {
       designId,
       entityType: 'DESIGN',
       legacyCollectionId,
-      // Compatibility for clients that still resolve collection-backed design IDs.
       collectionId: legacyCollectionId ?? designId,
       type: source.type,
       audience: source.audience ?? source.type,
@@ -114,7 +113,6 @@ export class DesignResponseMapper {
       designId,
       entityType: 'DESIGN',
       legacyCollectionId,
-      // Compatibility for existing mobile/web clients during migration.
       collectionId: legacyCollectionId,
       type: source.type,
       audience: source.audience ?? source.type,

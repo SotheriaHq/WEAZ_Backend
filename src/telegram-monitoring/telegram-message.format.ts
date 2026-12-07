@@ -24,7 +24,6 @@ export type RenderableMessage = {
   title: string;
   summary?: string | null;
   fields?: MessageField[];
-  /** Extra headed groups rendered after `fields`, e.g. Request / Error. */
   sections?: Array<{ heading: string; fields: MessageField[] }>;
   identity?: UserIdentity | null;
   timeline?: TimelineEntry[];
@@ -39,7 +38,6 @@ export type RenderOptions = {
 const MAX_VALUE_LENGTH = 300;
 const SAFE_LINK_HOSTS = ['sentry.io', 'weaz.me', 'wiez.com', 'weaz.com'];
 
-/** Strip control characters and collapse whitespace; cap the length. */
 export function cleanText(value: unknown, max = MAX_VALUE_LENGTH): string {
   const text = String(value ?? '')
     // eslint-disable-next-line no-control-regex
@@ -49,11 +47,6 @@ export function cleanText(value: unknown, max = MAX_VALUE_LENGTH): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/**
- * Only https links on known hosts (and their subdomains, e.g. an org's
- * `<org>.sentry.io`) may appear in a message. Anything else is dropped rather
- * than shown, so a forged payload cannot plant a phishing link in the chat.
- */
 export function safeUrl(
   raw: unknown,
   allowedHosts: string[] = SAFE_LINK_HOSTS,
@@ -73,7 +66,6 @@ export function safeUrl(
   return allowed ? url.toString() : null;
 }
 
-/** First 8 chars of an id: enough to search for, too short to be the whole key. */
 export function shortId(value: string | null | undefined): string {
   const text = cleanText(value ?? '', 64);
   return text ? text.slice(0, 8) : 'n/a';

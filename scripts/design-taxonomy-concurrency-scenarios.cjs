@@ -27,7 +27,6 @@ module.exports=async function verifyDesignTaxonomy({prisma,suggestions,categorie
   cases.push('26 competing category/garment-type proposals create one pair identity, with no public category or garment type');
   const dimension=await prisma.filterDimension.create({data:{id:randomUUID(),slug:randomUUID(),name:'Design test detail',appliesTo:['COLLECTION']}});
   const detail=await prisma.filterValue.create({data:{id:randomUUID(),dimensionId:dimension.id,slug:'daywear',name:'Daywear'}});
-  // A design cannot publish without a custom-order setup, so every fixture design has one.
   const draft=async(suggestionId=proposal.id)=>{
     const started=await designs.initializeDesignUpload(owner,{draftOnly:true,title:'Day jacket',type:'FEMALE',tags:['daywear'],filterValueIds:[detail.id],pendingCategorySuggestionId:suggestionId});
     await prisma.customOrderConfiguration.create({data:{brandId,sourceType:'DESIGN',sourceId:started.designId,title:'Taxonomy fixture',fabricRuleBasisId:fabricBasis.id,baseProductionCharge:100,fabricCostPerYard:0,productionLeadDays:1,deliveryMinDays:1,deliveryMaxDays:2,deliveryScope:'LOCAL',revisionPolicy:'Fixture',returnPolicy:'Fixture',defectPolicy:'Fixture',fabricSourcingMode:'BRAND_SOURCED'}});

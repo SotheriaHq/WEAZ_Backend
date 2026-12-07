@@ -23,19 +23,6 @@ type EnqueueCustomOrderNotificationParams = {
   payload?: Record<string, unknown>;
   target?: NotificationTarget;
   dedupeMs?: number;
-  /**
-   * Opt-in insert-time dedupe for repeating reminders.
-   *
-   * `dedupeMs` alone never deduplicated outbox notifications: the dispatcher
-   * hands each row to the notification service with a durable
-   * `notificationId`, and durable ids deliberately skip the semantic dedupe
-   * window, so every cron tick produced a fresh notification (WIEZ-P02-0001).
-   * When `dedupeMatch` is set together with `dedupeMs`, a recipient is skipped
-   * if an outbox row for the same order, type and recipient whose payload
-   * contains these stable fields was created inside the window. List only
-   * fields that identify the reminder (status, reason, dispute id), never
-   * counters such as hoursWaiting that change on every tick.
-   */
   dedupeMatch?: Record<string, string | number | boolean>;
   availableAt?: Date;
 };
@@ -90,12 +77,6 @@ export class CustomOrderSideEffectsService {
     });
   }
 
-  /**
-   * Serialises reminders for one order and type with a transaction-scoped
-   * advisory lock, so two concurrent runs cannot both see "nothing sent yet",
-   * then inserts only for recipients without a matching row in the window.
-   * Uses the existing (customOrderId, createdAt) index; no schema change.
-   */
   private async insertDeduplicated(
     client: Prisma.TransactionClient,
     params: EnqueueCustomOrderNotificationParams,

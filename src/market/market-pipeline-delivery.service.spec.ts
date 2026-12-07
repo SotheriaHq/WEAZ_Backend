@@ -15,7 +15,6 @@ jest.mock('./pipeline/market-pipeline.delivery', () => ({
 }));
 const exposureKeys = pipelineExposureKeys as jest.Mock;
 let keySequence = 0;
-/** Each page gets its own rows unless a test pins them. */
 function freshKeys() {
   keySequence++;
   return {

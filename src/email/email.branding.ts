@@ -5,16 +5,6 @@ import {
   PRODUCT_NAME,
 } from '../common/branding/product-identity.constants';
 
-/**
- * Every colour an email is allowed to use, all of them derived from the one
- * palette. `brandAccent` used to be the brand gold, which drew a gold rule
- * across the top of every transactional email while the product itself was
- * violet — two brands in one message.
- *
- * The header sits on `brandDark`, so anything drawn on it takes `brandOnDark`.
- * `brandPrimary` is for the white body only: it sits at 1.9:1 on the header
- * ground, which is the same mistake the old logo made.
- */
 export const EMAIL_COLORS = {
   brandPrimary: BRAND_COLORS.primary,
   brandPrimaryStrong: BRAND_COLORS.primaryStrong,
@@ -81,12 +71,6 @@ export function resolveAppUrl(path: string): string {
   return `${resolveWebAppBaseUrl()}${normalizedPath}`;
 }
 
-/**
- * The href an email carries. A path on the web app ("/orders/1") becomes an
- * absolute https link on its host: a mail client cannot follow a relative
- * href, and an absolute link on that host is what lets Android open the
- * installed app instead (App Links). Anything else is returned as given.
- */
 export function toEmailHref(href: string | null | undefined): string {
   const value = String(href ?? '').trim();
   return value.startsWith('/') && !value.startsWith('//')
@@ -94,32 +78,12 @@ export function toEmailHref(href: string | null | undefined): string {
     : value;
 }
 
-/**
- * The header mark.
- *
- * This drew the company's first letter in a rounded violet tile — a fourth
- * distinct "logo" alongside the two files that shipped under one filename stem
- * and the wordmark. It is the real mark now, served from the web app.
- *
- * A PNG rather than the SVG: a good share of email clients strip or refuse
- * inline and remote SVG. `alt` is empty on purpose — the company name is the
- * text immediately beside it, so naming the image repeats it to a screen
- * reader. Explicit width/height because Outlook ignores CSS sizing.
- */
 function renderCompanyLogoMarkup(): string {
   const src = escapeHtml(resolveCompanyLogoUrl());
 
   return `<img src="${src}" width="44" height="44" alt="" style="display:block;width:44px;height:44px;border:0;outline:none;text-decoration:none">`;
 }
 
-/**
- * An inline link inside email copy — an order code, a person's name.
- *
- * Styled to read as a link in every client (colour AND underline, since some
- * clients strip one or the other) and bold enough to be found by a thumb. Both
- * the href and the label are escaped here, so a caller can pass values straight
- * from a payload without remembering to.
- */
 export function renderEmailLink(href: string, label: string): string {
   const safeHref = escapeHtml(toEmailHref(href));
   const safeLabel = escapeHtml(String(label ?? '').trim());

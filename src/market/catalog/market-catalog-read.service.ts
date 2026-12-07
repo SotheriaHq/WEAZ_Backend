@@ -2,12 +2,10 @@ import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { MarketReadPrismaService } from './market-read-prisma.service';
 
-/** A process-local bulkhead; fleet-wide admission belongs at the ingress. */
 export const MARKET_CATALOG_CONCURRENT_READS = 4;
 export const MARKET_CATALOG_TRANSACTION_MS = 2000;
 
 export interface MarketReadOptions {
-  /** Absolute monotonic clock, shared across capture and final authorization. */
   readonly deadline?: number;
   readonly signal?: AbortSignal;
 }
@@ -27,7 +25,6 @@ export function assertMarketReadDeadline(
     });
 }
 
-/** The bulkhead refused the read before any transaction or connection request. */
 export class MarketCatalogAdmissionException extends ServiceUnavailableException {
   constructor() {
     super({
@@ -41,8 +38,6 @@ export function databaseErrorCode(
   meta: Record<string, unknown> | undefined,
 ): unknown {
   if (typeof meta?.code === 'string') return meta.code;
-  // Prisma's PostgreSQL driver adapter retains SQLSTATE in a structured cause.
-  // Do not infer a database code from error messages containing private SQL.
   const adapter = meta?.driverAdapterError;
   if (!adapter || typeof adapter !== 'object' || !('cause' in adapter))
     return undefined;
@@ -63,7 +58,6 @@ export class MarketCatalogReadService {
     options: MarketReadOptions = {},
   ): Promise<T> {
     assertMarketReadDeadline(options);
-    // Reject instead of accumulating a second, unbounded application queue.
     if (this.active >= MARKET_CATALOG_CONCURRENT_READS)
       throw new MarketCatalogAdmissionException();
     this.active++;
@@ -75,9 +69,6 @@ export class MarketCatalogReadService {
             entered = true;
           });
         } catch (error) {
-          // A pooled connection the server already ended (transaction_timeout,
-          // terminate, restart) fails at BEGIN, before any read ran. One retry
-          // on a fresh connection is safe and stays inside the same deadline.
           const budgetLeft =
             options.deadline === undefined ||
             options.deadline - performance.now() > MARKET_READ_RETRY_MIN_MS;
@@ -98,12 +89,6 @@ export class MarketCatalogReadService {
     }
   }
 
-  /**
-   * One statement with no transaction around it: PostgreSQL gives a single
-   * statement its own consistent snapshot, so this costs one round trip. The
-   * read pool's connections are read-only and carry their own short limits.
-   * Retrying is safe because nothing is written.
-   */
   async statement<T>(
     sql: Prisma.Sql,
     options: MarketReadOptions = {},
@@ -146,8 +131,6 @@ export class MarketCatalogReadService {
       async (tx) => {
         onEntered();
         assertMarketReadDeadline(options);
-        // PostgreSQL 17+ terminates the transaction's connection at the
-        // absolute budget. No Promise.race leaves database work abandoned.
         const transactionMs =
           options.deadline === undefined ? undefined : remaining();
         await tx.$executeRawUnsafe(marketReadSetupSql(transactionMs));
@@ -157,8 +140,6 @@ export class MarketCatalogReadService {
         return value;
       },
       {
-        // Isolation is part of the setup statement: passing it here makes the
-        // driver adapter send it as one more round trip per transaction.
         maxWait: Math.min(250, remaining()),
         timeout: Math.min(MARKET_CATALOG_TRANSACTION_MS, remaining()),
       },
@@ -168,13 +149,6 @@ export class MarketCatalogReadService {
   }
 }
 
-/**
- * Isolation, read-only mode and every limit in one round trip. The statement
- * has no parameters, so the driver sends it with the simple protocol, which
- * accepts several utility commands; if that ever stops being true PostgreSQL
- * refuses the whole string and the read fails closed. Only integers computed
- * here are interpolated.
- */
 export function marketReadSetupSql(transactionMs?: number): string {
   if (
     transactionMs !== undefined &&
@@ -195,10 +169,7 @@ export function marketReadSetupSql(transactionMs?: number): string {
   );
 }
 
-/** Retrying at less than this remaining budget cannot finish a read. */
 export const MARKET_READ_RETRY_MIN_MS = 25;
-// Server-ended sessions: admin/crash/cannot-connect shutdown and connection
-// exceptions. Lock, statement and pool-wait timeouts are deliberately absent.
 const ENDED_CONNECTION_CODES = new Set([
   '57P01',
   '57P02',
@@ -208,7 +179,6 @@ const ENDED_CONNECTION_CODES = new Set([
   '08006',
 ]);
 
-/** True only for a connection the server already closed, never a timeout. */
 export function isEndedConnection(error: unknown): boolean {
   if (error instanceof Prisma.PrismaClientKnownRequestError)
     return (
@@ -217,7 +187,6 @@ export function isEndedConnection(error: unknown): boolean {
     );
   if (!(error instanceof Error)) return false;
   const code = (error as { code?: unknown }).code;
-  // pg's fixed text for a socket the server closed; it carries no SQL or data.
   return (
     (typeof code === 'string' && ENDED_CONNECTION_CODES.has(code)) ||
     error.message === 'Connection terminated unexpectedly'
@@ -249,7 +218,6 @@ function mapMarketReadError(
         message: 'The catalogue is busy. Please try again shortly.',
       });
   }
-  // A connection ended by the server is a transient capacity condition.
   if (isEndedConnection(error))
     return new ServiceUnavailableException({
       code: 'CATALOGUE_READ_LIMIT',

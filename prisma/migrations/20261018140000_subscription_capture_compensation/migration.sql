@@ -1,5 +1,3 @@
--- Preserve every recurring-billing capture independently from its invoice.
--- A second/late charge is a refundable liability, never a second paid period.
 ALTER TABLE "BrandSubscriptionInvoice" ADD COLUMN "hostedReference" TEXT;
 ALTER TABLE "BrandSubscriptionInvoice" ADD COLUMN "hostedAttemptReferences" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 ALTER TABLE "BrandSubscription" ADD COLUMN "cancelRequestedAt" TIMESTAMP(3);

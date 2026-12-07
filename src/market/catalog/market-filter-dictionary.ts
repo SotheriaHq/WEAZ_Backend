@@ -2,7 +2,6 @@ import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CanonicalMarketFilters } from './market-filters';
 
-/** Use the request's transaction so validation and products see one dictionary. */
 export async function validateMarketDimensions(
   tx: Pick<Prisma.TransactionClient, 'filterDimension'>,
   filters: CanonicalMarketFilters,

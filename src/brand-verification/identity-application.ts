@@ -24,7 +24,6 @@ export async function nominateIdentityApplicant(tx:Tx,brandId:string,actor:strin
   if (brand.ownerId!==actor || application.id!==applicationId || !application.authorityType)
     throw new ForbiddenException('Verification unavailable');
   const person=await tx.user.findFirst({where:{id:subject,status:'ACTIVE'},select:{id:true}});
-  // Return the same acknowledgement for an unknown subject to avoid disclosing account existence.
   if (!person) return;
   await tx.$executeRaw`UPDATE "BrandIdentityCheck" SET state='SUPERSEDED',reason='APPLICANT_CHANGED'
     WHERE "applicationId"=${applicationId}::uuid AND state<>'SUPERSEDED'

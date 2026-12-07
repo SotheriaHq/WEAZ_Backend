@@ -2,7 +2,6 @@ import { ForbiddenException } from '@nestjs/common';
 import type { SecurityActor } from './security-actor';
 import { getLiveSecurityContext } from './security-request-context';
 
-/** A recent viewing verification cannot add a new way to sign in. */
 export function requireMfaEnrollmentAction(
   actor: SecurityActor,
   kind: 'totp' | 'passkeys',
