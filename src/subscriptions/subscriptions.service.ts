@@ -1,4 +1,4 @@
-import { paystackMerchant, assertActivePaystackOrigin, assertSandboxActor, requirePaystackExecution } from '../common/utils/paystack-secret';
+import { paystackMerchant, assertActivePaystackOrigin, assertSandboxActor, sandboxActorGateApplies, requirePaystackExecution } from '../common/utils/paystack-secret';
 import {
   consumeSubscriptionQuote,
   loadHeldSubscriptionQuote,
@@ -2119,11 +2119,13 @@ export class SubscriptionsService {
         return;
       }
       requirePaystackExecution('RENEWAL');
-      const renewalOwner = await this.prisma.brand.findUnique({
-        where: { id: subscription.brandId },
-        select: { ownerId: true },
-      });
-      assertSandboxActor(renewalOwner?.ownerId);
+      if (sandboxActorGateApplies()) {
+        const renewalOwner = await this.prisma.brand.findUnique({
+          where: { id: subscription.brandId },
+          select: { ownerId: true },
+        });
+        assertSandboxActor(renewalOwner?.ownerId);
+      }
       assertActivePaystackOrigin(invoice);
       assertActivePaystackOrigin(subscription);
       if (!linkedCard) throw new BadRequestException('Reauthorize the subscription card for this merchant.');

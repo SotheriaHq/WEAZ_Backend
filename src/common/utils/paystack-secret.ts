@@ -62,8 +62,12 @@ export function requirePaystackExecution(operation: PaystackOperation): void {
   paystackMerchant();
 }
 
+export function sandboxActorGateApplies(env: Environment = process.env): boolean {
+  return env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() === 'sit';
+}
+
 export function sandboxActorAllowed(actorId: string | null | undefined, env: Environment = process.env): boolean {
-  if (env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() !== 'sit') return true;
+  if (!sandboxActorGateApplies(env)) return true;
   const allowed = String(env.PAYSTACK_SANDBOX_ACTOR_IDS ?? '')
     .split(',')
     .map(id => id.trim().toLowerCase())

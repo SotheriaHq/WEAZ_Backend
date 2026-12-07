@@ -130,7 +130,7 @@ import {
 import {
   describePaystackSecretEnvKeys, hasLivePaystackSecret,
   resolvePaystackSecret as resolvePaystackSecretFromEnv,
-  assertActivePaystackOrigin, assertSandboxActor, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
+  assertActivePaystackOrigin, assertSandboxActor, sandboxActorGateApplies, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
 } from 'src/common/utils/paystack-secret';
 import { resolveWebAppBaseUrl } from 'src/common/utils/web-app-url';
 import {
@@ -4732,16 +4732,18 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
-    const sandboxActor =
-      context?.buyerId ??
-      (
-        await this.prisma.paymentAttempt.findUnique({
-          where: { reference },
-          select: { buyerId: true },
-        })
-      )?.buyerId ??
-      null;
-    assertSandboxActor(sandboxActor);
+    if (sandboxActorGateApplies()) {
+      const sandboxActor =
+        context?.buyerId ??
+        (
+          await this.prisma.paymentAttempt.findUnique({
+            where: { reference },
+            select: { buyerId: true },
+          })
+        )?.buyerId ??
+        null;
+      assertSandboxActor(sandboxActor);
+    }
 
     if (
       channel === 'CARD' &&
