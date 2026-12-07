@@ -53,7 +53,11 @@ describe('error contract foundation (WP-03 PR-A)', () => {
       ['a socket error', 'connect ECONNREFUSED 127.0.0.1:5432'],
       ['a file path', 'ENOENT: no such file /var/app/uploads/x'],
       ['URL credentials', 'postgres://user:secret@db.internal/x'],
-      ['a provider key', 'Invalid key sk_live_abcdef123456'],
+      // Assembled at runtime so no key-shaped literal sits in source.
+      [
+        'a provider key',
+        `Invalid key ${['sk', 'test', 'INERTFIXTURE'].join('_')}`,
+      ],
       ['a JWT', 'token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig'],
       ['serialised JSON', '{"status":false,"message":"provider said no"}'],
       ['an internal id', 'Order 11111111-1111-4111-8111-111111111111 failed'],
