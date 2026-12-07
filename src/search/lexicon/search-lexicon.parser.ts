@@ -8,20 +8,16 @@ import type { SearchLexiconIndex } from './search-lexicon.index';
 import { normalizeLexiconText, singularize } from './search-lexicon.text';
 import type { SearchLexiconEntry } from './search-lexicon.types';
 
-/** Query-understanding limits (search spec section 9). */
 export const SEARCH_PARSE_LIMITS = Object.freeze({
   tokens: 12,
   span: 3,
   valuesPerKey: 8,
   hard: 0.8,
   soft: 0.5,
-  /** Literal spans a shopper asked to keep as plain words. */
   literals: 12,
 });
 
-/** Section 3.3: a residual word is auto-corrected only at this similarity. */
 const SEARCH_AUTOCORRECT_SIMILARITY = 0.7;
-/** Matches the product search statement's per-group alternative ceiling. */
 const RESIDUAL_ALTERNATIVES = 4;
 
 export type SearchAttributeType =
@@ -38,7 +34,6 @@ export type SearchAttributeType =
   | 'onSale';
 
 export type SearchAttributeApplied =
-  /** A hard filter: every returned item satisfies it. */
   | 'filter'
   /** Ranked higher, never required; shown as "Did you mean ...?". */
   | 'boost'
@@ -53,7 +48,6 @@ export interface SearchParsedAttribute {
   readonly label: string;
   readonly confidence: number;
   applied: SearchAttributeApplied;
-  /** The words of the query this attribute came from. */
   readonly text: string;
   readonly values: readonly string[];
   readonly dimension?: string;
@@ -64,7 +58,6 @@ export interface SearchParsedCorrection {
   readonly from: string;
   readonly to: string;
   readonly similarity: number;
-  /** True when the corrected word was already used as a filter. */
   readonly applied: boolean;
 }
 
@@ -83,9 +76,7 @@ export interface SearchSoftBoosts {
 export interface SearchParsedQuery {
   readonly normalizedQuery: string;
   readonly attributes: readonly SearchParsedAttribute[];
-  /** Words still searched as text, in query order. */
   readonly residual: string;
-  /** Each residual word with its synonyms; every group must match. */
   readonly residualGroups: readonly (readonly string[])[];
   readonly filters: CanonicalMarketFilters;
   readonly boosts: SearchSoftBoosts;
@@ -95,17 +86,13 @@ export interface SearchParsedQuery {
 }
 
 export interface SearchParseOptions {
-  /** Filter keys the request sets explicitly; parsed values for them yield. */
   readonly explicitKeys?: ReadonlySet<keyof CanonicalMarketFilters>;
-  /** Normalized spans the shopper asked to keep as text ("red", "size 42"). */
   readonly literals?: readonly string[];
 }
 
 interface Token {
   readonly raw: string;
-  /** Normalized word ('' for a symbol). */
   readonly word: string;
-  /** Matching key: singular, '' for stop words and symbols. */
   readonly key: string;
   readonly money: Readonly<{ amount: number; marked: boolean }> | null;
   used: boolean;
@@ -114,7 +101,6 @@ interface Token {
 type Kind = SearchLexiconEntry['kind'] | 'intent';
 interface Candidate {
   readonly start: number;
-  /** Exclusive token end. */
   readonly end: number;
   readonly length: number;
   readonly confidence: number;
@@ -141,8 +127,6 @@ const STOP = new Set([
   'to',
   'with',
 ]);
-/** Conversational filler and generic words: never required as text when an
- * attribute was understood, matching the existing distinctive-token rule. */
 const FILLER = new Set([
   ...SEARCH_GENERIC_COMMERCE_TERMS,
   'outfit',
@@ -339,7 +323,6 @@ function moneyOf(word: string): { amount: number; marked: boolean } | null {
   };
 }
 
-/** Lower-cased NFKC text with money and ranges kept intact ("₦20,000-30k"). */
 function tokenize(raw: string): Token[] {
   const folded = raw
     .normalize('NFKC')
@@ -378,11 +361,6 @@ function label(entry: SearchLexiconEntry): string {
   return entry.label;
 }
 
-/**
- * Deterministic query understanding over the stored lexicon. Never reads the
- * database and never throws on hostile input: anything not understood stays
- * text, which the canonical retrieval tiers then search.
- */
 export function parseSearchQuery(
   rawQuery: string,
   index: SearchLexiconIndex | null,
@@ -432,7 +410,6 @@ export function parseSearchQuery(
       .map((token) => token.word)
       .join(' ');
 
-  // 1. Explicit size phrases claim their numbers before any price reading.
   const sizeEntries = index?.entries('size') ?? [];
   const sizeValues = (forms: readonly string[]) => {
     const wanted = new Set(forms);
@@ -592,7 +569,6 @@ export function parseSearchQuery(
     }
   }
 
-  // 2. Lexicon n-grams and fixed intents, globally longest first.
   const candidates: Candidate[] = [];
   const keyed: number[] = [];
   tokens.forEach((token, position) => {
@@ -616,7 +592,6 @@ export function parseSearchQuery(
     confidence: number,
     correction?: SearchParsedCorrection,
   ) => {
-    // Sizes come only from the size patterns: a bare "m" is not a size.
     matches = matches.filter((match) => match.entry.kind !== 'size');
     if (!matches.length) return;
     const byKind = new Map<Kind, typeof matches>();
@@ -628,7 +603,6 @@ export function parseSearchQuery(
       .map(([kind, list]) => ({
         kind,
         list,
-        // A category's whole name outranks a garment type; its part does not.
         rank:
           kind === 'category'
             ? list.some((match) => match.full)
@@ -740,7 +714,6 @@ export function parseSearchQuery(
         lexiconCandidate(start, end, width, index.lookup(compact), 0.95);
       for (const synonym of index.synonyms(key))
         lexiconCandidate(start, end, width, index.lookup(synonym), 1);
-      // One word swapped for its synonym: "evening dress" is "evening gown".
       if (width > 1)
         keys.forEach((word, offset) => {
           for (const synonym of index.synonyms(word)) {
@@ -755,7 +728,6 @@ export function parseSearchQuery(
             );
           }
         });
-      // One unknown word corrected; the rest must be exact.
       const unknown = keys
         .map((word, offset) => ({ word, offset }))
         .filter(({ word }) => !index.isKnown(word));
@@ -804,7 +776,6 @@ export function parseSearchQuery(
         if (tokens[position].key) softTokens.add(position);
   }
 
-  // 3. Price, parsed last; a number it claims is never searched as text.
   let minimum: number | undefined;
   let maximum: number | undefined;
   const priceText: string[] = [];
@@ -892,7 +863,6 @@ export function parseSearchQuery(
         continue;
       }
       if (word !== 'between' && first.marked) {
-        // "ankara 20k": a likely ceiling, offered as a boost.
         const last = unit(first.at);
         if (maximum === undefined) {
           maximum = first.amount;
@@ -943,7 +913,6 @@ export function parseSearchQuery(
     });
   }
 
-  // 4. A bare 36-50 is a shoe or dress size only when nothing else used it.
   for (let position = 0; position < tokens.length; position++) {
     const token = tokens[position];
     if (!free(position, position + 1) || !/^\d{2}$/.test(token.word)) continue;
@@ -982,7 +951,6 @@ function buildLexicon(
     ).values(),
   ];
   if (kind === 'dimension') {
-    // One dimension per span; prefer a whole-label match, then the larger one.
     const full = new Set(
       matches.filter((match) => match.full).map((match) => match.entry),
     );
@@ -1008,7 +976,6 @@ function buildLexicon(
     {
       type,
       value: primary.value,
-      // "blue" matched "Sky Blue" and "Royal Blue": the chip says "Blue".
       label:
         kind === 'color'
           ? titled(exact || entries.length === 1 ? primary.label : text)
@@ -1050,7 +1017,6 @@ function assemble(input: {
   };
   for (const attribute of attributes)
     if (explicit.has(keyOf[attribute.type])) attribute.applied = 'overridden';
-  // A garment type implies its own category; a contradictory category becomes a boost.
   const hardTypes = attributes.filter(
     (item) => item.type === 'garmentType' && item.applied === 'filter',
   );
@@ -1070,7 +1036,6 @@ function assemble(input: {
           ? 'implied'
           : 'boost';
   }
-  // Fulfilment can hold one value; two different ones cancel to a boost.
   const fulfilments = attributes.filter(
     (item) => item.type === 'fulfilment' && item.applied === 'filter',
   );
@@ -1120,7 +1085,6 @@ function assemble(input: {
   if (fulfilment) filters.fulfilment = fulfilment.value;
   if (hard.some((item) => item.type === 'onSale')) filters.onSale = true;
 
-  // Residual text: words no hard or implied attribute consumed.
   const groups: string[][] = [];
   const residualWords: string[] = [];
   const corrections = [...input.corrections];
@@ -1131,8 +1095,6 @@ function assemble(input: {
     if (understood && FILLER.has(token.word)) return;
     residualWords.push(token.word);
     const alternatives = [token.word, ...(index?.synonyms(token.key) ?? [])];
-    // Section 3.3 auto-correct: an unknown word also searches its one clear
-    // correction ("dashki" finds "dashiki"); the typed word is kept too.
     const fixed =
       index && !index.isKnown(token.key)
         ? index.correct(token.key, SEARCH_AUTOCORRECT_SIMILARITY)
@@ -1158,7 +1120,6 @@ function assemble(input: {
         item.applied === 'overridden',
     )
   ) {
-    // Nothing understood and only generic words: search them as typed.
     input.tokens.forEach((token) => {
       if (token.key && !token.money && !token.used) {
         residualWords.push(token.word);

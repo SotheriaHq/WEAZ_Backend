@@ -1,4 +1,3 @@
-// Uses generated Prisma and the actual tag services against a disposable database.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -43,7 +42,6 @@ async function main() {
     prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: testUrl.toString() }), log: [{ emit: 'event', level: 'query' }] });
     prisma.$on('query', event => queries.push(event.query));
     const index = new TagIndexService(prisma);
-    // Bindings reference real rows: typed TagBinding foreign keys refuse missing targets.
     const fixtureOwner = randomUUID(), fixtureBrand = randomUUID();
     await prisma.user.create({ data: { id: fixtureOwner, username: fixtureOwner, email: `${fixtureOwner}@example.invalid` } });
     await prisma.brand.create({ data: { id: fixtureBrand, ownerId: fixtureOwner, name: 'Tag sync fixture' } });
@@ -135,7 +133,6 @@ async function main() {
     assert.equal(evidence.sourceLockCommands, 8);
     assert.equal(evidence.reindexSourceReads, 12, 'Two data pages and one empty cursor page for each of four source types');
     assert.equal(evidence.reindexEligibilityScans, 1, 'One bounded scan for bindings whose target is no longer indexable');
-    // No global delete: each page also reads its current bindings. Reads grow with pages (eight here), never with the 2004 entities.
     assert(evidence.reindexSelects <= 100, `Shared tags must be synchronized per page, not entity: SELECTs=${evidence.reindexSelects}`);
     assert.equal(evidence.reindexGroupedCountWrites, 9, 'Eight source-page count updates plus one bounded repair page including unused tags');
     assert.equal(rebuilt.bindingsCreated, 2004);
@@ -156,8 +153,6 @@ async function main() {
     if (pool) await pool.end();
     if (created) {
       assert(/^wiez_tag_sync_[a-f0-9]{32}$/.test(database));
-      // Pool.end() can resolve before idle sockets finish closing. Wait for
-      // PostgreSQL to observe both pools disconnected before deleting the DB.
       let remaining = 0;
       const deadline = Date.now() + 5000;
       do {

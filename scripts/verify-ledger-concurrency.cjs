@@ -1,4 +1,3 @@
-// Generated Prisma and actual LedgerService in a disposable PostgreSQL database.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -331,7 +330,6 @@ async function main() {
     const accountReads = queries.filter((query) =>
       /SELECT[\s\S]*FROM\s+"(?:public"\.")?LedgerAccount"/i.test(query),
     );
-    // findMany + ordered lock; returned transaction may hydrate accounts once.
     assert(
       accountReads.length <= 3,
       `Forty ledger lines caused ${accountReads.length} account reads`,
@@ -808,8 +806,6 @@ async function main() {
       await prisma.order.createMany({ data: refundFixtureOrders });
       await prisma.paymentAttempt.createMany({ data: refundFixtureOrders.map(order => ({ buyerId, provider: 'PAYSTACK', providerMode: 'test', paymentMethod: 'PAYSTACK', status: 'PAID', reference: order.paymentReference, amount: 100, currency: 'NGN', orderIds: [order.id], subjectType: 'STANDARD_ORDER' })) });
       await prisma.$transaction(tx => escrow.ensureHoldsForPaidOrders(tx, refundFixtureOrders, 2600, 'NGN'), { timeout: 30000 });
-      // The SLA path only reserves the refund; this loopback URL is never called
-      // because no provider submission runs here.
       const standardRefunds = new StandardOrderRefundsService(prisma, escrow, sync, new RefundProviderClient({ PAYSTACK: 'http://127.0.0.1:9', FLUTTERWAVE: 'http://127.0.0.1:9' }));
       const refundService = new OrderRefundService(standardRefunds);
       const slaEvents = [], slaRealtime = [];
@@ -825,7 +821,6 @@ async function main() {
         evidence.standardRefundCaptureLocksFor26 = queries.filter(query => /FROM "PaymentAttempt" WHERE reference = \$1 FOR UPDATE/.test(query)).length;
         assert.equal(evidence.standardRefundCaptureLocksFor26, 26);
         const refundIds = refundFixtureOrders.map(row => row.id);
-        // Cancelled now; the order becomes REFUNDED only when the provider confirms.
         assert.equal(await prisma.order.count({ where: { id: { in: refundIds }, status: 'CANCELLED', paymentStatus: 'PAID' } }), 26);
         const requested = await prisma.standardOrderRefund.findMany({ where: { orderId: { in: refundIds } } });
         assert.equal(requested.length, 26);
@@ -871,8 +866,6 @@ async function main() {
       evidence.stalePaymentPrismaScansFor26 = stalePaymentScans.length;
       assert.equal(staleResult.scanned, 26); assert.equal(staleResult.updated, 26); assert.equal(staleResult.failed.length, 0);
       assert.equal(evidence.stalePaymentLockedReadsFor26, 26);
-      // One shared stale scan, plus Cycle B's one bounded late-capture sweep
-      // per run (never one per attempt).
       assert.equal(evidence.stalePaymentPrismaScansFor26, 2);
       assert.equal(stalePaymentScans.filter(query => /"lateCaptureCheckCount" </.test(query)).length, 1);
       const staleAttempts = await prisma.paymentAttempt.findMany({ where: { reference: { in: staleReferences } } });
@@ -885,15 +878,12 @@ async function main() {
       await assert.rejects(payments.applyAttemptStatus(staleReferences[0], ownerId, 'PAID', 'verify'), /not found/);
       evidence.cases.push('real stale-payment reconciliation26 expirations uses one shared scan plus26 atomic locked current-row reads and zero separate per-attempt reloads, retains NGN settlement/order/event transitions and terminal/ownership guards on concurrent replay without provider transport');
 
-      // Stored receipts belong to the merchant whose signature verified them (`test:<merchant>:<event>`),
-      // and so do their attempts, which were created with the same fixture origin above.
       const webhookKeys = staleAttempts.map(() => `test:fixture:fixture-webhook-${randomUUID()}`);
       await prisma.paymentEvent.createMany({ data: staleAttempts.map((attempt,index) => ({ paymentAttemptId: attempt.id, type: 'WEBHOOK_RECEIVED', source: 'query-fixture', providerEventKey: webhookKeys[index], providerEventReceivedAt: new Date(), payload: { event: 'charge.failed', data: { reference: attempt.reference } } })) });
       const reprocessed = await payments.reprocessPendingWebhookReceipts(26);
       assert.deepEqual(reprocessed, { scanned: 26, processed: 26, skipped: 0, failed: 0 });
       assert.equal(await prisma.paymentEvent.count({ where: { providerEventKey: { in: webhookKeys }, processedAt: { not: null } } }), 26);
       assert.deepEqual(await payments.reprocessPendingWebhookReceipts(26), { scanned: 0, processed: 0, skipped: 0, failed: 0 });
-      // A receipt verified by another merchant never acts on this merchant's attempt.
       const foreignKey = `test:other-merchant:fixture-webhook-${randomUUID()}`;
       await prisma.paymentEvent.create({ data: { paymentAttemptId: staleAttempts[0].id, type: 'WEBHOOK_RECEIVED', source: 'query-fixture', providerEventKey: foreignKey, providerEventReceivedAt: new Date(), payload: { event: 'charge.failed', data: { reference: staleAttempts[0].reference } } } });
       assert.equal((await payments.reprocessPendingWebhookReceipts(26)).processed, 0);
@@ -1120,7 +1110,6 @@ async function main() {
       queries.length = 0;
       const ownerVerification = await receiptBilling.verifyForOwner(billingOwnerId, billingBrandId, invoice.reference);
       evidence.paidInvoiceCaptureReadsFor25References = queries.filter(query => /^\s*SELECT\b/i.test(query) && /FROM "public"\."BrandSubscriptionPaymentCapture"/.test(query) && !/"status" <>/.test(query)).length;
-      // Owner summary has its own shared compensation projection; verification is identified by its two-column SELECT.
       evidence.paidInvoiceReceiptBatchReads = queries.filter(query => {
         const projection = query.split(/\sFROM\s/)[0];
         return /^\s*SELECT\b/i.test(query) && /FROM "public"\."BrandSubscriptionPaymentCapture"/.test(query) && projection.includes('"reference"') && projection.includes('"status"') && !projection.includes('"amount"');
@@ -1139,7 +1128,6 @@ async function main() {
       evidence.cases.push('paid invoice owner verification batches25 named capture receipts in one SELECT, retains real ownership authorization and current summary, refuses another hosted charge and does not call provider or extend entitlement');
 
       await prisma.subscriptionTier.upsert({ where: { key: 'ARU' }, create: { key: 'ARU', name: 'Aru', monthlyPriceNgn: 30000 }, update: { monthlyPriceNgn: 30000 } });
-      // Renewal invoices record the sandbox merchant that will charge them; no provider call is made here.
       const merchantKeys = ['PAYSTACK_DEPLOYMENT', 'PAYSTACK_MERCHANT_ID', 'PAYSTACK_SECRET_KEY', 'PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY'];
       const savedMerchant = Object.fromEntries(merchantKeys.map(key => [key, process.env[key]]));
       for (const key of merchantKeys) delete process.env[key];

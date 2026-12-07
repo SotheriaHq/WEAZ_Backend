@@ -97,7 +97,6 @@ export class PostsService {
   }
 
   async create(userId: string, dto: CreatePostDto): Promise<any> {
-    // Verify that all referenced files exist and belong to the user
     if (dto.imageIds?.length) {
       const files = await this.prisma.fileUpload.findMany({
         where: {
@@ -128,7 +127,6 @@ export class PostsService {
       }
     }
 
-    // Create the post with file relationships
     const postId = uuidv4();
     const created = await this.prisma.post.create({
       data: {
@@ -338,7 +336,6 @@ export class PostsService {
       return { threaded, threadsCount: updatedPost.threadsCount };
     }
 
-    // Notify post owner
     try {
       if (
         updatedPost.userId &&
@@ -357,7 +354,6 @@ export class PostsService {
       }
     } catch {}
 
-    // Notify patchers about engagement on brand content
     if (this.notifications && post.user?.type === UserType.BRAND) {
       const patchers = await this.prisma.patchConnection.findMany({
         where: {

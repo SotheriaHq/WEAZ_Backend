@@ -12,7 +12,6 @@ export type CurrentTagSource = TagSourceIdentity & {
 };
 type TagSourceTransaction = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
-/** Source locks precede tag locks. Every table is locked in this fixed order. */
 export async function loadCurrentTagSources(
   tx: TagSourceTransaction,
   entries: readonly TagSourceIdentity[],
@@ -21,8 +20,6 @@ export async function loadCurrentTagSources(
   if (entries.length > 500)
     throw new Error('Tag source batch exceeds 500 identities');
   if (!entries.length) return [];
-  // These projections never change a source key. Keep FK KEY SHARE checks
-  // compatible, including a tag merge inserting bindings for this source.
   const lockMode = Prisma.raw(
     nowait ? 'FOR NO KEY UPDATE NOWAIT' : 'FOR NO KEY UPDATE',
   );
@@ -60,9 +57,6 @@ export async function loadCurrentTagSources(
     /* tag-source-lock:StoreCollection */ SELECT "_id" FROM "StoreCollection"
     WHERE "_id" = ANY(${storeIds}::uuid[]) ORDER BY "_id" ${lockMode}
   `);
-  // Separate post-lock reads see a source edit committed while the lock waited.
-  // Eligibility preserves the index's existing source policy; public readers
-  // additionally enforce their own content-review and store-visibility gates.
   return tx.$queryRaw<CurrentTagSource[]>(Prisma.sql`
     /* tag-source-current */
     SELECT 'BRAND'::text AS "entityType", b."_id" AS "entityId", b.tags, b."isStoreOpen" AS indexable, NULL::timestamp AS "nextRefreshAt"

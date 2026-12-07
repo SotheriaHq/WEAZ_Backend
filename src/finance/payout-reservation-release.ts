@@ -144,10 +144,6 @@ export function doesPaystackTransferPayloadMatchPayout(
   return { matches: true };
 }
 
-/**
- * Authoritatively verifies Paystack transfer status via GET /transfer/* BEFORE
- * releasing reserved brand earnings. Must be invoked outside any DB transaction.
- */
 export async function verifyPaystackTransferForRelease(payout: {
   amount: Prisma.Decimal | number | string;
   currency: string;
@@ -171,8 +167,6 @@ export async function verifyPaystackTransferForRelease(payout: {
     };
   }
 
-  // Only the merchant that sent the transfer can say it never existed. Another
-  // merchant's "not found" must never release the reservation (double payout).
   let secret: string;
   try {
     secret = originatingPaystackSecret(payout.paystackMerchantId, payout.paystackEnvironment);
@@ -346,10 +340,6 @@ export async function sumReservedPayoutSourceAmount(
   };
 }
 
-/**
- * Unlock un-disbursed custom-order and standard-order source allocations
- * reserved on a payout row when that payout transitions to REJECTED.
- */
 export async function releasePayoutSourceReservations(
   tx: any,
   payoutId: string,
@@ -365,8 +355,6 @@ export async function releasePayoutSourceReservations(
     },
   });
 
-  // PayoutLedgerSourceAllocation.payoutId is non-nullable (String @db.Uuid), so
-  // releasing a REJECTED payout deletes those reservation rows rather than setting null.
   await tx.payoutLedgerSourceAllocation?.deleteMany?.({
     where: {
       payoutId,
@@ -374,12 +362,6 @@ export async function releasePayoutSourceReservations(
   });
 }
 
-/**
- * Reconcile a confirmed external Paystack transfer success when the internal
- * payout row was already REJECTED (or lacked intact backing reservations).
- * Moves the payout into RECONCILIATION_REVIEW (subtracted by loadBrandPosition)
- * and idempotently records the balanced PAYOUT_DISBURSED ledger entry + CRITICAL alert.
- */
 export async function reconcileLateSuccessAfterReleaseInTx(
   tx: any,
   params: {

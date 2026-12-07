@@ -88,11 +88,6 @@ export class DestinationDecisionDto {
 
 const actorOf = (req: Request) => (req as any).user.id ?? (req as any).user.sub;
 
-/**
- * Review of payout destination ownership, part of brand verification administration.
- * Every decision is bound to one exact destination revision and refused once stale.
- * Responses carry outcomes and safe reason codes only, never bank values or evidence.
- */
 @Controller('admin/payout-destinations')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
 @Roles(Role.SuperAdmin, Role.Admin)

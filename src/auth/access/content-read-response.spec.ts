@@ -34,7 +34,6 @@ describe('read resource request lifetime', () => {
     const request = new EventEmitter(), response = new EventEmitter(); let context: any;
     let resume!: () => void;
     const read = defer(async () => { context = readResourceContext.getStore(); await new Promise<void>(resolve => { resume = resolve; }); return 'body'; });
-    // A disconnect ends the read with 409 (never an empty stream, which Nest turns into a 500).
     const error = jest.fn();
     const subscription = guardContentReadResponse(() => read, {} as any, async () => undefined, request, response).subscribe({ error });
     expect(readResourceContext.getStore()).toBeUndefined();

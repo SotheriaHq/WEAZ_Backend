@@ -1,4 +1,3 @@
--- Additive corrections to the queue foundation. No financial history is deleted.
 ALTER TYPE "CustomOrderStatus" ADD VALUE IF NOT EXISTS 'QUEUED';
 ALTER TYPE "CustomOrderTimelineEventType" ADD VALUE IF NOT EXISTS 'QUEUE_UPDATED';
 ALTER TYPE "CustomOrderOutboxStatus" ADD VALUE IF NOT EXISTS 'SKIPPED';
@@ -8,7 +7,6 @@ ALTER TABLE "Brand"
   ADD COLUMN "customOrderLegacyEligible" BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN "assignedSubscriptionTierKey" "SubscriptionTierKey",
   ADD COLUMN "queuePriorityStreak" INTEGER NOT NULL DEFAULT 0;
--- Only brands present at cutover are grandfathered. Future inserts default false.
 UPDATE "Brand" SET "customOrderLegacyEligible" = true;
 
 ALTER TABLE "SubscriptionTier"
@@ -18,8 +16,6 @@ UPDATE "SubscriptionTier" SET "maxActive" = NULL, "maxInDelivery" = NULL, "queue
 UPDATE "SubscriptionTier" SET "queueJumpAllowed" = false WHERE "key" IN ('THREAD', 'ASO_OKE');
 ALTER TABLE "SubscriptionTier" ADD CONSTRAINT "SubscriptionTier_valid_capacity" CHECK (("maxActive" IS NULL OR "maxActive" >= 0) AND ("maxInDelivery" IS NULL OR "maxInDelivery" >= 0) AND "maxUpNext" = 1 AND "monthlyPriceNgn" >= 0);
 
--- This type is new in the immediately preceding foundation migration. Recreate
--- it so the new PENDING default can be used in the same migration transaction.
 ALTER TYPE "BrandSubscriptionStatus" RENAME TO "BrandSubscriptionStatus_old";
 CREATE TYPE "BrandSubscriptionStatus" AS ENUM ('PENDING','ACTIVE','PAST_DUE','CANCELLED');
 DROP INDEX "BrandSubscription_one_active_per_brand";
@@ -55,13 +51,10 @@ ALTER TABLE "CustomOrder"
   ADD COLUMN "cancellationActorType" "CustomOrderActorType",
   ADD COLUMN "predecessorOrderId" UUID;
 
--- Unpaid compatibility rows are never admitted to the paid queue.
 UPDATE "CustomOrder" SET "lane" = NULL WHERE "status" IN ('DRAFT','PENDING_PAYMENT');
 UPDATE "CustomOrder" SET "lane" = CASE WHEN "paymentStatus" = 'PAID' THEN 'ACTIVE'::"CustomOrderLane" ELSE NULL END WHERE "status" = 'PENDING_BRAND_ACCEPTANCE';
 UPDATE "CustomOrder" SET "activatedAt" = COALESCE("acceptedAt", "createdAt") WHERE "lane" IN ('ACTIVE','IN_DELIVERY') AND "status" NOT IN ('DISPUTED','DELIVERY_ISSUE_REPORTED');
 
--- Recover disputed lane only from recorded dispatch evidence. Uncertain
--- histories remain quarantined and block new promotions pending reconciliation.
 UPDATE "CustomOrder" co SET "lane" = CASE
   WHEN co."deliveredAt" IS NOT NULL OR EXISTS (
     SELECT 1 FROM "CustomOrderTimelineEvent" event
@@ -81,7 +74,6 @@ CREATE UNIQUE INDEX "CustomOrder_one_up_next_per_brand" ON "CustomOrder" ("brand
 CREATE INDEX "CustomOrder_waiting_selection_idx" ON "CustomOrder" ("brandId","lane","adminPromotionHeld","queuePriority","queuePosition");
 ALTER TABLE "CustomOrder" ADD CONSTRAINT "CustomOrder_queue_money_and_retains" CHECK ("jumpFeeAmount" >= 0 AND "retainCount" BETWEEN 0 AND 1 AND ("lane" NOT IN ('PENDING','UP_NEXT') OR "paymentStatus" = 'PAID'));
 
--- Refuse to invent an allocation winner when old data needs reconciliation.
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM "CustomOrderLedgerAllocation" GROUP BY "customOrderId","allocationType" HAVING COUNT(*) > 1) THEN
     RAISE EXCEPTION 'Duplicate custom-order financial allocations require reconciliation before enabling the queue';

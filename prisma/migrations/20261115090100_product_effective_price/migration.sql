@@ -16,8 +16,6 @@ ALTER TABLE "Product"
     CHECK (("saleStartAt" IS NULL OR isfinite("saleStartAt"))
       AND ("saleEndAt" IS NULL OR isfinite("saleEndAt"))) NOT VALID;
 
--- No wall clock is hidden in this immutable expression: every caller supplies
--- one captured instant. Existing sale columns store UTC TIMESTAMP values.
 CREATE FUNCTION wiez_product_effective_price(
   base_price numeric, sale_price numeric,
   sale_start timestamp, sale_end timestamp, captured_at timestamptz
@@ -71,8 +69,6 @@ BEGIN
     NEW."priceChangeXid" := OLD."priceChangeXid";
   END IF;
   IF price_changed OR NEW."priceChangeXid" IS NULL THEN
-    -- Top-level xid8 also works for writes made inside savepoints. There is
-    -- no single catalogue revision row that serializes independent writers.
     NEW."priceChangeXid" := pg_current_xact_id();
   END IF;
   IF refresh_cache THEN
@@ -90,8 +86,6 @@ CREATE TRIGGER trg_product_price_cache
 BEFORE INSERT OR UPDATE ON "Product"
 FOR EACH ROW EXECUTE FUNCTION wiez_product_price_cache();
 
--- Old rows are repaired in bounded batches before this constraint is validated.
--- The catalogue price reader must not enable its indexed merge beforehand.
 ALTER TABLE "Product" ADD CONSTRAINT "Product_market_price_cache_ready_check"
   CHECK ("effectivePrice" IS NOT NULL AND "effectivePrice" >= 0
     AND "effectivePrice" < 'Infinity'::numeric

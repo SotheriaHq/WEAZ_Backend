@@ -1,7 +1,5 @@
 import { Prisma } from '@prisma/client';
 const aliases = { f: Prisma.sql`f`, entry: Prisma.sql`entry` } as const;
-/** Raw velocity ratio, not ln(T), its actor-confidence multiplier or a
- * candidate-relative policy blend. Missing first-entry evidence is unknown. */
 export function pipelineTrendRatioSql(alias: keyof typeof aliases): Prisma.Sql {
   if (!Object.prototype.hasOwnProperty.call(aliases, alias))
     throw new RangeError('Invalid trend source alias');

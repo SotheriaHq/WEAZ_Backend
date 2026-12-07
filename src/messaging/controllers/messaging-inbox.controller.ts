@@ -48,7 +48,6 @@ export class MessagingInboxController {
     return this.messaging.resolveConversationForActor(req.user.id, query);
   }
 
-  /** Read-only: does a conversation for this order already exist? */
   @Get('conversations/by-order')
   async findOrderConversation(
     @Req() req: { user: { id: string } },
@@ -57,7 +56,6 @@ export class MessagingInboxController {
     return this.messaging.findOrderConversationForActor(req.user.id, query);
   }
 
-  /** Reuse (or create the one) buyer<->brand thread and link the order to it. */
   @Post('conversations/by-order')
   async openOrderConversation(
     @Req() req: { user: { id: string } },

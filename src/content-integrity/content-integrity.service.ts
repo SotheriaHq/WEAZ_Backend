@@ -74,12 +74,6 @@ type BrandReviewSnapshot = {
 } | null;
 type UserSnapshot = { id: string; username: string | null } | null;
 
-/**
- * Per-call memo caches. A review queue page is usually a handful of brands
- * submitting several items each, and the same admin reviewing all of them, so
- * without this the identical brand and user rows are re-read once per
- * submission. Scoped to one request — never a process-lifetime cache.
- */
 type ReviewSources = {
   products: Map<string, any>;
   collections: Map<string, any>;
@@ -175,20 +169,10 @@ export class ContentIntegrityService {
     );
   }
 
-  /** The slot order media is assigned in, when nobody names one explicitly. */
   getOrderedViewSlots(): ContentMediaViewSlot[] {
     return [...CONTENT_MEDIA_ORDER_SLOTS];
   }
 
-  /**
-   * The first slot this item does not already occupy, or null when full.
-   *
-   * Deriving a slot from a POSITION (`slotForOrderIndex`) is only correct while
-   * nothing has ever been deleted. Removing media does not renumber what is
-   * left, so after deleting, say, the FRONT image of four, the next upload is
-   * position 3 — RIGHT_SIDE — which is still occupied, while FRONT sits free
-   * and unreachable. Asking which slots are TAKEN cannot drift that way.
-   */
   firstAvailableViewSlot(
     takenSlots: Iterable<ContentMediaViewSlot | string>,
   ): ContentMediaViewSlot | null {
@@ -588,14 +572,6 @@ export class ContentIntegrityService {
 
     const publishDisabled =
       reviewMode === BrandContentReviewMode.PUBLISH_DISABLED;
-    /*
-      Every listing is reviewed before it goes live. The trust tier is still
-      derived and recorded above, but a DERIVED tier no longer skips review:
-      NORMAL mapped to POST_REVIEW_ALLOWED, which published immediately and
-      never created a submission, so "review later" meant "never reviewed".
-      (Found on SIT: a NORMAL brand's design went live with zero submissions.)
-      Only an explicit admin override on the brand may publish without review.
-    */
     const adminAllowsUnreviewedPublish =
       brand.contentReviewModeOverride ===
         BrandContentReviewMode.AUTO_PUBLISH_ALLOWED ||
@@ -645,8 +621,6 @@ export class ContentIntegrityService {
 
   async resolvePublicationDecision(brandId?: string | null) {
     if (!brandId) {
-      // No brand resolved is not a reason to skip review — it used to publish
-      // outright, which made any caller that failed to find the brand a bypass.
       return {
         publicationStatus: CollectionStatus.IN_REVIEW,
         isActive: false,
@@ -688,21 +662,6 @@ export class ContentIntegrityService {
     target: SubmissionTarget,
   ) {
     await lockContentReviewTarget(tx, target);
-    // Close out every submission for this target that is still OPEN.
-    //
-    // This used to match IN_REVIEW only, which left the resubmission case
-    // broken: a brand answers a change request, publishes again, and the
-    // CHANGES_REQUESTED row stays CHANGES_REQUESTED forever. The admin queue
-    // then carried two live rows for one item — a stale "Changes Requested"
-    // beside the new "Pending Review" — with nothing saying which was current,
-    // and `buildSubmissionSummary().changesRequested` counted a request that
-    // had already been answered. The oldest such row on SIT had been sitting
-    // there since 2026-08-08.
-    //
-    // CHANGES_REQUESTED is a question awaiting an answer, so a new submission
-    // IS the answer and retires it. REJECTED and APPROVED are terminal
-    // decisions and are deliberately left alone — they are the record of what
-    // was decided, not open work.
     const OPEN_SUBMISSION_STATUSES = [
       ContentSubmissionStatus.IN_REVIEW,
       ContentSubmissionStatus.CHANGES_REQUESTED,
@@ -718,12 +677,8 @@ export class ContentIntegrityService {
       where.legacyCollectionId = target.legacyCollectionId;
     }
 
-    // What the reviewer will see, captured before anything is written.
     const snapshot = await this.buildReviewableSnapshot(tx, target);
 
-    // The open request this submission is answering, if there is one. Only a
-    // CHANGES_REQUESTED row is a question awaiting an answer — an IN_REVIEW row
-    // is work nobody has looked at yet, and re-editing during review is fine.
     const openRequest = await (tx as any).contentSubmission.findFirst({
       where: { ...where, status: ContentSubmissionStatus.CHANGES_REQUESTED },
       orderBy: { reviewedAt: 'desc' },
@@ -737,15 +692,6 @@ export class ContentIntegrityService {
     const previousSnapshot = this.readSnapshot(openRequest?.contentSnapshot);
 
     if (openRequest && previousSnapshot && snapshot) {
-      // The reviewer asked for something specific. Each reason code implies a
-      // checkable repair, so we can insist on THAT rather than on "some field
-      // is different" — a brand cannot satisfy a poor-image-quality request by
-      // retyping the title.
-      //
-      // Deliberately permissive in one direction: if either snapshot is missing
-      // (a submission that predates this feature, or content we could not
-      // read), the resubmission is allowed through. Blocking a brand because we
-      // have no history would be worse than the problem being solved.
       const requirement =
         REQUIRED_CHANGE_BY_REASON[
           openRequest.reasonCode as ContentReviewReasonCode
@@ -805,16 +751,6 @@ export class ContentIntegrityService {
     return submission;
   }
 
-  /**
-   * Load what the reviewer will see for this target.
-   *
-   * Runs on the transaction client so it reads the content as the publish
-   * transaction has just written it — reading through `this.prisma` would see
-   * the pre-edit row and every resubmission would look unchanged.
-   *
-   * Returns null when the target cannot be read; callers treat that as "no
-   * opinion" rather than as "nothing changed".
-   */
   private async buildReviewableSnapshot(
     tx: Prisma.TransactionClient,
     target: SubmissionTarget,
@@ -865,7 +801,6 @@ export class ContentIntegrityService {
     });
   }
 
-  /** Narrow a stored `Json` column back to a snapshot, tolerating old rows. */
   private readSnapshot(value: unknown): ReviewableSnapshot | null {
     if (!value || typeof value !== 'object' || Array.isArray(value))
       return null;
@@ -1011,12 +946,6 @@ export class ContentIntegrityService {
     return this.mapSubmissionDetail(submission, { includeReports: false });
   }
 
-  /**
-   * Full review timeline for ONE piece of content, owner-facing. A content
-   * item can go through several review cycles (submit → changes requested →
-   * resubmit → ...); clients render this as the feedback history so no
-   * reviewer note is ever lost when a newer request supersedes it.
-   */
   async getOwnerReviewHistory(
     actorUserId: string,
     target: {
@@ -1061,7 +990,6 @@ export class ContentIntegrityService {
 
     if (rows.length === 0) return { items: [] };
 
-    // Ownership: submitter or the brand owner of any matching submission.
     const isSubmitter = rows.some(
       (row: { submittedById: string }) => row.submittedById === actorUserId,
     );
@@ -1328,16 +1256,9 @@ export class ContentIntegrityService {
     submission: any,
     options: SubmissionMapOptions = {},
   ) {
-    // The queue list renders a thumbnail, title, brand, status and slot count.
-    // It used to be built from the SAME full detail projection as the modal, so
-    // one page of 50 rows fanned out into hundreds of queries — review history
-    // and every content report, for rows nobody had opened yet. `list` mode
-    // fetches only what a row shows; the modal still gets everything.
     const listMode = options.mode === 'list';
     const target = await this.getSubmissionTarget(submission, options.sources);
     const media = await this.getSubmissionMedia(submission, {
-      // A row shows one thumbnail. The rest of the media still loads (slot
-      // completeness is counted from it) but needs no display URL.
       previewLimit: listMode ? 1 : undefined,
       prefetchedRows: options.mediaRows?.get(
         this.submissionMediaKey(submission),
@@ -1375,9 +1296,6 @@ export class ContentIntegrityService {
           ]
         : null,
       reasonNote: submission.reasonNote,
-      // What the brand changed since the previous submission, computed once at
-      // submission time. Stored rather than derived so the queue does not need
-      // a second query per row to answer "is this actually a response?".
       changeSummary: Array.isArray(submission.changeSummary)
         ? (submission.changeSummary as string[])
         : [],
@@ -1592,10 +1510,6 @@ export class ContentIntegrityService {
               isActive: true,
               createdAt: true,
               updatedAt: true,
-              // Commercial terms are part of what is being approved: a reviewer
-              // deciding whether a listing may go live needs the price it will go
-              // live at, and whether it accepts commissions. Neither was returned,
-              // so the console judged photos alone.
               price: true,
               salePrice: true,
               currency: true,
@@ -1603,8 +1517,6 @@ export class ContentIntegrityService {
               standardCheckoutEnabled: true,
             },
           });
-      // Prisma Decimal does not survive JSON serialization as a number; send a
-      // plain number so the console can format it without a Decimal shim.
       const toAmount = (value: Prisma.Decimal | null | undefined) =>
         value === null || value === undefined ? null : Number(value);
       return {
@@ -1654,8 +1566,6 @@ export class ContentIntegrityService {
       isActive: collection?.status === CollectionStatus.PUBLISHED,
       createdAt: collection?.createdAt ?? null,
       updatedAt: collection?.updatedAt ?? null,
-      // Designs are not priced or sold; the keys are present so both entity
-      // types share one shape and the console needs no branch to read them.
       price: null,
       salePrice: null,
       currency: null,
@@ -1689,15 +1599,6 @@ export class ContentIntegrityService {
             })
           : []);
 
-    // Resolve the processed image variants for the whole submission in two
-    // queries instead of one signing round-trip per file.
-    //
-    // Every URL on a media row used to be the SAME value: the original upload.
-    // The review grid renders those originals into ~300px squares, so opening a
-    // submission pulled several multi-megabyte camera files down the wire and
-    // then asked the browser to downscale each one — which is why the modal
-    // crawls on a fast connection. THUMB/CARD variants are produced at upload
-    // time and were simply never used here.
     const previewRows =
       typeof options.previewLimit === 'number'
         ? rows.slice(0, Math.max(0, options.previewLimit))
@@ -1737,16 +1638,11 @@ export class ContentIntegrityService {
   ) {
     const slot = this.normalizeViewSlot(row.viewSlot, row.orderIndex);
     const reasonCode = row.reviewReasonCode as ContentReviewReasonCode | null;
-    // Signing the original is the expensive part. Rows the caller will not
-    // display (everything past a list row's single thumbnail) skip it and keep
-    // their slot/status fields, which is all the slot counter reads.
     const originalUrl = resolvePreview
       ? await this.getReviewMediaPreviewUrl(row.file)
       : null;
     const fileId =
       typeof row.fileUploadId === 'string' ? row.fileUploadId : null;
-    // Variants exist only for images that finished processing; fall back to the
-    // original so a still-processing or legacy upload stays reviewable.
     const cardUrl = (fileId ? cardUrls?.get(fileId) : null) ?? null;
     const thumbnailUrl =
       (fileId ? thumbUrls?.get(fileId) : null) ?? cardUrl ?? originalUrl;
@@ -1766,9 +1662,7 @@ export class ContentIntegrityService {
       reviewReason: row.reviewReason ?? null,
       orderIndex: row.orderIndex,
       canPreview: Boolean(originalUrl ?? thumbnailUrl),
-      // Grid-sized image for the review tiles.
       previewUrl: cardUrl ?? originalUrl,
-      // Full original, for opening a tile at full resolution.
       url: originalUrl,
       thumbnailUrl,
     };
@@ -1841,23 +1735,10 @@ export class ContentIntegrityService {
           name: true,
           contentTrustTierOverride: true,
           contentReviewModeOverride: true,
-          // Reviewer context: an unverified brand, or one whose owner never
-          // confirmed their email, is a different risk profile from a verified
-          // one submitting its tenth product. The console showed trust tier and
-          // review mode but nothing about identity, so that judgement call had
-          // to be made from a separate page.
           verificationStatus: true,
           owner: { select: { isEmailVerified: true } },
         },
       }),
-      // Only TRUST_EVALUATED events carry a tier; CONTENT_SUBMITTED,
-      // CONTENT_APPROVED and CONTENT_CHANGES_REQUESTED all write `tier: null`.
-      // This used to take the latest event of ANY type, and since a submission
-      // or approval is almost always the most recent one, `tier` came back null
-      // and the admin queue's Trust column rendered "-" for every row — on SIT,
-      // for all three brands, despite 18 TRUST_EVALUATED rows sitting in the
-      // table. Filtering on a non-null tier reads the last event that actually
-      // recorded one, without hard-coding the event type.
       (this.prisma as any).brandTrustEvent.findFirst({
         where: { brandId, tier: { not: null } },
         orderBy: { createdAt: 'desc' },
@@ -1930,10 +1811,6 @@ export class ContentIntegrityService {
         reviewedById: true,
       },
     });
-    // Resolve reviewers once per distinct id rather than per row — a ten-cycle
-    // history is usually the same one or two admins. The console rendered the
-    // raw `reviewedById` UUID, which makes the audit trail unreadable at the
-    // moment someone is trying to answer "who asked for this change?".
     const reviewerIds: string[] = Array.from(
       new Set<string>(
         rows
@@ -2576,8 +2453,6 @@ export class ContentIntegrityService {
                   contentTitle: targetTitle,
                   submissionId: submission.id,
                   reasonCode: args.reasonCode ?? null,
-                  // What the push copy and the edit screen read: the greeting
-                  // name, the visibility, and the canned reason in words.
                   recipientName,
                   isPrivate: Boolean(targetIsPrivate),
                   reasonLabel: args.reasonCode
@@ -2585,9 +2460,6 @@ export class ContentIntegrityService {
                         args.reasonCode as ContentReviewReasonCode
                       ] ?? null)
                     : null,
-                  // Full admin note + target identifiers so clients can route the
-                  // notification to the exact content (edit screen / status tab) and
-                  // render the reviewer feedback banner.
                   reasonNote: args.reasonNote?.trim() || null,
                   entityType: String(submission.entityType ?? ''),
                   ...(submission.productId
@@ -2621,14 +2493,6 @@ export class ContentIntegrityService {
     ipAddress?: string | null;
     userAgent?: string | null;
   }) {
-    /*
-      Auto-publish is NOT set here. This endpoint needs only
-      contentReview.manage, and an unreviewed-publish mode lets a brand skip
-      review entirely, so it has its own grant and its own control
-      (`setBrandAutoPublish`). That cuts both ways: this path may neither turn
-      auto-publish on nor silently clear one that is on — leaving
-      `reviewMode` out used to null it.
-    */
     if (args.reviewMode && this.isUnreviewedPublishMode(args.reviewMode)) {
       throw new BadRequestException(
         'Auto-publish is set from the brand auto-publish control, which needs its own permission.',
@@ -2720,12 +2584,6 @@ export class ContentIntegrityService {
     };
   }
 
-  /**
-   * Turn auto-publish on or off for one brand. With it on, the brand's designs
-   * and products go live without review (see `evaluateBrandGate`). Guarded by
-   * contentReview.autoPublish.manage at the route; every change needs a reason
-   * and is written to the admin audit log and the brand trust history.
-   */
   async setBrandAutoPublish(args: {
     brandId: string;
     adminUserId: string;
@@ -2842,7 +2700,6 @@ export class ContentIntegrityService {
     }
   }
 
-  /** Lagos-local timestamp for user-facing copy (primary market is WAT). */
   private formatUserFacingTime(date = new Date()): string {
     try {
       return new Intl.DateTimeFormat('en-NG', {
@@ -2855,8 +2712,6 @@ export class ContentIntegrityService {
     }
   }
 
-  /** Best-effort content title lookup so review notifications can speak
-   *  about "Ankara Two-Piece" instead of "your content". */
   private async resolveContentTitleForNotification(
     payload: Record<string, unknown>,
   ): Promise<string | null> {
@@ -2911,7 +2766,6 @@ export class ContentIntegrityService {
   ) {
     const title = await this.resolveContentTitleForNotification(payload);
     const when = this.formatUserFacingTime();
-    // "<title> sent for review" — never names the admins (owner, Nov 2026).
     const message = contentReviewInboxMessage('CONTENT_SUBMITTED_FOR_REVIEW', {
       title,
       entityType: String(payload.entityType ?? payload.contentType ?? ''),
@@ -2946,7 +2800,6 @@ export class ContentIntegrityService {
     });
   }
 
-  /** Import pages retain individual notices while sharing current recipient policy reads. */
   async flushContentSubmittedNotifications(events: NotificationEvent[]) {
     if (!events.length) return;
     if (!this.notifications)
@@ -2976,7 +2829,6 @@ export class ContentIntegrityService {
         notificationType: event.type,
         submissionId: event.opts?.payload?.submissionId,
       });
-    // Keep import checkpoints retryable until inbox + channel intents are durable.
     throw new Error('Content review notification handoff incomplete');
   }
   private async notifyContentReviewOutcome(
@@ -3019,7 +2871,6 @@ export class ContentIntegrityService {
         : action === 'reject'
           ? 'CONTENT_REVIEW_REJECTED'
           : 'CONTENT_CHANGES_REQUESTED';
-    // One voice for inbox and push: content-review-copy.ts.
     return contentReviewInboxMessage(event, {
       title,
       entityType,

@@ -1,9 +1,5 @@
--- Existing credentials deliberately require a fresh sign-in at this cutover.
--- No users, orders, content or payment data is removed.
 ALTER TABLE "RefreshToken" ADD COLUMN "sessionVersion" INTEGER NOT NULL DEFAULT 0,
  ADD COLUMN "deviceKey" TEXT, ADD COLUMN "deviceName" TEXT, ADD COLUMN "parentSessionId" UUID;
--- Old binaries must keep producing version 0 throughout a rolling deploy.
--- The new issuer explicitly writes version 1 after fresh authentication.
 ALTER TABLE "StudioHandoffCode" ADD COLUMN "sourceAuthVersion" INTEGER, ADD COLUMN "sourceSessionId" UUID;
 ALTER TABLE "RefreshToken" ADD CONSTRAINT "RefreshToken_parentSessionId_fkey"
  FOREIGN KEY ("parentSessionId") REFERENCES "RefreshToken"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -23,14 +19,11 @@ CREATE TABLE "SecuritySessionHistory" (
 CREATE INDEX "SecuritySessionHistory_userId_deviceKey_createdAt_idx" ON "SecuritySessionHistory"("userId", "deviceKey", "createdAt");
 CREATE INDEX "SecuritySessionHistory_endedAt_idx" ON "SecuritySessionHistory"("endedAt");
 CREATE INDEX "SecuritySessionHistory_expiresAt_idx" ON "SecuritySessionHistory"("expiresAt");
--- Preserve pre-cutover sign-in records without inventing device identities.
 INSERT INTO "SecuritySessionHistory" ("id", "userId", "userAgent", "createdAt", "lastUsedAt", "expiresAt", "endedAt", "endedReason")
  SELECT "_id", "userId", LEFT("userAgent",512), "createdAt", COALESCE("lastUsedAt","createdAt"), "expiresAt",
    LEAST(NOW(), "expiresAt"), CASE WHEN "expiresAt" <= NOW() THEN 'EXPIRED' ELSE 'SECURITY_UPGRADE' END
  FROM "RefreshToken" WHERE "expiresAt" > NOW() - INTERVAL '30 days';
 
--- A database trigger covers every credential-removal path, including FK cascades.
--- Only non-secret metadata is copied. Credentials remain solely in RefreshToken.
 CREATE FUNCTION "record_security_session_history"() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP = 'DELETE' THEN

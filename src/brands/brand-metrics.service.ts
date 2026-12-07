@@ -33,36 +33,13 @@ export type BrandProfileMetricsInput = {
 };
 
 export type BrandProfileMetrics = {
-  /**
-   * Public profile count: published, public, non-deleted Collection rows.
-   * This intentionally excludes private/draft/deleted owner-only content.
-   */
   collectionsCount: number;
-  /**
-   * Preferred product-facing name for collectionsCount while ARU aligns on "designs".
-   */
   designsCount: number;
-  /**
-   * Public storefront count: active, non-archived, non-deleted, published products.
-   */
   productsCount: number;
-  /**
-   * Accepted USER_TO_BRAND PatchConnection count. This is the brand follower count.
-   */
   patchesCount: number;
   followersCount: number;
-  /**
-   * Source of truth for ARU engagement. Aggregates public collection and collection-media THREAD counts.
-   */
   totalThreads: number;
-  /**
-   * Compatibility alias for legacy web/mobile clients that still read "likes".
-   * The backend does not have a separate design like model.
-   */
   totalLikes: number;
-  /**
-   * Null until a real design/content share model exists.
-   */
   totalShares: number | null;
   averageRating: number;
   totalReviews: number;
@@ -133,9 +110,6 @@ export class BrandMetricsService {
       collectionThreads,
       mediaThreads,
     ] = await Promise.all([
-      // Designs are DESIGN-domain collections; true store collections are
-      // STORE-domain. Counting by domain keeps the two from conflating (the
-      // profile previously reported designsCount = every collection row).
       this.prisma.collection.count({
         where: { ...publicCollectionWhere, domain: CollectionDomain.DESIGN },
       }),

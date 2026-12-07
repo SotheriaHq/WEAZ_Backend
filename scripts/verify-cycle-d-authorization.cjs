@@ -1,10 +1,3 @@
-// Brand-delegation authorization proof: runs the production StoreService and
-// brand permission services against a disposable loopback PostgreSQL database
-// (fresh migrations, synthetic users, separate pooled connections) and drops it.
-//
-//   node scripts/verify-cycle-d-authorization.cjs [--env <path to .env>] [--out <evidence.json>]
-//
-// Only a loopback DATABASE_URL is accepted.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -128,7 +121,6 @@ async function delegationScenarios(prisma, cases) {
   assert.equal(grantedStatus.paymentAccount.subaccountCode, `ACCT_${brandId.slice(0, 8)}`);
   cases.push({ id: 'D9-01', invariant: 'payout destination needs payouts.read; setup state stays visible', result: 'VIEWER redacted; owner and explicit grant see details' });
 
-  // Stale authority: suspension, removal and demotion each end the delegated power.
   for (const [label, data] of [['SUSPENDED', { status: 'SUSPENDED' }], ['REMOVED', { status: 'REMOVED' }]]) {
     const target = await addMember(prisma, brandId, 'MANAGER');
     await prisma.brandMember.update({ where: { id: target.memberId }, data });
@@ -142,7 +134,6 @@ async function delegationScenarios(prisma, cases) {
   assert.equal(demotedResult.status, 403);
   cases.push({ id: 'D2-DEMOTION', invariant: 'demotion removes role-default permissions immediately', result: '403' });
 
-  // Cross-brand: a manager of brand A cannot reach brand B through these routes.
   const other = await createBrand(prisma);
   const otherBefore = await prisma.brand.findUniqueOrThrow({ where: { id: other.brandId } });
   await store.updateStoreProfile(manager.userId, { tagline: 'still own brand' });
@@ -150,7 +141,6 @@ async function delegationScenarios(prisma, cases) {
   assert.equal(otherAfter.tagline, otherBefore.tagline);
   cases.push({ id: 'D3-CROSS-BRAND', invariant: 'membership-resolved writes stay on the member brand', result: 'other brand untouched' });
 
-  // Multi-brand: two memberships are refused instead of guessing.
   const multi = await addMember(prisma, brandId, 'MANAGER');
   await prisma.brandMember.create({ data: { brandId: other.brandId, userId: multi.userId, role: 'MANAGER', status: 'ACTIVE' } });
   const ambiguous = await settle(store.updateStoreProfile(multi.userId, { tagline: 'ambiguous' }));
@@ -159,8 +149,6 @@ async function delegationScenarios(prisma, cases) {
 }
 
 async function concurrencyScenarios(prisma, otherPrisma, cases) {
-  // Revocation racing a delegated write over separate connections. After the
-  // revocation commits, no later write may succeed.
   const { brandId } = await createBrand(prisma);
   const rounds = [];
   for (let round = 0; round < 12; round += 1) {
@@ -183,9 +171,6 @@ const KEPT_WHILE_OWNER_SUSPENDED = ['orders.read', 'orders.update', 'messages.re
 const FROZEN_WHILE_OWNER_SUSPENDED = ['brand.profile.update', 'catalog.write', 'catalog.read', 'settings.update', 'brand.staff.manage', 'payouts.read'];
 
 async function suspendedOwnerScenarios(prisma, cases) {
-  // Owner decision DD-1 (2 December): while the legal owner is admin-suspended or
-  // not ACTIVE, every delegate (co-owners included) keeps only order and message
-  // work. An automatic login-lockout suspension does not restrict staff.
   const store = storeFor(prisma);
   const permissions = new BrandPermissionService(prisma);
   const access = new BrandAccessService(prisma, permissions);
@@ -216,10 +201,8 @@ async function suspendedOwnerScenarios(prisma, cases) {
         assert.equal(await listAllows(actor.userId, code), false, `${label}: list ${code} frozen`);
       }
     }
-    // Restriction narrows, never grants: SUPPORT_AGENT never had orders.update.
     assert.equal(await permissions.hasPermission(support.userId, brandId, 'orders.read'), true);
     assert.equal(await permissions.hasPermission(support.userId, brandId, 'orders.update'), false);
-    // Co-owner loses owner-only powers too.
     assert.equal(await access.isBrandOwner(coOwner.userId, brandId), false, `${label}: co-owner ownership suspended`);
     assert.equal((await settle(access.assertBrandOwnerAndResolve(coOwner.userId, brandId))).status, 403);
     assert.equal((await settle(access.assertCanManageStaffWithPermission(coOwner.userId, brandId))).status, 403);

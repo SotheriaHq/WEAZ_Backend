@@ -557,7 +557,6 @@ export class MarketGovernanceConfigService {
     }));
   }
 
-  /** Pass a transaction client to read inside a write that holds its locks. */
   async getSectionConfigsWithFallback(
     client: Pick<PrismaService, 'marketSectionConfig'> = this.prisma,
   ): Promise<{

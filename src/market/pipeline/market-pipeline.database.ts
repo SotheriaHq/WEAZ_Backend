@@ -81,7 +81,6 @@ export interface CapturedPipelinePage {
     spec: PipelineSpec;
   }[];
   readonly captureIds: ReadonlySet<string>;
-  /** Shared candidate pools to store after the read transaction (cache misses only). */
   readonly cacheWrites: readonly PipelineCacheWrite[];
 }
 export interface PipelineCacheWrite {
@@ -89,10 +88,8 @@ export interface PipelineCacheWrite {
   readonly rows: readonly PipelineCachedCandidate[];
   readonly ttlSeconds: number;
 }
-/** Redis lookups never hold the read transaction longer than this. */
 export const PIPELINE_CACHE_WAIT_MS = 30;
 
-/** Bounded, failure-tolerant read: a slow or broken cache is an ordinary miss. */
 async function readPipelineCandidateCache(
   cache: PipelineCandidateCache,
   keys: readonly string[],
@@ -100,8 +97,6 @@ async function readPipelineCandidateCache(
 ): Promise<ReadonlyMap<string, readonly PipelineCachedCandidate[]>> {
   if (!keys.length || signal?.aborted) return new Map();
   const lookup = cache.getMany(keys);
-  // The adapter keeps admission until its command settles; a late rejection
-  // after this wait expires must not surface as an unhandled rejection.
   lookup.catch(() => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -121,7 +116,6 @@ async function readPipelineCandidateCache(
   }
 }
 
-/** In-memory source reads over one capture; shared by planning and rendering. */
 function capturedRetrieve(
   requests: CapturedPipelinePage['requests'],
   rows: readonly PipelineDatabaseRow[],
@@ -143,14 +137,6 @@ function capturedRetrieve(
       .slice(0, request.limit);
   };
 }
-/**
- * Public-pool source batches ignore the viewer (productScope reads `{}`), so
- * identical concurrent batches can share one statement. When a shared pool in
- * the candidate cache expires, every concurrent HOME request would otherwise
- * run the same full cold batch at once. Each viewer's CURRENT suppression is
- * still enforced later by currentPipelineSourcesSql; nothing is kept after the
- * statement settles, so this is a stampede guard, not a cache.
- */
 const publicPipelineBatches = new Map<
   string,
   Promise<readonly PipelineDatabaseRow[]>
@@ -183,14 +169,8 @@ export async function sharePublicPipelineBatch(
   const running = publicPipelineBatches.get(key);
   if (running) {
     try {
-      // Followers get their own copy; rows are never shared by reference.
       return structuredClone([...(await running)]);
     } catch (error) {
-      // The leader's request ended or timed out. Its entry is already gone
-      // (the settle handler runs before any follower resumes), so the first
-      // follower back becomes the new leader and the rest share its read:
-      // one statement, not one per follower, when the database is already
-      // slow. If that leader fails too, shed the load instead of stampeding.
       if (reelected) throw error;
       return sharePublicPipelineBatch(key, read, true);
     }
@@ -215,15 +195,12 @@ export function pipelineRequestKey(request: PipelineSourceRequest): string {
         fixed: request.fixedFilterLayers.map(marketFilterHash),
         epoch: request.epoch?.id ?? null,
         mode: request.suppressionMode ?? 'viewer',
-        // Section identity is required by the final CURRENT suppression gate.
-        // Shared SQL pools must not merge two separately hideable sections.
         section: request.sectionKey,
       }),
     )
     .digest('hex');
 }
 
-/** Capture the clock and immutable evidence in the enclosing bounded read-only RR transaction. */
 export async function readPipelineEpochContext(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   probe?: {
@@ -419,7 +396,6 @@ function requestsFor(
   return [...result.values()];
 }
 
-/** One request-scoped captured batch. No database connection survives into signing/composition. */
 export async function captureMarketPipelinePage(
   tx: ReadTx,
   input: {
@@ -434,13 +410,8 @@ export async function captureMarketPipelinePage(
   validatePipelineGraph(specs);
   encodeMarketFilters(input.context.filters);
   if (input.context.signal?.aborted) throw new Error('Request ended');
-  // A real database deadline covers the combined source query; composition
-  // below uses only memory and never abandons a still-running SQL operation.
   if (!Number.isFinite(input.context.deadline))
     await tx.$executeRaw`SET LOCAL statement_timeout='250ms'`;
-  // Shared pools hold only {id, score} for unfiltered, nonpersonal HOME rails.
-  // A hit narrows that source's SQL to the cached IDs; every predicate, current
-  // eligibility and suppression still runs, so a hit never authorizes a card.
   const cacheKeys = new Map<string, string>();
   const registered = requestsFor(specs, input.context);
   if (input.cache)
@@ -457,8 +428,6 @@ export async function captureMarketPipelinePage(
     : new Map<string, readonly PipelineCachedCandidate[]>();
   const requests = registered.map((entry) => {
     const hit = cacheHits.get(cacheKeys.get(entry.key) ?? '');
-    // An empty pool is never trusted: the first product of a new catalogue
-    // must appear without waiting for a cached empty list to expire.
     return hit?.length && hit.length <= entry.request.limit
       ? {
           ...entry,
@@ -594,9 +563,6 @@ export async function captureMarketPipelinePage(
     },
     tenure: new Map(Object.entries(preference.tenure)),
   };
-  // Plan with the real composer over the captured rows, so page-level dedupe,
-  // fallbacks, windows, diversity and repeats decide which cards to capture.
-  // Ranking a rail in isolation would capture cards a later rail cannot use.
   const planned = await new MarketPipelineComposer(
     {
       retrieve: capturedRetrieve(requests, rows, context.asOf),
@@ -656,7 +622,6 @@ export async function captureMarketPipelinePage(
   };
 }
 
-/** At most one original + one variant batch for all product and nonproduct cards. */
 export async function resolveCapturedPipelinePorts(
   capture: CapturedPipelinePage,
   uploads: {
@@ -759,8 +724,6 @@ export async function resolveCapturedPipelinePorts(
   };
 }
 
-/** Fresh MVCC gate, constrained to the globally bounded capture. Null when the
- * capture holds nothing to revalidate. */
 export function currentPipelineSourcesSql(
   capture: CapturedPipelinePage,
 ): Prisma.Sql | null {
@@ -789,8 +752,6 @@ export function currentPipelineSourcesSql(
         key: entry.key,
         request: {
           ...entry.request,
-          // Only this source's own captured covers: one source returns at most
-          // 61 rows, so the proof list stays small for every request.
           ...(![
             'from_runway',
             'looks',
@@ -810,7 +771,6 @@ export function currentPipelineSourcesSql(
     })
     .filter((entry) => entry.request.cachedIds.length);
   if (!requests.length) return null;
-  // Always enforce this viewer's CURRENT suppression at the final public gate.
   return pipelineBatchSourcesSql(
     requests.map((entry) => ({
       ...entry,
@@ -851,8 +811,6 @@ export function guardPipelineMembership(
   return {
     retrieve: async (request) => {
       const candidates = await ports.retrieve(request);
-      // Shared candidates were captured from a global public query. A viewer's
-      // current suppression may gate hydration, never rewrite this shared pool.
       return request.suppressionMode === 'public_pool'
         ? candidates
         : candidates.filter((candidate) =>

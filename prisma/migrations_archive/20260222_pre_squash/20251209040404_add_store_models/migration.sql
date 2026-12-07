@@ -1,7 +1,5 @@
--- AlterTable
 ALTER TABLE "User" ADD COLUMN     "notificationSettings" JSONB;
 
--- CreateTable
 CREATE TABLE "Product" (
     "_id" UUID NOT NULL,
     "collectionId" UUID NOT NULL,
@@ -32,7 +30,6 @@ CREATE TABLE "Product" (
     CONSTRAINT "Product_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateTable
 CREATE TABLE "CartItem" (
     "_id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -46,7 +43,6 @@ CREATE TABLE "CartItem" (
     CONSTRAINT "CartItem_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateTable
 CREATE TABLE "WishlistItem" (
     "_id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -56,41 +52,28 @@ CREATE TABLE "WishlistItem" (
     CONSTRAINT "WishlistItem_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateIndex
 CREATE INDEX "Product_brandId_idx" ON "Product"("brandId");
 
--- CreateIndex
 CREATE INDEX "Product_collectionId_idx" ON "Product"("collectionId");
 
--- CreateIndex
 CREATE INDEX "Product_brandId_isActive_idx" ON "Product"("brandId", "isActive");
 
--- CreateIndex
 CREATE INDEX "Product_brandId_isFeatured_idx" ON "Product"("brandId", "isFeatured");
 
--- CreateIndex
 CREATE INDEX "Product_createdAt_idx" ON "Product"("createdAt");
 
--- CreateIndex
 CREATE INDEX "CartItem_userId_idx" ON "CartItem"("userId");
 
--- CreateIndex
 CREATE UNIQUE INDEX "CartItem_userId_productId_selectedSize_selectedColor_key" ON "CartItem"("userId", "productId", "selectedSize", "selectedColor");
 
--- CreateIndex
 CREATE INDEX "WishlistItem_userId_idx" ON "WishlistItem"("userId");
 
--- CreateIndex
 CREATE UNIQUE INDEX "WishlistItem_userId_productId_key" ON "WishlistItem"("userId", "productId");
 
--- AddForeignKey
 ALTER TABLE "Product" ADD CONSTRAINT "Product_collectionId_fkey" FOREIGN KEY ("collectionId") REFERENCES "Collection"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "Product" ADD CONSTRAINT "Product_brandId_fkey" FOREIGN KEY ("brandId") REFERENCES "Brand"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "CartItem" ADD CONSTRAINT "CartItem_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "WishlistItem" ADD CONSTRAINT "WishlistItem_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("_id") ON DELETE CASCADE ON UPDATE CASCADE;

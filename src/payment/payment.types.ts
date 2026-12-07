@@ -241,10 +241,8 @@ export interface PaymentInitResult {
   exchangeRateSnapshotId?: string;
   channel?: PaymentChannel;
   providerAccessCode?: string;
-  /** URL to redirect user (for Paystack/Flutterwave) */
   authorizationUrl?: string;
   callbackUrl?: string;
-  /** Bank account details (for bank transfer) */
   bankAccount?: {
     bankName: string;
     accountNumber: string;
@@ -253,7 +251,6 @@ export interface PaymentInitResult {
     amount?: number;
     narration?: string;
   };
-  /** True if no redirect needed (e.g. pay on delivery) */
   directApproval?: boolean;
   nextAction?: PaymentNextAction;
   checkoutSessionId?: string;

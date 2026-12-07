@@ -40,7 +40,6 @@ describe('feed-ranking.util', () => {
     const fresh = scoreFeedRow(row('a', 'b1', { updatedAt: new Date(NOW) }), NOW);
     const stale = scoreFeedRow(row('b', 'b1'), NOW);
     expect(fresh).toBeGreaterThan(stale);
-    // < 48h content gets the circulation floor.
     expect(fresh).toBeGreaterThanOrEqual(0.6);
   });
 
@@ -62,7 +61,6 @@ describe('feed-ranking.util', () => {
     const orderB = rankFeedRows(rows, 'seed-B', NOW).map((r) => r.id);
     expect(orderA1).toEqual(orderA2);
     expect(orderB).not.toEqual(orderA1);
-    // Same membership, different order.
     expect([...orderB].sort()).toEqual([...orderA1].sort());
   });
 
@@ -73,7 +71,6 @@ describe('feed-ranking.util', () => {
     ];
     const ordered = rankFeedRows(rows, 'seed-X', NOW);
     for (let i = 1; i < ordered.length - 1; i += 1) {
-      // With two brands of equal size, no interior adjacency should remain.
       if (ordered[i].ownerId === ordered[i - 1].ownerId) {
         const remaining = ordered.slice(i + 1);
         expect(
@@ -87,7 +84,6 @@ describe('feed-ranking.util', () => {
     const seed = createFeedSeed();
     const cursor = encodeMixCursor(seed, 40);
     expect(parseMixCursor(cursor)).toEqual({ seed, offset: 40 });
-    // Legacy cursors are collection UUIDs — must NOT parse as mix cursors.
     expect(parseMixCursor('550e8400-e29b-41d4-a716-446655440000')).toBeNull();
     expect(parseMixCursor(undefined)).toBeNull();
     expect(parseMixCursor('mix_bad')).toBeNull();

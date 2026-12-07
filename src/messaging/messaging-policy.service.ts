@@ -9,8 +9,6 @@ import {
 
 @Injectable()
 export class MessagingPolicyService {
-  // Order lifecycle does not close a conversation. Participant, moderation,
-  // account-safety and retention checks remain independent gates.
   private readonly customOrderWritable = new Set<CustomOrderStatus>(Object.values(CustomOrderStatus));
 
   private readonly standardOrderWritable = new Set<OrderStatus>([

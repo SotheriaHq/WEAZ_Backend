@@ -6,7 +6,6 @@ import {
 } from 'src/market/eligibility/market-eligibility';
 import type { FeaturedSummary } from './featured-summary.util';
 
-/** Public fields and their visibility predicate are read in the same query. */
 export async function loadPublicFeaturedSummaries(
   prisma: Pick<PrismaClient, '$transaction'>,
   items: readonly { id: string; entityType: string; entityId: string }[],
@@ -22,9 +21,6 @@ export async function loadPublicFeaturedSummaries(
     originalDeletedAt: null,
     s3Url: { not: '' },
   };
-  // The parent and nested media reads share one snapshot even when Prisma
-  // loads relations with separate statements. A later edit cannot attach new
-  // private media to a previously authorized parent snapshot.
   return prisma.$transaction(
     async (tx) => {
       const products = productIds.length

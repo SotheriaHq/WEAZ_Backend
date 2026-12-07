@@ -1,5 +1,3 @@
--- Additive projection recovery. Binary rollback may leave the queues/triggers in place.
--- These tables are internal instructions, not domain ownership relations.
 CREATE TABLE "TagProjectionOutbox" (
   "entityType" "TagEntityType" NOT NULL, "entityId" UUID NOT NULL, "generation" UUID NOT NULL DEFAULT gen_random_uuid(),
   "status" TEXT NOT NULL DEFAULT 'PENDING', "attempts" INTEGER NOT NULL DEFAULT 0,
@@ -30,7 +28,6 @@ CREATE TABLE "TagUsageOutbox" (
 CREATE INDEX "TagUsageOutbox_status_availableAt_idx" ON "TagUsageOutbox"("status","availableAt");
 CREATE INDEX "TagUsageOutbox_status_lockExpiresAt_idx" ON "TagUsageOutbox"("status","lockExpiresAt");
 
--- No source/tag FK: delete instructions must survive their original rows.
 CREATE FUNCTION enqueue_tag_projection(kind "TagEntityType", target UUID) RETURNS void LANGUAGE sql AS $$
   INSERT INTO "TagProjectionOutbox"("entityType","entityId","generation","availableAt","updatedAt")
   VALUES(kind,target,gen_random_uuid(),clock_timestamp() AT TIME ZONE 'UTC',clock_timestamp() AT TIME ZONE 'UTC')

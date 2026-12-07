@@ -1,6 +1,3 @@
-// Proves the Market section draft/publish lifecycle against the real WP02
-// triggers. Uses a new loopback-only database built from the full migration
-// history and drops it afterwards; never touches an app database.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -105,10 +102,9 @@ async function main() {
       prisma,
       new AdminAuditService(prisma),
       new MarketGovernanceConfigService(prisma),
-      /* pipeline: page rendering is covered by unit tests */ null,
+ null,
       served,
     );
-    // Only the published-key lookup is exercised here; it needs no catalogue.
     const pipeline = new MarketPipelineService(null, null, null, undefined, undefined, served);
     const row = (key) => prisma.marketSectionConfig.findUnique({ where: { sectionKey: key } });
     const versions = (configId) =>
@@ -220,7 +216,6 @@ async function main() {
     });
 
     await check('a draft outdated by a later publish must be saved again', async () => {
-      // Craft the case directly: the stored draft carries a spec version that is not next.
       const current = await row('fresh-drops');
       await prisma.$executeRawUnsafe(
         `UPDATE "MarketSectionConfig" SET "draftDefinition" = jsonb_set("draftDefinition", '{spec,version}', '1'::jsonb), "draftRevision" = "draftRevision" + 1 WHERE "_id" = $1::uuid`,
@@ -255,14 +250,11 @@ async function main() {
         select: { metadata: true },
       });
       const modes = logs.map((log) => log.metadata?.mode).sort();
-      // Drafts: first, race, pending, V2-only. Publishes: first, race winner, V2-only.
-      // Status changes and restore log once each (their internal draft is not separate).
       assert.deepEqual(modes, ['draft', 'draft', 'draft', 'draft', 'pause', 'publish', 'publish', 'publish', 'restore', 'resume']);
     });
 
     await check('two concurrent pauses of the last two classic rails leave one live', async () => {
       const last = ['shop-by-style', 'almost-gone'];
-      // Take fresh-drops off the classic Market through the lifecycle (it is published).
       const fresh = await row('fresh-drops');
       const pausedDraft = await service.saveDraft(
         'fresh-drops',
@@ -271,7 +263,6 @@ async function main() {
         req,
       );
       await service.publish('fresh-drops', { draftRevision: pausedDraft.draftRevision, reason: 'setup' }, actorId, req);
-      // Every other classic rail is switched off as an unpublished row.
       const others = (await new MarketGovernanceConfigService(prisma).getSectionConfigsWithFallback()).items
         .map((item) => item.sectionKey)
         .filter((key) => !last.includes(key) && key !== 'fresh-drops');
@@ -309,7 +300,6 @@ async function main() {
         req,
       );
       await service.publish('linen-edit', { draftRevision: saved.draftRevision, reason: 'launch' }, actorId, req);
-      // Within the 30 s cache window: only invalidate() can make this visible.
       const after = await served.list();
       assert.equal(after.find((spec) => spec.key === 'linen-edit')?.title, 'Linen edit');
       assert.equal(await pipeline.isPublishedSection('linen-edit'), true);

@@ -471,7 +471,6 @@ export class TagIndexService {
     return bindingCount;
   }
 
-  /** Durable retries are bounded; requests still take the immediate path. */
   @Cron(CronExpression.EVERY_10_SECONDS, { waitForCompletion: true })
   async recoverTagProjections(): Promise<void> {
     for (const kind of ['source', 'usage'] as const) {
@@ -498,7 +497,6 @@ export class TagIndexService {
       try {
         await project(sources);
       } catch {
-        // A malformed source cannot keep healthy neighbours behind it.
         for (const job of sources) {
           try {
             await project([job]);
@@ -531,8 +529,6 @@ export class TagIndexService {
           tx,
           jobs.map((job) => job.tagId),
         );
-        // Read ownership after tag-lock waits. The count/ack statement has its own
-        // generation fence so a concurrent FK cascade cannot lose its repair job.
         const current = await tx.$queryRaw<Array<{ tagId: string }>>(Prisma.sql`
         SELECT q."tagId" FROM "TagUsageOutbox" q JOIN (VALUES ${Prisma.join(jobs.map((job) => Prisma.sql`(${job.tagId}::uuid,${job.generation}::uuid,${job.lockOwner}::uuid)`))}) claimed(id,generation,owner)
         ON q."tagId"=claimed.id AND q.generation=claimed.generation AND q."lockOwner"=claimed.owner
@@ -891,8 +887,6 @@ export class TagIndexService {
       },
     ];
 
-    // No global delete: the index stays searchable while it is rebuilt, and each
-    // entity converges from its current bindings to its current source tags.
     let bindingsCreated = 0;
     for (const source of sources) {
       let afterId: string | null = null;
@@ -920,7 +914,6 @@ export class TagIndexService {
     }
 
     await this.removeIneligibleBindings();
-    // Repair pre-outbox counters too, including tags with no remaining binding.
     let afterTag: string | undefined;
     for (;;) {
       const page = await this.prisma.tag.findMany({
@@ -950,11 +943,6 @@ export class TagIndexService {
     return { tagsIndexed, bindingsCreated };
   }
 
-  /**
-   * Remove bindings whose target is no longer indexable (unpublished, private,
-   * archived, deleted or closed). Tags are locked before their bindings change,
-   * as every binding writer does, and usage counts are recomputed after.
-   */
   private async removeIneligibleBindings(batchSize = 500) {
     for (;;) {
       const stale = await this.prisma.$queryRaw<

@@ -51,8 +51,6 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const utc = (field: Prisma.Sql, timestamptz = false) =>
   Prisma.sql`CASE WHEN ${field} IS NULL THEN NULL ELSE to_char(${timestamptz ? Prisma.sql`${field} AT TIME ZONE 'UTC'` : field},'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END`;
 
-/** One physical data statement for <=MARKET_CARD_CAPTURE_MAX cards. Lateral aggregates are confined
- * to those IDs; no Prisma relation fanout or whole-catalog card materialization. */
 export function marketCatalogCardBatchSql(input: {
   rows: readonly MarketOrderedRow[];
   asOf: Date;

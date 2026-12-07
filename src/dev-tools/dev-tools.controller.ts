@@ -23,8 +23,6 @@ import { metadataOnlyUploadStorage } from './metadata-only-upload.storage';
 import { ReadOnlyResponse } from 'src/auth/decorator/read-only-response.decorator';
 import { Throttle } from '@nestjs/throttler';
 
-// Excluded from hard production, but SIT is also internet-facing. Diagnostics
-// retain their functions behind the current privileged session and MFA gate.
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.SuperAdmin)
 @Controller('dev-tools')

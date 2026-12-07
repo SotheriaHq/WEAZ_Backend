@@ -1,6 +1,3 @@
-// Proves WP11b taste profiles against real PostgreSQL. Uses a new
-// loopback-only database built from the full migration history and drops it
-// afterwards; never touches an app database.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -119,7 +116,6 @@ async function main() {
     const b1 = await makeProduct(brandB.id);
     const c1 = await makeProduct(brandC.id);
 
-    // S1: eligible, with every kind of activity.
     const s1 = await makeUser(adult);
     const day = ago(24 * HOUR);
     await open(s1, a1, day);
@@ -146,15 +142,12 @@ async function main() {
       data: { orderId, productId: a1, brandId: brandA.id, unitPrice: '15000.00', totalPrice: '15000.00' },
     });
 
-    // S2: never confirmed 18+, holding an old profile row.
     const s2 = await makeUser({ marketPersonalization: true, marketAdultConfirmedAt: null });
     await open(s2, a1, day);
     await prisma.$executeRaw`INSERT INTO user_market_affinity ("userId","sourceWindowStart","sourceWindowEnd","expiresAt","updatedAt")
       VALUES (${s2}::uuid,statement_timestamp()-interval '1 day',statement_timestamp()-interval '1 second',statement_timestamp()+interval '90 days',statement_timestamp())`;
-    // S3: chose "Don't personalise".
     const s3 = await makeUser({ marketPersonalization: false, marketAdultConfirmedAt: new Date() });
     await open(s3, a1, day);
-    // S4: Market reset between an old and a new view.
     const s4 = await makeUser(adult);
     await open(s4, a2, ago(48 * HOUR));
     await prisma.personalizationReset.create({ data: { userId: s4, resetAt: ago(24 * HOUR), resetType: 'MARKET' } });
@@ -187,7 +180,6 @@ async function main() {
 
     await check('repeat opens of one product on one day count once; hard actions are counted', async () => {
       assert.equal(profile.recentOpens, 2);
-      // wishlist + cart + paid order line + follow
       assert.equal(profile.hardActions, 4);
       assert.equal(profile.recentHardActions, 3, 'the 10-day-old follow is outside the 7-day window');
       assert.ok(!profile.recentBrands.some((entry) => entry.id === brandC.id));
@@ -267,9 +259,6 @@ async function main() {
       const value = await reset;
       assert.equal(value.resetPolicy.derivedProfileDeleted, true);
       assert.equal(await prisma.userMarketAffinity.count({ where: { userId: s1 } }), 0);
-      // The next build sees the reset and keeps the pre-reset activity out.
-      // Activity must settle for two minutes before the job reads it, so date
-      // the reset ten minutes back and add one view after it.
       await prisma.$executeRaw`UPDATE system_config SET value='{}' WHERE key=${MARKET_AFFINITY_WATERMARK_KEY}`;
       await prisma.personalizationReset.updateMany({ where: { userId: s1 }, data: { resetAt: ago(10 * 60_000) } });
       const nothingYet = await service.refreshAffinity();

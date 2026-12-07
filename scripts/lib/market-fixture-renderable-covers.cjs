@@ -1,8 +1,3 @@
-// Minimal media tables for hand-built catalogue fixtures. The catalogue lists a
-// product only when its first usable cover string is an approved, ready image
-// file (or a current variant of one). Published fixture products get exactly
-// that, derived from their own thumbnail/images; a product without a usable
-// cover string gets no media and stays excluded, as it is in production.
 const RENDERABLE_COVER_FIXTURE_SQL = `
   CREATE TABLE "FileUpload" (
     "_id" uuid PRIMARY KEY DEFAULT gen_random_uuid(), "s3Url" text NOT NULL,

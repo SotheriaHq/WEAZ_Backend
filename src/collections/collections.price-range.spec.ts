@@ -1,10 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { CollectionsService } from './collections.service';
 
-/**
- * Phase 2B focused contract test for the minPrice <= maxPrice guard.
- * assertValidPriceRange is pure, so we call it off the prototype.
- */
 describe('CollectionsService.assertValidPriceRange (Phase 2B)', () => {
   const svc = Object.create(
     CollectionsService.prototype,

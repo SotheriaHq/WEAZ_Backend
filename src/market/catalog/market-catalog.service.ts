@@ -72,8 +72,6 @@ interface CatalogRow extends MarketOrderedRow {
 export type MarketCatalogNotStartedReason =
   | 'ADMISSION'
   | 'CURSOR_CONFIGURATION';
-/** The canonical read was refused before any database work began. The public
- * response is unchanged; only a compatibility caller may act on the reason. */
 export class MarketCatalogNotStartedException extends ServiceUnavailableException {
   constructor(
     readonly reason: MarketCatalogNotStartedReason,
@@ -87,7 +85,6 @@ const isOrdered = (
 ): sort is 'newest' | 'price_asc' | 'price_desc' =>
   ['newest', 'price_asc', 'price_desc'].includes(sort);
 
-/** Identity of the viewer's active hides; '' when there are none. */
 async function marketSuppressionFingerprint(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   viewer: MarketCatalogViewer,
@@ -156,8 +153,6 @@ export class MarketCatalogService {
     const captured = await this.reads
       .run((tx) => this.capturePage(tx, request, codec, scope, fixedFilters))
       .catch((error: unknown) => {
-        // Only the first admission precedes all database work. A refusal of
-        // the later media authorization read is a failure of a query that ran.
         if (error instanceof MarketCatalogAdmissionException)
           throw new MarketCatalogNotStartedException('ADMISSION', {
             code: 'CATALOGUE_BUSY',
@@ -179,8 +174,6 @@ export class MarketCatalogService {
           : [],
       );
     const delivery = await this.media.resolve<Set<string>>(async () => {
-      // A fresh snapshot: a product unpublished after the capture is never
-      // signed. Time windows use the capture clock, as the Market page does.
       const now = captured.asOf;
       const expectedMedia = captured.cards.flatMap((card) =>
         mediaOf(card).map((file) => ({
@@ -375,8 +368,6 @@ export class MarketCatalogService {
     const scope =
       trusted?.scope ??
       createMarketCatalogScope({ key: 'catalog', version: '1', viewer });
-    // The viewer changes the counts only through their active hides, so every
-    // viewer without hides shares one entry; a hide or unhide changes the key.
     const identified = Boolean(viewer.userId || viewer.anonymousSessionId);
     const fingerprint = identified
       ? await this.reads.run((tx) => marketSuppressionFingerprint(tx, viewer))
@@ -392,8 +383,6 @@ export class MarketCatalogService {
         ]),
       )
       .digest('base64url');
-    // The worker precomputes exactly this read: no filters, no trusted scope
-    // and no hides. Anything else, or a missing/old value, reads live.
     const precomputed =
       !trusted &&
       !fingerprint &&
@@ -401,8 +390,6 @@ export class MarketCatalogService {
     return this.facetCache.read(key, async () => {
       const stored = precomputed ? await this.defaultFacets?.read() : null;
       if (stored) return { value: stored, cacheable: true };
-      // Filter-independent size/colour vocabularies from the worker; a miss
-      // (or an open circuit) rebuilds them inside the statement as before.
       const vocabulary =
         (await this.defaultFacets?.readVocabulary()) ?? undefined;
       return this.reads.run(async (tx) => {
@@ -419,7 +406,6 @@ export class MarketCatalogService {
           scope,
           vocabulary,
         });
-        // Store only when the hides the counts used are the ones in the key.
         const cacheable =
           !identified ||
           (await marketSuppressionFingerprint(tx, viewer)) === fingerprint;
@@ -471,8 +457,6 @@ export class MarketCatalogService {
     let reanchored = decoded?.kind === 'reanchor';
     let notice: 'Updated' | 'Prices updated' | null =
       decoded?.kind === 'reanchor' ? decoded.notice : null;
-    // A verified ordered continuation keeps its sort; repeating the
-    // whole-catalogue evidence probes on every page would not change it.
     let availability = await marketSortAvailability(tx, asOf, cursor, {
       probe: !(cursor && isOrdered(cursor.sort as CatalogSort)),
       currentEpoch: context.currentEpoch,
@@ -545,9 +529,6 @@ export class MarketCatalogService {
         }),
       );
     }
-    // The final row of a full scan is look-ahead only: it proves that a row
-    // exists after the anchor without another query, so a cursor never leads
-    // to a page with no candidates. It is never hydrated or used as the anchor.
     const lookAhead = rows.length === scanLimit;
     if (lookAhead) rows = rows.slice(0, -1);
     const cards = await captureMarketCatalogCards(tx, { rows, asOf });

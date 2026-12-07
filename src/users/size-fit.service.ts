@@ -340,8 +340,6 @@ export class SizeFitService {
       points.map((point: any) => [point.key, point]),
     );
 
-    // Always return baseline slots so users can continue updating fittings incrementally,
-    // even if measurement-point rows are temporarily missing in a given environment.
     return slots.map(({ orderedCandidates }) => {
       const point = orderedCandidates
         .map((key) => byKey.get(key) as any | undefined)
@@ -418,11 +416,6 @@ export class SizeFitService {
     return share?.status === SIZE_FIT_SHARE_STATUS.APPROVED;
   }
 
-  /**
-   * If the actor holds an approved share, canReshare must be true to introduce
-   * third parties. Actors who only see the profile via public visibility (no
-   * share row) are governed by sharePolicy alone.
-   */
   private async assertActorMayReshare(
     profileId: string,
     actorId: string,
@@ -983,7 +976,6 @@ export class SizeFitService {
       );
     }
 
-    // Enforce canReshare when the actor's access comes from an approved share.
     await this.assertActorMayReshare(profile.id, actorId);
 
     if (profile.sharePolicy === SIZE_FIT_SHARE_POLICY.REQUIRE_PERMISSION) {
@@ -1026,8 +1018,6 @@ export class SizeFitService {
       };
     }
 
-    // A re-share must never override the owner's own decision to revoke or
-    // reject this viewer; only the owner can grant that person access again.
     const existingShare = await (
       this.prisma as any
     ).userSizeFitShare.findUnique({
@@ -1218,18 +1208,6 @@ export class SizeFitService {
     const dueProfiles = await (this.prisma as any).userSizeFitProfile.findMany({
       where: {
         OR: [{ nextReminderAt: { lte: now } }, { nextReminderAt: null }],
-        /**
-         * Brands do not have fittings, so they must never be reminded to update
-         * them. This selected purely on the existence of a size-fit profile
-         * row, which a brand account can hold — from a converted account, or a
-         * row created before the account became a brand — and every such row
-         * produced a recurring "update your custom size/fits profile" notice
-         * for a seller who has no such profile to update.
-         *
-         * Filtered here rather than skipped in the loop so the batch window
-         * counts only real recipients; excluding them later would let a batch of
-         * brand rows crowd out shoppers who are genuinely due.
-         */
         user: { is: { type: UserType.REGULAR } },
       },
       orderBy: { updatedAt: 'asc' },

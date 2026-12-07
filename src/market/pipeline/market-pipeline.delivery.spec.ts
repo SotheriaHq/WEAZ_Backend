@@ -155,7 +155,6 @@ describe('Market pipeline delivery adapters', () => {
     expect(redis.hmGet.mock.calls[0][1]).toEqual(
       keys.map((key) => key.slice(-64)),
     );
-    // Missing, malformed and expired entries are misses; only one valid hit.
     expect([...found.keys()]).toEqual([keys[0]]);
     expect(found.get(keys[0])).toEqual([{ id, score: 2 }]);
   });

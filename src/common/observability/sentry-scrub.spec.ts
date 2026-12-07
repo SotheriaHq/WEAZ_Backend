@@ -65,7 +65,6 @@ describe('sentry scrubbing', () => {
         ),
       ).toBe(`/custom-orders/${route}/<token>`);
     }
-    // Ordinary order IDs are useful for diagnosis and are not bearer secrets.
     expect(stripQuery(`/custom-orders/${token}?tab=items`)).toBe(
       `/custom-orders/${token}`,
     );
@@ -88,7 +87,6 @@ describe('sentry scrubbing', () => {
 
     const redacted = redactSensitiveText(text);
     expectNoLeaks(redacted);
-    // What makes the report useful survives.
     expect(redacted).toContain('https://weaz.me/reset-password?<query>');
     expect(redacted).toContain('<authorization-code>');
     expect(redacted).toContain('<email>');

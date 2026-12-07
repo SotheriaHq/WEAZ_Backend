@@ -455,9 +455,6 @@ export class CustomOrderConfigurationsService {
       throw new NotFoundException('Custom order configuration not found');
     }
 
-    // Non-owners must not pull commercial config for draft/private sources
-    // just because the configuration row is active (residual on source
-    // endpoints used by buyers and public product pages).
     const isOwner = Boolean(
       authUserId && configuration.brand.ownerId === authUserId,
     );
@@ -511,10 +508,6 @@ export class CustomOrderConfigurationsService {
       );
     }
 
-    // Never dump platform-wide commercial configs. Require one of:
-    // - sourceType+sourceId (single catalog source)
-    // - brandId (only the authenticated owner of that brand)
-    // - authenticated brand owner with no filters (own brand only)
     if (!hasSourceScope && !query.brandId && !ownerBrand?.id) {
       throw new BadRequestException(
         'List requires sourceType+sourceId, brandId (as brand owner), or an authenticated brand session',
@@ -543,12 +536,10 @@ export class CustomOrderConfigurationsService {
     };
 
     if (scopedBrandId && ownerBrand?.id === scopedBrandId) {
-      // Owner may include inactive rows when isActive is omitted or explicit.
       if (query.isActive != null) {
         where.isActive = query.isActive;
       }
     } else {
-      // Public/source-scoped reads only ever see active configs.
       where.isActive = true;
     }
 
@@ -568,8 +559,6 @@ export class CustomOrderConfigurationsService {
       this.prisma.customOrderConfiguration.count({ where }),
     ]);
 
-    // Every public listing is constrained to one source. Read its visibility
-    // once regardless of how many versions/configurations share that source.
     const publicReadNeeded =
       hasSourceScope &&
       items.some(
@@ -678,10 +667,6 @@ export class CustomOrderConfigurationsService {
     return brand;
   }
 
-  /**
-   * Whether a catalog source may expose its custom-order commercial config
-   * to non-owners (buyers/public). Draft/private sources must not.
-   */
   private async isSourcePubliclyReadable(
     sourceType: CustomOrderSourceType,
     sourceId: string,
@@ -701,7 +686,6 @@ export class CustomOrderConfigurationsService {
       return Boolean(product);
     }
 
-    // Designs are DESIGN-domain collections; a design's id is its collection id.
     const collection = await this.prisma.collection.findFirst({
       where: {
         id: sourceId,
@@ -734,7 +718,6 @@ export class CustomOrderConfigurationsService {
       return;
     }
 
-    // Designs are DESIGN-domain collections; a design's id is its collection id.
     const design = await this.prisma.collection.findFirst({
       where: {
         id: sourceId,
@@ -867,7 +850,6 @@ export class CustomOrderConfigurationsService {
     >,
     rules: Array<{ outputYards: string }> = [],
   ) {
-    // Phase 2B: delivery/production range is locked to 1-7 days.
     if (
       dto.deliveryMinDays < 1 ||
       dto.deliveryMinDays > 7 ||
@@ -958,8 +940,6 @@ export class CustomOrderConfigurationsService {
     const estimatedPreDeliverySubtotal =
       Number(dto.baseProductionCharge) +
       maxOutputYards * Number(dto.fabricCostPerYard);
-    // Phase 2B decision: keep the 70% guardrail (buyer-abuse protection) but
-    // surface it as a structured, field-mapped error so clients can show it inline.
     if (
       estimatedPreDeliverySubtotal > 0 &&
       Number(dto.rushFee) > estimatedPreDeliverySubtotal * 0.7
@@ -972,7 +952,6 @@ export class CustomOrderConfigurationsService {
       });
     }
 
-    // Phase 2B: rush turnaround is modeled in DAYS. Max 3 days == 72h.
     if (
       !dto.rushProductionLeadDays ||
       dto.rushProductionLeadDays < 1 ||
@@ -1155,7 +1134,6 @@ export class CustomOrderConfigurationsService {
       return;
     }
 
-    // Designs are DESIGN-domain collections; a design's id is its collection id.
     await tx.collection.update({
       where: { id: sourceId },
       data: { customOrderEnabled: true },
@@ -1196,8 +1174,6 @@ export class CustomOrderConfigurationsService {
       new Set(configurations.map((configuration) => configuration.brandId)),
     );
     const points = new Map<string, BuyerMeasurementPoint>();
-    // DTO page limit is 100; bound the ID list too, including unusually wide
-    // explicit contracts, without introducing one query per configuration.
     for (let offset = 0; offset < pointIds.length; offset += 500) {
       const batch = await this.prisma.measurementPoint.findMany({
         where: {

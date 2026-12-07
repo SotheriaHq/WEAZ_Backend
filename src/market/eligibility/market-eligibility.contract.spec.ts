@@ -173,16 +173,13 @@ describe('canonical product eligibility', () => {
 
   it('uses a closed identifier registry and parameterized date values', () => {
     const sql = eligibleProductSql(now);
-    // WP17: the base rule is stored by trg_product_market_flags.
     expect(sql.text).toContain('p."marketEligibleBase" = true');
-    // A withdrawal whose flag refresh skipped a locked row is hidden at once.
     expect(sql.text).toMatch(
       /NOT EXISTS \(\s*SELECT 1 FROM market_product_flag_holds flag_hold\s*WHERE flag_hold\."productId" = p\."_id"\s*\)/,
     );
     expect(eligibleProductSql(now, 'mp').text).toContain(
       'flag_hold."productId" = mp."_id"',
     );
-    // Partial-index predicate of Product_market_*: must stay stated verbatim.
     expect(sql.text).toContain('p."isActive" = true');
     expect(sql.text).toContain(`p."publicationStatus" = 'PUBLISHED'`);
     expect(sql.text).toContain(

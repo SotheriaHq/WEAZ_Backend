@@ -114,7 +114,6 @@ describe('Runway workload limits', () => {
     const requests = Array.from({ length: 16 }, () =>
       service.page({}, undefined, 'discover', undefined, 10),
     );
-    // Attach handlers before rejecting the shared controlled operation.
     const completion = Promise.allSettled(requests);
     await expect(
       service.page({}, undefined, 'discover', undefined, 10),

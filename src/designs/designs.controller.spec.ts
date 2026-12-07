@@ -74,13 +74,6 @@ describe('DesignsController', () => {
     );
   });
 
-  /*
-    The native app reads design detail from this route; only web calls
-    `GET /collections/:id`. Both must reach the SAME counting path, which is
-    why the context is forwarded to the service rather than the view being
-    recorded here — recording per controller is how native came to count
-    nothing.
-  */
   it('GET /designs/:id forwards a view context so native counts like web', async () => {
     await controller.getDesign('design-1', {
       user: { id: 'viewer-1', role: 'User' },

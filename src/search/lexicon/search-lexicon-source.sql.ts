@@ -3,7 +3,6 @@ import { productEffectivePriceSql } from '../../common/pricing/product-price.sql
 import { normalizeTokenSql } from '../../common/utils/sql-text-normalization';
 import { marketCatalogProductFiltersSql } from '../../market/catalog/market-filter.sql';
 
-/** Output priority. Everything before `word` is mandatory; words fill the rest. */
 export const SEARCH_LEXICON_SOURCE_PRIORITY = Object.freeze({
   price: 0,
   synonym: 1,
@@ -31,12 +30,6 @@ export interface SearchLexiconSourceRow {
   p80: string | number | null;
 }
 
-/**
- * One statement over one materialized public-catalogue set: the shared
- * canonical eligibility and renderable-cover predicate, so every count is an
- * approved eligible product a public filter would also return. Taxonomy rows
- * require their own approval flags; pending category proposals are never read.
- */
 export function searchLexiconSourceSql(now: Date, maxRows: number): Prisma.Sql {
   if (!Number.isFinite(now.getTime()))
     throw new RangeError('Invalid lexicon clock');

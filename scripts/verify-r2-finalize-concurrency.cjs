@@ -1,5 +1,3 @@
-// Run: node scripts/verify-r2-finalize-concurrency.cjs (loopback DATABASE_URL with CREATEDB).
-// Uses a disposable narrow schema; verifies source SQL and generated-Prisma claims, not full migrations or capacity.
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -50,7 +48,6 @@ async function main() {
   const testUrl = new URL(source); testUrl.pathname = `/${database}`;
   testUrl.searchParams.set('connection_limit', '4');
   testUrl.searchParams.set('schema', 'public');
-  // Intentionally exercise UTC timestamp SQL even when the server session uses local wall time.
   testUrl.searchParams.set('options', '-c timezone=Africa/Lagos');
   const admin = new Client({ connectionString: adminUrl.toString() });
   let pool; let prisma; let created = false; const checks = [];
@@ -112,7 +109,6 @@ async function main() {
     } finally {
       await blocker.query('ROLLBACK').catch(() => undefined); blocker.release(); waiter.release();
     }
-    // Exercise the exact production updateMany through generated Prisma, without external storage I/O.
     prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
     await pool.query('UPDATE "PresignedUpload" SET "finalizeLeaseToken"=NULL,"finalizeLeaseUntil"=NULL');
     const contenders = await Promise.all(Array.from({ length: 20 }, async () => {

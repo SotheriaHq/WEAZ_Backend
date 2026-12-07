@@ -11,7 +11,6 @@ export const SECURE_IMAGE_OPTIONS: SharpOptions = {
   sequentialRead: true,
 };
 
-/** The budget covers all animation frames, not merely the first frame. */
 export function assertSafeImageMetadata(metadata: Metadata): void {
   const width = metadata.width ?? 0;
   const height = metadata.height ?? 0;
@@ -33,7 +32,6 @@ export function assertSafeImageMetadata(metadata: Metadata): void {
   }
 }
 
-/** Decode every pixel without allocating a full raw output buffer or changing the original. */
 export async function assertCompleteRasterImage(buffer: Buffer): Promise<void> {
   try {
     const image = sharp(buffer, SECURE_IMAGE_OPTIONS).timeout({ seconds: 10 });

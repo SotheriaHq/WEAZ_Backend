@@ -464,7 +464,6 @@ describe('Runway session pagination and privacy', () => {
       expect(result.seen.size).toBe(0);
       const cache = prisma.runwayAffinityCache.upsert.mock.calls[0][0].create;
       expect(cache.payload.version).toBe('runway-r1-v1');
-      // Sources inside 24h but outside the usable window never set the deadline.
       expect(cache.payload.sourceWindowStart).toBe(source.toISOString());
       expect(cache.payload.seen).toEqual([
         '00000000-0000-0000-0000-000000000001',

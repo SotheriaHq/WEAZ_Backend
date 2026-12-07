@@ -137,7 +137,6 @@ module.exports = async function verifyPushClaims({ prisma }) {
   assert.equal((await prisma.pushDeviceToken.findUniqueOrThrow({ where: { id: resolved.tokens[0].id } })).isActive, true);
   cases.push('a late conflicting receipt result cannot replace an already resolved OK result or disable its token');
 
-  // Keep only this receipt inside the real poller age window.
   await prisma.pushDeliveryReceipt.updateMany({ where: { status: 'PENDING' }, data: { createdAt: new Date() } });
   const polled = await create(); await normal.dispatchOutboxRow(polled.row, 0);
   const polledReceipt = await prisma.pushDeliveryReceipt.findFirstOrThrow({ where: { pushOutboxId: polled.row.id } });

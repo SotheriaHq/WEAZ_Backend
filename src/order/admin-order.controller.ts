@@ -55,9 +55,6 @@ export class AdminOrderController {
     return this.orderService.findOneForAdmin(orderId);
   }
 
-  // Phase 3: admin approves cancel+refund for an SLA-overdue standard order.
-  // Paid (initiates a Paystack refund): per-admin cap so a runaway/scripted
-  // client can't fire mass refunds (Rule 32). Each order is idempotent anyway.
   @Post(':orderId/sla-cancel')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
@@ -68,8 +65,6 @@ export class AdminOrderController {
     return this.orderService.cancelOverdueOrderByAdmin(orderId, req.user.id);
   }
 
-  // Links a refund whose provider outcome was uncertain to the refund the
-  // provider actually holds. Checked with the provider first; never sends one.
   @Post('refunds/:refundId/reconcile')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)

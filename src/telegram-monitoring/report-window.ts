@@ -1,14 +1,5 @@
 export type ReportKind = 'morning' | 'evening';
 
-/**
- * Report boundaries in the report time zone (Africa/Lagos by default).
- *
- *   morning: [yesterday 22:00, today 07:00)  — sent at 07:00
- *   evening: [today 07:00,     today 22:00)  — sent at 22:00
- *
- * Windows are half-open and share their boundaries, so back-to-back reports
- * cover every instant exactly once.
- */
 export const REPORT_SCHEDULE: Record<
   ReportKind,
   { endHour: number; startHour: number; startDayOffset: number }
@@ -58,7 +49,6 @@ function zonedParts(instant: Date, timeZone: string): ZonedParts {
   };
 }
 
-/** Offset (ms) of `timeZone` from UTC at `instant`. */
 function zoneOffsetMs(instant: Date, timeZone: string): number {
   const p = zonedParts(instant, timeZone);
   const asUtc = Date.UTC(
@@ -72,7 +62,6 @@ function zoneOffsetMs(instant: Date, timeZone: string): number {
   return asUtc - Math.floor(instant.getTime() / 1000) * 1000;
 }
 
-/** The UTC instant at which the wall clock in `timeZone` reads y-m-d h:00. */
 export function zonedWallTimeToUtc(
   year: number,
   month: number,
@@ -82,19 +71,10 @@ export function zonedWallTimeToUtc(
 ): Date {
   const guess = Date.UTC(year, month - 1, day, hour, 0, 0);
   const first = guess - zoneOffsetMs(new Date(guess), timeZone);
-  // Re-check once at the candidate instant so DST transitions resolve
-  // correctly in zones that have them (Lagos does not; others might).
   const second = guess - zoneOffsetMs(new Date(first), timeZone);
   return new Date(second);
 }
 
-/**
- * The most recent window of `kind` that has fully ENDED at or before `now`.
- *
- * Derived from the clock rather than the job's trigger time, so a report that
- * runs late (worker restarted across 07:00) still reports the window it was
- * scheduled for, and the duplicate key (kind + end) stays the same.
- */
 export function resolveReportWindow(
   kind: ReportKind,
   now: Date,
@@ -139,7 +119,6 @@ export function resolveReportWindow(
   return { kind, start, end, timeZone };
 }
 
-/** UTC hour buckets (YYYYMMDDHH) overlapping [start, end). */
 export function hourBucketsBetween(start: Date, end: Date): string[] {
   const buckets: string[] = [];
   const cursor = new Date(start.getTime());

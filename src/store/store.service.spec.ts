@@ -6,9 +6,6 @@ import { StoreService } from './store.service';
 import { StorePaymentAccountSynchronizer } from './store-payment-account-sync';
 import { ConflictException } from '@nestjs/common';
 
-// OD-E1 (owner decision, 3 December): Market reads require an owner in good
-// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
-// ACTIVE. Admin suspension and deactivation stay excluded.
 const OWNER_IN_GOOD_STANDING = {
   OR: [
     { status: 'ACTIVE' },
@@ -79,9 +76,6 @@ describe('StoreService', () => {
     jest.clearAllMocks();
     process.env.STORE_PAYMENT_ACCOUNT_SECRET = 'store-secret';
     process.env.VERIFICATION_DRAFT_SECRET = 'legacy-store-secret';
-    // Bank-list assertions below expect only provider-returned banks; clear any
-    // test key inherited from another spec so the synthetic 001 test bank
-    // (added for sk_test keys) does not leak into these expectations.
     for (const key of paystackSecretEnvKeys) {
       delete process.env[key];
     }

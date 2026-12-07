@@ -35,7 +35,6 @@ type Lookup =
   | { gateway: Gateway; providerRefundId: string }
   | { gateway: Gateway; paymentReference: string };
 
-/** Native refund/capture facts and current order identity in one relational read. */
 export async function loadQueueRefundContexts(
   tx: Prisma.TransactionClient,
   lookup: Lookup,

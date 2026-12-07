@@ -34,11 +34,6 @@ export class FinalizeDesignUploadDto {
   @Type(() => DesignMetadataDto)
   designMetadata?: DesignMetadataDto;
 
-  /*
-   * Legacy compatibility only. Existing mobile clients still send this
-   * property to /designs/:id/finalize. New design-facing clients should send
-   * designMetadata.
-   */
   @IsOptional()
   @ValidateNested()
   @Type(() => DesignMetadataDto)

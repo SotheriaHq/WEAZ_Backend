@@ -15,20 +15,6 @@ import {
 import { UpdateDesignDto } from './dto/update-design.dto';
 import { DesignResponseMapper } from './mappers/design-response.mapper';
 
-/**
- * Design write/read facade.
- *
- * Designs are persisted as `Collection(domain = DESIGN)` rows and a design's
- * public id IS its collection id. This service exposes design-language
- * endpoints and delegates persistence to {@link CollectionsService} with
- * `scope: 'design'`, translating design-shaped DTOs through
- * {@link LegacyCollectionDesignAdapter}.
- *
- * The former `DESIGN_DOMAIN_WRITE_MODE` flag, the dual-write mirror sync, and
- * the standalone `Design` read-shadow have been removed — designs read and
- * write the collection store directly (see the design↔collection decoupling
- * boundary pass).
- */
 @Injectable()
 export class DesignsService {
   constructor(
@@ -68,13 +54,6 @@ export class DesignsService {
     return DesignResponseMapper.fromLegacyCollection(result);
   }
 
-  /**
-   * `/designs/:id` is a facade over the same `Collection` row `/collections/:id`
-   * serves — this method only remaps the response. Cross-cutting behaviour
-   * therefore belongs in `getCollection`, not here and not in either
-   * controller: view counting was added to the controllers and native, which
-   * reads through this path, silently counted nothing.
-   */
   async getDesignDetail(
     designId: string,
     requesterId?: string,
@@ -239,7 +218,6 @@ export class DesignsService {
     },
   ) {
     this.assertPersistedDesignId(designId);
-    // Ownership is asserted inside; only a verified owner's report is counted.
     const result = await this.collectionsService.reportDesignPublishFailure(
       designId,
       userId,

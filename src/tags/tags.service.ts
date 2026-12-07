@@ -488,10 +488,6 @@ export class TagsService {
     };
   }
 
-  /**
-   * Returns popular tags from the unified tag index.
-   * Falls back to legacy aggregation if index is empty.
-   */
   async getPopularTags(
     limit = 50,
     options?: TagVisibilityOptions,
@@ -1451,7 +1447,6 @@ export class TagsService {
       },
     });
 
-    // Note: systemTag table not in schema, skipping systemTag operations
 
     return {
       name: updated.normalizedName,
@@ -1481,8 +1476,6 @@ export class TagsService {
     await retryDatabaseTransaction(() =>
       this.prisma.$transaction(
         async (tx) => {
-          // Alias changes are rare administrative commands. Serialize the graph
-          // before locking tag rows so two inverse merges cannot create a cycle.
           await tx.$executeRaw(
             Prisma.sql`SELECT pg_advisory_xact_lock(734981221)`,
           );
@@ -1528,8 +1521,6 @@ export class TagsService {
             throw new BadRequestException(
               'The target tag alias chain is invalid or too deep.',
             );
-          // The graph lock keeps this set stable. Lock in UUID order without
-          // returning an unbounded list of inbound aliases to the application.
           await tx.$queryRaw(Prisma.sql`
             SELECT COUNT(*)::integer AS count FROM (
               SELECT "_id" FROM "Tag" WHERE "_id"=${sourceTag.id}::uuid

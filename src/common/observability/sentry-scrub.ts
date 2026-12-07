@@ -1,23 +1,12 @@
 import type * as Sentry from '@sentry/nestjs';
 import type { Breadcrumb, ErrorEvent, Event, Log } from '@sentry/nestjs';
 
-// Not exported by @sentry/nestjs; taken from the hooks that receive them.
 type InitOptions = NonNullable<Parameters<typeof Sentry.init>[0]>;
 type SpanJSON = Parameters<NonNullable<InitOptions['beforeSendSpan']>>[0];
 type TransactionEvent = Parameters<
   NonNullable<InitOptions['beforeSendTransaction']>
 >[0];
 
-/**
- * What leaves this server for Sentry.
- *
- * `sendDefaultPii: false` keeps out cookies, IP addresses and user details, but
- * not the text of an error, the URL a request was made to, or the URL of a call
- * this server made. Those are where secrets turn up: a reset link's `?token=`,
- * a signed S3/R2 media URL, a Paystack key or `AUTH_…` card code inside a
- * provider's error, an email address in a validation message. Every event,
- * span, breadcrumb and log passes through here first.
- */
 
 const SAFE_HEADERS = new Set([
   'accept',
@@ -28,7 +17,6 @@ const SAFE_HEADERS = new Set([
   'x-wiez-platform',
 ]);
 
-/** Keys whose values are never reported, whatever they hold. */
 const SENSITIVE_KEY =
   /pass(word|code)?|secret|token|authori[sz]ation|cookie|signature|api[-_]?key|private[-_]?key|cvv|card[-_]?number|account[-_]?number|refresh|proof|recovery[-_]?codes?|credential|nonce|ciphertext/i;
 const EXACT_SENSITIVE_KEY = /^(code|otp|pin|auth|key|email)$/i;
@@ -37,7 +25,6 @@ function isSensitiveKey(key: string): boolean {
   return SENSITIVE_KEY.test(key) || EXACT_SENSITIVE_KEY.test(key);
 }
 
-/** Free text with credentials, tokens, keys, signed URLs and emails removed. */
 export function redactSensitiveText(value: string): string {
   return (
     value
@@ -69,7 +56,6 @@ export function redactSensitiveText(value: string): string {
   );
 }
 
-/** A URL without its query string or fragment: those routinely carry tokens. */
 export function stripQuery(url: string): string {
   return redactSensitiveText(url.replace(/[?#].*$/, ''));
 }
@@ -180,7 +166,6 @@ export function scrubLog(log: Log): Log {
   };
 }
 
-/** The `Sentry.init` hooks, in one place so none can be forgotten. */
 export const sentryScrubHooks = {
   beforeSend: (event: ErrorEvent) => scrubEvent(event),
   beforeSendTransaction: (event: TransactionEvent) => scrubEvent(event),

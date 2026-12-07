@@ -105,7 +105,6 @@ export class AuthController {
     );
   }
 
-  /** Same attributes the session cookies were set with (see TokenService). */
   private cookieOptionsFor(res: Response) {
     return {
       httpOnly: true,
@@ -316,10 +315,6 @@ export class AuthController {
     });
   }
 
-  /**
-   * Resolve the reachable backend base URL for "open in app" bridge links from
-   * the originating request (or the configured APP_PUBLIC_URL).
-   */
   private resolveBridgeBaseUrl(req: Request): string {
     return resolveMobileAppBridgeBaseUrl({
       host: req.get('host'),
@@ -402,9 +397,6 @@ export class AuthController {
     return this.authService.confirmEmailChange(body.token);
   }
 
-  // Phone change is authorised by a 6-digit code sent to the VERIFIED email on
-  // the account — see `requestPhoneChange`. Throttled like the email change:
-  // each request sends mail, and each confirm is a guess at a 6-digit secret.
   @UseGuards(JwtAuthGuard)
   @Throttle({ default: { limit: 4, ttl: 900000 } })
   @Post('change-phone/request')
@@ -456,11 +448,6 @@ export class AuthController {
     try {
       return await this.tokenService.refreshToken(refreshToken, req, res);
     } catch (error) {
-      // Only a confirmed rejection ends the browser session. A 503 (the
-      // session store was briefly unreachable) or a 409 REFRESH_ROTATED
-      // (another tab rotated first and has already set fresh cookies) must
-      // leave the cookies alone: clearing them made the next refresh a 401
-      // "Refresh token not found", signing people out over a temporary fault.
       if (error instanceof UnauthorizedException) {
         this.clearSessionCookies(res);
         throw this.withRefreshCode(error);
@@ -482,7 +469,6 @@ export class AuthController {
     res.clearCookie(this.accessTokenCookieName, cookieOptions);
   }
 
-  /** Adds the generic refresh code to a 401 that has none; message unchanged. */
   private withRefreshCode(error: UnauthorizedException): UnauthorizedException {
     const body = error.getResponse();
     if (typeof body === 'object' && body && typeof (body as { code?: unknown }).code === 'string') {
@@ -544,7 +530,6 @@ export class AuthController {
       res.clearCookie(this.accessTokenCookieName, cookieOptions);
     }
 
-    // Emit logout activity without blocking API response.
     const ipAddress = this.extractClientIp(req);
     if (target?.revoked) void this.notifications
       .create(target.userId, NotificationType.LOGOUT, {
@@ -614,7 +599,6 @@ export class AuthController {
     @Body(ValidationPipe) dto: UpdateProfileDto,
     @Req() req: Request & { user: { id: string; role: Role } },
   ) {
-    // Only allow if requester is the user or SuperAdmin
     if (req.user.id !== id && req.user.role !== Role.SuperAdmin) {
       throw new UnauthorizedException('Not allowed to update this profile');
     }
@@ -681,8 +665,6 @@ export class AuthController {
     });
   }
 
-  // "Open in app" bridge pages. Auth emails link here over https (Gmail strips
-  // raw wiezmobile:// links); this page redirects into the app's custom scheme.
   @IsPublic()
   @Get('app-link/verify-email')
   @ApiOperation({
@@ -694,11 +676,6 @@ export class AuthController {
     @Query('next') next: string,
     @Res() res: Response,
   ) {
-    // The mail client always loads this page. The app hand-off that follows
-    // often arrives without the token (Chrome drops the query on an intent
-    // URL, and a warm app just resumes on the profile). Recording the
-    // confirmation here is what a later profile refresh can see. Same trust
-    // as GET /auth/verify-email: possession of the link is the proof.
     const verificationToken = String(token ?? '').trim();
     if (verificationToken) {
       try {

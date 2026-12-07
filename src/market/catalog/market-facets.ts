@@ -102,13 +102,9 @@ function amount(value: string | number | null): number {
 function percentile(value: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value))
     throw new RangeError('Invalid catalogue price percentile');
-  // PostgreSQL percentile_cont interpolates in float8; serialize money at the
-  // catalogue's two-decimal precision rather than leaking binary artefacts.
   return amount(new Prisma.Decimal(value).toDecimalPlaces(2).toFixed(2));
 }
 
-/** The caller owns the transaction, dictionary validation and captured clock.
- * Failures propagate; an unavailable database never masquerades as zero data. */
 export async function readMarketFacets(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   input: MarketFacetsInput,
@@ -117,8 +113,6 @@ export async function readMarketFacets(
   const { scopes, groups: queries } = marketFacetQueries(input);
   const byKey = new Map<string, FacetRow[]>();
   let prices: PriceRow[] = [];
-  // One database/network round trip; groups of equal layers share one matched
-  // set. Limits remain inside each facet query before aggregation.
   const groups = await tx.$queryRaw<
     Array<{ group: number; rows: FacetRow[] | PriceRow[] }>
   >(
@@ -169,7 +163,6 @@ export async function readMarketFacets(
       disabled: count(row.count) === 0,
       ...(row.categoryId ? { categoryId: row.categoryId } : {}),
     }));
-    // Defensive guard also keeps a whole-zero mocked/corrupt group out of JSON.
     if (!options.some((option) => option.count > 0)) continue;
     if (key.startsWith('dim.')) {
       const slug = key.slice(4);

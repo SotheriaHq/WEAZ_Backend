@@ -46,9 +46,6 @@ export class UploadController {
     private mediaProcessingService: MediaProcessingService,
   ) {}
 
-  // ============================================
-  // PUBLIC ENDPOINTS (No Auth Required)
-  // ============================================
 
   @IsPublic()
   @Get('public-url/:fileId')
@@ -66,11 +63,6 @@ export class UploadController {
     return { url };
   }
 
-  /**
-   * Batch variant of public-url/:fileId. A screen full of cards used to cost
-   * one API round trip PER image (~300-400ms each) before the browser could
-   * even start downloading it; clients batch the ids into one call instead.
-   */
   @IsPublic()
   @Post('public-urls')
   @ReadOnlyResponse()
@@ -185,7 +177,6 @@ export class UploadController {
     }
     const url = await this.uploadService.getPublicSignedUrlByKey(key);
     if (!url) {
-      // 404 (not 400) so clients can distinguish "missing/not public" from bad input.
       throw new NotFoundException('File not found');
     }
     return { url };
@@ -221,15 +212,10 @@ export class UploadController {
     return { url };
   }
 
-  // ============================================
-  // AUTHENTICATED ENDPOINTS
-  // ============================================
 
   @Post('preview-image')
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
-  // Designs allow 20 media; a phone whose camera writes HEIC normalizes every
-  // pick through here, so the limit must comfortably cover one full design.
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   @ApiOperation({
     summary: 'Transcode a temporary image preview',
@@ -247,7 +233,6 @@ export class UploadController {
       throw new BadRequestException('No file uploaded');
     }
 
-    // Multipart text fields arrive as strings; the service clamps all values.
     const parseOption = (value: unknown): number | undefined => {
       const parsed = Number(value);
       return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
@@ -327,7 +312,6 @@ export class UploadController {
       req.user.id,
       FileType.PROFILE_IMAGE,
     );
-    // Update user's profile image reference
     await this.uploadService.updateUserProfileImage(req.user.id, result);
 
     return result;

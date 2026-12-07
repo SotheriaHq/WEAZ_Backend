@@ -2,7 +2,6 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 
 export type DisplayVariantRow = { fileUploadId: string; s3Key: string; s3Url: string; format: string };
 
-/** Access is checked by the original-file caller; only the active asset version is hydrated. */
 export async function loadActiveDisplayVariants(prisma: Pick<PrismaClient, '$queryRaw'>, ids: readonly string[], kind: string): Promise<DisplayVariantRow[]> {
   const unique = [...new Set(ids)];
   const rows: DisplayVariantRow[] = [];

@@ -1,6 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
 
-// Match the extended form parser's maximum nesting depth for JSON requests.
 export const MAX_REQUEST_NESTING = 32;
 
 const SENSITIVE_KEY_PATTERN =

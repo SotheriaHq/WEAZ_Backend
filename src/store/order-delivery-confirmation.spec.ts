@@ -2,7 +2,6 @@ import { ConflictException } from '@nestjs/common';
 import { OrderStatus, PaymentStatus } from '@prisma/client';
 import { StoreService } from './store.service';
 
-/** CYCLE-E-E08-01: a stale buyer confirmation must not overwrite a newer status. */
 describe('StoreService.confirmOrderDelivery', () => {
   function serviceWith(updateCount: number) {
     const order = {

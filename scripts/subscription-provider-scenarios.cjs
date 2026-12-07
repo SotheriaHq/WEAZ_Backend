@@ -5,7 +5,6 @@ const { SubscriptionPaystackService } = require('../src/subscriptions/subscripti
 const { BrandAccessService } = require('../src/brands/brand-access.service');
 const { encryptSubscriptionAuthorization } = require('../src/subscriptions/subscription-authorization.crypto');
 
-// Called only by the loopback-only, randomly named disposable-database harness.
 module.exports = async function verifySubscriptionProvider(prisma, queries, simulationUrl) {
   const previousScope = process.env;
   process.env = { ...previousScope, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
@@ -94,7 +93,6 @@ module.exports = async function verifySubscriptionProvider(prisma, queries, simu
     assert((await stats()).every(row => row.method === 'GET'));
     cases.push('provider503 through real fetch leaves no charge, unlocks invoice and schedules reconciliation of the existing reference');
 
-    // Keep the selected cron page isolated from the preceding synthetic failure cases.
     await prisma.brandSubscriptionInvoice.updateMany({ data: { nextAttemptAt: null } });
     await prisma.brandSubscription.updateMany({ data: { status: 'CANCELLED' } });
     const automatic = [];

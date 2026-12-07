@@ -136,7 +136,6 @@ type MarketSignalCreateManyResult = {
   count?: number;
 };
 
-/** Console operators are not an audience; view counting applies the same rule. */
 const OPERATOR_ROLES: ReadonlySet<Role> = new Set([
   Role.Admin,
   Role.SuperAdmin,
@@ -144,7 +143,6 @@ const OPERATOR_ROLES: ReadonlySet<Role> = new Set([
 
 const MAX_POSTGRES_INTEGER = 2_147_483_647;
 
-/** JSON text PostgreSQL cannot store: an escaped NUL or an unpaired surrogate. */
 const UNSTORABLE_JSON_ESCAPE =
   /(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/;
 
@@ -204,7 +202,6 @@ export class MarketSignalService {
       'sessionId',
       MARKET_SIGNAL_MAX_TARGET_ID_LENGTH,
     );
-    // Everything the client controls is rejected before a lock is taken.
     const receivedAt = new Date();
     const sentAt = parseMarketSignalInstant(dto.sentAt, 'sentAt');
     const batch: PreparedMarketSignalBatch = {
@@ -226,7 +223,6 @@ export class MarketSignalService {
         client,
       ),
     );
-    // Reported only for committed activity, so a rolled-back batch is silent.
     for (const alert of outcome.alerts) {
       this.emitRankingAlert(alert.event, 'warning', alert.metadata);
     }
@@ -255,8 +251,6 @@ export class MarketSignalService {
         );
       operator = OPERATOR_ROLES.has(actor.role);
     } else {
-      // Serialize only this device identity so concurrent retries cannot claim
-      // each other's same-millisecond canonical insert during reconciliation.
       await lockForTransaction(
         client,
         `market-signal-ingest:${anonymousSessionId}`,
@@ -298,8 +292,6 @@ export class MarketSignalService {
       };
     }
 
-    // An event delivered after its replay identity could have been purged may
-    // already have been counted once. It is acknowledged, never stored.
     const deliverable = batch.events.filter((event) => !event.timing?.stale);
     const existingClientEventIds = await this.getExistingClientEventIds(
       client,
@@ -312,8 +304,6 @@ export class MarketSignalService {
       (event) => !existingClientEventIds.has(event.clientEventId),
     );
 
-    // The identity lock makes this read and the inserts below one step, so a
-    // batch is judged against every earlier batch and never against itself.
     const actor: MarketSignalContributionActor = {
       kind: userId ? 'USER' : 'ANONYMOUS',
       userId,
@@ -418,7 +408,6 @@ export class MarketSignalService {
     );
   }
 
-  /** Counts only: no account, device, item or brand identifier leaves here. */
   private contributionAlerts(
     actor: MarketSignalContributionActor,
     context: MarketSignalContributionContext,
@@ -690,11 +679,6 @@ export class MarketSignalService {
     };
   }
 
-  /**
-   * Only counted events reach the aggregates. The returned summary describes
-   * every stored event, as before, so a client cannot learn which of its events
-   * were excluded.
-   */
   private async aggregateAcceptedEvents(
     events: NormalizedMarketSignalEvent[],
     contributionByEventId: ReadonlyMap<string, MarketSignalContribution>,

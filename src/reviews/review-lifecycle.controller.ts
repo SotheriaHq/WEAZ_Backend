@@ -98,7 +98,6 @@ export class ReviewLifecycleController {
     });
   }
 
-  // Public read-only review feeds — anonymous shoppers must see social proof.
   @IsPublic()
   @Get('product/:productId')
   async getProductReviews(

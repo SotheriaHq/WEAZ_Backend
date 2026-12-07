@@ -1,20 +1,3 @@
-/**
- * Every custom header the web client sends must be in the CORS allow-list.
- *
- * This is not a degradation when it is wrong. A browser refuses to send a
- * cross-origin request carrying a header the preflight did not approve, so a
- * missing entry takes the ENTIRE web app off the API — `weaz.me` talks to
- * `api.weaz.me`, and `httpClient` attaches its headers to every call.
- *
- * It is also invisible locally: same-origin dev servers issue no preflight, so
- * the app works perfectly right up until it is deployed. Adding
- * `x-wiez-device-id` to the client passed typecheck, passed every unit test,
- * and would have shipped a dead web app.
- *
- * So the check reads the CLIENT for the headers it actually sets and the
- * SERVER for the ones it permits, and compares them. It skips with a printed
- * reason when the web repo is not checked out.
- */
 const fs = require('fs');
 const path = require('path');
 
@@ -31,8 +14,6 @@ const clientPath = path.join(
 
 const allowedFromServer = () => {
   const source = fs.readFileSync(mainPath, 'utf8');
-  // The always-allowed literal array, plus anything the env list can add at
-  // runtime (which this cannot see, so it is treated as "not guaranteed").
   const block = source.match(/\[\s*\n(?:\s*'[^']+',\s*\n)+\s*\]\.forEach\(\(h\) => allowedHeadersSet\.add\(h\)\)/);
   if (!block) {
     console.error('Could not find the always-allowed header array in main.ts.');
@@ -45,28 +26,12 @@ const allowedFromServer = () => {
   );
 };
 
-/**
- * Headers the client sets on outgoing requests.
- *
- * Deliberately matches `headers.set('...')` rather than every string in the
- * file: the goal is what actually goes on the wire.
- */
 const sentByClient = () => {
   const source = fs.readFileSync(clientPath, 'utf8');
   const found = new Set();
   for (const match of source.matchAll(/headers\.set\(\s*'([^']+)'/g)) {
     found.add(match[1].toLowerCase());
   }
-  /*
-    Header names held in constants.
-
-    Resolved across the whole client tree, not just this file: the first
-    version of this check only looked inside `httpClient.ts`, and
-    `WIEZ_DEVICE_ID_HEADER` is declared in `utils/deviceId.ts` and imported.
-    So the constant was seen, its value was not, and the check passed while
-    the header was missing from the allow-list — the exact regression it
-    exists to catch. Verified by removing the entry and watching it fail.
-  */
   const constants = Array.from(
     source.matchAll(/headers\.set\(\s*([A-Z_][A-Z0-9_]*)\s*,/g),
   ).map((match) => match[1]);
@@ -121,7 +86,6 @@ if (!fs.existsSync(clientPath)) {
 const allowed = allowedFromServer();
 const sent = sentByClient();
 
-/** Headers every browser sends without needing to be allow-listed. */
 const CORS_SAFELISTED = new Set([
   'accept',
   'accept-language',

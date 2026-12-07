@@ -1,4 +1,3 @@
-// All writes are isolated by a random prefix. No FLUSH, application keys or remote Redis.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const Redis = require('ioredis');
@@ -66,7 +65,6 @@ async function main() {
     await retry.waitUntilFinished(events, 15_000);
     check(() => assert.equal(attempts.get(once.id), 1));
     check(() => assert.equal(attempts.get(retry.id), 2));
-    // Rollback removes optional schedulers but retains independent maintenance.
     process.env.MARKET_FEATURES_V1 = 'false';
     await scheduler.sync();
     const rollback = await queue.getJobSchedulers(0, 20);

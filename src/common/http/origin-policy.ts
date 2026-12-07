@@ -1,12 +1,5 @@
 import type { IncomingHttpHeaders } from 'http';
 
-/**
- * One browser-origin policy for the HTTP API (CORS, `main.ts`) and the
- * realtime socket (`EventsGateway`).
- *
- * The two used to keep separate lists: the socket always added the localhost
- * development origins, even in production, while HTTP dropped them there.
- */
 
 export const DEV_BROWSER_ORIGINS: readonly string[] = Object.freeze([
   'http://localhost:3000',
@@ -16,11 +9,8 @@ export const DEV_BROWSER_ORIGINS: readonly string[] = Object.freeze([
 ]);
 
 export type OriginPolicyInput = {
-  /** Comma-separated `CORS_ALLOWED_ORIGINS`. */
   configuredOrigins?: string | null;
-  /** `NODE_ENV`; the development origins are added only outside production. */
   nodeEnv?: string | null;
-  /** `CORS_ALLOW_PRIVATE_NETWORK` already parsed to a boolean. */
   allowPrivateNetwork?: boolean;
 };
 
@@ -137,19 +127,6 @@ export function createOriginPolicy(input: OriginPolicyInput): OriginPolicy {
 const firstHeader = (value: string | string[] | undefined): string =>
   (Array.isArray(value) ? value[0] : value)?.split(',')[0]?.trim() ?? '';
 
-/**
- * Whether a WebSocket/polling handshake may proceed.
- *
- * Socket.IO's `cors` option only shapes polling responses; a WebSocket upgrade
- * is never refused for its Origin. This closes that gap with the HTTP rules,
- * plus two cases browsers never produce from a foreign page:
- *
- * - no Origin header: native and server clients (same as HTTP CORS);
- * - an Origin naming this API host itself: React Native's WebSocket sets
- *   Origin to the target URL's own origin (`https://api.weaz.me`). A browser
- *   page on another site cannot claim that origin, nor set Host or
- *   X-Forwarded-Host on a WebSocket request.
- */
 export function isRealtimeHandshakeAllowed(
   headers: IncomingHttpHeaders,
   policy: OriginPolicy,

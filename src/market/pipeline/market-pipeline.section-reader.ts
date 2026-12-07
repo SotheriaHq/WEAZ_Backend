@@ -41,8 +41,6 @@ export interface PipelineSourcePage {
   readonly reanchored: boolean;
   readonly rows: readonly { id: string; orderKey: PipelineSectionKey }[];
 }
-/** Source-native seeking occurs before LIMIT. Mutable ranking uses the approved
- * live-feed client dedupe/refresh contract, never a full-universe fingerprint. */
 export function pipelineSourcePageSql(input: {
   request: PipelineSourceRequest;
   viewer: MarketCatalogViewer;
@@ -72,8 +70,6 @@ export interface ResolvedPipelineSection {
   readonly targetFingerprint?: string | null;
 }
 
-/** Dedicated source-order reader. Explicit price sorts stay in the catalogue's
- * indexed price fence; neither preview ranking nor preview IDs implement paging. */
 export async function readPipelineSourceSection(input: {
   reads: MarketCatalogReadService;
   media: MarketPublicMediaService;
@@ -114,8 +110,6 @@ export async function readPipelineSourceSection(input: {
       epoch: resolved.context.epoch?.id ?? null,
       target: resolved.targetFingerprint ?? null,
     });
-    // Identity/filter binding is checked before the full-set source query. A
-    // valid old source revision is handled by SQL as an explicit reanchor.
     const preliminary = authenticated
       ? codec.decode(
           input.cursor!,
@@ -229,8 +223,6 @@ export async function readPipelineSourceSection(input: {
           (row) => `${row.candidate.entityType}:${row.candidate.id}`,
         ),
       ),
-      // See All pages are viewer-filtered keyset reads; they never feed the
-      // shared HOME candidate pools.
       cacheWrites: [],
       viewer: input.viewer,
     };

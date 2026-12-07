@@ -14,8 +14,6 @@ export type ReadResourceScope = { open: boolean; resources: Map<string, ReadReso
   actor?: Readonly<{ id: string; role?: string }> };
 export const readResourceContext = new AsyncLocalStorage<ReadResourceScope>();
 
-/** Domain authorizers register only successful decisions, only inside the
- * current read. No database clients, callbacks or private bodies are retained. */
 export function rememberReadResource(resource: ReadResource): void {
   const scope = readResourceContext.getStore();
   if (!scope) return;

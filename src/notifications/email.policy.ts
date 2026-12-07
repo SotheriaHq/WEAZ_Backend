@@ -295,29 +295,11 @@ function renderEmailVerifiedConfirmationEmail(args: {
 type NotificationEmailDetail = {
   label: string;
   value: string;
-  /** When set, the value is rendered as a link to this absolute URL. */
   href?: string;
 };
 
-/**
- * An order code as the copy writes it: `#CO-F9967352`.
- *
- * Matched on text that has ALREADY been HTML-escaped. The pattern is only `#`,
- * capitals, digits and a hyphen — none of which escaping changes — so a code
- * found in escaped text is exactly the code that was written, and wrapping it
- * cannot land inside an entity.
- */
 const ORDER_REFERENCE_PATTERN = /#[A-Z]{2,4}-[A-Z0-9]{6,}\b/g;
 
-/**
- * Makes the order code in a message a link to the notification's own
- * destination.
- *
- * "#CO-F9967352 needs a quick review. Tap to open it" said "tap" and gave the
- * reader nothing to tap: the code was plain text and, for this notification,
- * there was no button either. The code IS the thing the email is about, so it
- * goes where the button goes.
- */
 function linkifyOrderReferences(escapedText: string, href?: string): string {
   if (!href) return escapedText;
   return escapedText.replace(ORDER_REFERENCE_PATTERN, (code) => renderEmailLink(href, code));
@@ -326,7 +308,6 @@ function linkifyOrderReferences(escapedText: string, href?: string): string {
 const shortCustomOrderCode = (customOrderId: string) =>
   `#CO-${customOrderId.slice(0, 8).toUpperCase()}`;
 
-/** A public profile, when the payload names the person by handle. */
 function profileUrlFor(username: string): string | undefined {
   const handle = username.replace(/^@+/, '').trim();
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(handle)) return undefined;
@@ -372,11 +353,6 @@ function buildCustomOrderEmailDetails(
   const amount = Number(payload.orderAmount);
   const currency = asTrimmedString(payload.currency) || 'NGN';
 
-  /*
-    The order, as the code the rest of the product shows (`#CO-F9967352`), and
-    as a link to it. It used to print the raw UUID — 36 characters nobody can
-    read, search for, or tap.
-  */
   if (customOrderId) {
     details.push({
       label: 'Order',
@@ -397,7 +373,6 @@ function buildCustomOrderEmailDetails(
       value: toCurrencyDisplay(amount, currency),
     });
   }
-  // A name a reader can open, not just read.
   if (buyerDisplayName) {
     details.push({ label: 'Customer', value: buyerDisplayName, href: buyerProfileUrl });
   }
@@ -490,15 +465,6 @@ function getNotificationSubjectPrefix(
   }
 }
 
-/**
- * What the button should say: the thing it opens, not "Open in ARU".
- *
- * Every notification email ended on the same generic button, so an email about
- * an order read the same as one about a message or a verification. Naming the
- * destination — "Review order #CO-F9967352" — tells the reader what pressing
- * it will do before they press it, which is the whole job of a button label.
- * An admin link says "Review" because an admin is being asked to act.
- */
 function getNotificationCtaLabel(
   notificationType: NotificationType | string | undefined,
   payload: Record<string, unknown> | null | undefined,
@@ -520,13 +486,6 @@ function getNotificationCtaLabel(
   return `Open in ${companyName}`;
 }
 
-/**
- * The action block: the button, and the raw link beneath it.
- *
- * The link line is for the clients that mangle styled buttons — some Outlook
- * builds, plain-text previews, aggressive link rewriters. Without it, a broken
- * button leaves the reader with no way in at all.
- */
 function renderNotificationCta(
   targetUrl: string | undefined,
   label: string,
@@ -546,8 +505,6 @@ export function renderNotificationEmail(input: {
   notificationType?: NotificationType;
   payload?: Record<string, unknown> | null;
 }): { subject: string; html: string; text: string } {
-  // A notification's target is often a web path ("/profile?tab=orders"). One
-  // absolute link is used for the button, the fallback line and the text part.
   const args = {
     ...input,
     targetUrl: input.targetUrl ? toEmailHref(input.targetUrl) : undefined,
@@ -602,7 +559,6 @@ export function renderNotificationEmail(input: {
     };
   }
 
-  // Content review lifecycle — prefer the detailed server message (includes title + Lagos time).
   const contentReviewEmailTypes = new Set<NotificationType>([
     NotificationType.CONTENT_SUBMITTED_FOR_REVIEW,
     NotificationType.CONTENT_REVIEW_APPROVED,

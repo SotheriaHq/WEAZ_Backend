@@ -44,7 +44,6 @@ describe('reconcileStandardOrderPaymentStatuses', () => {
         }),
       }),
     );
-    // Conditional on the observed status, so a concurrent writer wins.
     expect(prisma.order.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'order_1', paymentStatus: PaymentStatus.PENDING },

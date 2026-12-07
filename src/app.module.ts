@@ -86,14 +86,11 @@ const isHardProduction =
     RateLimitingModule,
     UploadModule,
     BrandsModule,
-    // Collections for brands
     CollectionsModule,
     DesignsModule,
     PostsModule,
     CommentsV2Module,
     AnalyticsModule,
-    // Dev tools (incl. Sentry debug probe) stay available on SIT/UAT where
-    // NODE_ENV may be production but APP_ENV is not.
     ...(isHardProduction ? [] : [DevToolsModule]),
     ...(isHardProduction ? [] : [AdminJobsModule]),
     NotificationsModule,
@@ -125,8 +122,6 @@ const isHardProduction =
   controllers: [AppController],
   providers: [
     AppService,
-    // Fail-closed default auth: any handler with no recognised authentication
-    // guard and no `@IsPublic()` is rejected. There is no kill switch.
     { provide: APP_GUARD, useClass: AuthIntentGuard },
   ],
 })

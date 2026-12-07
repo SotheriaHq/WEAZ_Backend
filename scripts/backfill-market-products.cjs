@@ -36,7 +36,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  // Driver messages can include connection details; print only the SQL code.
   console.error(error.code || error.message);
   process.exitCode = 1;
 });

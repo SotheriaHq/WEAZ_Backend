@@ -1,7 +1,3 @@
-// Proves the WP13 offline replay against real PostgreSQL: served-list scoring,
-// candidate-policy scoring, the outcome horizon, and aggregate-only output.
-// Minimal hand-built tables (the snapshot-fixture pattern) in a new loopback
-// database that is dropped afterwards.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { Client } = require('pg');
@@ -59,28 +55,23 @@ async function main() {
       db.query(`INSERT INTO market_section_exposure("sectionKey","productId",epoch,"epochId",slot) VALUES ($1,$2,$3,$4,$5)`,
         [sectionKey, productId, epochAt, epochId, slot]);
 
-    // Feature epoch: popularity favours the cooling items, trend favours the rising ones.
     const epoch = randomUUID();
     await db.query(`INSERT INTO market_feature_epochs VALUES ($1,'READY',$2,$2)`, [epoch, t0]);
     await db.query(`INSERT INTO market_feature_epochs VALUES ($1,'BUILDING',$2,$2)`, [randomUUID(), t0]);
 
-    // Served: fresh-drops shows a cooling item first, then a rising one.
     const served = [cooling1, rising1, cooling2, rising2];
     for (const [slot, productId] of served.entries()) await expose('fresh-drops', productId, t0, slot, epoch);
-    // Outside the window: ignored.
     await expose('fresh-drops', cooling3, at(24 * 10), 0);
     for (const [index, productId] of [rising1, rising2, rising3, rising4].entries())
       await db.query(`INSERT INTO market_item_feature_snapshots VALUES ($1,$2,true,$3,true,$4,1,0)`, [epoch, productId, 10 + index, 90 - index]);
     for (const [index, productId] of [cooling1, cooling2, cooling3, cooling4].entries())
       await db.query(`INSERT INTO market_item_feature_snapshots VALUES ($1,$2,true,$3,false,NULL,5,9)`, [epoch, productId, 500 - index]);
 
-    // Outcomes inside the 72h horizon land on rising items.
     await signal(rising1, 'PURCHASE', 2);
     await signal(rising2, 'ADD_TO_CART', 3);
     await signal(rising3, 'OPEN', 5);
     await signal(rising4, 'WISHLIST', 6);
     await signal(rising1, 'OPEN', 1);
-    // Ignored: before the list, after the horizon, non-product target, non-outcome type.
     await signal(cooling1, 'PURCHASE', -1);
     await signal(cooling2, 'PURCHASE', 80);
     await signal(cooling3, 'PURCHASE', 4, 'BRAND');
@@ -107,12 +98,10 @@ async function main() {
     });
 
     await check('signals before the list, after the horizon, off-product or non-outcome are ignored', async () => {
-      // Had any counted, the popular policy (cooling items) would score above zero.
       assert.equal(report.candidates.most_saved.precisionAtK, 0);
       assert.equal(report.candidates.best_selling.precisionAtK, 0);
     });
 
-    // Leakage window, 20 days on: the snapshot read signals up to t1+3h.
     const t1 = at(24 * 20);
     const hoursAfter = (base, hours) => new Date(base.getTime() + hours * 3_600_000);
     const [leak1, leak2, unshown] = [randomUUID(), randomUUID(), randomUUID()];
@@ -140,13 +129,10 @@ async function main() {
 
     await check('exposure concentration counts eligible products that were never shown', async () => {
       assert.equal(leak.served.eligibleProducts, 3);
-      // Shown [1, 1] plus the unshown eligible product [0]: 1/3, not 0.
       assert.ok(Math.abs(leak.served.exposureGini - gini([1, 1, 0])) < 1e-12);
       assert.ok(Math.abs(leak.served.exposureGini - 1 / 3) < 1e-12);
     });
 
-    // Attribution window, 30 days on, no snapshot: outcomes credit a served
-    // list only when attributed to that section.
     const t2 = at(24 * 30);
     const [x1, x2, x3, x4] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     for (const [slot, productId] of [x1, x2, x3, x4].entries()) await expose('attr', productId, t2, slot);
@@ -169,7 +155,6 @@ async function main() {
 
     await check('reports aggregates only, with exposure concentration', async () => {
       assert.equal(report.served.productsShown, 4);
-      // Shown [1, 1, 1, 1] plus the 4 snapshot products never shown.
       assert.equal(report.served.eligibleProducts, 8);
       assert.equal(report.served.exposureGini, gini([1, 1, 1, 1, 0, 0, 0, 0]));
       const text = JSON.stringify(report);

@@ -70,12 +70,10 @@ export function formatPrimaryValidationMessage(
   }
 
   if (rawMsg) {
-    // Clean up class-validator syntax like "must be an email" or "should not be empty"
     let clean = rawMsg;
     if (clean.startsWith(first.property + ' ')) {
       clean = clean.slice(first.property.length + 1);
     }
-    // Capitalize first letter
     const formatted = clean.charAt(0).toUpperCase() + clean.slice(1);
     return formatted.endsWith('.') ? formatted : `${formatted}.`;
   }

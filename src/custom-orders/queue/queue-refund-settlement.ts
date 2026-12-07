@@ -4,7 +4,6 @@ const object = (value: unknown): Record<string, unknown> => value && typeof valu
 type Capture = Pick<Prisma.PaymentAttemptGetPayload<{ include: { exchangeRateSnapshot: true } }>, 'amount' | 'currency' | 'settlementAmount' | 'settlementCurrency' | 'exchangeRateSnapshot'>;
 export type RefundSettlement = { status: 'RECORDED'; amount: number; currency: string; rate: string; exchangeRateSnapshotId: string | null; rounding: 'CUMULATIVE_HALF_UP' } | { status: 'REQUIRES_RECONCILIATION'; reason: string };
 
-/** Called while holding the parent capture lock. Cumulative rounding preserves the captured minor-unit budget across siblings. */
 export function refundSettlement(capture: Capture, refundAmount: number, previous: Array<{ amount: Prisma.Decimal; breakdownJson: unknown }> = []): RefundSettlement {
   const unavailable = (reason: string): RefundSettlement => ({ status: 'REQUIRES_RECONCILIATION', reason });
   try {

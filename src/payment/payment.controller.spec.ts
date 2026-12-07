@@ -30,7 +30,6 @@ describe('PaymentController', () => {
   });
 
   it('answers 410 on the retired webhook URLs and processes nothing, even with the old flags set', () => {
-    // The flags were retired; setting them must not bring forwarding back.
     process.env.PAYMENT_LEGACY_PAYSTACK_WEBHOOK_ALIASES_ENABLED = 'true';
     process.env.PAYMENT_LEGACY_FLUTTERWAVE_WEBHOOK_ALIAS_ENABLED = 'true';
     const controller = new PaymentController(

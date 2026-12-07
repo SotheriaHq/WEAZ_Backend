@@ -1,5 +1,3 @@
--- Each product has at most one primary membership. The junction is canonical;
--- Product.collectionId remains its transactionally maintained read projection.
 DO $$
 BEGIN
   IF EXISTS (

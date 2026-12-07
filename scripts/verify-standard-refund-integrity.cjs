@@ -1,7 +1,3 @@
-// Canonical standard-order refunds, brand debt, ledger/tag/membership guards and
-// product removal, with the actual services, in a disposable PostgreSQL database
-// and against a loopback Paystack-shaped simulator. Only synthetic keys, money and
-// users are used; no real provider is ever contacted.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const http = require('node:http');
@@ -38,7 +34,6 @@ const deferred = () => {
   return { promise, resolve };
 };
 
-/** A loopback stand-in for the Paystack refund API, in its documented shapes. */
 function paystackSimulator() {
   const state = {
     transactions: new Map(),
@@ -52,7 +47,6 @@ function paystackSimulator() {
     ignoreTransactionFilter: false,
     unauthorized: 0,
   };
-  // Create returns the transaction object; fetch and list return its numeric id.
   const view = (refund, expanded) => ({
     id: refund.id,
     status: refund.status,
@@ -112,7 +106,6 @@ function paystackSimulator() {
           }
         }
         if (mode === 'drop' || mode === 'drop-buried') {
-          // The refund exists at the provider, but the answer never arrives.
           req.socket.destroy();
           return;
         }
@@ -172,8 +165,6 @@ async function main() {
   const savedEnv = Object.fromEntries(
     ['PAYSTACK_SECRET_KEY', 'PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_MERCHANT_ID', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY', 'PAYSTACK_DEPLOYMENT', 'PAYSTACK_EXECUTION_SUSPENDED', 'PAYSTACK_REFUND_ENABLED', 'NODE_ENV', 'STANDARD_ORDER_REFUND_SIMULATION_ENABLED', 'CUSTOM_ORDER_QUEUE_REFUND_SIMULATION_ENABLED'].map((key) => [key, process.env[key]]),
   );
-  // A synthetic test-mode key: the real one is never read into a request here.
-  // Sandbox merchant 'fixture' owns every test-mode capture below; refunds execute only with the switch on.
   for (const key of ['PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY']) delete process.env[key];
   process.env.PAYSTACK_SECRET_KEY = `sk_test_fixture${randomUUID().replaceAll('-', '')}`;
   Object.assign(process.env, { PAYSTACK_MERCHANT_ID: 'fixture', PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_EXECUTION_SUSPENDED: 'false', PAYSTACK_REFUND_ENABLED: 'true' });
@@ -284,7 +275,6 @@ async function main() {
         timeout: 20000,
         maxWait: 20000,
       });
-    // Only the named refunds are due; everything else waits.
     const only = async (ids) => {
       await prisma.standardOrderRefund.updateMany({
         where: { id: { notIn: ids }, status: { in: ['REQUESTED', 'FAILED', 'PROCESSING'] } },
@@ -298,7 +288,6 @@ async function main() {
     const settledJournals = (refundId) =>
       prisma.ledgerTransaction.count({ where: { referenceType: 'StandardOrderRefund', referenceId: refundId, type: 'REFUND_ISSUED' } });
 
-    // ── Concurrent requests converge ───────────────────────────────────────
     const payoutOnly = process.argv.includes('--payout-only');
     if (!payoutOnly) {
     const a1 = await paid({ brandId: brand1 });
@@ -322,7 +311,6 @@ async function main() {
     assert.equal(await prisma.paymentEvent.count({ where: { type: 'STANDARD_ORDER_REFUND_REQUESTED', paymentAttemptId: a1.capture.id } }), 1);
     evidence.cases.push('eight concurrent refund requests for one paid order (return, SLA, admin, product removal) converge on one refund, one escrow reservation, one reserve journal and one clawback keyed to the refund');
 
-    // ── Release vs refund, both orders ─────────────────────────────────────
     const a2 = await paid({ brandId: brand1 });
     const a2Journals = await prisma.ledgerTransaction.count({ where: { referenceId: a2.order.id } });
     const releaseHeld = deferred(),
@@ -375,14 +363,12 @@ async function main() {
     assert.equal(requestA3.breakdownJson.releasedNet, '27.00');
     assert.equal(await escrow.releaseEligibleFinalPortions(), 0);
     assert.equal(await prisma.ledgerTransaction.count({ where: { referenceId: a3.order.id } }), a3Journals);
-    // Released but never withdrawn: the refund takes the money back and no debt remains.
     const position1 = await loadBrandPosition(prisma, brand1, 'NGN');
     assert.equal(position1.position.toFixed(2), '0.00');
     assert.equal((await balance.getDebtSnapshot(brand1)).outstanding, 0);
     assert.equal(await prisma.brandBalanceAdjustment.count({ where: { brandId: brand1, status: 'RECOVERED' } }), 3);
     evidence.cases.push('a final release committed first is clawed back in full by the waiting refund (90.00); a refund committed first stops the waiting release and the release sweep, posting no release journal; released-but-unwithdrawn money returns without leaving a debt');
 
-    // ── Submission, webhook and poll settle exactly once ───────────────────
     const a4 = await paid({ brandId: brand1 });
     const refundA4 = (await request(a4.order.id)).id;
     const [refundA2, refundA3] = [requestA2.id, requestA3.id];
@@ -429,7 +415,6 @@ async function main() {
     assert(buyerNotices.every((notice) => notice.recipientId === buyer && notice.payload.refundStatus === 'PROCESSED'));
     evidence.cases.push('four refunds submit once each to the simulator; a reference-only webhook, a refund-id webhook and a status poll each settle money, escrow and order exactly once; replays post nothing; a provider-failed refund keeps its reservation and goes to a person; shoppers get one processed notice per settled refund');
 
-    // ── Uncertain outcomes are looked up, never resent ─────────────────────
     const b1 = await paid({ brandId: brand1 });
     const refundB1 = (await request(b1.order.id)).id;
     simulator.state.modes.set(b1.reference, 'drop');
@@ -597,7 +582,6 @@ async function main() {
     assert.equal(simulator.state.unauthorized, 0);
     evidence.cases.push('mock-mode captures never reach a provider: without explicit test simulation they wait for a person, with it they settle through the same ledger path');
 
-    // ── Debt: a refund after payout, FIFO recovery from later earnings ─────
     const p1 = await paid({ brandId: brand2 });
     await prisma.payout.create({ data: { id: randomUUID(), brandId: brand2, amount: 27, currency: 'NGN', status: 'PAID', reference: `fixture-${randomUUID()}` } });
     assert.equal((await loadBrandPosition(prisma, brand2, 'NGN')).position.toFixed(2), '0.00');
@@ -657,7 +641,6 @@ async function main() {
     assert(!ownerNotices.some((notice) => notice.payload.amount === 9));
     evidence.cases.push('one system adjustment per source key under concurrency, conflicting amounts and rolled-back adjustments refused; a recovery can never change currency; owner notices are sent once per committed row, after commit');
 
-    // ── Ledger guards ──────────────────────────────────────────────────────
     const ledgerLines = (amount) => [
       { code: 'fixture:cash', name: 'Cash', type: 'ASSET', subType: 'FIXTURE', isSystemAccount: true, direction: 'DEBIT', amount },
       { code: 'fixture:payable', name: 'Payable', type: 'LIABILITY', subType: 'FIXTURE', isSystemAccount: true, direction: 'CREDIT', amount },
@@ -701,7 +684,6 @@ async function main() {
     assert.equal(unbalancedJournals[0].count, 0);
     evidence.cases.push('ledger accounts are (code, currency): NGN and USD postings never share a balance; entries cannot be edited or posted across currencies, and a transaction left unbalanced by an insert or a delete is refused at commit; every journal written by this run balances');
 
-    // ── Tag targets and the primary-membership projection ──────────────────
     const tag = await prisma.tag.create({ data: { id: randomUUID(), normalizedName: `fixture-${randomUUID()}`, displayName: 'Fixture' } });
     const taggedProduct = await prisma.product.create({ data: { id: randomUUID(), brandId: brand1, name: 'Tag fixture', price: 10 } });
     const shelf = await prisma.storeCollection.create({ data: { id: randomUUID(), ownerId: owner1, title: 'Fixture shelf' } });
@@ -742,7 +724,6 @@ async function main() {
     );
     evidence.cases.push('Product.collectionId always equals the single primary membership at commit: pointer-only or flag-only changes are refused, and a move written in any statement order commits');
 
-    // ── Product removal and checkout ───────────────────────────────────────
     const storeNotices = [];
     const store = Object.assign(Object.create(StoreService.prototype), {
       prisma,
@@ -885,7 +866,6 @@ async function main() {
   }
 }
 main().catch((error) => {
-  // Validation messages name the model and argument only, never connection details.
   console.error(
     error instanceof assert.AssertionError || error instanceof TypeError
       ? error.message

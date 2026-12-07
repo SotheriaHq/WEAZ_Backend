@@ -1,29 +1,13 @@
 import { wiezGreeting, quotedTitle } from 'src/notifications/wiez-voice';
 
-/**
- * Every word a brand reads about a content review: the inbox message and the
- * short push body, for each review event.
- *
- * The owner's rules (Nov 2026):
- *  - submitted: "<title> sent for review" — no mention of admins;
- *  - changes requested: greet with "Aru <brand> 👋", say what happened, point
- *    at the fix — the notes live in the inbox and on the edit screen;
- *  - approved: "<title> has been approved and published on the Runway"
- *    (designs) or "…on the Market" (products).
- * Push bodies stay short enough for two lock-screen lines; inbox messages
- * carry the reviewer's feedback in full.
- */
 
 export type ContentReviewCopyInput = {
   title?: string | null;
   entityType?: string | null;
   recipientName?: string | null;
   isPrivate?: boolean | null;
-  /** Canned reason label (e.g. "Poor image quality"). */
   reasonLabel?: string | null;
-  /** The reviewer's own note. */
   reasonNote?: string | null;
-  /** Human time of the event, e.g. "9 Nov, 14:05". */
   when?: string | null;
 };
 
@@ -31,7 +15,6 @@ export function contentEntityLabel(entityType?: string | null): 'product' | 'des
   return String(entityType ?? '').toUpperCase().includes('PRODUCT') ? 'product' : 'design';
 }
 
-/** Where an approved piece appears: products in the Market, designs on the Runway. */
 export function contentSurface(entityType?: string | null): 'Market' | 'Runway' {
   return contentEntityLabel(entityType) === 'product' ? 'Market' : 'Runway';
 }
@@ -41,7 +24,6 @@ function trimSentence(value?: string | null): string | null {
   return clean || null;
 }
 
-/** "Poor image quality — the front view is blurry", either part optional. */
 export function reviewFeedback(
   input: Pick<ContentReviewCopyInput, 'reasonLabel' | 'reasonNote'>,
 ): string | null {
@@ -56,7 +38,6 @@ function subject(input: ContentReviewCopyInput, start: boolean): string {
   return start ? `Your ${label}` : `your ${label}`;
 }
 
-/** The short push body (two lock-screen lines). */
 export function contentReviewPushBody(event: string, input: ContentReviewCopyInput): string {
   const subjectStart = subject(input, true);
   const subjectMid = subject(input, false);
@@ -85,7 +66,6 @@ export function contentReviewPushBody(event: string, input: ContentReviewCopyInp
   }
 }
 
-/** The inbox message: the push line plus the detail the brand needs to act. */
 export function contentReviewInboxMessage(event: string, input: ContentReviewCopyInput): string {
   const subjectStart = subject(input, true);
   const subjectMid = subject(input, false);

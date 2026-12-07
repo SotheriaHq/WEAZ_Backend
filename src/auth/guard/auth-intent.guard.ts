@@ -10,32 +10,13 @@ import { AuthGuard } from '@nestjs/passport';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { OptionalJwtAuthGuard } from './optional-jwt-auth.guard';
 
-// NestJS stores the guards registered by @UseGuards() under this metadata key.
-// Hard-coded (instead of importing from '@nestjs/common/constants') to avoid
-// depending on an internal module path.
 const GUARDS_METADATA = '__guards__';
 
-/**
- * Fail-closed default-auth guard (bound globally as an APP_GUARD).
- *
- * Previously auth was fail-OPEN: a handler with no `@UseGuards(...)` was
- * silently unauthenticated. This guard flips the default to fail-closed while
- * keeping the blast radius minimal:
- *
- *  - `@IsPublic()` handlers/classes are always allowed.
- *  - Handlers/classes that declare a recognised authentication guard
- *    (including `OptionalJwtAuthGuard` used by public storefront reads) are
- *    allowed through — their own guard performs whatever auth it intends, so
- *    this guard never double-enforces or blocks anonymous-allowed routes.
- *  - A handler with NO explicit auth intent at all (no guard, not `@IsPublic`)
- *    is rejected, so a forgotten `@UseGuards` can no longer expose an endpoint.
- */
 @Injectable()
 export class AuthIntentGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
-    // Only guard HTTP handlers; let non-HTTP contexts (ws/rpc) pass.
     if (context.getType() !== 'http') {
       return true;
     }

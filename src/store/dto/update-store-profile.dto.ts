@@ -28,12 +28,6 @@ export class UpdateStoreProfileDto {
   @MaxLength(254)
   contactEmail?: string;
 
-  /**
-   * Publish `contactEmail` on the public brand profile.
-   *
-   * Only the brand can set this — there is deliberately no admin path. It is
-   * accepted on the owner-authenticated store-profile update and nowhere else.
-   */
   @IsOptional()
   @IsBoolean()
   contactEmailPublic?: boolean;

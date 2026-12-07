@@ -1,5 +1,3 @@
-// Uses generated Prisma and the real services against a disposable database, with concurrent
-// callers: each case races the same action and asserts one outcome and no server error.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -164,7 +162,6 @@ async function main() {
     assert.deepEqual(links.map((link) => link.productId), reordered.map((item) => item.productId));
     evidence.cases.push('product reorder: one statement, order applied');
 
-    // The media statement needs a real upload to move a row, so this proves its SQL plans and runs.
     const missingMedia = await prisma.$executeRaw`
       UPDATE "CollectionMedia" AS media SET "orderIndex" = next.position
       FROM unnest(${[randomUUID()]}::uuid[], ${[0]}::int[]) AS next(id, position)

@@ -68,7 +68,6 @@ export interface BrandMediaAsset {
 
 export interface BrandProfileResponse {
   id: string;
-  /** Public brand handle used for `/u/:username` QR and share links. */
   username: string | null;
   brandFullName: string;
   description: string | null;
@@ -76,7 +75,6 @@ export interface BrandProfileResponse {
   state: string | null;
   city: string | null;
   location: string | null;
-  /** Exact street address. Owner-only, and hidden by the showLocation toggle. */
   streetAddress: string | null;
   bannerImage: string | null;
   bannerImageId: string | null;
@@ -93,25 +91,14 @@ export interface BrandProfileResponse {
     website?: string | null;
   };
   contactInfo: {
-    /**
-     * The ACCOUNT email. A credential, owner-only, always null for anyone else.
-     * This is not affected by `contactEmailPublic` and must never be.
-     */
     email: string | null;
-    /**
-     * The brand's chosen public contact address. Returned to everyone when the
-     * brand has switched `contactEmailPublic` on, and to the owner always so
-     * the editor can show what is set even while it is unpublished.
-     */
     publicEmail: string | null;
-    /** Owner-only: whether `publicEmail` is currently published. */
     contactEmailPublic: boolean | null;
     phone?: string | null;
     businessType?: string | null;
   };
   tags: string[];
   hashtags: string[];
-  /** Verification registry fields — owner-only; redacted for public viewers. */
   cacNumber: string | null;
   tin: string | null;
   verified: boolean;
@@ -662,12 +649,7 @@ export class BrandsService {
       bannerAssetSource,
       brand.brand?.banner,
     );
-    // Public brand catalog (including QR scans) must never leak account PII.
-    // Only the authenticated brand owner may see email / CAC / TIN here.
     const isOwnerViewer = Boolean(viewerId && viewerId === brand.id);
-    // Owner privacy toggles: hidden username/location never leave the API for
-    // non-owner viewers (server-enforced, clients cannot bypass). Share/QR
-    // links fall back to id-based URLs so the handle does not ride along.
     const usernameVisible = isOwnerViewer || resolveShowUsername(brand);
     const locationVisible = isOwnerViewer || resolveShowLocation(brand);
 
@@ -694,8 +676,6 @@ export class BrandsService {
       state: locationVisible ? canonicalProfile.state : null,
       city: locationVisible ? canonicalProfile.city : null,
       location: locationVisible ? canonicalProfile.location : null,
-      // An exact address is more sensitive than a city, so it follows the same
-      // privacy toggle and is additionally owner-only.
       streetAddress:
         isOwnerViewer && locationVisible ? canonicalProfile.streetAddress : null,
       bannerImage,
@@ -714,16 +694,6 @@ export class BrandsService {
       },
       contactInfo: {
         email: isOwnerViewer ? brand.email : null,
-        /**
-         * Redaction happens HERE, at the boundary that knows who is asking.
-         *
-         * Before this, `contactInfo.email` was `isOwnerViewer ? ... : null`
-         * with no way for a brand to publish anything — so a shopper on a
-         * brand's catalog had no route to contact them at all. The fix is not
-         * to loosen that line: the ACCOUNT email is a credential and stays
-         * owner-only. This is a separate, brand-set address with an explicit
-         * opt-in, defaulting to off.
-         */
         publicEmail:
           isOwnerViewer || canonicalProfile.contactEmailPublic
             ? canonicalProfile.contactEmail
@@ -732,11 +702,6 @@ export class BrandsService {
           ? canonicalProfile.contactEmailPublic
           : null,
         phone: null,
-        // Report what the brand actually chose. This used to substitute
-        // 'Fashion Brand' for an unset value, and the editors treat whatever
-        // the API returns as the current selection — so an unset business type
-        // came back as a real-looking choice and appeared as a selectable
-        // option in the picker, one that is not on anybody's list.
         businessType: canonicalProfile.businessType || null,
       },
       tags: canonicalProfile.tags,
@@ -793,16 +758,6 @@ export class BrandsService {
     const brandState = trimOrNull(dto.brandState);
     const brandCity = trimOrNull(dto.brandCity);
 
-    /**
-     * `companyLocation` now holds the brand's EXACT address.
-     *
-     * It used to hold `city, state, country` joined — a stored duplicate of
-     * three columns sitting right beside it, which no reader used: the profile
-     * response derives `location` from city/state/country itself and only fell
-     * back to `companyLocation` when all three were empty. Repurposing the
-     * column for the street address the brands actually asked for costs no
-     * migration and makes the name true.
-     */
     const brandStreetAddress = trimOrNull(dto.brandStreetAddress);
     const streetAddressWasProvided = dto.brandStreetAddress !== undefined;
 
@@ -999,7 +954,6 @@ export class BrandsService {
         },
       });
     } catch (error: any) {
-      // Gracefully no-op if migration/client generation has not yet provisioned this model.
       if (error?.code === 'P2021') return;
     }
   }
@@ -1031,16 +985,12 @@ export class BrandsService {
     ]);
   }
 
-  // ============================================
-  // BRAND PATCHING (Mutual Connection)
-  // ============================================
 
   async requestBrandPatch(requesterId: string, receiverId: string) {
     if (requesterId === receiverId) {
       throw new BadRequestException('Cannot patch yourself');
     }
 
-    // Verify both are brands
     const [requester, receiver] = await Promise.all([
       this.prisma.user.findUnique({
         where: { id: requesterId },
@@ -1065,7 +1015,6 @@ export class BrandsService {
       throw new NotFoundException('Target brand not found');
     }
 
-    // Rule: Requester must have at least 3 published collections
     const collectionCount = await this.prisma.collection.count({
       where: { ownerId: requesterId, status: CollectionStatus.PUBLISHED },
     });
@@ -1076,7 +1025,6 @@ export class BrandsService {
       );
     }
 
-    // Rule: Rate Limiting (Max 3 requests per 30 days)
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
@@ -1093,7 +1041,6 @@ export class BrandsService {
       );
     }
 
-    // Check existing request
     const existing = await this.prisma.brandPatch.findUnique({
       where: { requesterId_receiverId: { requesterId, receiverId } },
     });
@@ -1108,7 +1055,6 @@ export class BrandsService {
         );
       }
 
-      // Rule: Cooldown for REJECTED requests (72 hours)
       if (existing.status === PatchStatus.REJECTED) {
         const cooldownHours = 72;
         const now = new Date();
@@ -1123,7 +1069,6 @@ export class BrandsService {
         }
       }
 
-      // If REJECTED and cooldown passed, update to PENDING
       await this.prisma.brandPatch.update({
         where: { id: existing.id },
         data: { status: PatchStatus.PENDING, updatedAt: new Date() },
@@ -1140,7 +1085,6 @@ export class BrandsService {
       return { status: 'PENDING', message: 'Patch request resent' };
     }
 
-    // Create new request
     const patchId = uuidv4();
     const { count: created } = await this.prisma.brandPatch.createMany({
       data: [
@@ -1165,7 +1109,6 @@ export class BrandsService {
       action: 'REQUESTED',
     });
 
-    // Notify receiver
     if (this.notifications) {
       try {
         const requesterDisplayName =
@@ -1232,7 +1175,6 @@ export class BrandsService {
       action: nextStatus === PatchStatus.ACCEPTED ? 'ACCEPTED' : 'REJECTED',
     });
 
-    // Notify requester
     if (this.notifications) {
       try {
         const type =
@@ -1521,7 +1463,6 @@ export class BrandsService {
   }
 
   async getPendingPatchRequests(brandId: string) {
-    // Only requests received by this brand
     return this.prisma.brandPatch.findMany({
       where: {
         receiverId: brandId,
@@ -1551,9 +1492,6 @@ export class BrandsService {
     });
   }
 
-  // ============================================
-  // DASHBOARD & ANALYTICS
-  // ============================================
 
   private async resolveDashboardBrand(brandIdOrOwnerId: string) {
     const brand = await this.prisma.brand.findFirst({
@@ -1570,7 +1508,6 @@ export class BrandsService {
   async getDashboardOverview(brandId: string) {
     const brand = await this.resolveDashboardBrand(brandId);
 
-    // KPIs — standard Order + CustomOrder (paid) keep separate entity math but unified totals
     const [
       standardOrderCount,
       customOrderCount,
@@ -1688,8 +1625,6 @@ export class BrandsService {
     else if (range === '30d') startDate.setDate(now.getDate() - 30);
     else if (range === 'ytd') startDate = new Date(now.getFullYear(), 0, 1);
 
-    // Group standard + custom paid orders by date (unified sales truth).
-    // Custom totals use a date-bucketed SQL aggregate to avoid loading every JSON row.
     const [orders, customDailyRows] = await Promise.all([
       this.prisma.order.findMany({
         where: {
@@ -1716,7 +1651,6 @@ export class BrandsService {
       `,
     ]);
 
-    // Aggregate by day
     const dailySales = new Map<string, number>();
     const dailyStandard = new Map<string, number>();
     const dailyCustom = new Map<string, number>();
@@ -1735,7 +1669,6 @@ export class BrandsService {
       dailySales.set(date, (dailySales.get(date) || 0) + amount);
     });
 
-    // Fill missing days
     const chartData = [];
     for (let d = new Date(startDate); d <= now; d.setDate(d.getDate() + 1)) {
       const dateStr = d.toISOString().split('T')[0];
@@ -1754,9 +1687,6 @@ export class BrandsService {
     };
   }
 
-  // ============================================
-  // BRAND VERIFICATION (Brand-side)
-  // ============================================
 
   async getVerificationStatus(brandOwnerId: string) {
     const brand = await this.prisma.brand.findUnique({

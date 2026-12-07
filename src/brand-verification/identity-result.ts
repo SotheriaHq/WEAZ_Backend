@@ -7,8 +7,6 @@ export type PersonalIdentityBinding = {
   merchant:string; environment:'test'; policy:string; purpose:'brand-kyc';
 };
 
-/** Internal read contract. The caller supplies the authenticated subject separately from the saved binding.
- * A changed bank destination always needs its own ownership proof. */
 export async function readPersonalIdentityResult(tx:Prisma.TransactionClient,actor:string,b:PersonalIdentityBinding) {
   if(!identityControls().execution || actor!==b.subject || b.environment!=='test' || b.purpose!=='brand-kyc' ||
     b.policy!==process.env.KYC_POLICY_VERSION || b.merchant!==paystackMerchant()) return null;

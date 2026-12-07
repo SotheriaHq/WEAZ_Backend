@@ -8,7 +8,6 @@ export type SubscriptionVerificationInvoice = BrandSubscriptionInvoice & {
   subscription: Pick<BrandSubscription, 'brandId' | 'providerCustomerEmail'>;
 };
 
-/** Native invoice amounts/dates plus only the identity needed for verification. */
 export async function loadSubscriptionVerificationInvoice(
   tx: Prisma.TransactionClient,
   where: { id: string } | { reference: string; brandId?: string },

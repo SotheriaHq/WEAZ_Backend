@@ -42,16 +42,10 @@ function isConfiguredWebAppUrl(value: string | undefined): boolean {
   }
 
   const lower = trimmed.toLowerCase();
-  // Treat template placeholders from env files as "not configured".
   if (lower.includes('<') || lower.includes('replace_me')) {
     return false;
   }
 
-  // Must be an absolute http(s) URL. This is the base every auth email link
-  // ultimately falls back to, so a malformed value here produces an href no
-  // mail client will follow — a button that renders and does nothing. Rejecting
-  // it means a non-local environment throws below (loud) instead of shipping
-  // dead links (silent).
   if (!/^https?:\/\/[^/\s]+/i.test(trimmed)) {
     return false;
   }
@@ -59,10 +53,6 @@ function isConfiguredWebAppUrl(value: string | undefined): boolean {
   return true;
 }
 
-/**
- * `.env` parsers keep the quotes when a value is written `KEY="value"`, and a
- * leading `"` fails every scheme test downstream.
- */
 function stripSurroundingQuotes(value: string | undefined): string {
   return String(value ?? '')
     .trim()

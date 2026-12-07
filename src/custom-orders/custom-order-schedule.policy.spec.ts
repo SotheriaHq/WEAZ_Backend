@@ -9,7 +9,6 @@ import { resolveDelayEligibility } from './custom-order-dispute.policy';
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-10-03T09:00:00.000Z');
 
-/** A live, paid order with the brand's published lead times snapshotted on it. */
 function baseOrder(overrides: Partial<Parameters<typeof resolveOrderSchedule>[0]> = {}) {
   return {
     status: CustomOrderStatus.IN_PRODUCTION,
@@ -31,17 +30,12 @@ describe('resolveOrderSchedule', () => {
 
     expect(schedule.expectedProductionAt).toEqual(promised);
     expect(schedule.state).toBe('ON_TRACK');
-    // The countdown runs against the recorded production promise, so it is not
-    // an estimate — even though the delivery date beside it was derived.
     expect(schedule.estimated).toBe(false);
     expect(schedule.productionEstimated).toBe(false);
     expect(schedule.deliveryEstimated).toBe(true);
   });
 
   it('reports the provenance of the date the countdown actually uses', () => {
-    // Production recorded, delivery derived, and production is finished — so
-    // the countdown is now running against a DERIVED delivery date and must
-    // say so.
     const schedule = resolveOrderSchedule(
       baseOrder({
         status: CustomOrderStatus.IN_TRANSIT,
@@ -53,11 +47,6 @@ describe('resolveOrderSchedule', () => {
     expect(schedule.estimated).toBe(true);
   });
 
-  /**
-   * The bug this policy exists for. An order accepted on 12 September with a
-   * 10-day production lead was due on the 22nd; on 3 October it is 11 days
-   * late, and before this resolver existed it reported no deadline at all.
-   */
   it('derives dates from the lead-time snapshots when no promise was recorded', () => {
     const schedule = resolveOrderSchedule(baseOrder());
 
@@ -65,7 +54,6 @@ describe('resolveOrderSchedule', () => {
     expect(schedule.expectedProductionAt).toEqual(
       new Date('2026-09-22T09:00:00.000Z'),
     );
-    // Delivery runs from the END of production, not from the order date.
     expect(schedule.expectedDeliveryAt).toEqual(
       new Date('2026-09-26T09:00:00.000Z'),
     );
@@ -114,8 +102,6 @@ describe('resolveOrderSchedule', () => {
       }),
     );
 
-    // Production is behind us, so a missed production date is no longer the
-    // question and the order is not late.
     expect(schedule.state).toBe('ON_TRACK');
     expect(schedule.daysOverdue).toBe(0);
   });
@@ -157,11 +143,6 @@ describe('resolveOrderSchedule', () => {
   });
 });
 
-/**
- * The two policies have to agree, because the screen shows one and the button
- * is gated on the other. Showing "11 days late" above a screen with no way to
- * report it is the state this pairing exists to prevent.
- */
 describe('schedule feeding the delay-dispute gate', () => {
   it('makes a lead-time-derived overdue order disputable', () => {
     const schedule = resolveOrderSchedule(baseOrder());
@@ -177,8 +158,6 @@ describe('schedule feeding the delay-dispute gate', () => {
   });
 
   it('still answers NO_PROMISE_RECORDED when the raw dates are used', () => {
-    // Guards the regression: this is what the endpoint returned before the
-    // schedule was wired in, and it is why the control never appeared.
     const eligibility = resolveDelayEligibility({
       status: CustomOrderStatus.IN_PRODUCTION,
       promisedProductionAt: null,

@@ -7,7 +7,6 @@ export function identityEvent(name:unknown) {
   return typeof name==='string' && name.toLowerCase().startsWith('customeridentification.');
 }
 
-/** Called only after authenticated merchant resolution and before financial dispatch. */
 export async function recordIdentityEvent(tx: Prisma.TransactionClient, merchant:string, payload: Record<string,any>) {
   if (!identityControls().execution) return;
   const outcome=payload.event;
@@ -22,8 +21,6 @@ export async function recordIdentityEvent(tx: Prisma.TransactionClient, merchant
   const keys=[digest,...priorKeys.map(k=>identityDigest('event',parts,k))];
   const rows=await tx.$queryRaw<{id:string}[]>`SELECT id FROM "IdentityCustomer" WHERE provider='PAYSTACK'
     AND merchant=${merchant} AND environment='test' AND code=${data.customer_code} AND "providerId"=${id}`;
-  // The published event has no reliable attempt ID. Even a single currently open application
-  // cannot prove causation. Leave attemptId NULL and never advance any application from this receipt.
   if (rows.length) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'kyc:event:'+rows[0].id},0))`;
   }

@@ -18,7 +18,6 @@ describe('FxMarketRates provider table', () => {
     fetchMock.mockResolvedValueOnce({ ok: true, json: async () => body });
 
   it('skips non-ISO crypto rows instead of rejecting the whole table', async () => {
-    // Frankfurter v2 started listing crypto assets with 4-letter codes (Nov 2026).
     respond([row('AAVE', 0.0083225), row('NGN', 1500), row('GHS', 15), row('ALGO', 11.2522)]);
     const { rate } = await new FxMarketRates('https://fx.test').pair('NGN', 'GHS');
     expect(rate.toNumber()).toBeCloseTo(0.01, 8);

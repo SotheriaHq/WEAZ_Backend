@@ -265,8 +265,6 @@ export class NotificationRealtimeBusService
     let serialized: string;
     try { serialized = JSON.stringify(event); } catch { return Promise.resolve(false); }
     const bytes = Buffer.byteLength(serialized, 'utf8');
-    // Ephemeral events retain their existing best-effort semantics. Bound both
-    // memory and DB concurrency; persisted application data remains canonical.
     if (bytes > 262144 || this.pending.length >= 256 || this.pendingBytes + bytes > 4194304) {
       this.logRedisError('backpressure', new Error('Realtime delivery queue is full'));
       return Promise.resolve(false);

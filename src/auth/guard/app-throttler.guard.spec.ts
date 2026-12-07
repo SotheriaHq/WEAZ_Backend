@@ -11,20 +11,6 @@ import {
   resolveVerifiedUserId,
 } from './throttler-identity';
 
-/**
- * Rate-limit identity.
- *
- * These tests exist because the bug they cover was invisible: the guard already
- * contained the code to count authenticated users separately, and that code
- * simply never ran, because global guards execute before the route-level
- * `JwtAuthGuard` that would have populated `req.user`. Nothing failed. Nothing
- * logged. Every signed-in user was quietly counted against their IP.
- *
- * So the suite asserts BEHAVIOUR (two accounts on one IP get separate quotas),
- * not implementation, and it pins the security property that makes the fix safe
- * rather than dangerous: an identity has to be proven by signature, never
- * merely claimed.
- */
 
 const SECRET = 'test-access-secret-value';
 const PREVIOUS_SECRET = 'test-previous-secret-value';
@@ -36,7 +22,6 @@ const signFor = (sub: string, secret = SECRET, options: jwt.SignOptions = {}) =>
     ...options,
   });
 
-/** Minimal stand-in for the Express request the guard actually receives. */
 const request = (over: Record<string, any> = {}) => ({
   ip: '102.89.42.51',
   headers: {},
@@ -44,11 +29,6 @@ const request = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
-/**
- * Exercises the real guard method rather than the helpers, so the wiring
- * between them is covered too. `getTracker` is protected by design; reaching it
- * here is deliberate and is the only way to test the actual code path.
- */
 const trackerFor = (req: Record<string, any>, secrets = [SECRET]) => {
   const guard = Object.create(AppThrottlerGuard.prototype) as any;
   guard.cookieName = COOKIE;
@@ -58,8 +38,6 @@ const trackerFor = (req: Record<string, any>, secrets = [SECRET]) => {
 };
 
 describe('AppThrottlerGuard — rate-limit identity', () => {
-  // The verified-token cache is process-local and shared between tests; a stale
-  // entry would make a later assertion pass for the wrong reason.
   beforeEach(() => resetVerifiedTokenCache());
 
   describe('verified-token cache', () => {
@@ -70,8 +48,6 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
     });
 
     it('does NOT serve a cached identity past the token expiry', async () => {
-      // The security property that makes caching safe: a token that expires
-      // between two requests must stop buying a user-scoped quota.
       const token = signFor('user-alpha', SECRET, { expiresIn: '2s' });
       expect(resolveVerifiedUserId(token, [SECRET])).toBe('user-alpha');
 
@@ -85,8 +61,6 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
     });
 
     it('does not cache rejections, so rotation can start accepting a token', async () => {
-      // Signed with the PREVIOUS secret. First seen before rotation adds it,
-      // then again after — the second call must succeed, not replay a miss.
       const token = signFor('user-alpha', PREVIOUS_SECRET);
       expect(resolveVerifiedUserId(token, [SECRET])).toBeNull();
       expect(resolveVerifiedUserId(token, [SECRET, PREVIOUS_SECRET])).toBe(
@@ -95,12 +69,9 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
     });
 
     it('stays bounded under many distinct tokens', async () => {
-      // Memory matters here: the SIT host runs at ~88% RAM. 1,500 unique
-      // tokens must not retain 1,500 entries.
       for (let i = 0; i < 1_500; i += 1) {
         resolveVerifiedUserId(signFor(`user-${i}`), [SECRET]);
       }
-      // Oldest entries evicted; the most recent token still resolves.
       const recent = signFor('user-final');
       expect(resolveVerifiedUserId(recent, [SECRET])).toBe('user-final');
     });
@@ -141,8 +112,6 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
     });
 
     it('accepts a token signed with the PREVIOUS secret during rotation', async () => {
-      // A user mid-rotation must not silently drop back to IP counting, which
-      // would re-create the shared-quota bug for the length of the window.
       const req = request({
         headers: {
           authorization: `Bearer ${signFor('user-alpha', PREVIOUS_SECRET)}`,
@@ -170,7 +139,6 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
     });
 
     it('gives one account the SAME tracker across different IPs', async () => {
-      // The quota follows the account. Rotating IPs must not mint new budget.
       const token = signFor('user-a');
       const fromHome = await trackerFor(
         request({ ip: '105.112.7.40', headers: { authorization: `Bearer ${token}` } }),
@@ -183,7 +151,6 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
     });
 
     it('still shares one bucket between two ANONYMOUS callers on one IP', async () => {
-      // Unchanged and intended: anonymous traffic has no identity to separate.
       const ip = '105.112.7.40';
       const a = await trackerFor(request({ ip }));
       const b = await trackerFor(request({ ip }));
@@ -201,8 +168,6 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
     });
 
     it('ignores an unsigned (alg=none) token', async () => {
-      // The classic forgery. If this ever passes, anyone can mint unlimited
-      // quota by inventing a subject — a worse bypass than the bug being fixed.
       const forged = jwt.sign({ sub: 'attacker' }, '', { algorithm: 'none' });
       const req = request({ headers: { authorization: `Bearer ${forged}` } });
       await expect(trackerFor(req)).resolves.toBe('ip:102.89.42.51');
@@ -241,16 +206,6 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
   });
 
   describe('forwarded-IP headers cannot move an authenticated bucket', () => {
-    /*
-      Verified against SIT on 2026-08-31: TRUST_PROXY="true" maps to Express
-      `trust proxy = 1`, Caddy appends the real client address, and a request
-      carrying a forged 3-hop X-Forwarded-For plus CF-Connecting-IP,
-      True-Client-IP and X-Real-IP was still logged with the real IP.
-
-      The guard reads `req.ip` — already resolved by Express — and never reads a
-      forwarded header itself. These tests pin that: headers on the request must
-      not change the tracker.
-    */
     const spoofHeaders = {
       'x-forwarded-for': '1.2.3.4, 5.6.7.8, 9.10.11.12',
       'cf-connecting-ip': '66.66.66.66',
@@ -308,8 +263,6 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
     });
 
     it('counts a public credential route by address even with a valid token attached', async () => {
-      // One address holding tokens for several self-registered accounts must
-      // not get a separate sign-in budget per token.
       const ip = '102.89.42.51';
       const metadata = {
         [IS_PUBLIC_KEY]: true,
@@ -354,7 +307,6 @@ describe('AppThrottlerGuard — rate-limit identity', () => {
 
   describe('tracker namespacing', () => {
     it('cannot collide a user id with an IP address', async () => {
-      // A user id shaped like an IP must not land in that IP's bucket.
       expect(buildTracker('102.89.42.51', '9.9.9.9')).toBe('user:102.89.42.51');
       expect(buildTracker(null, '102.89.42.51')).toBe('ip:102.89.42.51');
       expect(buildTracker('102.89.42.51', '9.9.9.9')).not.toBe(

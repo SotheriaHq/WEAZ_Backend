@@ -14,7 +14,6 @@ import {
 } from './telegram-delivery.service';
 import { TelegramMonitoringConfig } from './telegram-monitoring.config';
 
-/** Same issue + rule + level within this window is one message, not many. */
 const REPEAT_SUPPRESSION_SECONDS = 30 * 60;
 
 export type SentryHandleOutcome =
@@ -31,7 +30,6 @@ export class SentryAlertHandler {
     private readonly sentryApi: SentryApiClient,
   ) {}
 
-  /** Environment gate, shared by the webhook controller and the processor. */
   belongsHere(alert: NormalizedSentryAlert): boolean {
     const allowed = this.config.sentryAlertEnvironments;
     if (!alert.environment) return false;
@@ -49,9 +47,6 @@ export class SentryAlertHandler {
       };
     }
 
-    // Level is part of the key: an issue escalating error → fatal, a metric
-    // alert going warning → critical, or a resolve are NEW information and
-    // always pass. Only the identical alert repeating is held back.
     const repeatKey = stableId(
       'sentry-repeat',
       alert.resource,
@@ -80,8 +75,6 @@ export class SentryAlertHandler {
     try {
       return await this.delivery.deliverOnce(idempotencyId, text);
     } catch (error) {
-      // Otherwise the BullMQ retry of THIS alert would be "suppressed" by the
-      // marker we just set, and the alert would be lost.
       await this.delivery.releaseCooldown(repeatKey);
       throw error;
     }
@@ -221,7 +214,6 @@ export class SentryAlertHandler {
 
   private issueUrl(alert: NormalizedSentryAlert): string | null {
     if (alert.webUrl) {
-      // Event URLs look like …/issues/<id>/events/<eventId>/; trim to the issue.
       const trimmed = alert.webUrl.replace(/\/events\/[^/]+\/?$/, '/');
       return safeUrl(trimmed);
     }

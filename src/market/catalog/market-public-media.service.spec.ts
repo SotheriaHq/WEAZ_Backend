@@ -47,7 +47,6 @@ function fixture(
     expect(inside).toBe(true);
     return [{ guard: [], files: [], variants: [], ...row }];
   });
-  // One autocommit statement: the whole authorization is a single read.
   const run = jest
     .fn()
     .mockImplementation(async (sql: Prisma.Sql, options: unknown) => {
@@ -64,8 +63,6 @@ function fixture(
     ...overrides,
   };
   const configRead = jest.fn((key: string) => {
-    // Config access starts the pure gateway-signing phase after the bounded
-    // callback has returned; no database connection remains held for HMAC.
     expect(inside).toBe(false);
     return values[key];
   });
@@ -185,7 +182,6 @@ describe('bounded current-public media resolution', () => {
     );
     const sql = query.mock.calls[0][0] as Prisma.Sql;
     expect(sql.text).toContain('profile."profileImageId"=logo."fileId"');
-    // OD-E1: the owner in good standing (ACTIVE, or the automatic lockout).
     expect(sql.text).toContain("owner.status = 'ACTIVE'");
     expect(sql.text).toContain("owner.status = 'SUSPENDED'");
     expect(sql.text).toContain('owner."adminSuspendedReason" LIKE');
@@ -197,7 +193,6 @@ describe('bounded current-public media resolution', () => {
   it('never signs a file through a parent the guard did not grant', async () => {
     const { service } = fixture({
       files: [
-        // Another public product still proves this file; the granted one does not.
         file(first, { productIds: [otherProduct] }),
         file(second, { productIds: [], ownerIds: [owner] }),
         file(third, { productIds: [product] }),

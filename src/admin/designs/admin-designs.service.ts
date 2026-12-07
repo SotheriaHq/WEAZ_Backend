@@ -33,9 +33,6 @@ export class AdminDesignsService {
     visibility?: 'PUBLIC' | 'PRIVATE';
     sortBy?: 'recent' | 'oldest' | 'views' | 'orders';
   }) {
-    // Designs are persisted as DESIGN-domain collections; that table is the
-    // canonical list source. (The standalone Design table is unused under the
-    // boundary-decoupled model and its physical drop is deferred.)
     return this.listFromLegacyDesignCollections(params);
   }
 
@@ -111,7 +108,6 @@ export class AdminDesignsService {
     const hasMore = items.length > take;
     const results = hasMore ? items.slice(0, take) : items;
     const nextCursor = hasMore ? results[results.length - 1]?.id : undefined;
-    // Legacy rows store their taxonomy filters under entityType COLLECTION.
     const filterMetadata = await loadAdminCatalogFilters(
       this.prisma,
       'COLLECTION',
@@ -178,7 +174,6 @@ export class AdminDesignsService {
     actorId: string,
     req: Request,
   ) {
-    // Designs are DESIGN-domain collections; a design's id is its collection id.
     const existing = await this.prisma.collection.findFirst({
       where: { id: designId, domain: 'DESIGN' as any, deletedAt: null },
       select: { id: true, title: true, ownerId: true, status: true },
@@ -211,8 +206,6 @@ export class AdminDesignsService {
           id: existing.id,
           title: existing.title ?? null,
         };
-        // Soft-delete so buyer-facing reads stop serving it without cascading
-        // data loss (the collection carries the live storefront relations).
         await tx.collection.update({
           where: { id: existing.id },
           data: { deletedAt: new Date() },

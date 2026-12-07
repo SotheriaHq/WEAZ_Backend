@@ -1,8 +1,3 @@
-// Proves the WP17 stored eligibility flags against real PostgreSQL built from
-// the full migration history. The oracle is the pre-WP17 live SQL rule, so
-// every mutation of every source table must leave the stored flags equal to
-// what readers used to compute row by row. Loopback only; the disposable
-// database is dropped afterwards.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -19,9 +14,6 @@ const { marketRenderableCoverSql } = require('../src/market/catalog/market-filte
 const TRIM =
   '\u0009\u000a\u000b\u000c\u000d                  　﻿';
 
-// Pre-WP17 eligibleProductSql without the publishAt clause, verbatim, except
-// the owner clause, which follows OD-E1 (3 December): ACTIVE, or SUSPENDED by
-// the automatic login lockout.
 const ORACLE_BASE = `p."isActive" = true
     AND p."publicationStatus" = 'PUBLISHED'
     AND p."deletedAt" IS NULL AND p."archivedAt" IS NULL
@@ -48,7 +40,6 @@ const ORACLE_BASE = `p."isActive" = true
           AND eligibility_collection."deletedAt" IS NULL
       )
     )`;
-// Pre-WP17 marketRenderableCoverSql, verbatim, trim characters bound as $1.
 const ORACLE_COVER = `EXISTS (
     SELECT 1 FROM (
       SELECT COALESCE(NULLIF(btrim(p.thumbnail,$1), ''), (
@@ -156,8 +147,6 @@ async function main() {
       return { id, url, fileId };
     };
 
-    // Stored flags equal the oracle for every product; readers equal the
-    // pre-WP17 full rule (oracle plus the live publishAt clause).
     const parity = async (label) => {
       const reader = Prisma.sql`SELECT p."_id" AS id FROM "Product" p
         WHERE ${eligibleProductSql(now)} AND ${marketRenderableCoverSql('p')} ORDER BY 1`;
@@ -243,7 +232,6 @@ async function main() {
       await parity('owner locked out');
       assert.equal((await flags(a.id)).base, true, 'lockout keeps the product listed');
       assert.equal(await brandListed(), true, 'lockout keeps the brand listed');
-      // Admin converts the lockout into a suspension: only the reason changes.
       await q(`UPDATE "User" SET "adminSuspendedReason"='Fraud review' WHERE "_id"=$1`, [owner]);
       await parity('lockout replaced by admin suspension');
       assert.equal((await flags(a.id)).base, false, 'reason-only change refreshes the flag');
@@ -253,7 +241,6 @@ async function main() {
       assert.equal((await flags(a.id)).base, false);
       await setOwner('SUSPENDED', LOGIN_LOCKOUT_SUSPENSION_REASON);
       assert.equal((await flags(a.id)).base, true);
-      // Password reset lifts the lockout (Cycle C): listed throughout.
       await setOwner('ACTIVE', null);
       await parity('lockout lifted by reset');
       assert.equal((await flags(a.id)).base, true);
@@ -310,7 +297,6 @@ async function main() {
         await parity(sql);
         assert.equal((await flags(a.id)).cover, expected, sql);
       }
-      // The card URL now matches only a current-version variant.
       const variant = randomUUID();
       await q(`INSERT INTO "FileVariant"("_id","fileUploadId","variantKind",format,width,height,"sizeBytes",quality,"s3Key","s3Url","assetVersion","updatedAt")
         VALUES ($1,$2,'CARD','WEBP',10,10,10,80,$4,$3,1,now())`, [variant, a.fileId, a.url, 'variants/' + variant]);
@@ -344,8 +330,6 @@ async function main() {
       await q(`UPDATE "Product" SET "publishAt"=NULL WHERE "_id"=$1`, [a.id]);
     });
 
-    // What a shopper can see, through the production reader, independent of
-    // whether the stored flag has caught up yet.
     const visible = async (id, client = db) => {
       const reader = Prisma.sql`SELECT 1 FROM "Product" p
         WHERE p."_id"=${id}::uuid AND ${eligibleProductSql(new Date())} AND ${marketRenderableCoverSql('p')}`;
@@ -359,8 +343,6 @@ async function main() {
       const writer = await connect();
       await closer.query('BEGIN');
       await closer.query(`UPDATE "Brand" SET "isStoreOpen"=false WHERE "_id"=$1`, [b]);
-      // The closer's trigger has locked and flipped the row; this write starts
-      // with the pre-close snapshot and waits on that lock.
       const queued = writer.query(`UPDATE "Product" SET "totalStock"="totalStock"+1 WHERE "_id"=$1`, [a.id]);
       await new Promise((resolve) => setTimeout(resolve, 300));
       await closer.query('COMMIT');
@@ -383,10 +365,8 @@ async function main() {
       assert.ok(Date.now() - started < 3000, 'brand write must not wait on the product lock');
       assert.equal((await flags(a.id)).base, true, 'held row is skipped, not waited on');
       assert.equal((await flags(bare.id)).base, false, 'unheld rows refresh immediately');
-      // Acceptance: the stale flag must never reach a shopper.
       assert.equal(await visible(a.id), false, 'withdrawn product is hidden while its flag is stale');
       assert.equal(await holds(), 1, 'exactly the skipped withdrawal is held');
-      // The holder writes the row with its pre-close view and commits: still hidden.
       await holder.query(`UPDATE "Product" SET "totalStock"="totalStock"+1 WHERE "_id"=$1`, [a.id]);
       await holder.query('COMMIT');
       assert.equal(await visible(a.id), false, 'still hidden after the holder commits');
@@ -458,8 +438,6 @@ async function main() {
     });
 
     await check('the hold guard keeps the ordered partial-index plans and hides held rows', async () => {
-      // 6,000 eligible rows; price and publication triggers fill their caches,
-      // the flags are set directly (no cover rows needed), three are held.
       await q('ALTER TABLE "Product" DISABLE TRIGGER trg_product_market_flags');
       await q(`INSERT INTO "Product"("_id","brandId",name,price,"isActive","publicationStatus","totalStock",thumbnail,
           "marketEligibleBase","marketCoverReady","updatedAt")

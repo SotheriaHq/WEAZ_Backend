@@ -4,8 +4,6 @@ import { IsInt, Max, Min } from 'class-validator';
 
 export const MAX_CART_QUANTITY = 99;
 
-// Preserve decimal digit strings from form clients. Read the original value
-// because Nest enables implicit conversion before running custom transforms.
 export function normalizeCartQuantity(value: unknown): unknown {
   return typeof value === 'string' && /^\d{1,2}$/.test(value.trim())
     ? Number(value.trim())

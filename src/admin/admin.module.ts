@@ -4,7 +4,6 @@ import { PrismaModule } from 'src/prisma/prisma.module';
 import { NotificationsModule } from 'src/notifications/notifications.module';
 import { BrandVerificationModule } from 'src/brand-verification/brand-verification.module';
 
-// Services
 import { AdminAuditService } from './services/admin-audit.service';
 import { AdminUsersService } from './users/admin-users.service';
 import { ReactivationCleanupService } from './users/reactivation-cleanup.service';
@@ -28,7 +27,6 @@ import { FeaturedExpiryCronService } from './featured/featured-expiry.cron.servi
 import { FeaturedAutoRemovalService } from './featured/featured-auto-removal.service';
 import { AdminContentReviewService } from './content-review/admin-content-review.service';
 
-// Controllers
 import { AdminUsersController } from './users/admin-users.controller';
 import { AdminBrandsController } from './brands/admin-brands.controller';
 import { AdminModerationController } from './moderation/admin-moderation.controller';

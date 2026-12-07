@@ -1,7 +1,6 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { getLiveSecurityContext } from './security-request-context';
 
-/** New billing instructions require human authority; recurring workers use saved agreements. */
 export function requireBillingAction(
   userId: string,
   brandId: string,

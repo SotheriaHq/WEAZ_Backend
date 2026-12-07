@@ -16,7 +16,6 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   push.getExpoClient = async () => {providerCalls++; throw Error('No provider delivery in review fixture');};
   const notifications = new NotificationsService(prisma, {}, {}, registry, {}, {}, push);
   const service = new ContentIntegrityService(prisma, notifications);
-  // Return the saved record; signing review previews is verified separately.
   service.getSubmission = id => prisma.contentSubmission.findUniqueOrThrow({where: {id}});
   const slots = ['FRONT','BACK','LEFT_SIDE','RIGHT_SIDE'];
   const files = slots.map((_, i) => ({id: randomUUID(), userId: owner, originalName: 'review.jpg', fileName: 'review.jpg', s3Key: randomUUID(), s3Url: `https://example.invalid/review-${i}.jpg`, fileType: 'POST_IMAGE', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY'}));

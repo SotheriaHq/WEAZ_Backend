@@ -27,18 +27,12 @@ export interface SearchItem {
   href: string;
   score: number;
   price?: number | null;
-  /** Lexicon search only: the price the shopper pays now. */
   effectivePrice?: number | null;
   salePrice?: number | null;
   currency?: string | null;
   metadata?: Record<string, unknown>;
   matchedTokens?: string[];
   resultKind?: 'identity' | 'commerce' | 'content' | 'tag';
-  /**
-   * Additive ranking debug/ordering fields. Identity results occupy lower tiers
-   * (0 = strongest identity) and rank above commerce/content matches. Optional so
-   * existing web/mobile clients that ignore them are unaffected.
-   */
   matchTier?: number;
   matchReason?: string;
   highlights?: {
@@ -59,7 +53,6 @@ export interface SearchResponse {
     hasNextPage: boolean;
     paginationMode?: 'single' | 'mixed';
   };
-  /** Present only while SEARCH_LEXICON_V1 is on and products were searched. */
   parsed?: {
     attributes: Array<{
       type: string;

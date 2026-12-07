@@ -6,8 +6,6 @@ import { BrandPermissionService } from 'src/brands/permissions/brand-permission.
 
 const denied = (): never => { throw new ForbiddenException('Access to this file changed. Refresh before continuing.'); };
 
-/** Called with at most 100 file IDs. Reuse admission policy and batch shared
- * grants/attachments by viewer instead of issuing one query per image. */
 export async function assertCurrentFileReads(prisma: PrismaService, items: FileReadResource[]) {
   const policy = new UploadReadAccess(prisma, true, new BrandPermissionService(prisma));
   const ids = [...new Set(items.map(item => item.id))];
@@ -29,8 +27,6 @@ export async function assertCurrentFileReads(prisma: PrismaService, items: FileR
       variant.fileUploadId === item.id && variant.assetVersion === file.assetVersion)) denied();
     if (item.source) {
       const source = item.source;
-      // The containing entity authorizes this particular file association.
-      // Domain visibility is rechecked by assertCurrentReadContent next.
       const linked = source.type === 'PRODUCT'
         ? file.productMedias.some(media => media.product.id === source.id) || products.some(product =>
           product.id === source.id && (product.thumbnail?.trim() === item.id || product.images.some(image => image.trim() === item.id)))
@@ -40,7 +36,6 @@ export async function assertCurrentFileReads(prisma: PrismaService, items: FileR
     }
     if (policy.canReturnPublicFileUrl(file)) continue;
     if (item.publicOnly || !item.viewer) denied();
-    // Current actor role/revision is checked after all resource waits.
     if (file.userId === item.viewer) continue;
     const administrator = ['Admin', 'SuperAdmin'].includes(item.role ?? '');
     const key = `${item.viewer}:${item.privateCollectionsEnabled}:${administrator}`;

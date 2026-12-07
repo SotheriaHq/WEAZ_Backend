@@ -1,20 +1,17 @@
 export const SESSION_RISK_POLICY_VERSION = 'session-risk-v1';
 
-/** Signals must be produced by a trusted server boundary, never request headers. */
 export type SessionRiskEvidence = {
   actorId: string;
   sessionId: string;
   authVersion: number;
   observedAt: number;
   sequence: number;
-  /** A cryptographically verified credential/session replay, not a refresh race. */
   credentialCompromised?: boolean;
   revoked?: boolean;
   deviceChanged?: boolean;
   networkChanged?: boolean;
   deniedPrivilegeAttempts?: number;
   sensitiveReads?: number;
-  /** Country/time alone are intentionally not accepted as block signals. */
   verifiedImpossibleTravel?: boolean;
 };
 export type SessionRiskState = {
@@ -32,7 +29,6 @@ export type RiskThresholds = { deniedPrivilegeAttempts: number; sensitiveReads: 
 export const DEFAULT_RISK_THRESHOLDS: Readonly<RiskThresholds> = Object.freeze({ deniedPrivilegeAttempts: 5, sensitiveReads: 120 });
 const finiteCount = (value: number | undefined) => Number.isSafeInteger(value) && value! >= 0 ? value! : 0;
 
-/** Bounded, deterministic evaluation; revocation cannot decay into trust. */
 export function evaluateSessionRisk(
   previous: SessionRiskState | null,
   evidence: SessionRiskEvidence,
@@ -61,7 +57,6 @@ export function evaluateSessionRisk(
   if (previous && (evidence.sequence <= previous.sequence || evidence.observedAt <= (previous.reauthenticatedAt ?? -Infinity))) return previous;
   const reasons: string[] = [];
   let score = 0;
-  // Device/network hints require corroboration; mobile IP changes are routine.
   if (evidence.deviceChanged) { score += 20; reasons.push('DEVICE_CONTEXT_CHANGED'); }
   if (evidence.networkChanged) { score += 10; reasons.push('NETWORK_CONTEXT_CHANGED'); }
   if (finiteCount(evidence.deniedPrivilegeAttempts) >= thresholds.deniedPrivilegeAttempts) {
@@ -72,7 +67,6 @@ export function evaluateSessionRisk(
   }
   if (evidence.verifiedImpossibleTravel) { score += 40; reasons.push('VERIFIED_TRAVEL_ANOMALY'); }
   score = Math.min(100, score);
-  // Challenge is sticky until an explicit successful stronger-auth transition.
   const challenge = score >= 70 || previous?.state === 'CHALLENGE';
   return { ...binding, sequence: evidence.sequence, observedAt: evidence.observedAt, reauthenticatedAt: previous?.reauthenticatedAt,
     score: challenge ? Math.max(score, previous?.state === 'CHALLENGE' ? previous.score : 0) : score,

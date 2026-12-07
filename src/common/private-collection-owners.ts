@@ -1,9 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from 'src/prisma/prisma.service';
 
-/** Owner-scoped private access, projected with DISTINCT at the database. A
- * viewer's thousands of approved collections must not become thousands of
- * duplicate permission records in a response/delivery worker. */
 export async function approvedPrivateCollectionOwners(prisma: PrismaService, viewers: string[], owners: string[]): Promise<Set<string>> {
   if (viewers.length > 100 || owners.length > 100) throw new RangeError('Private access requires bounded batches');
   if (!viewers.length || !owners.length) return new Set();

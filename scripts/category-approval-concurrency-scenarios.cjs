@@ -72,7 +72,6 @@ module.exports = async function verifyCategoryApproval({ prisma, queries }) {
 
   const failRequest = await newSuggestion(), failedDesign = randomUUID();
   await prisma.collection.create({ data: { id: failedDesign, ownerId: owner, pendingCategorySuggestionId: failRequest.id } });
-  // An actual inbox CHECK failure rolls back the pending-link update and both notification rows.
   await prisma.$executeRawUnsafe(`ALTER TABLE "Notification" ADD CONSTRAINT fixture_category_inbox CHECK (NOT ("payload"->>'collectionId'='${failedDesign}'))`);
   try {
     await suggestions.moderate(failRequest.id, admin, { decision: 'APPROVE' });

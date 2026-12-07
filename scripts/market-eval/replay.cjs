@@ -1,9 +1,3 @@
-// WP13 offline replay (Testing §4.1). Scores what Market sections served, and
-// what each snapshot policy would have ranked, against what people later did.
-// Read-only, aggregates only, loopback PostgreSQL only: run it against a local
-// restore or fixture, never an application database over the network.
-//
-//   node scripts/market-eval/replay.cjs --from 2026-11-01 --to 2026-11-29 [--k 8] [--horizon 72]
 const assert = require('node:assert/strict');
 const { Client } = require('pg');
 require('dotenv').config({ quiet: true, ...(process.env.DOTENV_PATH ? { path: process.env.DOTENV_PATH } : {}) });
@@ -35,7 +29,6 @@ function args(argv) {
 
 const run = (db, sql) => db.query(sql.text, sql.values).then((r) => r.rows);
 
-/** Pure assembly, exported for the proof. */
 async function replay(db, { from, to, k, horizon }) {
   const served = await run(db, marketEvalServedSql(from, to, horizon));
   const lists = new Map();
@@ -55,7 +48,6 @@ async function replay(db, { from, to, k, horizon }) {
   );
   const exposuresByProduct = new Map();
   for (const row of served) exposuresByProduct.set(row.productId, (exposuresByProduct.get(row.productId) || 0) + 1);
-  // Concentration over every eligible product, shown or not (zeros count).
   const exposureCounts = new Map(exposuresByProduct);
   for (const { productId } of await run(db, marketEvalCohortSql(from, to)))
     if (!exposureCounts.has(productId)) exposureCounts.set(productId, 0);
@@ -66,8 +58,6 @@ async function replay(db, { from, to, k, horizon }) {
     const policyLists = [];
     for (const epoch of epochs) {
       const ranked = (await run(db, marketEvalCandidateSql(epoch.id, policy, k))).map((r) => r.productId);
-      // Outcomes begin when the features stopped reading signals, not at the
-      // epoch start: earlier signals already shaped this ranking.
       const outcomes = await run(db, marketEvalOutcomesSql(new Date(epoch.sourceAsOf ?? epoch.epochStart), horizon));
       const relevance = new Map(outcomes.filter((o) => o.gain > 0).map((o) => [o.productId, o.gain]));
       policyLists.push({ key: policy + '@' + epoch.id, ranked, relevance });

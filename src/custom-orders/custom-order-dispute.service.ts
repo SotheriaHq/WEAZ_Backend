@@ -1,32 +1,3 @@
-/**
- * The dispute queue: who owns a case, and how it ends.
- *
- * Every dispute this platform raises — a rejected extension, a reported delay,
- * a complaint about what arrived — lands in `CustomOrderDispute`. None of them
- * were reachable from the admin console: the Disputes page reads the unrelated
- * generic `Dispute` table, and the one endpoint that did read this model had no
- * caller anywhere in the web app. So the queue that exists to manage disputes
- * showed none of the disputes the system actually creates.
- *
- * This is the service behind a queue that shows them, assigns them to a named
- * human, and takes them to an outcome.
- *
- * The ownership rules are deliberately strict:
- *
- *   - Claiming is atomic. Two admins opening the queue at the same moment will
- *     both see an unclaimed row and both press the button; the claim is written
- *     with a conditional update so the second one loses cleanly and is told so,
- *     rather than silently overwriting the first.
- *   - Ownership cannot be dropped, only handed over, and the handover needs a
- *     SuperAdmin. A free release turns a hard case into a hot potato and throws
- *     away the context of the one person who has read it.
- *   - The admin asking to be released cannot be the one who approves it.
- *
- * And the resolution rules follow the shape of the thing being decided: a
- * remedy that gives away someone's rights is PROPOSED to them and applied on
- * their consent; a remedy the platform is entitled to impose is simply applied.
- * `custom-order-dispute-resolution.policy.ts` holds that judgement.
- */
 import {
   BadRequestException,
   ForbiddenException,
@@ -68,7 +39,6 @@ import {
 } from './custom-order-dispute-resolution.policy';
 import { isRushOrder } from './custom-order-extension.policy';
 
-/** A dispute row joined to the slice of its order the queue needs. */
 type DisputeWithOrder = Prisma.CustomOrderDisputeGetPayload<object> & {
   customOrder: {
     id: string;
@@ -96,7 +66,6 @@ export interface DisputeQueueQuery {
   page?: number;
   limit?: number;
   status?: CustomOrderDisputeStatus;
-  /** `unclaimed` | `mine` | `others` | `overdue` — how a handler triages. */
   ownership?: 'unclaimed' | 'mine' | 'others' | 'overdue';
   reasonType?: string;
   search?: string;
@@ -112,25 +81,11 @@ export class CustomOrderDisputeService {
     private readonly sideEffects: CustomOrderSideEffectsService,
   ) {}
 
-  /**
-   * Tell the people waiting.
-   *
-   * Fire-and-forget: a notification that fails to enqueue must never roll back
-   * a claim or an applied resolution. The dispute record is the source of
-   * truth; these are how the parties learn about it.
-   */
   private async notify(params: {
     customOrderId: string;
     recipientIds: string[];
     notificationType: NotificationType;
     payload: Record<string, unknown>;
-    /**
-     * Where tapping the notification should land.
-     *
-     * An admin told a dispute is unclaimed needs the console, not the shopper's
-     * order screen — sending them to a page they cannot act on is how an alert
-     * becomes noise.
-     */
     audience?: 'PARTIES' | 'ADMIN';
   }): Promise<void> {
     try {
@@ -157,7 +112,6 @@ export class CustomOrderDisputeService {
     }
   }
 
-  /** The brand owner behind an order, for notifications addressed to the brand. */
   private async brandOwnerId(brandId: string): Promise<string | null> {
     const brand = await this.prisma.brand.findUnique({
       where: { id: brandId },
@@ -166,7 +120,6 @@ export class CustomOrderDisputeService {
     return brand?.ownerId ?? null;
   }
 
-  /** Everything the queue and the detail screen need about one dispute. */
   private get disputeInclude() {
     return {
       customOrder: {
@@ -214,13 +167,6 @@ export class CustomOrderDisputeService {
     };
   }
 
-  /**
-   * The queue.
-   *
-   * Ordered by claim deadline rather than by age: the row that is closest to
-   * breaching — or has already breached — is the one a handler should see
-   * first, and that is not always the oldest one.
-   */
   async listQueue(query: DisputeQueueQuery, adminId: string) {
     const page = Math.max(1, query.page ?? 1);
     const take = Math.min(100, Math.max(1, query.limit ?? 20));
@@ -243,7 +189,6 @@ export class CustomOrderDisputeService {
         where.claimedByAdminId = { not: null, notIn: [adminId] };
         break;
       case 'overdue':
-        // Past its claim deadline and still owned by nobody.
         where.claimedByAdminId = null;
         where.claimDueAt = { lt: now };
         where.status = where.status ?? { in: [...ACTIVE_DISPUTE_STATUSES] };
@@ -301,8 +246,6 @@ export class CustomOrderDisputeService {
         page,
         limit: take,
         total,
-        // The counts the queue's own filter chips need, so the console does not
-        // have to issue three more requests to label its own tabs.
         counts: {
           unclaimed: unclaimedCount,
           mine: mineCount,
@@ -312,11 +255,6 @@ export class CustomOrderDisputeService {
     };
   }
 
-  /**
-   * Structural rather than the generated payload type: this reads a fixed set
-   * of scalars plus the selected order, and naming the full `include` here
-   * would tie the mapper to whatever that select happens to list today.
-   */
   private mapQueueRow(dispute: DisputeWithOrder, now: Date) {
     const order = dispute.customOrder;
     const contact = (order?.contactInfoJson ?? {}) as Record<string, unknown>;
@@ -380,8 +318,6 @@ export class CustomOrderDisputeService {
             status: order.status,
             title: order.sourceTitleSnapshot ?? 'Custom order',
             brandName: order.sourceBrandNameSnapshot ?? 'Brand',
-            // Admin cannot act on a dispute without knowing whose it is. The
-            // buyer's name was the first thing missing from every admin screen.
             buyerName:
               typeof contact.customerName === 'string' ? contact.customerName : null,
             buyerEmail: typeof contact.email === 'string' ? contact.email : null,
@@ -412,13 +348,6 @@ export class CustomOrderDisputeService {
       data: {
         ...this.mapQueueRow(dispute, new Date()),
         adminNotes: dispute.adminNotes,
-        /*
-          The options, with their blocked reasons rather than filtered out.
-
-          An admin who cannot see that "shopper agrees to more time" exists —
-          and that it is unavailable because this order carries a rush fee —
-          will go looking for it, or assume the console is broken.
-        */
         resolutionOptions: resolutionOptionsFor(context),
         policy: {
           claimWithinHours: DISPUTE_CLAIM_POLICY.claimWithinHours,
@@ -428,14 +357,6 @@ export class CustomOrderDisputeService {
     };
   }
 
-  /**
-   * Take ownership.
-   *
-   * The `claimedByAdminId: null` in the WHERE clause is what makes two admins
-   * pressing Claim at the same moment safe: the second update matches no rows
-   * and we tell that admin the case is already taken, rather than silently
-   * reassigning a dispute somebody else has started reading.
-   */
   async claim(disputeId: string, adminId: string) {
     const dispute = await this.prisma.customOrderDispute.findUnique({
       where: { id: disputeId },
@@ -462,8 +383,6 @@ export class CustomOrderDisputeService {
       throw new ForbiddenException('CUSTOM_ORDER_DISPUTE_CLAIMED_BY_ANOTHER_ADMIN');
     }
 
-    // Both sides learn that a named human now holds this, which is the entire
-    // point of requiring a claim rather than letting disputes sit in a pool.
     const order = await this.prisma.customOrder.findUnique({
       where: { id: dispute.customOrderId },
       select: { id: true, buyerId: true, brandId: true },
@@ -483,14 +402,6 @@ export class CustomOrderDisputeService {
     return this.getDispute(disputeId);
   }
 
-  /**
-   * Ask to be let go, naming who takes over.
-   *
-   * There is no "release" that puts a dispute back in the pool anonymously.
-   * Leaving means handing to a named colleague and having a SuperAdmin agree,
-   * so accountability moves from one person to another and is never simply
-   * discharged.
-   */
   async requestHandover(
     disputeId: string,
     adminId: string,
@@ -525,8 +436,6 @@ export class CustomOrderDisputeService {
       },
     });
 
-    // SuperAdmins decide this, so SuperAdmins have to hear about it. Without
-    // the notification a handover request waits on someone noticing it.
     const superAdmins = await this.prisma.user.findMany({
       where: { role: Role.SuperAdmin, status: UserStatus.ACTIVE },
       select: { id: true },
@@ -566,7 +475,6 @@ export class CustomOrderDisputeService {
         data: {
           claimedByAdminId: dispute.handoverToAdminId,
           assignedAdminId: dispute.handoverToAdminId,
-          // The successor's clock starts now; they have not been reading it.
           claimedAt: now,
           handoverApprovedById: approverAdminId,
           handoverApprovedAt: now,
@@ -575,8 +483,6 @@ export class CustomOrderDisputeService {
         },
       });
     } else {
-      // Refused: the dispute stays exactly where it was, with the original
-      // owner, and the refusal is on the record.
       await this.prisma.customOrderDispute.update({
         where: { id: disputeId },
         data: {
@@ -591,19 +497,6 @@ export class CustomOrderDisputeService {
     return this.getDispute(disputeId);
   }
 
-  /**
-   * Take a dispute off an admin and give it to another.
-   *
-   * The counterpart to the stale-claim sweep: telling a SuperAdmin that a case
-   * has gone quiet is only useful if they can do something about it. This is
-   * deliberately NOT a release — the dispute moves directly to a named
-   * successor, because the whole point of the ownership rules is that a case
-   * always belongs to someone.
-   *
-   * Gated on the same permission as approving a handover: both are decisions
-   * about another admin's accountability, and neither belongs to the person
-   * being relieved.
-   */
   async reassign(
     disputeId: string,
     actingAdminId: string,
@@ -638,16 +531,12 @@ export class CustomOrderDisputeService {
       data: {
         claimedByAdminId: successorAdminId,
         assignedAdminId: successorAdminId,
-        // The successor's clock starts now — they have not read it yet.
         claimedAt: now,
         handoverApprovedById: actingAdminId,
         handoverApprovedAt: now,
         handoverReason: reason,
         handoverToAdminId: null,
         handoverRequestedAt: null,
-        // A reassigned dispute has been looked at by a SuperAdmin, so the
-        // unclaimed escalation counter starts again rather than carrying the
-        // previous owner's silence forward.
         escalatedAt: null,
       },
     });
@@ -671,15 +560,6 @@ export class CustomOrderDisputeService {
     return this.getDispute(disputeId);
   }
 
-  /**
-   * Put a resolution to the parties, or apply it directly.
-   *
-   * Which of the two happens is not the admin's choice — it is a property of
-   * the remedy. More time is the shopper's to give and they already said no
-   * once, so it goes to them as a proposal. A refund costs the brand money they
-   * have not earned, which the platform is entitled to impose and the debt
-   * ledger exists to carry, so it applies at once.
-   */
   async proposeResolution(
     disputeId: string,
     adminId: string,
@@ -734,8 +614,6 @@ export class CustomOrderDisputeService {
           dto.refundAmount != null ? new Prisma.Decimal(dto.refundAmount) : null,
         proposalConsentBy: consentBy,
         proposalRespondByAt: resolveConsentDueAt(now),
-        // A fresh proposal clears any previous round of answers, or a shopper
-        // who declined once would be recorded as having declined this too.
         buyerConsentAt: null,
         buyerDeclinedAt: null,
         brandConsentAt: null,
@@ -743,8 +621,6 @@ export class CustomOrderDisputeService {
       },
     });
 
-    // Ask the party it binds. Without this the proposal sits in the console
-    // and the person who has to agree to it never learns it exists.
     const brandOwner = await this.brandOwnerId(dispute.customOrder.brandId);
     const recipients: string[] = [];
     if (
@@ -777,12 +653,6 @@ export class CustomOrderDisputeService {
     return this.getDispute(disputeId);
   }
 
-  /**
-   * A party answers the proposal.
-   *
-   * Called from the buyer and brand endpoints, not from the console — this is
-   * the half of mediation that is not the admin's to press.
-   */
   async recordConsent(
     disputeId: string,
     party: 'BUYER' | 'BRAND',
@@ -799,7 +669,6 @@ export class CustomOrderDisputeService {
       throw new BadRequestException('CUSTOM_ORDER_DISPUTE_NO_OPEN_PROPOSAL');
     }
 
-    // Only the party the proposal actually binds, and only the right person.
     if (party === 'BUYER' && dispute.customOrder.buyerId !== actorId) {
       throw new ForbiddenException('CUSTOM_ORDER_DISPUTE_NOT_YOUR_ORDER');
     }
@@ -857,9 +726,6 @@ export class CustomOrderDisputeService {
     }
 
     if (verdict === 'DECLINED') {
-      // Back to the admin, with the refusal recorded. The dispute does NOT
-      // close: a rejected proposal means the disagreement is still live, which
-      // is exactly the case that most needs a human.
       await this.prisma.customOrderDispute.update({
         where: { id: disputeId },
         data: { status: CustomOrderDisputeStatus.ADMIN_REVIEW },
@@ -869,7 +735,6 @@ export class CustomOrderDisputeService {
     return this.getDispute(disputeId);
   }
 
-  /** Carry out an agreed or imposed outcome, and close the case. */
   private async applyResolution(
     disputeId: string,
     adminId: string,
@@ -893,10 +758,6 @@ export class CustomOrderDisputeService {
 
       switch (dto.resolution) {
         case CustomOrderDisputeResolution.MEDIATED_EXTENSION:
-          // Deliberately routed through the extension counters rather than by
-          // writing the dates here: the budget is audited on what was APPLIED,
-          // and a mediated grant that skipped the counters would be invisible
-          // to every later check.
           await this.applyMediatedExtension(
             tx,
             dispute.customOrderId,
@@ -939,8 +800,6 @@ export class CustomOrderDisputeService {
         case CustomOrderDisputeResolution.NO_ACTION:
         case CustomOrderDisputeResolution.REMAKE:
         default:
-          // No money and no dates move. The order carries on as it was, which
-          // for a delay dispute means the maker simply keeps making.
           break;
       }
 
@@ -955,8 +814,6 @@ export class CustomOrderDisputeService {
         },
       });
 
-      // Clearing the intervention is what lets the order leave the "ARU is
-      // reviewing this" state on both clients.
       let resumedStatus: CustomOrderStatus | undefined;
       const anotherDisputeOpen = dto.resolution === CustomOrderDisputeResolution.PARTIAL_REFUND && await tx.customOrderDispute.count({ where: { customOrderId: dispute.customOrderId, status: { in: [...ACTIVE_DISPUTE_STATUSES] } } }) > 0;
       if (dto.resolution === CustomOrderDisputeResolution.PARTIAL_REFUND && !anotherDisputeOpen) {
@@ -971,8 +828,6 @@ export class CustomOrderDisputeService {
       });
     });
 
-    // Everyone involved learns how it ended, outside the transaction so a
-    // notification failure cannot undo an applied resolution.
     const order = await this.prisma.customOrder.findUnique({
       where: { id: resolvedOrderId },
       select: { id: true, buyerId: true, brandId: true },
@@ -996,13 +851,6 @@ export class CustomOrderDisputeService {
     return this.getDispute(disputeId);
   }
 
-  /**
-   * Apply agreed extra days through the same counters the normal flow uses.
-   *
-   * Kept here rather than reaching into `CustomOrdersService` to avoid a
-   * circular dependency between the admin module and the order module; the
-   * arithmetic is small and the counters are the part that matters.
-   */
   private async applyMediatedExtension(
     tx: Prisma.TransactionClient,
     customOrderId: string,
@@ -1019,8 +867,6 @@ export class CustomOrderDisputeService {
     await tx.customOrder.update({
       where: { id: customOrderId },
       data: {
-        // Snapshot the original commitment once, exactly as the normal flow
-        // does, so "originally promised" survives every later extension.
         originalPromisedProductionAt:
           order.originalPromisedProductionAt ?? order.promisedProductionAt,
         originalPromisedDispatchAt:
@@ -1030,15 +876,11 @@ export class CustomOrderDisputeService {
         promisedProductionAt: shift(order.promisedProductionAt),
         promisedDispatchAt: shift(order.promisedDispatchAt),
         promisedDeliveryAt: shift(order.promisedDeliveryAt),
-        // The acceptance window moves too. Leaving it put is how an order can
-        // auto-complete and release the brand's money while still in production.
         buyerAcceptanceWindowEndsAt: shift(order.buyerAcceptanceWindowEndsAt),
         measurementRetentionUntil: shift(order.measurementRetentionUntil),
         totalExtensionDaysGranted:
           (order.totalExtensionDaysGranted ?? 0) + extraDays,
         approvedExtensionCount: (order.approvedExtensionCount ?? 0) + 1,
-        // The order comes back out of DISPUTED: the parties have agreed and the
-        // maker is working to a new date.
         status:
           order.status === CustomOrderStatus.DISPUTED
             ? CustomOrderStatus.IN_PRODUCTION
@@ -1046,10 +888,6 @@ export class CustomOrderDisputeService {
         timelineEvents: {
           create: {
             actorType: CustomOrderActorType.ADMIN,
-            // `EXTENSION_RESOLVED` is the existing event for "a request for
-            // more time reached an outcome". A mediated grant is that same
-            // fact, reached by a different route, so it reuses the type and
-            // says which route in the payload.
             eventType: 'EXTENSION_RESOLVED',
             payloadJson: {
               source: 'DISPUTE_MEDIATION',
@@ -1062,7 +900,6 @@ export class CustomOrderDisputeService {
     });
   }
 
-  /** Set the claim deadline on a dispute as it is created. */
   static claimDeadlineFor(openedAt: Date): Date {
     return resolveClaimDueAt(openedAt);
   }

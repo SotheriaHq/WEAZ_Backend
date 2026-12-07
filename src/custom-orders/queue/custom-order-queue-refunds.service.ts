@@ -52,7 +52,6 @@ const POLL_MS = 5 * 60_000;
 const TABLE = 'CustomOrderQueueRefund' as const;
 class GatewayFailure extends RefundProviderError {}
 
-/** Every external response is applied only by its current database lease owner. */
 @Injectable()
 export class CustomOrderQueueRefundsService {
   private readonly logger = new Logger(CustomOrderQueueRefundsService.name);
@@ -408,7 +407,6 @@ export class CustomOrderQueueRefundsService {
     return await this.applyProviderStatus(current, result, owner);
   }
 
-  /** Signature-verified webhooks are hints; re-read the stored provider refund. */
   async handleWebhook(gateway: Gateway, payload: unknown, merchant?: string | null): Promise<boolean> {
     const identity = this.provider.webhookIdentity(gateway, payload);
     if (gateway === 'PAYSTACK' && !merchant) return false;
@@ -868,7 +866,6 @@ export class CustomOrderQueueRefundsService {
         throw new GatewayFailure('REFUND_SETTLEMENT_SNAPSHOT_MISMATCH', false);
       return target;
     }
-    // Older same-currency requests need no conversion; foreign-currency requests require their original snapshot.
     if (
       !Object.keys(saved).length &&
       (!row.paymentAttempt.settlementCurrency ||
@@ -987,7 +984,6 @@ export class CustomOrderQueueRefundsService {
             orderRevision: { increment: 1 },
           },
         });
-        // A unified capture stays paid while its other lines/deductions remain.
         await tx.paymentEvent.create({
           data: {
             paymentAttemptId: current.paymentAttemptId,

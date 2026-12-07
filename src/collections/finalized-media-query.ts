@@ -9,7 +9,6 @@ type FinalizedMedia = {
   viewSlot: unknown;
 };
 
-/** Attach a verified batch once; storage/capability checks stay in UploadService. */
 export async function attachFinalizedMedia(
   tx: Prisma.TransactionClient,
   collection: { id: string; ownerId: string },
@@ -21,8 +20,6 @@ export async function attachFinalizedMedia(
   },
 ) {
   if (!entries.length) return;
-  // Serialize retries before reading existing media. A later READ COMMITTED
-  // statement sees links committed by the preceding finalizer.
   const locked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     SELECT "_id" AS id FROM "Collection"
     WHERE "_id" = ${collection.id}::uuid FOR UPDATE
@@ -62,13 +59,10 @@ export async function attachFinalizedMedia(
     });
   }
   if (!data.length) return;
-  // Issuing upload slots only reads this count, so two saves can both pass that
-  // check. Under this row lock the count is final.
   if (existing.length + data.length > DESIGN_MAX_MEDIA_COUNT) {
     throw new BadRequestException(
       `Maximum ${DESIGN_MAX_MEDIA_COUNT} files per design`,
     );
   }
-  // Do not skip slot conflicts: they are a real content-integrity failure.
   await tx.collectionMedia.createMany({ data });
 }

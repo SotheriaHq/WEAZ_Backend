@@ -1,4 +1,3 @@
--- Add StorePolicy table for store policies (hybrid storage)
 CREATE TABLE "StorePolicy" (
     "_id" UUID NOT NULL,
     "brandId" UUID NOT NULL,

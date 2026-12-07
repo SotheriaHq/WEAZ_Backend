@@ -49,7 +49,6 @@ export class AdminFeaturedService {
     @Optional() private readonly publishedSpecs?: MarketPublishedSpecsService,
   ) {}
 
-  // ── Feature an item ──
   async featureItem(dto: CreateFeaturedDto, actorId: string, req: Request) {
     const {
       entityType,
@@ -67,7 +66,6 @@ export class AdminFeaturedService {
       ? FEATURED_DURATION_DAYS
       : (dto.durationDays ?? FEATURED_DURATION_DAYS);
 
-    // Resolve entity + brand
     const { brandId, entityName } = await this.resolveEntity(
       entityType,
       entityId,
@@ -84,7 +82,6 @@ export class AdminFeaturedService {
     const id = uuidv4();
     const featured = await retryDatabaseTransaction(() =>
       this.prisma.$transaction(async (tx) => {
-        // Serialize each placement's quota and order across every API replica.
         await lockForTransaction(tx, `featured-placement:${placementKey}`);
         await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id" = ${brandId}::uuid FOR UPDATE`;
         if (entityType === 'PRODUCT') {
@@ -134,13 +131,11 @@ export class AdminFeaturedService {
         });
 
         if (home) {
-          // Increment brand featured count
           await tx.brand.update({
             where: { id: brandId },
             data: { featuredCount: { increment: 1 } },
           });
 
-          // Sync legacy isFeatured flag on Product
           if (entityType === 'PRODUCT') {
             await tx.product.update({
               where: { id: entityId },
@@ -149,7 +144,6 @@ export class AdminFeaturedService {
           }
         }
 
-        // Audit log
         await (tx as any).adminAuditLog.create({
           data: {
             id: uuidv4(),
@@ -175,7 +169,6 @@ export class AdminFeaturedService {
       }),
     );
 
-    // Notify brand owner (home featuring only; curated picks are editorial)
     if (home)
       this.notifyBrandOwner(brandId, NotificationType.ITEM_FEATURED, {
         entityType,
@@ -199,7 +192,6 @@ export class AdminFeaturedService {
     };
   }
 
-  // ── List featured items (admin view) ──
   async list(params: {
     cursor?: string;
     limit?: number;
@@ -264,7 +256,6 @@ export class AdminFeaturedService {
     return { items: enriched, nextCursor };
   }
 
-  // ── Currently active only ──
   async listActive(placementKey: string = HOME_FEATURED_PLACEMENT) {
     const now = new Date();
     const items = await this.prisma.featuredItem.findMany({
@@ -291,7 +282,6 @@ export class AdminFeaturedService {
     );
   }
 
-  // ── Remove a featured item (manual) ──
   async remove(featuredItemId: string, actorId: string, req: Request) {
     const existing = await this.prisma.featuredItem.findUnique({
       where: { id: featuredItemId },
@@ -328,7 +318,6 @@ export class AdminFeaturedService {
         },
       });
 
-      // Sync legacy isFeatured flag on Product
       if (
         existing.entityType === 'PRODUCT' &&
         isHomePlacement(existing.placementKey)
@@ -342,7 +331,6 @@ export class AdminFeaturedService {
       return item;
     });
 
-    // Notify brand owner of manual removal (home featuring only)
     if (!isHomePlacement(existing.placementKey)) return updated;
     this.notifyBrandOwner(
       existing.brandId,
@@ -361,7 +349,6 @@ export class AdminFeaturedService {
     return updated;
   }
 
-  // ── History (SuperAdmin) ──
   async history(params: {
     cursor?: string;
     limit?: number;
@@ -408,7 +395,6 @@ export class AdminFeaturedService {
     return { items: enriched, nextCursor };
   }
 
-  // ── Performance metrics ──
   async getPerformance(featuredItemId: string) {
     const item = await this.prisma.featuredItem.findUnique({
       where: { id: featuredItemId },
@@ -425,7 +411,6 @@ export class AdminFeaturedService {
     };
   }
 
-  // ── Toggle featured block (SuperAdmin) ──
   async toggleBlockProduct(productId: string, actorId: string, req: Request) {
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
@@ -441,7 +426,6 @@ export class AdminFeaturedService {
         data: { isFeaturedBlocked: newBlocked },
       });
 
-      // If blocking and currently featured, auto-remove (no penalty)
       if (newBlocked) {
         await this.autoRemoveByEntity(
           tx,
@@ -532,7 +516,6 @@ export class AdminFeaturedService {
         data: { isFeaturedBlocked: newBlocked },
       });
 
-      // If blocking, remove all active featured items for this brand (no penalty)
       if (newBlocked) {
         await tx.featuredItem.updateMany({
           where: { brandId, isActive: true },
@@ -562,7 +545,6 @@ export class AdminFeaturedService {
     return { id: brandId, isFeaturedBlocked: newBlocked };
   }
 
-  // ── Search eligible items (for the feature modal) ──
   async searchEligible(params: {
     entityType?: string;
     search?: string;
@@ -571,7 +553,6 @@ export class AdminFeaturedService {
   }) {
     const take = Math.min(params.limit ?? 20, 50);
     const placementKey = params.placementKey ?? HOME_FEATURED_PLACEMENT;
-    // Curated Market sections show products only.
     const entityType = isHomePlacement(placementKey)
       ? params.entityType
       : 'PRODUCT';
@@ -586,7 +567,6 @@ export class AdminFeaturedService {
       reason?: string;
     }> = [];
 
-    // Search products
     if (!entityType || entityType === 'PRODUCT') {
       const products = await this.prisma.product.findMany({
         where: {
@@ -644,7 +624,6 @@ export class AdminFeaturedService {
       }
     }
 
-    // Search designs (Collection with domain=DESIGN and isAvailableInStore=false)
     if (!params.entityType || params.entityType === 'DESIGN') {
       const designs = await this.prisma.collection.findMany({
         where: {
@@ -716,7 +695,6 @@ export class AdminFeaturedService {
     return results;
   }
 
-  // ── Eligibility summary (for admin UI) ──
   async getSlotsSummary() {
     const now = new Date();
     const placementKey = HOME_FEATURED_PLACEMENT;
@@ -748,7 +726,6 @@ export class AdminFeaturedService {
     };
   }
 
-  // ── Public endpoints ──
   async publicListActive() {
     const now = new Date();
     const items = await this.prisma.featuredItem.findMany({
@@ -826,7 +803,6 @@ export class AdminFeaturedService {
     };
   }
 
-  // ── Auto-removal (called by event hooks) ──
   async autoRemoveForEntity(
     entityType: string,
     entityId: string,
@@ -887,7 +863,6 @@ export class AdminFeaturedService {
     );
   }
 
-  // ── Expiry processing (called by cron) ──
   async processExpiredItems() {
     const now = new Date();
     const expired = await this.prisma.featuredItem.findMany({
@@ -907,7 +882,6 @@ export class AdminFeaturedService {
     const events: NotificationEvent[] = [];
     for (const item of expired) {
       try {
-        // Snapshot performance metrics before deactivating
         const summary = summaries.get(item.id);
         const result = await this.prisma.featuredItem.updateMany({
           where: { id: item.id, isActive: true, expiresAt: { lte: now } },
@@ -961,8 +935,6 @@ export class AdminFeaturedService {
     return expiredCount;
   }
 
-  // ── Placements ──
-  /** Home featuring plus every curated Market section an admin can fill. */
   async listPlacements() {
     const curated = await this.curatedPlacements();
     const counts = await this.prisma.featuredItem.groupBy({
@@ -996,7 +968,6 @@ export class AdminFeaturedService {
     ];
   }
 
-  /** Moves an active curated item within its section. */
   async updatePosition(
     featuredItemId: string,
     position: number,
@@ -1022,7 +993,6 @@ export class AdminFeaturedService {
         tx,
         `featured-placement:${existing.placementKey}`,
       );
-      // A removal may commit between the read and the lock; only move live rows.
       const moved = await tx.featuredItem.updateMany({
         where: { id: featuredItemId, isActive: true },
         data: { position },
@@ -1053,7 +1023,6 @@ export class AdminFeaturedService {
     });
   }
 
-  // ── Private helpers ──
   private async curatedPlacements() {
     const published = this.publishedSpecs
       ? await this.publishedSpecs.list()
@@ -1140,7 +1109,6 @@ export class AdminFeaturedService {
   ) {
     const now = new Date();
 
-    // Brand-level checks
     const brand = await client.brand.findUnique({
       where: { id: brandId },
       select: {
@@ -1163,7 +1131,6 @@ export class AdminFeaturedService {
     }
 
     if (isHomePlacement(placementKey)) {
-      // Brand active+scheduled count
       const brandActiveCount = await client.featuredItem.count({
         where: { placementKey, brandId, isActive: true },
       });
@@ -1173,7 +1140,6 @@ export class AdminFeaturedService {
         );
       }
 
-      // Global active count (currently live items only, not scheduled)
       const globalActiveCount = await client.featuredItem.count({
         where: {
           placementKey,
@@ -1188,7 +1154,6 @@ export class AdminFeaturedService {
         );
       }
     } else {
-      // Curated sections hold a bounded list (live and scheduled together).
       const placementCount = await client.featuredItem.count({
         where: { placementKey, isActive: true },
       });
@@ -1199,7 +1164,6 @@ export class AdminFeaturedService {
       }
     }
 
-    // Duplicate check — item already in this placement
     const existingActive = await client.featuredItem.findFirst({
       where: { placementKey, entityType, entityId, isActive: true },
     });
@@ -1348,10 +1312,8 @@ export class AdminFeaturedService {
         removeReason: reason,
       },
     });
-    // The penalty answers a pulled home promotion, not an editorial pick.
     const homeRow = active.find((item) => isHomePlacement(item.placementKey));
 
-    // Sync legacy isFeatured flag on Product
     if (entityType === 'PRODUCT') {
       await tx.product
         .update({

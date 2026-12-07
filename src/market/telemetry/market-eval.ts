@@ -1,10 +1,4 @@
-/**
- * WP13 offline replay metrics (Testing §4.1): score a ranking against what
- * people later did with the ranked products. Pure functions; the replay SQL
- * supplies the lists and the outcomes. Aggregates only.
- */
 
-/** Graded gain per outcome signal: stronger intent counts more. */
 export const MARKET_EVAL_GAINS = {
   OPEN: 1,
   CLICK: 1,
@@ -21,7 +15,6 @@ export const MARKET_EVAL_SIGNALS = Object.keys(
   MARKET_EVAL_GAINS,
 ) as MarketEvalSignal[];
 
-/** productId -> best gain observed in the outcome window. */
 export type MarketEvalRelevance = ReadonlyMap<string, number>;
 
 export type MarketEvalList = {
@@ -32,11 +25,9 @@ export type MarketEvalList = {
 
 export type MarketEvalResult = {
   lists: number;
-  /** Lists with at least one relevant product; the others carry no signal. */
   judged: number;
   precisionAtK: number | null;
   ndcgAtK: number | null;
-  /** Distinct products placed in the top k across all lists. */
   productsShown: number;
 };
 
@@ -56,7 +47,6 @@ export function precisionAtK(
   return top.filter((id) => (relevance.get(id) ?? 0) > 0).length / k;
 }
 
-/** Exponential-gain DCG, the usual form for graded relevance. */
 function dcg(gains: readonly number[]): number {
   return gains.reduce(
     (sum, gain, index) => sum + (2 ** gain - 1) / Math.log2(index + 2),
@@ -64,7 +54,6 @@ function dcg(gains: readonly number[]): number {
   );
 }
 
-/** NDCG@k; the ideal ordering is drawn from every relevant product. */
 export function ndcgAtK(
   ranked: readonly string[],
   relevance: MarketEvalRelevance,
@@ -80,11 +69,6 @@ export function ndcgAtK(
   return dcg(ranked.slice(0, k).map((id) => relevance.get(id) ?? 0)) / best;
 }
 
-/**
- * Gini of a distribution over a whole population; 0 is even, values near 1
- * are concentrated. Zeros are members: pass every eligible member, shown or
- * not. Dropping them would make one member taking everything read as 0.
- */
 export function gini(counts: readonly number[]): number | null {
   const values = counts
     .filter((n) => Number.isFinite(n) && n >= 0)
@@ -98,7 +82,6 @@ export function gini(counts: readonly number[]): number | null {
   );
 }
 
-/** Macro-averaged over lists that carry at least one relevant product. */
 export function evaluateMarketLists(
   lists: readonly MarketEvalList[],
   k: number,

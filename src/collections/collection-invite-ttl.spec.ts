@@ -3,7 +3,6 @@ import { BadRequestException } from '@nestjs/common';
 import { CollectionsService } from './collections.service';
 import { COLLECTION_INVITE_MAX_TTL_SECONDS } from './dto/collection-request-input.dto';
 
-/** Owner decision (1 December): collection invite links live at most 14 days. */
 describe('collection invite link lifetime', () => {
   const KEY = 'test-invite-signing-key';
   const NOW = 1_800_000_000_000;

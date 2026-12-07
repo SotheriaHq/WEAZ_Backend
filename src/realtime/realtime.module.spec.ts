@@ -15,12 +15,6 @@ function listModuleFiles(dir: string): string[] {
   });
 }
 
-/**
- * Every module that lists a `@WebSocketGateway` in `providers` gets its own
- * instance bound to the same socket.io server. Six of them meant six
- * `handleConnection`s and six `joined` replies per join, and the
- * `MaxListenersExceededWarning` on every connection. See RealtimeModule.
- */
 describe('RealtimeModule', () => {
   it('is the only module that provides EventsGateway', () => {
     expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, RealtimeModule)).toEqual([

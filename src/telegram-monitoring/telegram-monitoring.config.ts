@@ -2,8 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
-// Private chats are positive ids, groups/channels negative (-100…). Anything
-// else is a misconfiguration, never "a destination we can try".
 const CHAT_ID_PATTERN = /^-?\d{5,20}$/;
 const BOT_TOKEN_PATTERN = /^\d{5,15}:[A-Za-z0-9_-]{30,64}$/;
 const ENV_LABEL_PATTERN = /^[A-Za-z0-9_-]{2,16}$/;
@@ -16,14 +14,6 @@ export type TelegramConfigProblem =
   | 'malformed_chat_id'
   | 'malformed_environment';
 
-/**
- * Single source of truth for monitoring configuration.
- *
- * The destination chat comes ONLY from TELEGRAM_ADMIN_CHAT_ID. No method in
- * this module accepts a chat id from a caller, so there is no code path where a
- * request payload, a Sentry webhook or a queue job can redirect a message:
- * that is the allowlist.
- */
 @Injectable()
 export class TelegramMonitoringConfig {
   constructor(private readonly config: ConfigService) {}
@@ -52,18 +42,12 @@ export class TelegramMonitoringConfig {
     return this.read('TELEGRAM_ADMIN_CHAT_ID');
   }
 
-  /** Short label printed on every message, e.g. SIT / UAT / PROD. */
   get environment(): string {
     const label =
       this.read('TELEGRAM_ENVIRONMENT') || this.read('APP_ENV') || 'UNKNOWN';
     return label.toUpperCase();
   }
 
-  /**
-   * Owner decision (2026-10-22, SIT): user-activity alerts carry username,
-   * email and user id. Off unless explicitly enabled so a new environment
-   * never starts shipping personal data to Telegram by default.
-   */
   get includeUserIdentity(): boolean {
     return this.flag('TELEGRAM_INCLUDE_USER_IDENTITY', false);
   }
@@ -98,11 +82,6 @@ export class TelegramMonitoringConfig {
     }
   }
 
-  /**
-   * Sentry environments whose alerts this deployment forwards. One Sentry
-   * project can receive SIT and production events; without this filter a
-   * production incident would page the SIT bot.
-   */
   get sentryAlertEnvironments(): string[] {
     const raw =
       this.read('SENTRY_ALERT_ENVIRONMENTS') ||
@@ -135,7 +114,6 @@ export class TelegramMonitoringConfig {
     return problems;
   }
 
-  /** True only when enabled AND every credential is well-formed. */
   isActive(): boolean {
     return this.problems().length === 0;
   }

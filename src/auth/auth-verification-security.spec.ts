@@ -57,7 +57,6 @@ describe('Email verification boundary', () => {
     await expect(
       service.verifyEmailByCode('shopper@example.com', token),
     ).resolves.toEqual({ message: 'Email verified successfully' });
-    // Consumes exactly the row whose digest matched.
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: 'shopper' },
       data: { isEmailVerified: true, emailVerificationCode: null },

@@ -30,20 +30,6 @@ export interface DraftCleanupSummary {
   softDeletedCollectionsDeleted?: number;
 }
 
-/**
- * Scheduled jobs for collection management:
- * - Draft expiry warnings (configurable days before expiry)
- * - Draft auto-deletion (configurable TTL)
- * - Orphaned S3 object cleanup
- *
- * Configuration via environment variables:
- * - DRAFT_TTL_DAYS: Days before draft expires (default: 30)
- * - DRAFT_WARNING_DAYS_FIRST: Days before expiry for first warning (default: 7)
- * - DRAFT_WARNING_DAYS_FINAL: Days before expiry for final warning (default: 1)
- * - PRESIGN_TTL_HOURS: Hours before orphaned presigns are cleaned (default: 24)
- * - DRAFT_CLEANUP_ENABLED: Enable/disable cleanup job (default: true)
- * - DRAFT_WARNINGS_ENABLED: Enable/disable warning notifications (default: true)
- */
 @Injectable()
 export class CollectionSchedulerService {
   private readonly logger = new Logger(CollectionSchedulerService.name);
@@ -56,18 +42,11 @@ export class CollectionSchedulerService {
     private readonly clock: ClockService,
   ) {}
 
-  /**
-   * Run daily at midnight to clean up expired drafts and send warnings
-   */
   @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
   async handleDraftCleanup(): Promise<void> {
     await this.runDraftCleanup();
   }
 
-  /**
-   * Core draft cleanup logic shared by the scheduled cron and the non-production
-   * manual trigger. Returns a summary of what was processed.
-   */
   async runDraftCleanup(): Promise<DraftCleanupSummary> {
     await this.assertManualAuthority();
     const clockState = this.clock.getEffectiveState();
@@ -88,7 +67,6 @@ export class CollectionSchedulerService {
     const now = this.clock.now();
     const msPerDay = 24 * 60 * 60 * 1000;
 
-    // Calculate dates based on config
     const expiryThreshold = new Date(
       now.getTime() - this.config.DRAFT_TTL_DAYS * msPerDay,
     );
@@ -117,31 +95,25 @@ export class CollectionSchedulerService {
 
     try {
       if (this.config.WARNINGS_ENABLED) {
-        // 1. Send first warning for drafts approaching expiry
         summary.firstWarningsSent = await this.sendExpiryWarnings(
           firstWarningDate,
           this.config.FIRST_WARNING_DAYS_BEFORE_EXPIRY,
         );
 
-        // 2. Send final warning for drafts about to expire
         summary.finalWarningsSent = await this.sendExpiryWarnings(
           finalWarningDate,
           this.config.FINAL_WARNING_DAYS_BEFORE_EXPIRY,
         );
       }
 
-      // 3. Delete drafts older than TTL
       summary.draftsDeleted = await this.deleteExpiredDrafts(expiryThreshold);
 
-      // 4. Remove draft rows whose upload never finished
       summary.abandonedUploadsDeleted = await this.deleteAbandonedUploadDrafts(
         new Date(now.getTime() - ABANDONED_UPLOAD_TTL_MS),
       );
 
-      // 5. Clean up orphaned presigned uploads (always real time — security boundary)
       await this.cleanupOrphanedPresigns();
 
-      // 6. Permanently delete collections past soft-delete window
       summary.softDeletedCollectionsDeleted =
         await this.deleteExpiredSoftDeletedCollections(now);
 
@@ -154,9 +126,6 @@ export class CollectionSchedulerService {
     return summary;
   }
 
-  /**
-   * Send expiry warning notifications for drafts approaching expiry
-   */
   private async sendExpiryWarnings(
     activityBefore: Date,
     daysRemaining: number,
@@ -224,9 +193,6 @@ export class CollectionSchedulerService {
     return drafts.length;
   }
 
-  /**
-   * Delete drafts older than TTL and notify owners
-   */
   private async deleteExpiredDrafts(activityBefore: Date): Promise<number> {
     const expiredDrafts = await (this.prisma as any).collection.findMany({
       where: {
@@ -289,12 +255,6 @@ export class CollectionSchedulerService {
     return deleted;
   }
 
-  /**
-   * The server creates a design row before its media uploads, so a failed or
-   * abandoned upload leaves a row its owner never chose to keep. No notice goes
-   * out for that reason. The delete rechecks activity under the row lock, so a
-   * save that lands first keeps the row.
-   */
   private async deleteAbandonedUploadDrafts(
     activityBefore: Date,
   ): Promise<number> {
@@ -327,10 +287,6 @@ export class CollectionSchedulerService {
     return deleted;
   }
 
-  /**
-   * Clean up orphaned presigned uploads (expired but never finalized).
-   * Intentionally uses real wall-clock time — this is a security/provider boundary.
-   */
   private async cleanupOrphanedPresigns() {
     const ttlMs = this.config.PRESIGN_TTL_HOURS * 60 * 60 * 1000;
     const expiryThreshold = new Date(Date.now() - ttlMs);
@@ -365,10 +321,6 @@ export class CollectionSchedulerService {
     this.logger.log(`Cleaned up ${deleted} orphaned presigned uploads`);
   }
 
-  /**
-   * Permanently delete collections past soft-delete recovery window.
-   * Uses effective clock time so fake clock tests can advance past the window.
-   */
   private async deleteExpiredSoftDeletedCollections(
     now: Date,
   ): Promise<number> {
@@ -408,7 +360,6 @@ export class CollectionSchedulerService {
           ? Prisma.sql`status = 'DRAFT' AND "deletedAt" IS NULL AND
             ("lastActivityAt" <= ${cutoff} OR ("lastActivityAt" IS NULL AND "createdAt" <= ${cutoff}))`
           : Prisma.sql`"deletedAt" IS NOT NULL AND "deleteExpiresAt" <= ${cutoff}`;
-      // Lock and recheck the aggregate. Shared evidence must outlive the draft.
       const rows = await tx.$queryRaw<
         Array<{
           id: string;
@@ -434,8 +385,6 @@ export class CollectionSchedulerService {
       );
       await tx.collectionMedia.deleteMany({ where: { collectionId: id } });
       for (let offset = 0; offset < files.length; offset += 500) {
-        // A live processing lease rolls back the detachment too, so the next
-        // cleanup run can retry the whole aggregate rather than orphan a job.
         await deleteDetachedContentFiles(
           tx,
           files.slice(offset, offset + 500),
@@ -449,8 +398,6 @@ export class CollectionSchedulerService {
     });
   }
 
-  /** Cron keeps its system authority. A human-triggered job retains the live
-   * operator identity and stops instead of swallowing an authority failure. */
   private async assertManualAuthority(): Promise<void> {
     const context = getLiveSecurityContext();
     if (!context) return;
@@ -513,7 +460,6 @@ export class CollectionSchedulerService {
         where: { s3Key: { in: keys }, leaseUntil },
       });
     } catch (error) {
-      // One bounded batch, including partial S3 failures, can safely repeat: DELETE is idempotent.
       const attempts = Math.max(...claimed.map((job) => job.attempts));
       const nextAttemptAt = new Date(
         Date.now() +
@@ -549,7 +495,6 @@ export class CollectionSchedulerService {
         where: { id: { in: completedIds }, processingEnqueuedAt: null },
         data: { processingEnqueuedAt: new Date() },
       });
-    // Queue deduplication coalesces replicas and crash-after-enqueue retries.
     const pending = rows.filter((row) => !row.completed);
     for (let offset = 0; offset < pending.length; offset += 4) {
       await Promise.all(
@@ -562,29 +507,6 @@ export class CollectionSchedulerService {
     }
   }
 
-  /**
-   * Get draft statistics for a user (used by frontend)
-   */
-  /**
-   * Draft expiry stats for one owner.
-   *
-   * `domain` matters. `Collection` backs BOTH designs (`domain: 'DESIGN'`) and
-   * store collections (`domain: 'STORE'`) — see the design/collection
-   * decoupling note in CODEMAP — so an unfiltered count mixes two things the
-   * product treats as unrelated. The Studio dashboard's Draft Status card reads
-   * this and its "View All" opens the STORE collections list, so an unfiltered
-   * count meant a brand with two design drafts and no store collections saw
-   * "2 Total Drafts", tapped through to an empty list, and reasonably concluded
-   * it was looking at someone else's data. It never was: the query has always
-   * been `ownerId`-scoped from the JWT subject, with no client-supplied id
-   * anywhere in the path.
-   *
-   * The expiry buckets are new. The web client's `DraftExpiryStats` type has
-   * always declared `expiringIn7Days` / `expiringIn3Days` / `expiringToday` /
-   * `oldestDraftAge` / `warningThresholdDays`, and this method has never
-   * returned any of them — which is why the card rendered blank under
-   * "Expiring Soon" and "Expire Today" instead of a number.
-   */
   async getDraftStats(userId: string, domain?: 'DESIGN' | 'STORE') {
     const now = this.clock.now();
     const drafts = await (this.prisma as any).collection.findMany({

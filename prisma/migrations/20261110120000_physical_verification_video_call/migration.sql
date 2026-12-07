@@ -1,4 +1,3 @@
--- Free brands may verify by live video call (owner, Nov 2026).
 CREATE TYPE "PhysicalVerificationMode" AS ENUM ('IN_PERSON', 'VIDEO_CALL');
 
 ALTER TABLE "BrandPhysicalVerification"

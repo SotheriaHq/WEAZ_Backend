@@ -1,4 +1,3 @@
-// Local-only integration proof. All tables are temporary and the transaction is rolled back.
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');

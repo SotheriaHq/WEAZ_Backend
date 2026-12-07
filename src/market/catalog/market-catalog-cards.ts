@@ -13,9 +13,7 @@ import {
 import { OWNER_STANDING_SELECT } from '../../brands/permissions/owner-standing';
 import { MarketOrderedRow } from './market-ordered-reader';
 
-/** Catalogue page capture: up to 60 cards plus one look-ahead row. */
 export const MARKET_CARD_CAPTURE_DEFAULT = 61;
-/** Hard ceiling for one capture (the Market page: 8 rails x (12 + 2 reserve)). */
 export const MARKET_CARD_CAPTURE_MAX = 112;
 
 export const MARKET_CATALOG_CARD_SELECT = {
@@ -62,7 +60,6 @@ export const MARKET_CATALOG_CARD_SELECT = {
       name: true,
       logo: true,
       createdAt: true,
-      // Standing fields (OD-E1) plus the id the logo lookup needs.
       owner: { select: { id: true, ...OWNER_STANDING_SELECT } },
     },
   },
@@ -114,7 +111,6 @@ export interface CapturedMarketCard {
   readonly asOf: Date;
 }
 
-/** Capture only server-ordered IDs; data and pricing share the reader's MVCC/time. */
 export async function captureMarketCatalogCards(
   tx: CaptureTx,
   input: {
@@ -242,7 +238,6 @@ export async function captureMarketCatalogCards(
   return result;
 }
 
-/** Signing happens outside the database transaction and always uses public gates. */
 export async function hydrateMarketCatalogCards(
   captured: readonly CapturedMarketCard[],
   uploads: Pick<
@@ -262,7 +257,6 @@ export async function hydrateMarketCatalogCards(
   ];
   if (!ids.length) return [];
   const originals = await uploads.getBatchPublicSignedUrls(ids);
-  // Variant signing inherits public authorization; never send it unvouched IDs.
   const variants = await uploads.getBatchVariantDisplayUrls(
     [...originals.keys()],
     'CARD',

@@ -1,4 +1,3 @@
--- AlterTable
 ALTER TABLE "Collection" ADD COLUMN     "saleEndAt" TIMESTAMP(3),
 ADD COLUMN     "saleMaxPrice" DOUBLE PRECISION,
 ADD COLUMN     "saleMinPrice" DOUBLE PRECISION,

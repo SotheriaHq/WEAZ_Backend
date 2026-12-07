@@ -342,7 +342,6 @@ export class AdminMarketGovernanceAuditQueryDto {
   targetId?: string;
 }
 
-/** A section lifecycle write that changes what shoppers see needs a reason. */
 export class MarketSectionReasonDto {
   @IsString()
   @MaxLength(MARKET_GOVERNANCE_LIMITS.reasonMax)
@@ -351,7 +350,6 @@ export class MarketSectionReasonDto {
 }
 
 export class SaveMarketSectionDraftDto extends AdminMarketGovernanceReasonDto {
-  /** Strictly parsed by parsePipelineSpec; unknown keys are rejected there. */
   @IsObject()
   spec!: Record<string, unknown>;
 

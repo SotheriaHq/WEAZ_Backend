@@ -1,13 +1,3 @@
--- OD-E1 (owner decision, 3 December): an automatic login lockout must not take
--- a brand off the Market. The stored eligibility rule now uses the same owner
--- standing as brand delegates and checkout (owner-standing.ts): ACTIVE, or
--- SUSPENDED by the automatic lockout. An admin suspension or a deactivation
--- still removes the brand's products.
---
--- Only the owner clause of aru_market_product_base_eligible changes; the rest
--- of the body is copied from 20261129090000. The user trigger now also fires
--- when adminSuspendedReason changes, because that column alone decides whether
--- a SUSPENDED owner is a lockout.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
@@ -68,9 +58,6 @@ CREATE TRIGGER trg_user_market_flags
 AFTER UPDATE OF status, "adminSuspendedReason" ON "User"
 FOR EACH ROW EXECUTE FUNCTION aru_market_flags_user();
 
--- Products of owners locked out right now become eligible again. Rows held by
--- another transaction are skipped here and repaired by the scheduled sweep
--- (aru_market_repair_product_flags), exactly as for any other refresh.
 SELECT aru_market_refresh_products(ARRAY(
   SELECT p."_id" FROM "Product" p
   JOIN "Brand" b ON b."_id" = p."brandId"

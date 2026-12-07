@@ -449,15 +449,6 @@ describe('PaymentService', () => {
     expect(result.nextAction?.type).toBe('INLINE_POPUP');
   });
 
-  /*
-    A saved card is charged server-side and must never produce a window.
-
-    This path used to post to `POST /charge`, Paystack's CUSTOM FLOW api, which
-    answered `open_url` — a 3-D Secure link owned by the issuer that honours no
-    callback. The web navigated the whole tab to it, the buyer landed on
-    Paystack's "Please close this web page to continue" dead end, and the charge
-    was never confirmed. The endpoint is the fix, so the endpoint is the test.
-  */
   it('charges a saved card through charge_authorization, never the custom-flow /charge endpoint', async () => {
     process.env.PAYSTACK_SECRET_KEY = testSecret;
 
@@ -507,9 +498,6 @@ describe('PaymentService', () => {
       '"authorization_code":"AUTH_saved_1"',
     );
 
-    // Paystack binds an authorization to the email that created it, and the
-    // checkout lets the buyer edit the payer email freely. The typed one must
-    // never reach this call.
     expect(String(requestInit.body)).toContain(
       '"email":"authorizing@example.com"',
     );
@@ -736,7 +724,6 @@ describe('PaymentService', () => {
       nextAction: null,
       expiresAt: new Date(Date.now() + 30 * 60 * 1000),
     };
-    // Read after the product lock: checkout re-checks sellability there.
     const lockedProduct = {
       id: 'product-1',
       totalStock: 0,
@@ -919,7 +906,6 @@ describe('PaymentService', () => {
       }),
     );
 
-    // A product deleted while the shopper was checking out is refused after the lock.
     tx.product.findMany.mockResolvedValue([
       { ...lockedProduct, deletedAt: new Date() },
     ]);
@@ -2221,12 +2207,9 @@ describe('PaymentService', () => {
       const noChannel = snapshotFor('');
       const card = snapshotFor('CARD');
 
-      // Bank transfer: the client sends no channel, the gateway stores
-      // BANK_TRANSFER. A retry of the same checkout must still match.
       expect(
         matches({ channel: 'BANK_TRANSFER', requestSnapshot: {} }, noChannel),
       ).toBe(true);
-      // A different channel from the client is a different checkout.
       expect(
         matches(
           { channel: 'CARD', requestSnapshot: { channel: 'CARD' } },
@@ -2234,8 +2217,6 @@ describe('PaymentService', () => {
           card,
         ),
       ).toBe(false);
-      // Attempts stored before the request snapshot carried a channel still
-      // match on the gateway's channel.
       expect(matches({ channel: 'CARD', requestSnapshot: {} }, card)).toBe(
         true,
       );
@@ -2716,7 +2697,6 @@ describe('PaymentService', () => {
       );
       expect(brandBalance.raiseAdjustment).not.toHaveBeenCalled();
 
-      // Now simulate finalized chargeback lost (merchant-accepted)
       currentAttempt = {
         id: 'attempt-disp-1',
         buyerId: 'buyer-1',
@@ -2756,7 +2736,6 @@ describe('PaymentService', () => {
         remoteAddress: '127.0.0.1',
       });
 
-      // Only the 5400 released net is clawed back; the 3600 unreleased stays frozen
       expect(brandBalance.raiseAdjustment).toHaveBeenCalledWith(
         tx,
         expect.objectContaining({
@@ -2774,7 +2753,6 @@ describe('PaymentService', () => {
         }),
       );
 
-      // Out-of-order remind after LOST must not overwrite outcome
       currentAttempt = {
         id: 'attempt-disp-1',
         buyerId: 'buyer-1',
@@ -3204,7 +3182,6 @@ describe('PaymentService', () => {
         'corr-std-lost',
       );
 
-      // Unreleased 5000 absorbs first, remaining 3000 from 5000 released gross -> 2700 net, 300 commission
       expect(failedRefundHarness.brandBalance.raiseAdjustment).toHaveBeenCalledWith(
         failedRefundHarness.tx,
         expect.objectContaining({
@@ -3245,7 +3222,6 @@ describe('PaymentService', () => {
         ),
       ).toBe(false);
 
-      // Active SETTLED refund reduces chargeback exposure
       const settledRefundHarness = buildDisputeHarness({
         standardOrders: [
           {
@@ -3359,7 +3335,6 @@ describe('PaymentService', () => {
         _sum: { amount: true },
       });
 
-      // Exposure = min(20000, 20000 - 5000) = 15000; unreleased = 10000; releasedDebitTotal = 5000 (4500 net, 500 commission)
       expect(customHarness.brandBalance.raiseAdjustment).toHaveBeenCalledWith(
         customHarness.tx,
         expect.objectContaining({
@@ -3403,7 +3378,6 @@ describe('PaymentService', () => {
         }),
       );
 
-      // Replay must be ignored via priorOutcome === 'LOST'
       customHarness.brandBalance.raiseAdjustment.mockClear();
       customHarness.ledgerService.postTransaction.mockClear();
       await (customHarness.target as any).processPaystackDisputeWebhook(
@@ -3586,7 +3560,6 @@ describe('PaymentService', () => {
         'NGN',
       );
 
-      // Open custom dispute blocks restoration even if bank dispute was won
       const blockedByCustomDispute = buildDisputeHarness({
         customOrders: [
           {
@@ -4154,7 +4127,6 @@ describe('PaymentService', () => {
       expect(attemptRow.status).toBe('PAID');
       expect(attemptRow.responseSnapshot.requiresRefundOrManualReconciliation).toBe(false);
 
-      // Consumed or expired custom intent must refuse fulfillment safety check
       tx.customOrderCheckoutIntent.findMany.mockResolvedValue([
         {
           id: 'intent-valid-1',
@@ -4320,7 +4292,6 @@ describe('PaymentService', () => {
         return tx;
       };
 
-      // 1) merchant-won without prior immediate release calls postCustomOrderImmediateRelease
       const txWon = makeTx({
         hasActivePaystackDispute: true,
         paystackDisputes: { 'dp-1': { disputeId: 'dp-1', outcome: 'OPEN', amount: '30000.00' } },
@@ -4370,7 +4341,6 @@ describe('PaymentService', () => {
         }),
       );
 
-      // 2) merchant-won when acceptance_release ledger tx already exists does NOT duplicate call
       ledgerMock.postCustomOrderImmediateRelease.mockClear();
       const txIdem = makeTx(
         {
@@ -4416,7 +4386,6 @@ describe('PaymentService', () => {
       );
       expect(ledgerMock.postCustomOrderImmediateRelease).not.toHaveBeenCalled();
 
-      // 3) Paystack customer-won classifies as LOST chargeback + ERROR alert on charge.dispute.create
       const txCustomerWon = makeTx({});
       const targetCustomerWon = new PaymentService(
         { $transaction: jest.fn(async (cb: any) => cb(txCustomerWon)) } as any,

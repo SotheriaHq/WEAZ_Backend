@@ -1,16 +1,3 @@
-/**
- * Brand working-hours domain util (Business Hours feature).
- *
- * Pure, framework-free so it is trivially unit-testable. Provides:
- *  - types + validation for a per-weekday schedule and IANA timezone;
- *  - `businessHoursElapsedMs` — how much WORKING time elapsed between two
- *    instants given the schedule + timezone (the input to fulfilment SLAs).
- *
- * Timezone math uses native `Intl.DateTimeFormat` (no library). Africa/Lagos —
- * the default market — has no DST, so conversions are exact; the offset probe
- * also handles DST zones to within the transition hour, which is well inside
- * SLA tolerance.
- */
 
 export const WEEKDAYS = [
   'monday',
@@ -25,9 +12,7 @@ export const WEEKDAYS = [
 export type Weekday = (typeof WEEKDAYS)[number];
 
 export interface DaySchedule {
-  /** "HH:mm" 24h. Ignored when `closed`. */
   open: string;
-  /** "HH:mm" 24h, must be after `open`. Ignored when `closed`. */
   close: string;
   closed: boolean;
 }
@@ -58,7 +43,6 @@ function timeToMinutes(value: string): number {
 export function isValidIanaTimeZone(tz: unknown): tz is string {
   if (typeof tz !== 'string' || !tz.trim()) return false;
   try {
-    // Throws RangeError for an unknown timezone.
     new Intl.DateTimeFormat('en-US', { timeZone: tz.trim() });
     return true;
   } catch {
@@ -66,12 +50,6 @@ export function isValidIanaTimeZone(tz: unknown): tz is string {
   }
 }
 
-/**
- * Validate + normalize a raw working-hours input into a full 7-day schedule.
- * Missing days default to closed. Throws a plain Error (message is safe to
- * surface) so the caller can map it to its own HTTP exception. Requires at
- * least one open day with `open < close`.
- */
 export function validateWorkingHours(input: unknown): WorkingHoursSchedule {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('Working hours must be an object keyed by weekday.');
@@ -113,7 +91,6 @@ export function validateWorkingHours(input: unknown): WorkingHoursSchedule {
   return schedule;
 }
 
-/** Best-effort normalize an unknown JSON value (from the DB) to a schedule, or null. */
 export function coerceWorkingHours(value: unknown): WorkingHoursSchedule | null {
   try {
     return validateWorkingHours(value);
@@ -138,7 +115,6 @@ function tzOffsetMs(date: Date, tz: string): number {
   for (const part of parts) {
     if (part.type !== 'literal') map[part.type] = Number(part.value);
   }
-  // What UTC clock-time would show these same wall components:
   const asUtc = Date.UTC(
     map.year,
     (map.month ?? 1) - 1,
@@ -150,7 +126,6 @@ function tzOffsetMs(date: Date, tz: string): number {
   return asUtc - date.getTime();
 }
 
-/** UTC instant for a wall-clock time (y, m[1-12], d, h, min) in `tz`. */
 function zonedWallTimeToUtc(
   y: number,
   m: number,
@@ -164,7 +139,6 @@ function zonedWallTimeToUtc(
   return guess - offset;
 }
 
-/** tz-local calendar date + weekday for an instant. */
 function tzLocalDate(date: Date, tz: string): {
   year: number;
   month: number;
@@ -191,10 +165,6 @@ function tzLocalDate(date: Date, tz: string): {
   };
 }
 
-/**
- * Working-time elapsed (ms) between two instants given a schedule + timezone.
- * Only intervals inside open days/windows count. Returns 0 when end <= start.
- */
 export function businessHoursElapsedMs(
   startAt: Date,
   endAt: Date,
@@ -210,7 +180,6 @@ export function businessHoursElapsedMs(
   let total = 0;
   let { year, month, day } = tzLocalDate(startAt, tz);
 
-  // Cap the walk (safety) — 400 days covers any realistic SLA window.
   for (let i = 0; i < 400; i += 1) {
     const { weekday } = tzLocalDate(
       new Date(zonedWallTimeToUtc(year, month, day, 12, 0, tz)),
@@ -227,10 +196,8 @@ export function businessHoursElapsedMs(
       if (hi > lo) total += hi - lo;
     }
 
-    // Advance to the next tz-local calendar day (noon avoids DST edges).
     const nextNoonUtc = zonedWallTimeToUtc(year, month, day, 12, 0, tz) + 24 * 60 * 60 * 1000;
     const next = tzLocalDate(new Date(nextNoonUtc), tz);
-    // Stop once the new day starts after the end instant.
     if (zonedWallTimeToUtc(next.year, next.month, next.day, 0, 0, tz) > endMs) {
       break;
     }
@@ -251,11 +218,6 @@ export function businessHoursElapsedHours(
   return businessHoursElapsedMs(startAt, endAt, schedule, tz) / (60 * 60 * 1000);
 }
 
-/**
- * Whether the brand is open at `at` per its schedule + timezone. Used to gate
- * SLA reminders: business-hours "elapsed" freezes overnight, so a tier could
- * otherwise re-fire on every closed-hour cron run — we only fire while open.
- */
 export function isCurrentlyOpen(
   schedule: WorkingHoursSchedule,
   tz: string,

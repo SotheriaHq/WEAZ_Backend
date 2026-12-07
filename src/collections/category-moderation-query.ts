@@ -12,7 +12,6 @@ export interface PendingCategoryCollection {
   hasMedia: boolean;
 }
 
-/** One bounded projection; only media existence is needed, never full files. */
 export function loadPendingCategoryCollections(
   db: Pick<Prisma.TransactionClient, '$queryRaw'>,
   suggestionId: string,
@@ -34,7 +33,6 @@ export function loadPendingCategoryCollections(
   `);
 }
 
-/** A decision changes taxonomy metadata only. Content publication is a separate approval. */
 export function applyCategoryDecisionPage(
   tx: Prisma.TransactionClient,
   suggestionId: string,

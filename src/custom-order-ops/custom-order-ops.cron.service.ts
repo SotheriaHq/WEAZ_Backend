@@ -47,7 +47,6 @@ const STALE_OPERATIONAL_STATUS_WARNING_HOURS = 24;
 const PAYMENT_RECONCILIATION_LOOKBACK_HOURS = 24 * 14;
 const PAYMENT_RECONCILIATION_REVERIFY_MINUTES = 15;
 const PAYMENT_RECONCILIATION_BATCH_SIZE = 100;
-/** Bounded concurrency for per-order notification fan-out inside crons. */
 const CRON_NOTIFY_CONCURRENCY = 10;
 
 @Injectable()
@@ -227,7 +226,6 @@ export class CustomOrderOpsCronService {
         take: 200,
       });
 
-      // Prefetch brand owners once (avoids N brand lookups in the notify loop).
       const brandOwnerByBrandId = await this.loadBrandOwnerMap(
         orders.map((order) => order.brandId),
       );
@@ -418,8 +416,6 @@ export class CustomOrderOpsCronService {
       });
 
       await mapPool(orders, CRON_NOTIFY_CONCURRENCY, async (order) => {
-        // Moves to REFUND_IN_PROGRESS (terminal for attention badge) — ops land
-        // on the refund-review queue; no sticky attention flag after escalate.
         const escalated = await this.prisma.$transaction(async (tx) => {
           const updated = await tx.customOrder.updateMany({
             where: {
@@ -591,8 +587,6 @@ export class CustomOrderOpsCronService {
       for (const order of orders) {
         const completed = await this.prisma.$transaction(async (tx) => {
           if (this.queue) await this.queue.lockBrand(tx, order.brandId);
-          // Complaint submission locks the same row. Recheck relations in the
-          // following statement so a complaint committed while waiting is seen.
           await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id" = ${order.id}::uuid FOR UPDATE`;
           const updated = await tx.customOrder.updateMany({
             where: {
@@ -1105,19 +1099,6 @@ export class CustomOrderOpsCronService {
     }
   }
 
-  /**
-   * Tell the brand its production deadline is coming, while asking is still an
-   * option.
-   *
-   * The whole extension flow could only ever start if a brand remembered to
-   * start it — nothing watched `promisedProductionAt`, so the common path was a
-   * deadline passing in silence and the order escalating as a delay instead. Two
-   * nudges (24h and 12h out) because one is easy to miss, and each one is sent at
-   * most once thanks to the timeline event it writes.
-   *
-   * Orders carrying a rush fee are skipped: they cannot be extended at all, so
-   * telling that brand to "ask for time" would be advice the API refuses.
-   */
   @Cron(CronExpression.EVERY_HOUR)
   async remindBrandBeforeProductionDeadline(): Promise<void> {
     const now = new Date();
@@ -1160,15 +1141,12 @@ export class CustomOrderOpsCronService {
         orders.map((order) => order.brandId),
       );
       await mapPool(orders, CRON_NOTIFY_CONCURRENCY, async (order) => {
-        // A request already in flight is the thing the nudge would have asked
-        // for — saying it again is noise.
         if (order.extensionRequests.length > 0) return;
         if (!order.promisedProductionAt) return;
 
         const hoursLeft =
           (order.promisedProductionAt.getTime() - now.getTime()) /
           (60 * 60 * 1000);
-        // Pick the tightest threshold this order has crossed.
         const threshold = [...EXTENSION_POLICY.brandDeadlineWarningHours]
           .sort((left, right) => left - right)
           .find((hours) => hoursLeft <= hours);
@@ -1214,17 +1192,6 @@ export class CustomOrderOpsCronService {
     }
   }
 
-  /**
-   * A request nobody answered expires, and an admin picks it up.
-   *
-   * `EXPIRED` has been in the enum since the feature shipped and nothing ever
-   * set it, so an ignored request stayed OPEN for ever: the brand waited, the
-   * deadline passed, and the order went quietly overdue.
-   *
-   * Silence is NOT consent. Auto-accepting on behalf of a shopper who never
-   * answered is the version of this that loses a chargeback, so expiry escalates
-   * to an admin and leaves the dates alone.
-   */
   @Cron(CronExpression.EVERY_HOUR)
   async expireOpenExtensionRequests(): Promise<void> {
     const now = new Date();
@@ -1272,7 +1239,6 @@ export class CustomOrderOpsCronService {
             !isExtensionTargetPending(current.status, current.targetType)
           )
             return;
-          // Guarded on OPEN so a shopper answering in the same minute wins.
           const claimed = await tx.customOrderExtensionRequest.updateMany({
             where: {
               id: request.id,
@@ -1381,14 +1347,6 @@ export class CustomOrderOpsCronService {
     }
   }
 
-  /**
-   * Stop asking for time the order no longer needs.
-   *
-   * A brand can hit READY_FOR_DISPATCH, or deliver, while its request is still
-   * open — at which point the shopper is being asked to grant days for work that
-   * is finished. The request is voided rather than left to expire, because
-   * expiry escalates to an admin and there is nothing here to escalate.
-   */
   @Cron(CronExpression.EVERY_HOUR)
   async voidSupersededExtensionRequests(): Promise<void> {
     const now = new Date();
@@ -1475,12 +1433,6 @@ export class CustomOrderOpsCronService {
     };
   }
 
-  /**
-   * Persist a sticky "needs admin attention" flag on the order so the admin
-   * dashboard flag, the orders table danger badge, and the order screen all have
-   * a durable signal — even if the admin never opens their notifications.
-   * Shared helper: idempotent, cooldown-aware, skips terminal/anonymized rows.
-   */
   private async markAdminAttention(
     customOrderId: string,
     reason: AdminAttentionReason,
@@ -1560,19 +1512,6 @@ export class CustomOrderOpsCronService {
     return getCachedActiveAdminIds(this.prisma);
   }
 
-  /**
-   * Disputes nobody has claimed past their deadline.
-   *
-   * The claim requirement is only worth having if something happens when it is
-   * missed. Five hours after a dispute opens, if no admin has taken it, the
-   * SuperAdmins are told — and told again every four hours while it stays
-   * unowned, because a single unread alert is indistinguishable from no alert
-   * and this is the queue a shopper with an overdue order is waiting behind.
-   *
-   * Deliberately not auto-assigning. Handing an unclaimed case to an arbitrary
-   * admin produces an owner who does not know they own it, which is worse than
-   * an obviously unowned case: it looks handled.
-   */
   @Cron(CronExpression.EVERY_HOUR)
   async escalateUnclaimedDisputes(): Promise<void> {
     const now = new Date();
@@ -1587,8 +1526,6 @@ export class CustomOrderOpsCronService {
           claimedByAdminId: null,
           claimDueAt: { lte: now },
           status: { in: [...ACTIVE_DISPUTE_STATUSES] },
-          // Either never escalated, or last escalated long enough ago to say so
-          // again. Without this the sweep would re-notify every hour.
           OR: [{ escalatedAt: null }, { escalatedAt: { lte: repeatBefore } }],
         },
         select: {
@@ -1625,9 +1562,6 @@ export class CustomOrderOpsCronService {
           customOrderId: dispute.customOrderId,
           recipientIds,
           notificationType: NotificationType.CUSTOM_ORDER_DISPUTE_UNCLAIMED,
-          // The ADMIN target: a SuperAdmin told a dispute is unclaimed needs
-          // the console, not the shopper's own order screen. Sending them
-          // somewhere they cannot act is how an alert becomes noise.
           target: this.adminCustomOrderTarget(dispute.customOrderId),
           payload: {
             customOrderId: dispute.customOrderId,
@@ -1636,8 +1570,6 @@ export class CustomOrderOpsCronService {
             hoursWaiting,
             escalationCount: dispute.escalationCount + 1,
           },
-          // Shorter than the repeat interval so the dedupe window never
-          // swallows a legitimate re-escalation.
           dedupeMs:
             (DISPUTE_CLAIM_POLICY.escalationRepeatHours - 1) * 60 * 60 * 1000,
         });
@@ -1661,24 +1593,6 @@ export class CustomOrderOpsCronService {
     }
   }
 
-  /**
-   * Disputes that were claimed and then went quiet.
-   *
-   * The claim requirement closes one hole and opens another. Before it, a
-   * dispute could sit in a queue belonging to nobody; after it, a dispute can
-   * sit belonging to someone who has stopped working on it — and that is worse,
-   * because the unclaimed sweep no longer looks at it and the row reads as
-   * handled. Claiming is not the same as handling.
-   *
-   * So: owned, still active, and nothing has changed on it in two days. The
-   * SuperAdmins are told, and they are the ones who can reassign it, since
-   * taking a case off a colleague is the same decision as approving a handover.
-   *
-   * `updatedAt` is the right clock here rather than `claimedAt`: an admin who
-   * is corresponding with the parties, proposing a remedy, or recording notes
-   * is moving the row, and a long dispute that is actively being worked should
-   * not be reported as abandoned.
-   */
   @Cron(CronExpression.EVERY_6_HOURS)
   async reportStaleClaimedDisputes(): Promise<void> {
     const now = new Date();
@@ -1692,12 +1606,6 @@ export class CustomOrderOpsCronService {
           claimedByAdminId: { not: null },
           status: { in: [...ACTIVE_DISPUTE_STATUSES] },
           updatedAt: { lte: staleBefore },
-          /*
-            A proposal still inside its own response window is not stale — the
-            admin has acted and is waiting on a party, which is exactly the
-            state `AWAITING_PARTY_CONSENT` exists to record. Reporting it would
-            punish the handler for doing the right thing.
-          */
           OR: [
             { proposalRespondByAt: null },
             { proposalRespondByAt: { lte: now } },
@@ -1743,8 +1651,6 @@ export class CustomOrderOpsCronService {
             claimedByAdminId: dispute.claimedByAdminId ?? undefined,
             hoursSilent,
           },
-          // Once a day at most. A dispute that is genuinely stuck should be a
-          // daily nag, not a six-hourly one.
           dedupeMs: 23 * 60 * 60 * 1000,
           dedupeMatch: { disputeId: dispute.id },
         });

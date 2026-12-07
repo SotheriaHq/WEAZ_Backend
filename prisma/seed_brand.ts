@@ -40,7 +40,6 @@ const productImages = [
 async function main() {
     console.log('Seeding Brand Dashboard data...');
 
-    // 1. Create or find a Brand User
     const brandEmail = 'brand@example.com';
     const hashedPassword = await argon2.hash('password123');
     let user = await prisma.user.findUnique({ where: { email: brandEmail } });
@@ -89,7 +88,6 @@ async function main() {
         });
     }
 
-    // 2. Create Brand
     let brand = await prisma.brand.findUnique({ where: { ownerId: user.id } });
     if (!brand) {
         brand = await prisma.brand.create({
@@ -439,7 +437,6 @@ async function main() {
         });
     }
 
-    // 3. Create Orders
     const ordersCount = await prisma.order.count({ where: { brandId: brand.id } });
     if (ordersCount === 0) {
         console.log('Creating sample orders...');
@@ -471,7 +468,6 @@ async function main() {
         console.log('Created 10 sample orders.');
     }
 
-    // 4. Create Payouts
     const payoutsCount = await prisma.payout.count({ where: { brandId: brand.id } });
     if (payoutsCount === 0) {
         console.log('Creating sample payouts...');

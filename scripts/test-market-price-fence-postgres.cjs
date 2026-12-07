@@ -1,4 +1,3 @@
-// Rehearses the real price trigger in a disposable loopback-only database.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -94,8 +93,6 @@ async function main() {
     await a.query('BEGIN');
     const activeId = (await a.query('SELECT pg_current_xact_id()::text AS xid'))
       .rows[0].xid;
-    // Advance xmax beyond the held transaction to exercise the active-xid
-    // branch independently from the next-xid/future branch below.
     await db.query('SELECT pg_current_xact_id()');
     let captured = await snapshot();
     assert(parseMarketSnapshot(captured).active.includes(activeId));
@@ -239,9 +236,6 @@ async function main() {
       'Independent product writers complete without a catalogue-wide lock',
     );
 
-    // A transaction unrelated to products holds xmin far behind a large batch.
-    // xmax plus active-xid probes must still prove no later price writes, rather
-    // than scanning every committed row between xmin and xmax.
     await a.query('BEGIN');
     await a.query('SELECT pg_current_xact_id()');
     await db.query(

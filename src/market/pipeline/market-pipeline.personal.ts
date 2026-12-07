@@ -15,16 +15,9 @@ export interface PipelinePersonalState {
   readonly personalViewerId?: string;
   readonly regionalEnabled: boolean;
   readonly regionalState?: string;
-  /** The state as the shopper wrote it, for the "Popular in {State}" title. */
   readonly regionalStateLabel?: string;
 }
 
-/**
- * Whether this request may receive personal sections (WP11). True only in the
- * R2 retention mode, for a signed-in, active shopper who has not chosen
- * "Don't personalise" and has confirmed they are 18 or over (owner L5).
- * In R1 (the default) this returns the old fixed values without a query.
- */
 export async function readPipelinePersonalState(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   viewer: MarketCatalogViewer,
@@ -47,8 +40,6 @@ export async function readPipelinePersonalState(
     !uuid.test(userId)
   )
     return off;
-  // One read for both: an active, 18+-confirmed shopper; personal needs the
-  // personalisation choice on, regional its own opt-in and a declared state.
   const [row] = await tx.$queryRaw<
     { personal: boolean; state: string | null; label: string | null }[]
   >`SELECT profile."marketPersonalization" AS personal,

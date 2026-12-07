@@ -1,4 +1,3 @@
--- Create dedicated store collections table (separate from design collections)
 CREATE TABLE IF NOT EXISTS "StoreCollection" (
   "_id" UUID NOT NULL,
   "ownerId" UUID NOT NULL,
@@ -33,7 +32,6 @@ CREATE TABLE IF NOT EXISTS "StoreCollection" (
   CONSTRAINT "StoreCollection_pkey" PRIMARY KEY ("_id")
 );
 
--- Create dedicated store collection product join table
 CREATE TABLE IF NOT EXISTS "StoreCollectionProduct" (
   "_id" UUID NOT NULL,
   "collectionId" UUID NOT NULL,
@@ -44,7 +42,6 @@ CREATE TABLE IF NOT EXISTS "StoreCollectionProduct" (
   CONSTRAINT "StoreCollectionProduct_pkey" PRIMARY KEY ("_id")
 );
 
--- Seed StoreCollection from legacy Collection rows in STORE domain
 INSERT INTO "StoreCollection" (
   "_id", "ownerId", "title", "description", "status", "archivedFromStatus",
   "visibility", "type", "categoryId", "categoryTypeId", "deletedAt", "deleteExpiresAt",
@@ -62,7 +59,6 @@ FROM "Collection" c
 WHERE c."domain" = 'STORE'::"CollectionDomain"
 ON CONFLICT ("_id") DO NOTHING;
 
--- Seed store product memberships from legacy join rows that belong to store-domain collections
 INSERT INTO "StoreCollectionProduct" (
   "_id", "collectionId", "productId", "orderIndex", "isPrimary", "createdAt"
 )
@@ -77,7 +73,6 @@ WHERE NOT EXISTS (
     AND scp."productId" = cp."productId"
 );
 
--- Re-point primary product collection FK to StoreCollection
 UPDATE "Product" p
 SET "collectionId" = NULL
 WHERE p."collectionId" IS NOT NULL
@@ -91,7 +86,6 @@ ALTER TABLE "Product"
   FOREIGN KEY ("collectionId") REFERENCES "StoreCollection"("_id")
   ON DELETE SET NULL ON UPDATE CASCADE;
 
--- Indexes
 CREATE INDEX IF NOT EXISTS "StoreCollection_ownerId_status_createdAt_idx" ON "StoreCollection"("ownerId", "status", "createdAt");
 CREATE INDEX IF NOT EXISTS "StoreCollection_ownerId_visibility_status_createdAt_idx" ON "StoreCollection"("ownerId", "visibility", "status", "createdAt");
 CREATE INDEX IF NOT EXISTS "StoreCollection_status_createdAt_idx" ON "StoreCollection"("status", "createdAt");
@@ -105,7 +99,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS "StoreCollectionProduct_collectionId_productId
 CREATE INDEX IF NOT EXISTS "StoreCollectionProduct_productId_idx" ON "StoreCollectionProduct"("productId");
 CREATE INDEX IF NOT EXISTS "StoreCollectionProduct_collectionId_orderIndex_idx" ON "StoreCollectionProduct"("collectionId", "orderIndex");
 
--- Foreign keys
 ALTER TABLE "StoreCollection"
   ADD CONSTRAINT "StoreCollection_ownerId_fkey"
   FOREIGN KEY ("ownerId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;

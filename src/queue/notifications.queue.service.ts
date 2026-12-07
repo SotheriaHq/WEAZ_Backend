@@ -16,9 +16,7 @@ export interface NotificationFanoutJob {
   payload?: Record<string, any>;
   target?: NotificationTarget;
   dedupeMs?: number;
-  /** Stable per-recipient UUID for durable outbox retries. Requires one recipient. */
   notificationId?: string;
-  /** Server-assigned event UUID; each recipient receives its own stable UUID. */
   notificationNamespace?: string;
 }
 

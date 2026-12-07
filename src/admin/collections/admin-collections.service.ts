@@ -34,8 +34,6 @@ export class AdminCollectionsService {
     const take = Math.min(params.limit ?? 50, 100);
     const where: Record<string, unknown> = {
       deletedAt: null,
-      // System buckets (auto-created per brand to hold standalone products)
-      // are internal plumbing, not admin-manageable content.
       isSystemGenerated: false,
     };
 
@@ -192,7 +190,6 @@ export class AdminCollectionsService {
     });
     if (!existing) throw new NotFoundException('Collection not found');
     if (existing.isSystemGenerated) {
-      // Deleting/unpublishing the bucket would strand standalone products.
       throw new NotFoundException('Collection not found');
     }
 

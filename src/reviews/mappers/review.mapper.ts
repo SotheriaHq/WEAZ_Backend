@@ -5,10 +5,6 @@ import {
   resolveRequiredProfileField,
 } from '../../common/user-profile-source.helper';
 
-/**
- * Canonical reviewer object for review responses.
- * Follows BRD §4.8: identity from user table, not component-local logic.
- */
 export interface ReviewerPayload {
   id: string;
   username: string;
@@ -66,7 +62,6 @@ export interface ProductReviewListResponse {
   nextCursor: string | null;
 }
 
-// Full prisma review with includes
 type ReviewWithIncludes = ProductReview & {
   user: {
     id: string;
@@ -83,9 +78,6 @@ type ReviewWithIncludes = ProductReview & {
   helpfulVotes?: Array<{ userId: string }>;
 };
 
-/**
- * Builds a variant summary from snapshots, e.g. "Size: M / Color: Navy"
- */
 function buildVariantSummary(
   size: string | null | undefined,
   color: string | null | undefined,
@@ -96,10 +88,6 @@ function buildVariantSummary(
   return parts.length > 0 ? parts.join(' / ') : null;
 }
 
-/**
- * Maps a Prisma ProductReview (with includes) to the public API response shape.
- * viewerUserId determines viewerHasMarkedHelpful.
- */
 export function mapReviewToResponse(
   review: ReviewWithIncludes,
   viewerUserId?: string,
@@ -153,9 +141,6 @@ export function mapReviewToResponse(
   };
 }
 
-/**
- * Standard Prisma include for review queries to get all fields needed by mapper.
- */
 export function getReviewInclude(viewerUserId?: string) {
   return {
     user: {
@@ -170,7 +155,6 @@ export function getReviewInclude(viewerUserId?: string) {
     brand: {
       select: { id: true, name: true },
     },
-    // Only include helpful votes for the current viewer (efficient)
     ...(viewerUserId
       ? {
           helpfulVotes: {

@@ -17,7 +17,6 @@ import { BrandCustomersService } from '../../brands/brand-customers.service';
 const databaseUrl = process.env.QUEUE_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
 
-/** Uses an explicitly named disposable database; never an application datasource. */
 integration('paid queue PostgreSQL transaction integration', () => {
   let prisma: PrismaClient;
   let pool: Pool;
@@ -30,7 +29,6 @@ integration('paid queue PostgreSQL transaction integration', () => {
   let configurationId: string, configurationVersionId: string;
   const attemptReference = `queue-integration-${randomUUID()}`;
   const originalFetch = global.fetch;
-  // Sandbox merchant 'fixture' took the capture; refunds run only with the refund switch on.
   const sandboxEnvironment: Record<string, string> = {
     PAYSTACK_DEPLOYMENT: 'test',
     PAYSTACK_MERCHANT_ID: 'fixture',
@@ -55,7 +53,6 @@ integration('paid queue PostgreSQL transaction integration', () => {
     pool = new Pool({ connectionString: databaseUrl, max: 10 });
     prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
     const ledger = new LedgerService(prisma as any);
-    // Fixed fixture pricing isolates queue/ledger transactions from price-rule selection.
     const calculator = {
       calculate: async (input: any) => ({
         ...input,
@@ -118,7 +115,6 @@ integration('paid queue PostgreSQL transaction integration', () => {
         name: 'Queue integration fixture',
         ownerId,
         verificationStatus: 'APPROVED',
-        // A published store: the plan notice is only offered to one.
         storePublishedAt: new Date('2026-10-01T00:00:00Z'),
         activeOrderCapOverride: 1,
         queueJumpEnabled: true,
@@ -483,7 +479,6 @@ integration('paid queue PostgreSQL transaction integration', () => {
       expect(debits.equals(credits)).toBe(true);
     }
 
-    // The same shared capture remains order-scoped after work has become Active.
     await prisma.$transaction((tx) =>
       queue.requestFullRefundInTransaction(
         tx,
@@ -678,7 +673,6 @@ integration('paid queue PostgreSQL transaction integration', () => {
         })
       ).status,
     ).toBe('PAID');
-    // One immutable clawback per refund; together they equal the released money refunded.
     const debts = await prisma.brandBalanceAdjustment.findMany({
       where: { customOrderId: order.id, type: 'REFUND_CLAWBACK' },
       orderBy: { createdAt: 'asc' },

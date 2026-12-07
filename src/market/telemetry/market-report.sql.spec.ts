@@ -55,7 +55,6 @@ describe('Market discovery report block', () => {
     expect(empty).toContain('Catalogue coverage: n/a');
     expect(empty).toContain('Brand concentration (Gini): n/a');
     expect(empty).not.toContain('nothing shown');
-    // Eligible brands but no placements: undefined, and said so.
     expect(
       renderMarketReport({
         ...row,
@@ -72,7 +71,6 @@ describe('Market discovery report block', () => {
       new Date('2026-11-28T06:00:00.000Z'),
       new Date('2026-11-28T18:00:00.000Z'),
     );
-    // Numerator and brand population both come from the eligible cohort.
     expect(sql).toMatch(/cohort AS MATERIALIZED/);
     expect(sql).toMatch(/count\(DISTINCT "productId"\) FROM cohort_exposed/);
     expect(sql).toMatch(

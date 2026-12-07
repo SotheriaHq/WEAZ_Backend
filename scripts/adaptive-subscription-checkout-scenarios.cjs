@@ -10,7 +10,6 @@ const {
 } = require('../src/subscriptions/subscription-paystack.service');
 const { BrandAccessService } = require('../src/brands/brand-access.service');
 
-// Real HTTP and real PostgreSQL, using only the parent harness's disposable database.
 module.exports = async ({ prisma, createAdmitted, record }) => {
   const previousScope = process.env;
   process.env = { ...previousScope, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
@@ -129,7 +128,6 @@ module.exports = async ({ prisma, createAdmitted, record }) => {
 
     const hosted = await createAdmitted();
     assert(!hosted.command.commandCiphertext.includes(hosted.owner.user.email));
-    // The user signs out after the command has committed. Recovery must record the already approved instruction.
     await prisma.refreshToken.delete({ where: { id: hosted.owner.actor.sid } });
     const results = await Promise.all(
       Array.from({ length: 8 }, () => commands.execute(hosted.command.id)),

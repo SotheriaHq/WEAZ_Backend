@@ -15,7 +15,6 @@ import {
   resolveNullableProfileField,
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
-// import { excludeFields } from '../helpers/prisma-select.helper';
 
 @Injectable()
 export class ProfileService {
@@ -44,7 +43,6 @@ export class ProfileService {
         ...brandProfile,
       };
     } catch (error) {
-      // Log and handle errors
       this.logger.error('Get profile error:', error.message, error.stack);
       throw error instanceof NotFoundException
         ? error
@@ -52,18 +50,15 @@ export class ProfileService {
     }
   }
 
-  // Determines which fields to include in profile based on permissions
   private getProfileSelect(
     userId: string,
     requestingUser: { id: string; role: Role },
   ) {
-    // Check if requester is the user or an admin
     const isSelf = userId === requestingUser.id;
     const isAdmin =
       requestingUser.role === Role.Admin ||
       requestingUser.role === Role.SuperAdmin;
 
-    // Base fields for all users
     const baseFields = {
       id: true,
       username: true, // Unique username
@@ -78,7 +73,6 @@ export class ProfileService {
       },
     };
 
-    // Additional fields for BRAND users
     const brandFields = {
       brand: {
         select: {
@@ -91,7 +85,6 @@ export class ProfileService {
       },
     };
 
-    // Combine fields
     return {
       ...baseFields,
       ...(userId ? brandFields : {}), // Include brand fields if userId is provided

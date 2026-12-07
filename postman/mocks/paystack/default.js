@@ -1,5 +1,3 @@
-// Local synthetic subset of https://paystack.com/docs/api/transaction/.
-// Fixture control routes are test-only; unmodeled provider routes return501.
 const http = require('node:http');
 let transactions = new Map();
 let requests = [];

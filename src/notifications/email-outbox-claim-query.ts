@@ -4,7 +4,6 @@ import { PrismaService } from 'src/prisma/prisma.service';
 
 export const EMAIL_OUTBOX_MAX_ATTEMPTS = 8;
 
-/** Re-check current eligibility and return current content/attempt after obtaining ownership. */
 export async function claimEmailOutbox(
   tx: Prisma.TransactionClient,
   id: string,
@@ -32,7 +31,6 @@ export async function claimEmailOutbox(
   return rows[0] ?? null;
 }
 
-/** A crash on the last allowed attempt must not leave a permanent PROCESSING row. */
 export async function reapExhaustedEmailOutbox(tx: Prisma.TransactionClient) {
   return tx.$executeRaw`
     WITH clock AS (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now), due AS (

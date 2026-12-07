@@ -22,7 +22,6 @@ import { describe } from './telegram-delivery.service';
 import { TelegramEventsService } from './telegram-events.service';
 import { TelegramMonitoringConfig } from './telegram-monitoring.config';
 
-/** Sentry signs the body, not the timestamp; this bounds replay of a captured request. */
 const MAX_TIMESTAMP_SKEW_SECONDS = 10 * 60;
 
 const header = (req: Request, name: string): string | undefined => {
@@ -30,13 +29,6 @@ const header = (req: Request, name: string): string | undefined => {
   return Array.isArray(value) ? value[0] : value;
 };
 
-/**
- * Receiver for a Sentry INTERNAL INTEGRATION (Settings → Developer Settings →
- * Custom Integrations) with "Alert Rule Action" enabled, so alert rules can
- * target it. Public (Sentry has no JWT) but fail-closed: without a configured
- * client secret, or with a signature that does not verify, nothing is parsed,
- * queued or sent. The destination chat is never taken from the request.
- */
 @IsPublic()
 @ApiExcludeController()
 @Controller('webhooks/sentry')
@@ -92,7 +84,6 @@ export class SentryWebhookController {
 
     const alert = parseSentryWebhook(resource, body);
     if (!alert) {
-      // installation, comment, etc.: acknowledged, nothing to forward.
       return { status: 'ignored', reason: `resource ${resource || 'unknown'}` };
     }
     if (!this.handler.belongsHere(alert)) {
@@ -101,8 +92,6 @@ export class SentryWebhookController {
     }
 
     this.events.count('sentry.alert');
-    // Sentry sends a unique Request-ID per delivery; retries of one delivery
-    // reuse it. Fall back to a hash of the signed body.
     const deliveryId =
       header(req, 'request-id') ??
       stableId(resource, req.rawBody ?? JSON.stringify(body ?? {}));

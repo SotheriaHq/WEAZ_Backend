@@ -15,7 +15,6 @@ const client = new Client({ connectionString: url.toString() });
 async function main() {
   await client.connect();
   await client.query('BEGIN');
-  // Session-local tables shadow the real tables; rollback leaves the application untouched.
   await client.query(`CREATE TEMP TABLE "User" ("_id" uuid,username text,type text,status text);
     CREATE TEMP TABLE "UserProfile" ("userId" uuid,"firstName" text,"lastName" text);
     CREATE TEMP TABLE "Order" ("brandId" uuid,"buyerId" uuid,"createdAt" timestamp,"paymentStatus" text,status text);

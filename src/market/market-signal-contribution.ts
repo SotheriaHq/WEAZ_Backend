@@ -4,12 +4,6 @@ import {
   Prisma,
 } from '@prisma/client';
 
-/**
- * Decides whether an accepted raw event may move the global Market aggregates.
- * Raw events are still stored for the viewer's own history; only popularity
- * contributions are gated. These controls are mandatory and never depend on
- * the optional enrichment flag.
- */
 export type MarketSignalContribution =
   | 'counted'
   | 'hard-claim'
@@ -20,11 +14,6 @@ export type MarketSignalContribution =
 
 export type MarketSignalActorKind = 'USER' | 'ANONYMOUS';
 
-/**
- * Commerce and social actions are counted only from their domain records
- * (cart lines, paid orders, wishlist rows, follows, likes, comments). A client
- * telemetry claim of the same action never contributes.
- */
 export const MARKET_SIGNAL_HARD_CLAIM_TYPES: ReadonlySet<MarketSignalType> =
   new Set([
     MarketSignalType.ADD_TO_CART,
@@ -38,14 +27,12 @@ export const MARKET_SIGNAL_HARD_CLAIM_TYPES: ReadonlySet<MarketSignalType> =
     MarketSignalType.SUGGESTION_ITEM_WISHLIST,
   ]);
 
-/** Impressions that prove an item was served to this viewer. */
 export const MARKET_SIGNAL_IMPRESSION_TYPES: readonly MarketSignalType[] = [
   MarketSignalType.IMPRESSION,
   MarketSignalType.ITEM_IMPRESSION,
   MarketSignalType.SUGGESTION_ITEM_VIEW,
 ];
 
-/** Opens and item taps count as discovery only after a served impression. */
 export const MARKET_SIGNAL_GATED_TYPES: ReadonlySet<MarketSignalType> = new Set(
   [
     MarketSignalType.OPEN,
@@ -72,35 +59,18 @@ const OWNABLE_TARGET_TYPES: ReadonlySet<MarketSignalTargetType> = new Set([
 ]);
 
 export const MARKET_SIGNAL_IMPRESSION_GATE_MS = 30 * 60 * 1000;
-/** Identified raw events are retained for 24 hours (R1); caps use that window. */
 export const MARKET_SIGNAL_CONTRIBUTION_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Raw events one identity may submit in the rolling window before its events
- * stop moving global aggregates. Batches stay accepted and stored. The bound
- * also caps the rows the per-batch history read can touch.
- */
 export const MARKET_SIGNAL_CONTRIBUTION_BUDGET: Readonly<
   Record<MarketSignalActorKind, number>
 > = Object.freeze({ USER: 5_000, ANONYMOUS: 1_000 });
 
-/**
- * One identity sending more than this many item events inside an hour on at
- * most this many distinct items is reported to operators. Reporting never
- * changes what is stored or counted.
- */
 export const MARKET_SIGNAL_VELOCITY_WINDOW_MS = 60 * 60 * 1000;
 export const MARKET_SIGNAL_VELOCITY_EVENTS = 200;
 export const MARKET_SIGNAL_VELOCITY_TARGETS = 5;
 
 type ContributionClass = 'impression' | 'open' | 'click' | 'other';
 
-/**
- * Raw events per item and class that may still count in the rolling window.
- * An anonymous device counts once per item and class per day, because rotating
- * device identifiers is free; authenticated limits follow the approved
- * per-identity daily caps.
- */
 export const MARKET_SIGNAL_ITEM_CLASS_CAPS: Readonly<
   Record<MarketSignalActorKind, Readonly<Record<ContributionClass, number>>>
 > = Object.freeze({
@@ -137,7 +107,6 @@ const CLASS_BY_TYPE = new Map<MarketSignalType, ContributionClass>([
 
 function classOf(signalType: MarketSignalType) {
   const kind = CLASS_BY_TYPE.get(signalType) ?? 'other';
-  // Unclassified types are capped individually so one cannot exhaust another.
   return { kind, key: kind === 'other' ? `other:${signalType}` : kind };
 }
 
@@ -171,9 +140,7 @@ export type MarketSignalContributionContext = {
   history: ReadonlyMap<string, HistoryEntry>;
   ownedTargets: ReadonlySet<string>;
   velocity: {
-    /** Hour ending at the identity's previous event. */
     previous: VelocityWindow;
-    /** Hour ending now, before this batch. */
     current: VelocityWindow;
   };
 };
@@ -197,7 +164,6 @@ export const EMPTY_MARKET_SIGNAL_CONTRIBUTION_CONTEXT: MarketSignalContributionC
 const historyKey = (targetType: string, targetId: string, signalType: string) =>
   `${targetKey(targetType, targetId)}\u0000${signalType}`;
 
-/** History is read only when some accepted event could still contribute. */
 export function contributionContextRequired(
   events: readonly MarketSignalContributionEvent[],
   actor: MarketSignalContributionActor,
@@ -210,12 +176,6 @@ export function contributionContextRequired(
   );
 }
 
-/**
- * One bounded statement returns the identity's rolling-window raw count, the
- * per-item history of this batch's targets, two hourly velocity windows and, for
- * accounts, the targets the viewer owns or staffs. The newest `budget + 1` rows are read through the
- * identity/createdAt index, so a flooding identity cannot make this read grow.
- */
 export function buildContributionContextQuery(input: {
   actor: MarketSignalContributionActor;
   events: readonly MarketSignalContributionEvent[];
@@ -280,7 +240,6 @@ export function buildContributionContextQuery(input: {
       ${owned ?? Prisma.sql`'[]'::jsonb`} AS "ownedTargets"`;
 }
 
-/** One more target than the limit is enough to know the limit is exceeded. */
 function velocityTargetsSql(window: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`COALESCE((
         SELECT jsonb_agg(jsonb_build_array(d."targetType", d."targetId"))
@@ -302,11 +261,6 @@ function uniqueTargets(events: readonly MarketSignalContributionEvent[]) {
   return [...seen.values()];
 }
 
-/**
- * Brand owners, ACTIVE brand members and creators of a collection or design
- * cannot add popularity to their own work. Only UUID-shaped identifiers can
- * name a domain row, so other identifiers never reach a UUID cast.
- */
 function ownedTargetsSql(
   userId: string,
   events: readonly MarketSignalContributionEvent[],
@@ -439,10 +393,6 @@ for (const type of Object.values(MarketSignalType)) {
   TYPES_BY_CLASS_KEY.set(key, [...(TYPES_BY_CLASS_KEY.get(key) ?? []), type]);
 }
 
-/**
- * Pure decision in submission order. Prior counts are raw events, so the first
- * events of a class decide; a later event never displaces an earlier one.
- */
 export function decideMarketSignalContributions(
   events: readonly MarketSignalContributionEvent[],
   actor: MarketSignalContributionActor,
@@ -495,7 +445,6 @@ export function decideMarketSignalContributions(
   });
 }
 
-/** True when this batch moves the identity across its rolling budget. */
 export function contributionBudgetCrossed(
   actor: MarketSignalContributionActor,
   context: MarketSignalContributionContext,
@@ -512,12 +461,6 @@ const isVelocityAnomaly = (window: VelocityWindow) =>
   window.events > MARKET_SIGNAL_VELOCITY_EVENTS &&
   window.targets.size <= MARKET_SIGNAL_VELOCITY_TARGETS;
 
-/**
- * The concentrated-activity measurement when this batch is the first to make
- * the identity anomalous, otherwise null. The previous state is measured at the
- * identity's last event, so targets that age out of the hour between batches
- * cannot hide the transition.
- */
 export function contributionVelocityCrossed(
   context: MarketSignalContributionContext,
   accepted: readonly MarketSignalContributionEvent[],

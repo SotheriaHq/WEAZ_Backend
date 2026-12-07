@@ -1,7 +1,5 @@
--- CreateEnum
 CREATE TYPE "EscrowHoldStatus" AS ENUM ('HELD', 'PARTIALLY_RELEASED', 'RELEASED', 'FROZEN', 'REFUNDED', 'FORFEITED');
 
--- CreateEnum
 CREATE TYPE "EscrowReleaseCondition" AS ENUM (
   'SHIPMENT_CONFIRMED',
   'BUYER_DELIVERY_CONFIRMED',
@@ -11,11 +9,9 @@ CREATE TYPE "EscrowReleaseCondition" AS ENUM (
   'REFUND_COMPLETED'
 );
 
--- AlterTable
 ALTER TABLE "Order"
 ADD COLUMN "buyerConfirmedDeliveryAt" TIMESTAMP(3);
 
--- CreateTable
 CREATE TABLE "EscrowHold" (
   "id" UUID NOT NULL,
   "orderId" UUID,
@@ -48,37 +44,29 @@ CREATE TABLE "EscrowHold" (
   CONSTRAINT "EscrowHold_pkey" PRIMARY KEY ("id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "EscrowHold_orderId_key" ON "EscrowHold"("orderId");
 
--- CreateIndex
 CREATE INDEX "EscrowHold_brandId_status_idx" ON "EscrowHold"("brandId", "status");
 
--- CreateIndex
 CREATE INDEX "EscrowHold_status_secondReleaseEligibleAt_idx" ON "EscrowHold"("status", "secondReleaseEligibleAt");
 
--- CreateIndex
 CREATE INDEX "EscrowHold_buyerId_idx" ON "EscrowHold"("buyerId");
 
--- AddForeignKey
 ALTER TABLE "EscrowHold"
 ADD CONSTRAINT "EscrowHold_orderId_fkey"
 FOREIGN KEY ("orderId") REFERENCES "Order"("_id")
 ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "EscrowHold"
 ADD CONSTRAINT "EscrowHold_brandId_fkey"
 FOREIGN KEY ("brandId") REFERENCES "Brand"("_id")
 ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "EscrowHold"
 ADD CONSTRAINT "EscrowHold_buyerId_fkey"
 FOREIGN KEY ("buyerId") REFERENCES "User"("_id")
 ON DELETE SET NULL ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "EscrowHold"
 ADD CONSTRAINT "EscrowHold_frozenById_fkey"
 FOREIGN KEY ("frozenById") REFERENCES "User"("_id")

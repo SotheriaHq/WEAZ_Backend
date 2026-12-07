@@ -1,5 +1,3 @@
--- Fresh-regression contraction: no reinterpretation/deletion of design import jobs.
--- Existing incompatible jobs require the owner-authorized reset before this migration.
 BEGIN;
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM "CollectionBulkUploadJob" j LEFT JOIN "StoreCollection" c ON c."_id" = j."collectionId" WHERE c."_id" IS NULL) THEN

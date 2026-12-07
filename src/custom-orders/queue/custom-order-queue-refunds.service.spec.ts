@@ -4,13 +4,11 @@ import { RefundProviderClient } from 'src/finance/refund-provider.client';
 import * as leases from 'src/finance/refund-lease-query';
 
 const decimal = (amount: number) => new Prisma.Decimal(amount);
-// Synthetic sandbox merchant that owns the capture (Phase 1/2 merchant isolation).
 const MERCHANT = 'fixture';
 const sandboxEnvironment = {
   PAYSTACK_DEPLOYMENT: 'test',
   PAYSTACK_MERCHANT_ID: MERCHANT,
   PAYSTACK_SECRET_KEY: `sk_test_${'a'.repeat(32)}`,
-  // Refund submission is a separate execution switch; these cases model it enabled.
   PAYSTACK_EXECUTION_SUSPENDED: 'false',
   PAYSTACK_REFUND_ENABLED: 'true',
 };
@@ -59,8 +57,6 @@ const makeRow = (override: Record<string, unknown> = {}) => ({
 
 function harness(override: Record<string, unknown> = {}) {
   const row = makeRow(override);
-  // Unit doubles model the shared lease boundary. The real SQL, locks, clock,
-  // identity registry and rollback behavior are verified in the PostgreSQL suite.
   const claim = (owner: string) => {
     Object.assign(row, { leaseToken: owner, lockedAt: new Date() });
     return 1;
@@ -184,7 +180,6 @@ function harness(override: Record<string, unknown> = {}) {
     $queryRaw: jest.fn(async (query: Prisma.Sql) => {
       if (query.sql?.includes('SELECT r.*')) {
         const { paymentAttempt: capture, customOrder: order, ...refund } = row;
-        // Mirrors the loader's originating-merchant filter for signed webhooks.
         const merchantFilter = query.sql.split('"paystackMerchantId"=?');
         if (merchantFilter.length > 1) {
           const position = merchantFilter[0].split('?').length - 1;
@@ -302,7 +297,6 @@ const paystackData = (status = 'pending', extra = {}) => ({
   status,
   ...extra,
 });
-/** A Paystack webhook whose signature verified under the given merchant. */
 const signedPaystackWebhook = (
   h: { service: CustomOrderQueueRefundsService },
   payload: unknown,
@@ -470,7 +464,6 @@ describe('durable per-order queued refunds', () => {
     await (h.service as any).processOne(h.row.id);
     expect(h.row.status).toBe('NEEDS_ATTENTION');
     await (h.service as any).processOne(h.row.id);
-    // The POST may have succeeded, so the additional request is a safe lookup.
     expect(
       (global.fetch as jest.Mock).mock.calls.filter(
         ([, options]) => options?.method === 'POST',
@@ -629,7 +622,6 @@ describe('durable per-order queued refunds', () => {
         currency: 'NGN',
       },
     });
-    // The real database rolls the CAS back with the failed reservation.
     h.prisma.$transaction.mockImplementationOnce(async (work) => {
       const old = { ...h.row };
       try {

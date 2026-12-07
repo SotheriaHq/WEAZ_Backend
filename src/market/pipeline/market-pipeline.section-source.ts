@@ -45,9 +45,6 @@ function available(spec: PipelineSpec, context: PipelineContext): boolean {
     (!spec.schedule.endsAt || Date.parse(spec.schedule.endsAt) > now)
   );
 }
-/** Source meaning is determined independently from a rendered preview. A
- * short/empty See All page cannot disappear merely because media was omitted
- * from a home preview, or because another section exhausted the home cap. */
 export async function resolvePipelineSectionSource(input: {
   reads: MarketCatalogReadService;
   specs: readonly unknown[];
@@ -133,8 +130,6 @@ export async function resolvePipelineSectionSource(input: {
             filters: {},
             epoch: context.epoch,
             asOf: context.asOf,
-            // New releases probe up to the Home widening threshold (8) so the
-            // same window rule can be applied; other templates need minItems.
             limit:
               current.spec.template === 'NEW_RELEASES'
                 ? Math.max(
@@ -186,9 +181,6 @@ export async function resolvePipelineSectionSource(input: {
               (row.candidate.features.actors7d ?? -1) >=
                 source.spec.params.evidenceFloorActors)),
       );
-    // Home widens new releases 30→60 days below 8 candidates and →90 below 4,
-    // then applies minItems to the window it settled on. See All must resolve
-    // the same window, or "View all" would show fewer items than the rail.
     const attempts: Array<typeof sources> = [];
     for (const source of sources) {
       const last = attempts[attempts.length - 1];

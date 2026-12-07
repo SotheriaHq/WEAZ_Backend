@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Independent fixture only: never opens the real deployment lock or runs deploy.sh.
 set -euo pipefail
 command -v flock >/dev/null
 fixture_dir="$(mktemp -d)"
@@ -32,7 +31,6 @@ wait "$second_pid"
 expected=$'first-start\nfirst-end\nsecond-start\nsecond-end'
 test "$(cat "$fixture_dir/events")" = "$expected"
 
-# Detached descendants must not retain the lock after their launcher exits.
 flock --wait 2 --close "$fixture_dir/lock" bash -c '(sleep 1 >/dev/null 2>&1) &'
 flock --nonblock "$fixture_dir/lock" true
 echo 'PASS: overlapping deployment commands serialize; detached children do not retain the lock.'

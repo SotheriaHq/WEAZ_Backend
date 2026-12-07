@@ -3,23 +3,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-/**
- * The guard that would have caught the nine-day worker crash loop.
- *
- * Between 2026-08-15 and 2026-08-24 the SIT worker restarted 74,771 times with
- * "Cannot access 'StoreModule' before initialization". Nothing in CI failed:
- * a NestJS module cycle without `forwardRef` is valid TypeScript, passes lint,
- * compiles, and only throws at boot — and only for whichever entry point loads
- * the graph first, which is why `main.ts` was fine while `worker.ts` died.
- *
- * These fixtures pin the two judgements that matter, because getting either
- * wrong makes the guard worse than useless: a false negative restores the
- * original blind spot, and a false positive teaches people to skip the check.
- */
 
 const CHECKER = path.join(__dirname, 'check-module-cycles.js');
 
-/** Runs the real script against a throwaway tree. */
 function check(modules: Record<string, string>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cycles-'));
   try {
@@ -78,13 +64,6 @@ describe('check-module-cycles', () => {
   });
 
   it('fails the three-module ring that killed the worker, even with ONE forwardRef', () => {
-    /*
-      The real shape on 2026-08-15. `CategoriesModule -> CollectionsModule` was
-      already deferred and the worker still died on every boot, because the edge
-      that throws is whichever BARE one closes the require chain — and which one
-      that is depends on the entry point. "One forwardRef in the ring is enough"
-      is the belief this test exists to kill.
-    */
     const result = check({
       'store.module.ts': mod('StoreModule', 'CategoriesModule'),
       'categories.module.ts': mod(
@@ -116,8 +95,6 @@ describe('check-module-cycles', () => {
   });
 
   it('ignores a commented-out import rather than reporting a phantom cycle', () => {
-    // A false positive here would send someone hunting a cycle that does not
-    // exist, and the next person would disable the check.
     const result = check({
       'a.module.ts': mod('AModule', 'BModule'),
       'b.module.ts': `import { Module } from '@nestjs/common';
@@ -129,14 +106,6 @@ export class BModule {}`,
   });
 
   describe('single PrismaService', () => {
-    /*
-      PrismaModule is @Global and exports PrismaService. A module that also
-      lists it in its own `providers` gets a second PrismaClient, and every
-      client opens its own connection pool. Twelve modules had done it; under
-      ~50 rps on SIT, Postgres backends went from 6 to 48 on a host where memory
-      is the binding constraint. It reads like a harmless import and produces no
-      runtime warning, so only a check catches it.
-    */
     const prismaModule = `import { Global, Module } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
 @Global()
@@ -167,8 +136,6 @@ export class AModule {}`,
     });
 
     it('does not fire on a module that merely INJECTS it', () => {
-      // Injecting through the global module is the correct pattern; flagging it
-      // would push people back toward re-declaring the provider.
       const result = check({
         'prisma.module.ts': prismaModule,
         'a.module.ts': `import { Module } from '@nestjs/common';
@@ -182,7 +149,6 @@ export class AModule {}`,
   });
 
   it('reports the live repository as clean', () => {
-    // Guards the guard: if src/ ever regresses, this fails here as well as in CI.
     const result = check({});
     const real = execFileSync(process.execPath, [CHECKER], { encoding: 'utf8' });
 

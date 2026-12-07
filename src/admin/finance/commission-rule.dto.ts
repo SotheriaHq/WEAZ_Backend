@@ -16,14 +16,7 @@ import { MAX_COMMERCE_AMOUNT } from '../../common/pricing/commerce-amount';
 
 const MONEY = { allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 };
 
-/**
- * Writable commission-rule fields. A rate is a share of the sale (0–100%), and
- * fee bounds are NGN amounts the payout columns can hold. Cross-field rules
- * (minimum fee not above maximum, window order) belong to the commission
- * service, not to the request shape.
- */
 class CommissionRuleFieldsDto {
-  /** Empty text clears the currency (any currency). */
   @IsOptional()
   @IsString()
   @Matches(/^(?:[A-Za-z]{3})?$/)

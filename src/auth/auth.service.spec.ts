@@ -78,8 +78,6 @@ describe('AuthService', () => {
     recordAcceptedDocuments: jest.fn(),
   };
 
-  // In-memory LoginIdentifierLockout: enough of Prisma's where semantics
-  // (equality, null, lt/lte, OR) for the identifier lockout to run for real.
   const identifierRows = new Map<string, any>();
   const fieldMatches = (value: any, condition: any): boolean => {
     if (condition === null) return value === null || value === undefined;
@@ -177,8 +175,6 @@ describe('AuthService', () => {
     mockPrisma.user.findUnique.mockReset().mockResolvedValue(null);
     mockPrisma.user.findFirst.mockReset().mockResolvedValue(null);
     mockNotifications.create.mockReset().mockResolvedValue(null);
-    // validateUser claims a per-account evaluation lease (user.updateMany)
-    // and re-reads the row by id under it: serve the row findFirst serves.
     mockPrisma.user.updateMany.mockReset().mockResolvedValue({ count: 1 });
     mockPrisma.user.findUnique.mockImplementation((args: any) =>
       args?.where?.id ? mockPrisma.user.findFirst(args) : Promise.resolve(null),
@@ -312,8 +308,6 @@ describe('AuthService', () => {
       failedLoginAttempts: 1,
     });
 
-    // C04-03: the body carries no remaining-attempt count, so it is the same
-    // for real and unknown accounts (see the enumeration tests below).
     const error = await service
       .validateUser('user@example.com', 'wrong-password')
       .catch((caught) => caught);
@@ -363,7 +357,6 @@ describe('AuthService', () => {
       loginLockedUntil: null,
     });
 
-    // Status and body with the one per-request timestamp removed.
     const outcome = (error: any) => {
       const body = JSON.parse(JSON.stringify(error.getResponse()));
       if (body?.errors?.lockedUntil) body.errors.lockedUntil = '<time>';
@@ -384,7 +377,6 @@ describe('AuthService', () => {
       return signIn('user@example.com');
     };
 
-    // Compared at the public boundary, POST /auth/login (AuthService.login).
     const signIn = (email: string) =>
       service
         .login({ email, password: 'wrong' } as any, {} as any, {} as any)
@@ -400,7 +392,6 @@ describe('AuthService', () => {
       const unknown: any[] = [];
       for (let attempt = 1; attempt <= 7; attempt += 1) {
         unknown.push(await failUnknown());
-        // Let any lock run out before the next attempt, as a patient prober would.
         for (const row of identifierRows.values()) row.lockedUntil = null;
       }
 
@@ -443,7 +434,6 @@ describe('AuthService', () => {
       const unknown = await failUnknown();
 
       expect(outcome(passwordless)).toEqual(outcome(unknown));
-      // The account row is never touched; the identifier row carries the state.
       expect(mockPrisma.user.update).not.toHaveBeenCalled();
       expect(identifierRows.size).toBe(2);
     });
@@ -709,7 +699,6 @@ describe('AuthService', () => {
     });
 
     it('counts the failure from the fresh counter, not the stale snapshot', async () => {
-      // Snapshot says 0 failures; two more committed before the lease.
       mockPrisma.user.findFirst.mockResolvedValue(row);
       mockPrisma.user.findUnique.mockImplementation((args: any) =>
         Promise.resolve(

@@ -110,12 +110,6 @@ export class CustomOrderQueueService {
     const entitled = Boolean(
       agreement?.status === 'ACTIVE' && agreement.currentPeriodEnd > now,
     );
-    /*
-      No paid plan in force = the free plan (owner, Nov 2026): custom orders
-      open, ONE Active at a time. Previously such a brand could not take
-      custom orders at all, and its capacity read as Thread's two. A lapsed
-      Aru/Igwe agreement no longer lends its queue-jump either.
-    */
     const plan = entitled
       ? {
           key: tier.key as string,
@@ -125,8 +119,6 @@ export class CustomOrderQueueService {
             ['ARU', 'IGWE'].includes(tier.key) && tier.queueJumpAllowed,
         }
       : FREE_PLAN_CAPACITY;
-    // A capacity campaign raises (or lowers) PAID tiers for its window. The
-    // free plan stays at exactly one; only a per-brand admin override moves it.
     const active =
       override ??
       (plan.maxActive === null
@@ -135,8 +127,6 @@ export class CustomOrderQueueService {
             0,
             plan.maxActive + (entitled ? context.deltaActive : 0),
           ));
-    // OD-E1: an automatic login lockout neither stops intake nor holds work
-    // already in the queue; an admin suspension or a deactivation does.
     const safetyAllowed =
       brand.verificationStatus === 'APPROVED' &&
       ownerInGoodStanding(brand.owner);
@@ -178,7 +168,6 @@ export class CustomOrderQueueService {
     return cap;
   }
 
-  /** Checkout preview needs eligibility only; capacity is rechecked under lock on capture. */
   async assertIntakeForBrands(buyerId: string, brandIds: readonly string[]) {
     const ids = [...new Set(brandIds)].sort();
     if (!ids.length) return;
@@ -188,10 +177,6 @@ export class CustomOrderQueueService {
     }
     for (let offset = 0; offset < ids.length; offset += 500) {
       const batch = ids.slice(offset, offset + 500);
-      // Same rule as `capacity`: a free brand takes custom orders too (one
-      // Active at a time, enforced at admission), so intake no longer needs a
-      // paid agreement — only verification, an owner in good standing (OD-E1:
-      // a login lockout does not count against it) and no block.
       const rows = await this.prisma.$queryRaw<Array<{ id: string; ownerId: string; tierConfigured: boolean; intakeAllowed: boolean }>>(Prisma.sql`
         SELECT brand."_id" AS id, brand."ownerId", tier.key IS NOT NULL AS "tierConfigured",
           COALESCE(brand."verificationStatus" = 'APPROVED' AND ${ownerInGoodStandingSqlFor('owner')}
@@ -532,7 +517,6 @@ export class CustomOrderQueueService {
     });
   }
 
-  /** Called within every successful payment finalization transaction. */
   async admitPaid(tx: Tx, orderId: string) {
     const source = await tx.customOrder.findUniqueOrThrow({
       where: { id: orderId },
@@ -620,8 +604,6 @@ export class CustomOrderQueueService {
       where: { brandId, lane: 'ACTIVE' },
     });
     let streak = cap.brand.queuePriorityStreak;
-    // Every queue writer holds this brand's lock. Read bounded FIFO heads once;
-    // financial transitions and per-order outbox effects remain transactional.
     let up = await tx.customOrder.findFirst({ where: { brandId, lane: 'UP_NEXT' } });
     let pending: Awaited<ReturnType<typeof tx.customOrder.findMany>>[] | null = null;
     const candidateLimit = Math.min(50, Math.max(1, cap.active === null ? 50 : cap.active - active + 1));
@@ -966,7 +948,6 @@ export class CustomOrderQueueService {
     const actor = actorType ?? (source.buyerId === userId ? 'BUYER' : 'BRAND');
     await this.prisma.$transaction(
       async (tx) => {
-        // Parent capture first, then brand: matches payment finalization lock order.
         await this.lockCapture(tx, source);
         const now = await this.lockBrand(tx, source.brandId);
         const current = await loadQueueCancellationOrder(tx, id);
@@ -1335,7 +1316,6 @@ export class CustomOrderQueueService {
     return refund;
   }
 
-  /** One immutable clawback row per refund; replays converge on its source key. */
   private async recordRefundDebt(
     tx: Tx,
     brandId: string,

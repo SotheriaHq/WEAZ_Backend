@@ -1,4 +1,3 @@
-// Exact-price rehearsal uses only a newly created loopback fixture database.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -61,8 +60,6 @@ async function main() {
   tu.pathname = '/' + name;
   const admin = new Client({ connectionString: au.toString() });
   const db = new Client({ connectionString: tu.toString() });
-  // A server-ended session must surface as a rejected query, never as an
-  // unhandled 'error' event that kills the proof mid-run.
   for (const client of [admin, db]) client.on('error', () => undefined);
   let created = false,
     connected = false,
@@ -106,7 +103,6 @@ async function main() {
       ),
     );
     await installMarketEligibilityFlags((sql) => db.query(sql).then((result) => result.rows));
-    // Candidate prerequisites, not an assertion that these indexes are live.
     await db.query(`
       CREATE INDEX "Product_market_effective_price_idx" ON "Product" ("effectivePrice","_id")
         WHERE "isActive" AND "publicationStatus"='PUBLISHED' AND "deletedAt" IS NULL AND "archivedAt" IS NULL;
@@ -150,8 +146,6 @@ async function main() {
       'options',
       `${readUrl.searchParams.get('options')} -c statement_timeout=1500 -c lock_timeout=250`,
     );
-    // The same resilient pool production uses: the deadline proof below ends a
-    // session with transaction_timeout, which must never crash the process.
     prisma = new PrismaClient({
       adapter: new PrismaPg(
         createResilientPgPool(readUrl.toString(), () => undefined),
@@ -217,8 +211,6 @@ async function main() {
       ) >= 170000,
       'Deadline proof requires PostgreSQL 17+ transaction_timeout',
     );
-    // The production runner must stop the whole transaction, not only one
-    // statement. Several individually short statements cannot reset its budget.
     const deadlineStarted = performance.now();
     await assert.rejects(
       () =>
@@ -494,8 +486,6 @@ async function main() {
         onSale: true,
       });
     }
-    // Simulate a cache written before a backward wall-clock correction. Only
-    // this disposable fixture disables a trigger; live code never does.
     await db.query(
       'ALTER TABLE "Product" DISABLE TRIGGER trg_product_price_cache',
     );
@@ -541,7 +531,6 @@ async function main() {
           ? 'Product_market_effective_price_idx'
           : 'Product_market_effective_price_desc_idx';
       if (!nodes.some((node) => node['Index Name'] === expectedIndex)) {
-        // Diagnostic only: the ordered-index alternative's real cost.
         await db.query('BEGIN; SET LOCAL enable_bitmapscan = off');
         const ordered = (
           await db.query(
@@ -557,12 +546,6 @@ async function main() {
             `ordered ${ordered['Execution Time']} ms (cost ${ordered.Plan['Total Cost']})`,
         );
       }
-      // The bound must drive a market price index: either the directional one
-      // walked in order, or a bitmap over a market price index with the bound
-      // in its condition (a bounded sort). With the WP17 stored flags the
-      // planner picks the bitmap for this 40-50 band, measured faster (34 ms
-      // vs 58 ms forced ordered). What must never happen is an unbounded
-      // scan and sort of the whole catalogue, asserted below.
       const priceIndexes = [
         'Product_market_effective_price_idx',
         'Product_market_effective_price_desc_idx',

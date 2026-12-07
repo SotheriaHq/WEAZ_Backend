@@ -11,10 +11,6 @@ import {
   PHONE_INVALID_MESSAGE,
 } from '../utils/phone-number';
 
-/**
- * class-transformer: empty stays empty; valid → E.164; invalid left as-is
- * so @IsPhoneNumberField can fail with a clear message.
- */
 export function ToE164Phone(): PropertyDecorator {
   return Transform(({ value }) => {
     if (value === undefined || value === null) return value;
@@ -24,10 +20,6 @@ export function ToE164Phone(): PropertyDecorator {
   });
 }
 
-/**
- * class-validator: empty passes (pair with @IsOptional or @IsNotEmpty as needed);
- * non-empty must be a valid phone (post-transform E.164 or still-valid original).
- */
 export function IsPhoneNumberField(
   validationOptions?: ValidationOptions,
 ): PropertyDecorator {

@@ -1,23 +1,3 @@
-/**
- * FX Conversion Scaffold
- * ======================
- * Item #15: Foreign Exchange conversion for multi-currency display
- *
- * CURRENT STATUS: SCAFFOLD / PLACEHOLDER
- * This module provides infrastructure for future currency conversion.
- * Actual rates will be populated from an external FX provider.
- *
- * PLANNED INTEGRATION:
- * - Connect to FX rate provider (e.g., Open Exchange Rates, CurrencyLayer)
- * - Cache rates with configurable TTL (suggested: 1 hour)
- * - Support for real-time rate updates via Redis pub/sub
- *
- * SUPPORTED CURRENCIES (Phase 1):
- * - NGN (Nigerian Naira) - Base currency
- * - USD (US Dollar)
- * - GBP (British Pound)
- * - EUR (Euro)
- */
 
 export interface FxRates {
   base: string;
@@ -26,7 +6,6 @@ export interface FxRates {
   expiresAt: Date;
 }
 
-// Placeholder rates - will be replaced with live rates in production
 const PLACEHOLDER_RATES: Record<string, number> = {
   NGN: 1, // Base currency
   USD: 0.00065, // ~1540 NGN = 1 USD
@@ -54,21 +33,11 @@ export interface PriceDisplay {
   localEquivalent?: ConversionResult;
 }
 
-/**
- * FX Converter Service (Scaffold)
- *
- * Currently uses placeholder rates.
- * In production, this will:
- * 1. Fetch rates from external API on startup and periodically
- * 2. Cache rates in Redis for horizontal scaling
- * 3. Emit events when rates change significantly (>1%)
- */
 export class FxConverter {
   private rates: FxRates;
   private static instance: FxConverter | null = null;
 
   constructor() {
-    // Initialize with placeholder rates
     const now = new Date();
     this.rates = {
       base: 'NGN',
@@ -78,9 +47,6 @@ export class FxConverter {
     };
   }
 
-  /**
-   * Get singleton instance
-   */
   static getInstance(): FxConverter {
     if (!FxConverter.instance) {
       FxConverter.instance = new FxConverter();
@@ -88,9 +54,6 @@ export class FxConverter {
     return FxConverter.instance;
   }
 
-  /**
-   * Convert amount from one currency to another
-   */
   convert(
     amount: number,
     fromCurrency: string,
@@ -111,7 +74,6 @@ export class FxConverter {
       };
     }
 
-    // Convert to NGN first (base), then to target
     const toNgnRate = 1 / (this.rates.rates[from] || 1);
     const fromNgnRate = this.rates.rates[to] || 1;
     const finalRate = toNgnRate * fromNgnRate;
@@ -128,23 +90,14 @@ export class FxConverter {
     };
   }
 
-  /**
-   * Convert NGN price to user's preferred currency
-   */
   convertFromNgn(amountNgn: number, toCurrency: string): ConversionResult {
     return this.convert(amountNgn, 'NGN', toCurrency);
   }
 
-  /**
-   * Convert price to NGN from any currency
-   */
   convertToNgn(amount: number, fromCurrency: string): ConversionResult {
     return this.convert(amount, fromCurrency, 'NGN');
   }
 
-  /**
-   * Format price for display with optional local equivalent
-   */
   formatPrice(
     amount: number,
     currency: string,
@@ -160,7 +113,6 @@ export class FxConverter {
         maximumFractionDigits: curr === 'NGN' ? 0 : 2,
       }).format(amount);
     } catch {
-      // Fallback for unsupported currencies
       formatted = `${curr} ${amount.toLocaleString()}`;
     }
 
@@ -170,7 +122,6 @@ export class FxConverter {
       formatted,
     };
 
-    // Add local equivalent if user currency differs
     if (userCurrency && userCurrency.toUpperCase() !== curr) {
       result.localEquivalent = this.convert(amount, curr, userCurrency);
     }
@@ -178,9 +129,6 @@ export class FxConverter {
     return result;
   }
 
-  /**
-   * Format price range (e.g., for collections)
-   */
   formatPriceRange(
     minPrice: number | null,
     maxPrice: number | null,
@@ -216,7 +164,6 @@ export class FxConverter {
       formatted,
     };
 
-    // Add local equivalent
     if (userCurrency && userCurrency.toUpperCase() !== curr) {
       const minConverted = minPrice
         ? this.convert(minPrice, curr, userCurrency).convertedAmount
@@ -248,31 +195,15 @@ export class FxConverter {
     return result;
   }
 
-  /**
-   * Get current rates (for debugging/admin)
-   */
   getRates(): FxRates {
     return { ...this.rates };
   }
 
-  /**
-   * Check if rates need refresh
-   */
   needsRefresh(): boolean {
     return new Date() > this.rates.expiresAt;
   }
 
-  /**
-   * PLACEHOLDER: Refresh rates from external provider
-   * This will be implemented when FX integration is complete
-   */
   async refreshRates(): Promise<void> {
-    // TODO: Implement actual API call
-    // const response = await fetch('https://api.exchangerate-api.com/v4/latest/NGN');
-    // const data = await response.json();
-    // this.rates.rates = data.rates;
-    // this.rates.timestamp = new Date();
-    // this.rates.expiresAt = new Date(Date.now() + 3600000);
 
     console.log(
       '[FxConverter] Rate refresh not yet implemented - using placeholder rates',
@@ -282,11 +213,8 @@ export class FxConverter {
   }
 }
 
-// Export singleton getter for easy use
 export const getFxConverter = () => FxConverter.getInstance();
 
-// Export supported currencies list
 export const SUPPORTED_CURRENCIES = Object.keys(PLACEHOLDER_RATES);
 
-// Default export
 export default FxConverter;

@@ -10,7 +10,6 @@ export type StandardPaymentOrder = {
   brand: { ownerId: string; name: string };
 };
 
-/** Current receipt/placement identity for one independently captured reference. */
 export async function loadStandardPaymentOrders(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   reference: string,

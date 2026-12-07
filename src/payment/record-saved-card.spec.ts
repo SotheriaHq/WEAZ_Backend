@@ -4,15 +4,6 @@ import { plainToInstance } from 'class-transformer';
 
 import { RecordSavedCardDto } from './dto/record-saved-card.dto';
 
-/**
- * The one endpoint where a mistake means card data at rest.
- *
- * `POST /payment/saved-cards/record` exists so a buyer sees "Visa ···· 4081"
- * on their next checkout. It must be incapable of carrying the card itself —
- * not "expected not to", incapable. Two things enforce that and both are
- * pinned here: the shape has no field a PAN or CVV could arrive in, and
- * `forbidNonWhitelisted` on the controller rejects a body that invents one.
- */
 describe('RecordSavedCardDto', () => {
   const build = (payload: Record<string, unknown>) =>
     plainToInstance(RecordSavedCardDto, payload);
@@ -53,8 +44,6 @@ describe('RecordSavedCardDto', () => {
     for (const forbidden of ['cardNumber', 'pan', 'cvv', 'cvc', 'pin', 'number']) {
       expect(allowed).not.toContain(forbidden);
     }
-    // `forbidNonWhitelisted` on the controller turns an unknown key into a
-    // 400, so a caller cannot smuggle one past the shape either.
     expect(allowed.sort()).toEqual(
       ['brand', 'expMonth', 'expYear', 'last4'].sort(),
     );

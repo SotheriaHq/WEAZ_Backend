@@ -1,4 +1,3 @@
--- Add PRODUCT_UPLOAD notification type and product publish notification tracking.
 
 DO $$ BEGIN
   ALTER TYPE "NotificationType" ADD VALUE 'PRODUCT_UPLOAD';

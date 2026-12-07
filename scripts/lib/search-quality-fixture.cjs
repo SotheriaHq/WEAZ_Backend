@@ -1,5 +1,3 @@
-// Deterministic fashion catalogue for search quality and capacity proofs. Rows
-// are only ever written to a disposable database owned by the calling script.
 const { createHash } = require('node:crypto');
 const {
   DEFAULT_COLLECTION_CATEGORIES,
@@ -12,7 +10,6 @@ const fixtureId = (name) => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 };
 
-/** mulberry32: a fixed sequence, so every run measures the same catalogue. */
 function sequence(seed) {
   let state = seed >>> 0;
   return () => {
@@ -32,7 +29,6 @@ const BRANDS = [
   'Eko Street', 'Benin Royal', 'Sahel Robes', 'Nneka Knits',
 ];
 
-// "Wine" is stored as its curated canonical "Burgundy"; "Navy" is a stored value.
 const COLORS = [
   'Black', 'White', 'Red', 'Royal Blue', 'Sky Blue', 'Navy', 'Emerald Green',
   'Olive Green', 'Yellow', 'Pink', 'Purple', 'Brown', 'Gold', 'Silver',
@@ -97,7 +93,6 @@ const SIZES = {
 };
 
 const TAGS = [
-  // name, display, status, banned, alias target
   ['agbada', 'Agbada', 'APPROVED', false, null],
   ['owambe', 'Owambe', 'APPROVED', false, null],
   ['asoebi', 'Aso Ebi', 'APPROVED', false, null],
@@ -126,7 +121,6 @@ const SYNONYMS = [
   ['BRAND_ALIAS', 'bisi', 'bisi bespoke'],
 ];
 
-/** Uniquely named products; several carry attribute words they do not have. */
 const NAMED = [
   ['Midnight Owambe Robe', 'kaftans', 'long-kaftan', 'Navy', 'FEMALE', 'silk', 62000],
   ['Eko Sunrise Kaftan', 'kaftans', 'casual-kaftan', 'Yellow', 'FEMALE', 'cotton', 38000],
@@ -163,7 +157,6 @@ function taxonomyRows() {
     isActive: true,
     aliases: [],
   }));
-  // A proposed category: products keep it, the public never does.
   categories.push({
     id: fixtureId('category:pending-raincoats'),
     slug: 'pending-raincoats',
@@ -207,7 +200,6 @@ function taxonomyRows() {
   return { categories, types, dimensions };
 }
 
-/** @param {number} count total products, including the named ones. */
 function buildCatalogue(count) {
   const random = sequence(20261125);
   const pick = (values) => values[Math.floor(random() * values.length)];
@@ -244,7 +236,6 @@ function buildCatalogue(count) {
     totalStock: 6,
     viewsCount: 0,
     materials: null,
-    // Spread over 200 days so newest and freshness have a real order.
     ageHours: ((index * 37) % 4800) + 1,
   });
   NAMED.forEach(([name, category, type, color, gender, fabric, price], index) => {
@@ -347,7 +338,6 @@ function buildCatalogue(count) {
       product.categoryId = fixtureId('category:pending-raincoats');
       product.categoryTypeId = null;
     }
-    // Extremely viewed items never outrank a better textual match.
     if (index % 250 === 0) product.viewsCount = 1_000_000;
     const attributes = [
       ['fabric', fabric],
@@ -374,7 +364,6 @@ const chunk = (rows, size) =>
     rows.slice(index * size, (index + 1) * size),
   );
 
-/** Writes the catalogue through set-based inserts on the given pg client. */
 async function seedCatalogue(db, count) {
   const catalogue = buildCatalogue(count);
   const insert = async (rows, sql) => {

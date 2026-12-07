@@ -1,26 +1,3 @@
-/**
- * What a brand owes ARU, and how it gets paid back.
- *
- * The platform refunds a shopper the moment a refund is due. It does not wait
- * for the brand to have the money, and it does not ask the shopper to chase
- * anyone. Where the brand had already been paid for that order, ARU is out of
- * pocket and the brand carries a debt.
- *
- * One number decides it: the brand's position in its settlement currency
- * (`loadBrandPosition`) — released earnings net of refunds, minus payouts,
- * minus manual debits and chargebacks, plus manual credits. A refund removes
- * its released money from that position once; the REFUND_CLAWBACK row records
- * why, so a brand can be shown WHAT it owes and WHY. Debt is the negative part
- * of the position. Recovery is automatic and oldest-first: whenever later
- * earnings lift the position, the oldest recorded debts are marked paid down,
- * with a statement line per payment.
- *
- * A brand carrying a debt must acknowledge it in words before accepting new
- * custom work — see `assertCustomOrderAcceptanceAllowed`.
- *
- * Lock order: callers that also hold order/escrow/refund rows take those
- * first; this service takes the Brand row, then debt rows (oldest first).
- */
 import {
   BadRequestException,
   Injectable,
@@ -42,13 +19,11 @@ import {
   loadBrandPosition,
 } from './brand-position-query';
 
-/** Statuses that still take money out of what a brand can withdraw. */
 const ACTIVE_DEBT_STATUSES: BrandBalanceAdjustmentStatus[] = [
   BrandBalanceAdjustmentStatus.OUTSTANDING,
   BrandBalanceAdjustmentStatus.PARTIALLY_RECOVERED,
 ];
 
-/** Adjustment types that are money the brand owes (credits are not debts). */
 const DEBT_TYPES: BrandBalanceAdjustmentType[] = [
   BrandBalanceAdjustmentType.REFUND_CLAWBACK,
   BrandBalanceAdjustmentType.CHARGEBACK,
@@ -58,12 +33,9 @@ const DEBT_TYPES: BrandBalanceAdjustmentType[] = [
 const ANNOUNCE_BATCH = 50;
 
 export type BrandDebtSnapshot = {
-  /** Total still owed: the negative part of the brand's position. */
   outstanding: number;
   currency: string;
-  /** How many separate recorded debts are still open. */
   count: number;
-  /** The oldest unpaid one, which is what recovery hits first. */
   oldestAt: Date | null;
   inDebt: boolean;
 };
@@ -80,33 +52,20 @@ export class BrandBalanceService {
 
   constructor(
     private readonly prisma: PrismaService,
-    // Optional so finance can be constructed in isolation (and in tests)
-    // without dragging the notification stack in behind it.
     @Optional()
     private readonly notifications?: NotificationsService,
   ) {}
 
-  /** What this brand owes right now. Cheap enough to call on an accept screen. */
   async getDebtSnapshot(brandId: string): Promise<BrandDebtSnapshot> {
     return (await loadBrandDebtContext(this.prisma, brandId)).snapshot;
   }
 
-  /** Serializes every money command for one brand. */
   async lockBrand(tx: Prisma.TransactionClient, brandId: string) {
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "_id" AS id FROM "Brand" WHERE "_id" = ${brandId}::uuid FOR NO KEY UPDATE`;
     if (!rows.length) throw new BadRequestException('Brand not found');
   }
 
-  /**
-   * Record a debt (or a manual credit). Called when the platform has refunded
-   * money the brand was already paid, so the brand's own balance has to answer
-   * for it.
-   *
-   * Exactly once per `sourceKey`: a refund retried, or a webhook delivered
-   * twice, must not bill the brand twice for the same money. The key is
-   * enforced by a unique index, so concurrent callers converge on one row.
-   */
   async raiseAdjustment(
     tx: Prisma.TransactionClient,
     params: {
@@ -141,8 +100,6 @@ export class BrandBalanceService {
       throw new BadRequestException(
         'An adjustment can reference only one order',
       );
-    // Parent facts precede Brand/debt locks, including manual adjustments. A
-    // later FK check must not invert an order → Brand money command's locks.
     if (params.orderId) {
       const rows = await tx.$queryRaw<
         Array<{ brandId: string }>
@@ -169,7 +126,6 @@ export class BrandBalanceService {
       orderId: params.orderId ?? null,
       createdById: params.createdById ?? null,
       sourceKey: params.sourceKey ?? null,
-      // A credit is applied in full the moment it exists.
       ...(isCredit
         ? {
             status: BrandBalanceAdjustmentStatus.RECOVERED,
@@ -236,11 +192,6 @@ export class BrandBalanceService {
     return { id: row.id };
   }
 
-  /**
-   * Mark recorded debts paid down, oldest first, until what they say is still
-   * owed equals what the position says is owed. Idempotent; the caller already
-   * holds (or this takes) the Brand lock, so concurrent recoveries serialize.
-   */
   async reconcileRecoveries(
     tx: Prisma.TransactionClient,
     brandId: string,
@@ -303,7 +254,6 @@ export class BrandBalanceService {
           currency,
           orderId: source.orderId ?? null,
           customOrderId: source.customOrderId ?? null,
-          // Later earnings, or earnings not yet withdrawn when the refund came.
           note: source.note ?? 'Settled from the brand balance',
         },
       });
@@ -311,12 +261,6 @@ export class BrandBalanceService {
     return { recovered, outstanding: owed };
   }
 
-  /**
-   * How much of a release may be paid out now: never more than the brand's
-   * position, so earnings settle any debt before anything becomes payable.
-   * Partial payment is the normal case — a brand owing ₦40,000 who earns
-   * ₦15,000 pays down ₦15,000 and keeps nothing.
-   */
   async payableFromRelease(
     tx: Prisma.TransactionClient,
     params: { brandId: string; amount: Amount; currency?: string },
@@ -329,11 +273,6 @@ export class BrandBalanceService {
     return { payable: capped, withheld: amount.minus(capped) };
   }
 
-  /**
-   * Tell brand owners about committed balance changes. Runs after commit, so a
-   * rolled-back refund never produces a notice; keyed by the row id, so a
-   * repeated sweep or two processes never send one twice.
-   */
   @Cron(CronExpression.EVERY_MINUTE)
   async announcePending(): Promise<number> {
     if (!this.notifications || this.announcing) return 0;
@@ -442,16 +381,6 @@ export class BrandBalanceService {
     }
   }
 
-  /**
-   * A brand in debt may not accept custom work without saying it understands
-   * what the earnings will be used for.
-   *
-   * Custom orders are where this bites: the shopper has already paid, the brand
-   * is about to commit weeks of work, and if the money then silently disappears
-   * into a debt nobody mentioned, that is a dispute of its own making. The
-   * acknowledgement is per order, not per account, because the amount owed
-   * changes and the brand should be agreeing to a number they were shown.
-   */
   assertCustomOrderAcceptanceAllowed(params: {
     debt: BrandDebtSnapshot;
     acknowledgedAt?: Date | null;
@@ -461,11 +390,6 @@ export class BrandBalanceService {
     throw new BadRequestException('CUSTOM_ORDER_BRAND_DEBT_ACK_REQUIRED');
   }
 
-  /**
-   * The brand's statement: every debt, what has been paid off it, and by which
-   * order. This is what a finance screen renders — a single negative figure is
-   * not something anyone can act on or argue with.
-   */
   async getStatement(brandId: string, options?: { limit?: number }) {
     const take = Math.min(Math.max(options?.limit ?? 50, 1), 200);
     const [adjustments, snapshot] = await Promise.all([

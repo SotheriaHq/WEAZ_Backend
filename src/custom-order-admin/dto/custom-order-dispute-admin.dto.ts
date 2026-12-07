@@ -35,7 +35,6 @@ export class QueryDisputeQueueDto {
   @IsEnum(CustomOrderDisputeStatus)
   status?: CustomOrderDisputeStatus;
 
-  /** How a handler triages their own queue. */
   @IsOptional()
   @IsEnum(['unclaimed', 'mine', 'others', 'overdue'] as never)
   ownership?: 'unclaimed' | 'mine' | 'others' | 'overdue';
@@ -50,13 +49,6 @@ export class QueryDisputeQueueDto {
   search?: string;
 }
 
-/**
- * Handing a dispute on.
- *
- * A successor is required, not optional: there is no way to simply put a case
- * down. The reason is required too — a SuperAdmin is being asked to approve
- * this, and "no reason given" is not something they can weigh.
- */
 export class RequestDisputeHandoverDto {
   @IsUUID()
   successorAdminId!: string;
@@ -86,11 +78,6 @@ export class ProposeDisputeResolutionDto {
   @MaxLength(2000)
   note?: string;
 
-  /**
-   * Only for MEDIATED_EXTENSION. Bounded here as a first line of defence; the
-   * real test is against the order's remaining budget in the policy, because
-   * the per-request cap is not the only limit that applies.
-   */
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -98,7 +85,6 @@ export class ProposeDisputeResolutionDto {
   @Max(3)
   extraDays?: number;
 
-  /** Only for PARTIAL_REFUND. */
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
@@ -106,7 +92,6 @@ export class ProposeDisputeResolutionDto {
   refundAmount?: number;
 }
 
-/** A party's answer to a proposed resolution. */
 export class RespondToDisputeProposalDto {
   @IsBoolean()
   accept!: boolean;

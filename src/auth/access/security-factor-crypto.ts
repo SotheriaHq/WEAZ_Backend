@@ -38,7 +38,6 @@ export function decryptFactor(config: ConfigService, userId: string, factorId: s
   } catch { throw new ServiceUnavailableException('Stronger authentication is temporarily unavailable'); }
 }
 
-/** Stable JSON without materializing attacker-controlled property names. */
 function canonical(value: unknown, seen: Set<object>, depth: number): string {
   if (depth > 20) throw new BadRequestException('Action is too complex to authorize');
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);

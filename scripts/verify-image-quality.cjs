@@ -39,8 +39,6 @@ async function main() {
         variant.width <= probe.width && variant.height <= probe.height,
         'no enlargement',
       );
-      // Compare compression at the same intended display size. Deliberate
-      // thumbnail resizing is reported as dimensions, not called codec loss.
       const reference = await sharp(source)
         .rotate()
         .withIccProfile('srgb')
@@ -102,7 +100,6 @@ async function main() {
     36,
     'all six sizes and both formats must be checked',
   );
-  // A grossly damaged output must not pass because of a broken metric.
   const control = fixture('weave', 64, 64);
   assert(metrics(control.pixels, control.pixels, 64, 64, 3).rgbSsim8x8 === 1);
   assert(

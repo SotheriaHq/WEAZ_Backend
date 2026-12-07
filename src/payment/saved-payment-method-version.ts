@@ -2,7 +2,6 @@ import { createHash } from 'crypto';
 import type { Prisma, SavedPaymentMethod } from '@prisma/client';
 import { ConflictException } from '@nestjs/common';
 
-/** Excludes last-used bookkeeping; includes the credential and its usable identity. */
 export function savedPaymentMethodVersion(
   card: Pick<
     SavedPaymentMethod,

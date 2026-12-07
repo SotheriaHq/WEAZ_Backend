@@ -100,7 +100,6 @@ describe('catalogue read admission', () => {
     const { tx, transaction, service } = fixture();
     await expect(
       service.run(async () => {
-        // One setup round trip: isolation, read-only mode and both limits.
         expect(tx.$executeRaw).not.toHaveBeenCalled();
         expect(tx.$queryRaw).not.toHaveBeenCalled();
         expect(tx.$executeRawUnsafe.mock.calls).toEqual([
@@ -111,7 +110,6 @@ describe('catalogue read admission', () => {
         return ['result'];
       }),
     ).resolves.toEqual(['result']);
-    // No isolationLevel option: the adapter would send it as another trip.
     expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
       maxWait: 250,
       timeout: 2000,
@@ -240,7 +238,6 @@ describe('catalogue read admission', () => {
           meta: databaseCode ? { code: databaseCode } : undefined,
         },
       );
-      // A closed server connection (P1017) is retried once before it maps.
       for (let i = 0; i < (code === 'P1017' ? 2 : 1); i++)
         transaction.mockRejectedValueOnce(failure);
       await expect(service.run(async () => null)).rejects.toMatchObject({

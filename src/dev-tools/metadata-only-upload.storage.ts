@@ -1,7 +1,6 @@
 import type { StorageEngine } from 'multer';
 import { Writable, pipeline } from 'node:stream';
 
-/** Diagnostics use file metadata only. Never buffer or persist uploaded bytes. */
 export const metadataOnlyUploadStorage: StorageEngine = {
   _handleFile(_request, file, done) {
     let size = 0;

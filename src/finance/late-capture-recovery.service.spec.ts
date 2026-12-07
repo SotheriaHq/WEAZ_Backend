@@ -381,18 +381,15 @@ describe('LateCaptureRecoveryService (CYCLE-B-REV-05)', () => {
     const failed = await h.service.initiateRefund('TH-UC-LATE-1', 'admin-1');
     expect(failed.status).toBe(LateCaptureRecoveryStatus.REFUND_FAILED);
 
-    // Retry allowed after definitive non-submission failure; now hits uncertain timeout -> REFUND_AMBIGUOUS
     const ambiguous = await h.service.initiateRefund('TH-UC-LATE-1', 'admin-1');
     expect(ambiguous.status).toBe(LateCaptureRecoveryStatus.REFUND_AMBIGUOUS);
     expect(h.alerts.some((a) => a.create?.severity === 'CRITICAL')).toBe(true);
 
-    // Blind resubmit is blocked in REFUND_AMBIGUOUS
     await expect(h.service.initiateRefund('TH-UC-LATE-1', 'admin-1')).rejects.toThrow(
       'LATE_CAPTURE_REFUND_BLOCKED_IN_STATE_REFUND_AMBIGUOUS',
     );
     expect(h.provider.submit).toHaveBeenCalledTimes(2);
 
-    // Poll resolves via findMatching cleanly without another submit
     const recovered = await h.service.pollRefund('TH-UC-LATE-1', 'admin-1');
     expect(recovered.status).toBe(LateCaptureRecoveryStatus.REFUNDED);
     expect(h.provider.submit).toHaveBeenCalledTimes(2);

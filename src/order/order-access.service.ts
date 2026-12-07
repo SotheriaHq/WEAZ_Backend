@@ -38,10 +38,6 @@ export class OrderAccessService {
     }
   }
 
-  /**
-   * When pathBrandIdOrOwnerId is provided, the order must belong to that brand
-   * (after resolving Brand UUID or owner user id). Prevents path/target drift.
-   */
   private async resolveAndMatchOrderBrand(
     orderId: string,
     pathBrandIdOrOwnerId?: string,

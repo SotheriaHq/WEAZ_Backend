@@ -69,8 +69,6 @@ export class AdaptiveAccessInterceptor implements NestInterceptor {
       throw new UnauthorizedException('Sign in again to secure this session');
     if (requiredRoles !== undefined && !requiredRoles.includes(principal.role))
       throw new ForbiddenException('The current account role cannot perform this action');
-    // A Studio child cannot satisfy a challenge belonging to its phone.
-    // Check before even ordinary account mutations or child MFA endpoints.
     if (principal.securitySession.parentSessionId) {
       await this.prisma.$transaction(tx => lockCurrentSecurityActor(tx, {
         id: principal.id, sid: principal.sid, authVersion: principal.authVersion, role: principal.role,
@@ -89,11 +87,7 @@ export class AdaptiveAccessInterceptor implements NestInterceptor {
       return guardContentReadResponse(stream, this.prisma, () => this.access.revalidateRead(operation), request,
         context.switchToHttp().getResponse());
     };
-    // Public detail routes can include optional-auth private content. Their
-    // domain witnesses and authenticated actor must survive to delivery too.
     if (isPublic) return readResponse(() => next.handle(), { scope: 'SELF', sensitivity: 'ACCOUNT', action: 'account.access' });
-    // Bootstrap and challenge verification stay reachable while challenged.
-    // Adding another factor requires a new action approval, selected using server state.
     let enrolledMfa = false;
     if (route.startsWith('/auth/security/mfa') && requiredAdminPermissions.length === 0) {
       const begin =

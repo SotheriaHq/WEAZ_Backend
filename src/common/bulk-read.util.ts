@@ -1,4 +1,3 @@
-/** Bound SQL parameter counts and database pressure while hydrating a result set. */
 export async function loadByIds<T extends { id: string }>(
   ids: readonly string[],
   read: (ids: string[]) => Promise<T[]>,

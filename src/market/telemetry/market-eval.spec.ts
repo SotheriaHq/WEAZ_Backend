@@ -33,7 +33,6 @@ describe('market offline evaluation metrics', () => {
     const flipped = ndcgAtK(['open', 'cart', 'buy'], relevance, 3)!;
     expect(flipped).toBeGreaterThan(0);
     expect(flipped).toBeLessThan(1);
-    // Exponential gain: (2^1-1)/1 + (2^3-1)/log2(3) + (2^4-1)/2 over the ideal.
     const ideal = 15 + 7 / Math.log2(3) + 1 / 2;
     expect(flipped).toBeCloseTo((1 + 7 / Math.log2(3) + 15 / 2) / ideal, 12);
   });
@@ -57,7 +56,6 @@ describe('market offline evaluation metrics', () => {
   });
 
   it('gini counts unshown members, so a monopoly is concentrated, not even', () => {
-    // One of 20 eligible members takes everything: 1 - 1/20.
     expect(gini([...Array(19).fill(0), 50])).toBeCloseTo(0.95, 12);
     expect(gini([0, 0, 7])).toBeCloseTo(2 / 3, 12);
     expect(gini([5, 0, 5, 0])).toBeCloseTo(0.5, 12);

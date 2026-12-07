@@ -44,7 +44,6 @@ export class CommentsService {
     this.logger.warn(
       'Deprecated CommentsService.create called; prefer CommentsV2Service for POST target',
     );
-    // Check if post exists
     const post = await this.prisma.post.findUnique({
       where: { id: postId },
     });
@@ -179,7 +178,6 @@ export class CommentsService {
     });
   }
 
-  // Toggle reaction (THREAD/DISLIKE) on a comment
   async toggleReaction(
     commentId: string,
     userId: string,
@@ -209,25 +207,21 @@ export class CommentsService {
 
       if (existing) {
         if (existing.type === type) {
-          // Remove reaction (toggle off)
           await tx.commentReaction.delete({
             where: { id: existing.id },
           });
         } else {
-          // Switch reaction type
           await tx.commentReaction.update({
             where: { id: existing.id },
             data: { type },
           });
         }
       } else {
-        // Create reaction
         await tx.commentReaction.create({
           data: { id: uuidv4(), commentId, userId, type },
         });
       }
 
-      // Return counts
       const [threads, dislikes] = await Promise.all([
         tx.commentReaction.count({
           where: { commentId, type: ReactionType.THREAD },
@@ -241,7 +235,6 @@ export class CommentsService {
     }));
   }
 
-  // Get users who reacted to a comment (latest N)
   async getReactions(commentId: string, limit = 20) {
     this.logger.warn(
       'Deprecated CommentsService.getReactions called; prefer CommentsV2Service for POST target',

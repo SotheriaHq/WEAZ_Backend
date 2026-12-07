@@ -1,22 +1,15 @@
--- DropForeignKey
 ALTER TABLE "User" DROP CONSTRAINT "User_bannerImageId_fkey";
 
--- DropForeignKey
 ALTER TABLE "User" DROP CONSTRAINT "User_profileImageId_fkey";
 
--- DropIndex
 DROP INDEX "User_cacNumber_key";
 
--- DropIndex
 DROP INDEX "User_ceoNin_key";
 
--- DropIndex
 DROP INDEX "User_industriNumber_key";
 
--- DropIndex
 DROP INDEX "User_tin_key";
 
--- AlterTable
 ALTER TABLE "User" DROP COLUMN "address",
 DROP COLUMN "bannerImage",
 DROP COLUMN "bannerImageId",

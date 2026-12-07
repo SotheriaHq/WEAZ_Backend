@@ -183,8 +183,6 @@ export class ReportCustomOrderIssueDto {
 }
 
 export class RespondToCustomOrderDisputeDto {
-  // The brand's single, structured response to an admin-adjudicated dispute.
-  // Brands may submit this exactly once; it is read-only to them afterward.
   @IsString()
   @MinLength(5)
   @MaxLength(2000)
@@ -208,14 +206,9 @@ export class RespondToCustomOrderExtensionDto {
   @IsOptional()
   @IsInt()
   @Min(1)
-  // Policy cap: no single grant exceeds three days (EXTENSION_POLICY).
   @Max(3)
   counterDays?: number;
 
-  /**
-   * Optional on purpose. Requiring a reason to decline is a way of discouraging
-   * declining, and the shopper already has the harder job in this exchange.
-   */
   @IsOptional()
   @IsString()
   @MaxLength(500)
@@ -223,7 +216,6 @@ export class RespondToCustomOrderExtensionDto {
 }
 
 export class CloseCustomOrderDisputeDto {
-  /** Optional. "It arrived, I'm happy" does not need to be justified. */
   @IsOptional()
   @IsString()
   @MaxLength(500)
@@ -236,14 +228,6 @@ export class AcceptCustomOrderDto {
   @MaxLength(500)
   note?: string;
 
-  /**
-   * Required only when the brand owes ARU money.
-   *
-   * Accepting then means agreeing that this order's earnings are applied to the
-   * debt before anything becomes payable. The API refuses the acceptance
-   * without it (`CUSTOM_ORDER_BRAND_DEBT_ACK_REQUIRED`), so a client that
-   * forgets to show the notice cannot quietly skip the agreement.
-   */
   @IsOptional()
   @Transform(({ obj, key }) => obj[key])
   @IsBoolean()
@@ -266,8 +250,6 @@ export class CreateCustomOrderExtensionRequestDto {
 
   @IsInt()
   @Min(1)
-  // Policy cap: three days per request, six per order, two requests maximum.
-  // The remaining budget is re-checked in `assertExtensionRequestAllowed`.
   @Max(3)
   requestedExtraDays: number;
 

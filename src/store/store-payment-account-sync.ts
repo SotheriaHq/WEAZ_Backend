@@ -65,7 +65,6 @@ const sharedBank = () =>
       'This payout bank account cannot be assigned to this brand. Use a different bank account.',
   });
 
-/** Stable identity is deliberately separate from rotatable ciphertext keys. */
 export class StoreBankIdentity {
   readonly keyId: string;
   private readonly key: Buffer;
@@ -103,7 +102,6 @@ export class StoreBankIdentity {
   }
 }
 
-/** Durable admission, purpose-specific provider execution, then fenced outcome recording. */
 export class StorePaymentAccountSynchronizer {
   private readonly identity: StoreBankIdentity;
   constructor(
@@ -252,8 +250,6 @@ export class StorePaymentAccountSynchronizer {
             'The bank details differ from the approved action',
           );
       }
-      // One indexed gate avoids scanning every brand on every setup request.
-      // Shared readers can admit concurrently; preparation takes the exclusive lock.
       const [identityState] = await tx.$queryRaw<
         Array<{ keyId: string | null; ready: boolean }>
       >`
@@ -276,7 +272,6 @@ export class StorePaymentAccountSynchronizer {
           current.bankClaimFingerprint !== fingerprint || command.previous?.subaccountCode || command.previous?.recipientCode) {
           throw new ConflictException('Previous payout account requires migration review.');
         }
-        // The archive and the admitted command commit together. Retries preserve the first snapshot.
         await tx.paystackDestinationHistory.createMany({ skipDuplicates: true, data: [{
           brandId: current.brandId, merchantId: current.paystackMerchantId, providerEnvironment: current.paystackEnvironment,
           accountUpdatedAt: current.updatedAt, subaccountCode: current.subaccountCode, subaccountId: current.subaccountId,
@@ -341,7 +336,6 @@ export class StorePaymentAccountSynchronizer {
     });
   }
 
-  /** Only the already admitted immutable command may survive the initiating HTTP authority. */
   private fenced<T>(
     row: StorePaymentAccountSync,
     work: (
@@ -393,7 +387,6 @@ export class StorePaymentAccountSynchronizer {
     row: StorePaymentAccountSync,
     command: PaymentAccountCommand,
   ) {
-    // A create with a lost response is never blindly repeated. Metadata gives this attempt its own identity.
     const from = encodeURIComponent(
       new Date(row.createdAt.getTime() - 300_000).toISOString(),
     );
@@ -448,7 +441,6 @@ export class StorePaymentAccountSynchronizer {
     encryptAccountNumber: (value: string) => string,
   ) {
     let row = await this.admit(command);
-    // All provider input comes from authenticated, persisted ciphertext, not a mutable request closure.
     const saved = this.unseal<PaymentAccountCommand>(
       row,
       'command',
@@ -628,8 +620,6 @@ export class StorePaymentAccountSynchronizer {
           throw pending();
         const sameMerchantAccount = account?.paystackMerchantId === paystackMerchant() ? account : null;
         if (account && !sameMerchantAccount && (!subaccount || !recipient)) throw pending();
-        // A new bank fingerprint opens a new destination revision and supersedes the old
-        // ownership proof in this same locked transaction. Synchronization status stays separate.
         const destinationRevision = await openDestinationRevision(tx, {
           brandId: saved.brandId,
           bankFingerprint: current.bankFingerprint,
@@ -748,8 +738,6 @@ export class StorePaymentAccountSynchronizer {
       });
       return result;
     } catch (error) {
-      // Never delete a "new" recipient: Paystack may have returned an existing one.
-      // Retain the bank reservation and durable command for reconciliation, even after logout.
       await this.fenced(row, async (tx, current, now) => {
         const beforeMutation = current.stage === 'ADMITTED';
         await tx.storePaymentAccountSync.update({
@@ -790,7 +778,6 @@ export class StorePaymentAccountSynchronizer {
       throw new ForbiddenException(
         'Recipient retirement is a background operation',
       );
-    // Filter before LIMIT: pending payouts must not starve unrelated eligible retirements.
     const candidates = await this.prisma.$queryRaw<
       Array<{
         id: string;
@@ -874,7 +861,6 @@ export class StorePaymentAccountSynchronizer {
         if (remote && remote.recipient_code !== candidate.recipientCode)
           throw pending();
         if (remote?.active === true && remote.is_deleted !== true) {
-          // A lookup is an await boundary: recheck the exact admitted retirement before deletion.
           const stillOwned = await this.prisma.$transaction(async (tx) => {
             await this.lockBrand(tx, candidate.brandId);
             const current = await tx.storePayoutRecipientRetirement.findFirst({

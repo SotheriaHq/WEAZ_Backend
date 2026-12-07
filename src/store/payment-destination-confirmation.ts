@@ -1,10 +1,5 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 
-/**
- * Proof that the brand looked up and saw one exact destination before saving it.
- * Binds brand, bank, account number and the provider holder name for 15 minutes.
- * It proves deliberate confirmation of a lookup, never ownership of the account.
- */
 export const DESTINATION_CONFIRMATION_TTL_MS = 15 * 60 * 1000;
 const VERSION = 'v1';
 const MAX_TOKEN_LENGTH = 2048;
@@ -35,7 +30,6 @@ function mac(key: Buffer, destination: Destination, expiresAt: number, encodedNa
     .digest('base64url');
 }
 
-/** Derives a purpose-bound key so the token never shares a key with stored ciphertext. */
 export function destinationConfirmationKey(storeSecretKey: Buffer): Buffer {
   return createHmac('sha256', storeSecretKey)
     .update('aru:payout-destination-confirmation-key:v1')
@@ -57,7 +51,6 @@ export function issueDestinationConfirmation(
   };
 }
 
-/** Returns the confirmed holder name, or null for any malformed, foreign, altered or expired token. */
 export function verifyDestinationConfirmation(
   key: Buffer,
   token: unknown,

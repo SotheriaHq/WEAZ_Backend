@@ -64,7 +64,6 @@ describe('resolution options', () => {
 
     expect(mediated).toBeDefined();
     expect(mediated!.blockedReason).toBeUndefined();
-    // It is the shopper's to give — they already refused once.
     expect(mediated!.consentFrom).toBe(DisputeConsentParty.BUYER);
   });
 
@@ -93,10 +92,6 @@ describe('resolution options', () => {
     expect(mediated.blockedReason).toBeTruthy();
   });
 
-  /**
-   * The dispute path must not become an unlimited-time back door — the same
-   * rule `DISPUTE_RESPONSE_CANNOT_MOVE_DATES` states for brand responses.
-   */
   it('caps agreed days at what is left of the order budget', () => {
     const partlySpent = context({ totalExtensionDaysGranted: 5 });
     expect(remainingExtensionDays(partlySpent)).toBe(1);
@@ -127,7 +122,6 @@ describe('resolution options', () => {
         (o) => o.resolution === CustomOrderDisputeResolution.MEDIATED_EXTENSION,
       ),
     ).toBe(false);
-    // But a remake is exactly the remedy for a garment that arrived wrong.
     expect(
       options.some((o) => o.resolution === CustomOrderDisputeResolution.REMAKE),
     ).toBe(true);
@@ -142,11 +136,6 @@ describe('resolution options', () => {
     ).toThrow(BadRequestException);
   });
 
-  /**
-   * A refund costs the brand money they have not earned, which the platform is
-   * entitled to impose. Extra time is the shopper's to give. The split matters:
-   * it is why one is a proposal and the other is a decision.
-   */
   it('imposes refunds but proposes agreements', () => {
     expect(consentPartyFor(CustomOrderDisputeResolution.FULL_REFUND)).toBeNull();
     expect(consentPartyFor(CustomOrderDisputeResolution.CANCEL_AND_REFUND)).toBeNull();
@@ -190,7 +179,6 @@ describe('ownership', () => {
     ).not.toThrow();
   });
 
-  /** Ownership can be handed on; it cannot be put down. */
   it('requires the requester to hold the dispute and to name someone else', () => {
     const held = ownership({ claimedByAdminId: ADMIN_A });
 
@@ -245,7 +233,6 @@ describe('consent', () => {
   });
 
   it('ignores the party it does not bind', () => {
-    // A brand agreeing does not settle a proposal that only the buyer can accept.
     expect(
       evaluateConsent({
         ...base,
@@ -273,7 +260,6 @@ describe('consent', () => {
     ).toBe('ACCEPTED');
   });
 
-  /** One refusal ends it — there is no partial agreement worth applying. */
   it('ends on the first decline without waiting for the other party', () => {
     expect(
       evaluateConsent({

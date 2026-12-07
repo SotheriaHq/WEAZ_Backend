@@ -1,7 +1,3 @@
-/**
- * Script to set sale prices on a collection for testing
- * Run with: node set_sale_prices.js
- */
 
 const { PrismaClient } = require('@prisma/client');
 

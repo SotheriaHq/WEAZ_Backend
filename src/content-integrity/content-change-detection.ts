@@ -1,39 +1,13 @@
 import { createHash } from 'crypto';
 import { ContentReviewReasonCode } from '@prisma/client';
 
-/**
- * Change detection for the review queue.
- *
- * A reviewer asks a brand to fix something. Until now nothing checked that the
- * brand fixed anything — republishing an untouched item put it straight back in
- * the queue as new work, and the reviewer had no way to tell.
- *
- * The rule this module enforces: while a change request is open, a resubmission
- * must actually change the thing that was asked about.
- *
- * Everything here is a pure function of two snapshots so it can be tested
- * without a database, and so the same comparison drives both the gate (did they
- * change it?) and the reviewer's summary (what did they change?).
- */
 
-/**
- * What the reviewer can actually see, and nothing else.
- *
- * That boundary is deliberate and is what makes the rule explainable to a
- * brand: if the review drawer shows it, it is in the snapshot; if it does not —
- * internal timestamps, draft versions, view counts — it is not, and touching it
- * cannot be used to slip past the gate.
- */
 export type ReviewableSnapshot = {
   title: string;
   description: string;
-  /** MALE | FEMALE | EVERYBODY. Reviewed as metadata correctness. */
   audience: string;
-  /** Ordered `slot:fileUploadId`. Order matters — the reviewer sees a sequence. */
   mediaOrder: string[];
-  /** Sorted unique fileUploadIds. Order-independent, so a reshuffle is not a "new image". */
   mediaIds: string[];
-  /** Sorted required slots that are present. */
   filledRequiredSlots: string[];
 };
 
@@ -44,17 +18,10 @@ export type ChangeRequirement =
   | 'METADATA_EDITED'
   | 'ANYTHING';
 
-/**
- * Each reason code names what the reviewer objected to, so each one implies a
- * specific, checkable repair. Where a code implies nothing specific it falls
- * back to ANYTHING, which still blocks a byte-identical resubmission.
- */
 export const REQUIRED_CHANGE_BY_REASON: Record<
   ContentReviewReasonCode,
   ChangeRequirement
 > = {
-  // The complaint is about the images themselves, so a different image is the
-  // only thing that can answer it. Reordering the same photos cannot.
   [ContentReviewReasonCode.POOR_IMAGE_QUALITY]: 'MEDIA_REPLACED',
   [ContentReviewReasonCode.DUPLICATE_ANGLE]: 'MEDIA_REPLACED',
   [ContentReviewReasonCode.MODEL_FABRIC_MISMATCH]: 'MEDIA_REPLACED',
@@ -63,19 +30,14 @@ export const REQUIRED_CHANGE_BY_REASON: Record<
   [ContentReviewReasonCode.INTELLECTUAL_PROPERTY_OR_BRAND_MISUSE]:
     'MEDIA_REPLACED',
 
-  // A named, countable requirement: the four required views must be present.
   [ContentReviewReasonCode.MISSING_REQUIRED_VIEW]: 'REQUIRED_SLOTS_FILLED',
 
-  // The words are wrong.
   [ContentReviewReasonCode.UNSAFE_OR_FALSE_CLAIM]: 'TEXT_EDITED',
   [ContentReviewReasonCode.NOT_A_PRODUCT_OR_DESIGN_LISTING]: 'TEXT_EDITED',
 
-  // Title, description or audience — the metadata the listing is filed under.
   [ContentReviewReasonCode.WRONG_CATEGORY_OR_METADATA_MISMATCH]:
     'METADATA_EDITED',
 
-  // Free text. We cannot read the reviewer's note, so we can only insist that
-  // something the reviewer can see is different.
   [ContentReviewReasonCode.OTHER]: 'ANYTHING',
 };
 
@@ -101,7 +63,6 @@ export function buildSnapshot(input: {
   title?: unknown;
   description?: unknown;
   audience?: unknown;
-  /** Media in display order. */
   media: Array<{ fileUploadId?: string | null; viewSlot?: string | null }>;
   requiredSlots: readonly string[];
 }): ReviewableSnapshot {
@@ -127,11 +88,6 @@ export function buildSnapshot(input: {
   };
 }
 
-/**
- * Stable hash of everything the reviewer sees. Key order is fixed by the
- * literal below rather than by `Object.keys`, so the same content always
- * produces the same digest across processes and Node versions.
- */
 export function fingerprintSnapshot(snapshot: ReviewableSnapshot): string {
   const canonical = JSON.stringify([
     snapshot.title,
@@ -147,13 +103,6 @@ export function fingerprintSnapshot(snapshot: ReviewableSnapshot): string {
 const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && a.every((value, index) => value === b[index]);
 
-/**
- * Did the resubmission do what was asked?
- *
- * `requiredSlotCount` is how many slots must be filled for
- * REQUIRED_SLOTS_FILLED to pass — passed in rather than imported so this module
- * stays free of the constants file and remains trivially testable.
- */
 export function evaluateRequiredChange(args: {
   requirement: ChangeRequirement;
   before: ReviewableSnapshot;
@@ -192,10 +141,6 @@ export function evaluateRequiredChange(args: {
   return { satisfied, message: satisfied ? '' : REQUIREMENT_MESSAGE[requirement] };
 }
 
-/**
- * Plain-language list of what changed, stored on the new submission so the
- * reviewer sees it without a second query and without re-deriving history.
- */
 export function summariseChanges(
   before: ReviewableSnapshot | null,
   after: ReviewableSnapshot,
@@ -223,8 +168,6 @@ export function summariseChanges(
   } else if (removed) {
     changes.push(`${removed} image(s) removed`);
   } else if (!sameSet(before.mediaOrder, after.mediaOrder)) {
-    // Same files, different slots or sequence. Worth saying, because on its own
-    // it does NOT answer an image-quality request.
     changes.push('Images reordered or reslotted');
   }
 

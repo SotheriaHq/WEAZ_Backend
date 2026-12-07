@@ -7,7 +7,6 @@ import {
   UpdateMarketPreferencesDto,
 } from './dto/feed-preferences.dto';
 
-/** Reset types that cover the Market taste profile. */
 const MARKET_PROFILE_RESETS: ReadonlySet<PersonalizationResetType> = new Set([
   PersonalizationResetType.MARKET,
   PersonalizationResetType.ALL,
@@ -31,9 +30,7 @@ export interface MarketPreferencesView {
   personalization: boolean;
   regionalOptIn: boolean;
   declaredState: string | null;
-  /** The shopper confirmed they are 18+ (L5). Without it nobody is personalised. */
   adultConfirmed: boolean;
-  /** True only when the personal flag is on and retention allows profiles. */
   personalizationAvailable: boolean;
   regionalAvailable: boolean;
 }
@@ -45,12 +42,6 @@ export class FeedPreferencesService {
   async resetFeedPreferences(userId: string, dto: ResetFeedPreferencesDto) {
     const resetAt = new Date();
     const clearsProfile = MARKET_PROFILE_RESETS.has(dto.resetType);
-    // The marker and the profile delete commit together, so a reset never
-    // leaves the old taste profile behind. Raw events expire through the
-    // retention sweep; the profile builder ignores events before the reset.
-    // The profile row lock makes a reset wait for (or block) a profile build
-    // that is running for this shopper, so the build never writes a profile
-    // from activity before the reset.
     const [, reset] = await this.prisma.$transaction([
       this.prisma
         .$executeRaw`SELECT 1 FROM "UserProfile" WHERE "userId"=${userId}::uuid FOR UPDATE`,
@@ -102,9 +93,6 @@ export class FeedPreferencesService {
         message: 'Finish your profile before changing Market preferences.',
       });
     }
-    // Opting in to regional picks is accepted only once the feature and its
-    // policy text are live, and only with a declared state (D-06). Opting out
-    // and turning personalisation off are always accepted.
     if (dto.regionalOptIn === true) {
       if (!activation.regional) {
         throw new ConflictException({
@@ -129,7 +117,6 @@ export class FeedPreferencesService {
       data.marketPersonalization = dto.personalization;
     if (dto.regionalOptIn !== undefined)
       data.marketRegionalOptIn = dto.regionalOptIn;
-    // One-way: a confirmation is recorded once and never overwritten.
     if (dto.confirmAdult === true && !profile.marketAdultConfirmedAt)
       data.marketAdultConfirmedAt = new Date();
 
@@ -139,7 +126,6 @@ export class FeedPreferencesService {
         data,
         select: PREFERENCE_SELECT,
       }),
-      // "Don't personalise my Market" deletes the taste profile at once.
       ...(dto.personalization === false
         ? [this.prisma.userMarketAffinity.deleteMany({ where: { userId } })]
         : []),

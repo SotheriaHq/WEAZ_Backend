@@ -17,7 +17,6 @@ describe('Studio parent challenge admission', () => {
     const now = jest.spyOn(Date, 'now').mockImplementation(() => clock++);
     try {
       await expect(lockCurrentSecurityActor(f.tx, actor)).rejects.toMatchObject({ status: 428 });
-      // Retry with another fixture to inspect the actual wire envelope.
       try { await lockCurrentSecurityActor(fixture().tx, actor); throw new Error('Expected parent challenge'); }
       catch (error: any) {
         const body = error.getResponse();

@@ -1,6 +1,3 @@
--- Phase 2 feed/market foundation.
--- Adds DB-driven feed categories and fills the missing market-section config fields
--- without removing the existing admin market-governance table.
 
 ALTER TYPE "MarketSignalType" ADD VALUE IF NOT EXISTS 'SECTION_VIEW';
 ALTER TYPE "MarketSignalType" ADD VALUE IF NOT EXISTS 'SECTION_VIEW_ALL_CLICK';

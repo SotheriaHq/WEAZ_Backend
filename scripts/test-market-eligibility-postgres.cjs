@@ -1,4 +1,3 @@
-// Uses a new loopback-only database; never writes fixtures to an app database.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { Client } = require('pg');
@@ -53,7 +52,6 @@ async function main() {
       CollectionVisibility,
       UserStatus,
     })) {
-      // Names and values are generated schema constants, never external input.
       await db.query(
         'CREATE TYPE "' +
           name +
@@ -64,8 +62,6 @@ async function main() {
           ')',
       );
     }
-    // Only the existing model columns read by this policy are needed. The real
-    // generated Prisma client still executes all joins and relation predicates.
     await db.query(`
       CREATE TABLE "User" ("_id" uuid PRIMARY KEY, status "UserStatus" NOT NULL, "adminSuspendedReason" text);
       CREATE TABLE "Brand" ("_id" uuid PRIMARY KEY, "ownerId" uuid NOT NULL REFERENCES "User", "isStoreOpen" boolean NOT NULL);
@@ -123,8 +119,6 @@ async function main() {
               ? now
               : null,
         open: failures !== 10,
-        // OD-E1: 11 is an admin suspension (hidden); 19 is the automatic
-        // login lockout, which keeps the store listed.
         ownerStatus: failures === 11 || failures === 19 ? 'SUSPENDED' : 'ACTIVE',
         ownerReason:
           failures === 19
@@ -137,7 +131,6 @@ async function main() {
         images: failures === 14 ? [] : ['https://media.example/card.webp'],
         hiddenCollection: failures === 15,
       };
-      // Failures16-19 are explicit positive thumbnail/custom/collection cases.
       if (failures === 16) {
         row.thumbnail = 'https://media.example/thumb.webp';
         row.images = [];

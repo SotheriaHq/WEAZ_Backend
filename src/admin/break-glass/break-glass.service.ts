@@ -164,10 +164,6 @@ export class BreakGlassService {
     );
   }
 
-  /**
-   * Attempt break-glass emergency access.
-   * Uses raw socket IP (ignores X-Forwarded-For).
-   */
   async attempt(code: string, req: Request) {
     const rawIp = this.extractRawSocketIp(req);
     const userAgent = this.getUserAgent(req);
@@ -182,7 +178,6 @@ export class BreakGlassService {
       throw new BadRequestException('A valid break-glass code is required');
     }
 
-    // Check daily failure count for this socket-IP + user-agent pair
     const todayStart = new Date(now);
     todayStart.setHours(0, 0, 0, 0);
 
@@ -207,7 +202,6 @@ export class BreakGlassService {
       );
     }
 
-    // Backoff after first failure to reduce brute force pressure
     if (failureCount > 0) {
       const lastFailure = await this.prisma.adminAuditLog.findFirst({
         where: failureWhere,
@@ -231,7 +225,6 @@ export class BreakGlassService {
       }
     }
 
-    // Find valid code for today
     const validCode = await this.prisma.breakGlassCode.findFirst({
       where: {
         validFrom: { lte: now },
@@ -258,7 +251,6 @@ export class BreakGlassService {
       throw new UnauthorizedException('Invalid break-glass code');
     }
 
-    // Mark code as used
     await this.prisma.breakGlassCode.update({
       where: { id: validCode.id },
       data: { usedAt: now, usedByIp: rawIp },
@@ -283,9 +275,6 @@ export class BreakGlassService {
     };
   }
 
-  /**
-   * Recover a SuperAdmin account using a valid break-glass recovery token.
-   */
   async recoverSuperAdmin(
     recoveryToken: string,
     dto: { email: string; firstName: string; lastName: string },
@@ -554,9 +543,6 @@ export class BreakGlassService {
     };
   }
 
-  /**
-   * Generate a new daily break-glass code (called by scheduled job).
-   */
   async generateDailyCode(): Promise<string> {
     if (!this.isBreakGlassEnabled()) {
       throw new ForbiddenException('Break-glass recovery is disabled');

@@ -46,12 +46,6 @@ function unavailable(code: string): never {
   });
 }
 
-/**
- * Transaction-local reader. The caller supplies an authenticated cursor and
- * runs this inside a bounded REPEATABLE READ transaction. It makes no network
- * calls, opens no nested connection and never uses Redis as price authority.
- * Score/snapshot ordering is a separate reader, not a hidden live-score fallback.
- */
 export async function readMarketOrderedPage(
   tx: Database,
   input: {
@@ -89,10 +83,6 @@ export async function readMarketOrderedPage(
   let nextPriceChangeAt: Date | null = null;
   let rows: MarketOrderedRow[];
   if (sort === 'newest') {
-    // A missing first-publication backfill is a readiness failure, not a reason
-    // to silently omit those products or substitute a mutable createdAt key.
-    // Readiness travels with the page: the left join always returns a row, so
-    // an empty page still reports whether the backfill finished.
     const newest = marketNewestPageSql({
       filters,
       fixedFilters,
@@ -137,8 +127,6 @@ export async function readMarketOrderedPage(
       unavailable('CATALOGUE_PRICE_SNAPSHOT_BUSY');
     }
     const priceCursor = activeCursor?.price ?? null;
-    // Readiness, the write fence and the repair set in one statement. The CASE
-    // arms stay unevaluated until the cache is ready.
     const states = await tx.$queryRaw<
       Array<{ ready: boolean; changed: boolean | null; ids: string[] | null }>
     >(Prisma.sql`SELECT readiness.ready,
@@ -153,8 +141,6 @@ export async function readMarketOrderedPage(
           code: 'INVALID_CURSOR',
           message: 'Refresh this list to continue.',
         });
-      // Recheck against the database clock even when the HTTP codec checked a
-      // slightly earlier application clock. No sale boundary may slip through.
       reanchored =
         (priceCursor.nextChangeAt !== null &&
           priceCursor.nextChangeAt <= asOf.getTime()) ||

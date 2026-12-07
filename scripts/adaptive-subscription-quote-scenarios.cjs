@@ -16,7 +16,6 @@ const { secretDigest } = require('../src/auth/access/security-factor-crypto');
 const { withSecurityTransaction } = require('../src/auth/access/transactional-enforcement');
 const { PaymentService } = require('../src/payment/payment.service');
 
-// Admission only: actual provider execution has its own protocol/recovery scenarios.
 module.exports = async ({ prisma, makeUser, record }) => {
   const previousScope = process.env;
   process.env = { ...previousScope, PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_MERCHANT_ID: 'fixture',
@@ -52,8 +51,6 @@ module.exports = async ({ prisma, makeUser, record }) => {
   };
   const create = async (withCard = false, freeUpgrade = false) => {
     const owner = await makeUser();
-    // Current checkout policy admits verified brands only. Set that explicit
-    // disposable-fixture prerequisite; never bypass the production guard.
     await prisma.brand.update({ where: { id: owner.brandId }, data: { verificationStatus: 'APPROVED' } });
     const card = withCard
       ? await prisma.savedPaymentMethod.create({
@@ -215,7 +212,6 @@ module.exports = async ({ prisma, makeUser, record }) => {
       where: { id: held.quote.quoteId },
     });
     assert.equal(saved.expiresAt - saved.createdAt, 300000);
-    // A routine timestamp rewrite is not a material billing change.
     await prisma.brandSubscription.update({
       where: { id: held.agreement.id },
       data: { billingAnchorDay: held.agreement.billingAnchorDay },

@@ -1,12 +1,7 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
 
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
 
 generator client {
   provider = "prisma-client-js"
-  // output   = "../generated/prisma"
 }
 
 datasource db {
@@ -56,8 +51,8 @@ model User {
   pendingEmailTokenHash    String?                       @unique
   pendingEmailExpiresAt    DateTime?
   isActive                 String                        @default("Active")
-  notificationSettings     Json? // Stores user preferences { security: { login: true }, engagement: { threads: true } }
-  themePreference          String                        @default("system") // Saved appearance preference: light, dark, or system. Resolved theme stays client-only.
+  notificationSettings     Json?
+  themePreference          String                        @default("system")
   emailPreference          UserEmailPreference?
   emailScenarioPreferences UserEmailScenarioPreference[]
   trustedDevices           TrustedDevice[]
@@ -71,7 +66,6 @@ model User {
   profilePhotoViewsOwned   ProfilePhotoView[]            @relation("ProfilePhotoViewOwner")
   profilePhotoViewsMade    ProfilePhotoView[]            @relation("ProfilePhotoViewViewer")
 
-  // Admin Console fields
   status               UserStatus @default(ACTIVE)
   adminSuspendedAt     DateTime?
   adminSuspendedReason String?
@@ -80,21 +74,17 @@ model User {
   mustResetPassword    Boolean    @default(false)
   authVersion          Int        @default(0)
 
-  // Progressive login lockout (failed password attempts)
   failedLoginAttempts Int       @default(0)
   lastFailedLoginAt   DateTime?
   loginLockedUntil    DateTime?
 
-  // Relations for new social models
   followerFollows  Follow[] @relation("followerFollows")
   followingFollows Follow[] @relation("followingFollows")
 
-  // Brand Patching (Mutual)
   sentPatchRequests     BrandPatch[] @relation("SentPatchRequests")
   receivedPatchRequests BrandPatch[] @relation("ReceivedPatchRequests")
   createdTags           Tag[]        @relation("TagCreator")
 
-  // Contributions
   contributionRequests ContributionRequest[] @relation("UserContributionRequests")
 
   collections              Collection[]
@@ -113,16 +103,12 @@ model User {
   pushOutboxEvents         PushOutbox[]                   @relation("PushOutboxRecipient")
   presignedUploads         PresignedUpload[]
   CollectionMediaReaction  CollectionMediaReaction[]
-  // Access to private collections (viewer side)
   collectionAccesses       CollectionAccess[]
-  // PHASE 1: Category suggestions
   proposedSuggestions      CollectionCategorySuggestion[] @relation("ProposedCategorySuggestions")
   decidedSuggestions       CollectionCategorySuggestion[] @relation("DecidedCategorySuggestions")
-  // Brand Relation
   brand                    Brand?                         @relation("BrandOwner")
   brandMemberships         BrandMember[]
 
-  // Orders as buyer
   ordersAsBuyer                       Order[]                              @relation("OrderBuyer")
   customOrdersAsBuyer                 CustomOrder[]                        @relation("CustomOrderBuyer")
   customOrderCheckoutSessions         CustomOrderCheckoutSession[]
@@ -136,7 +122,6 @@ model User {
   sizeRecommendationSnapshots         UserSizeRecommendationSnapshot[]
   customOrderMeasurementContributions CustomOrderMeasurementContribution[]
 
-  // Idempotency keys (safe retries for POST requests)
   idempotencyKeys           IdempotencyKey[]
   savedPaymentMethods       SavedPaymentMethod[]
   cardValidationSessions    CardValidationSession[]
@@ -146,7 +131,6 @@ model User {
   collectionDraftSessions   CollectionDraftSession[]
   collectionBulkUploadJobs  CollectionBulkUploadJob[]
 
-  // Admin Console relations
   adminPermissionGrants        AdminPermissionGrant[]       @relation("AdminPermissionGrants")
   adminPermissionsGrantedBy    AdminPermissionGrant[]       @relation("AdminPermissionGrantedBy")
   featuredItemsCreated         FeaturedItem[]               @relation("FeaturedByAdmin")
@@ -165,7 +149,6 @@ model User {
   reactivationRequests         AccountReactivationRequest[] @relation("UserReactivationRequests")
   reviewedReactivationRequests AccountReactivationRequest[] @relation("AdminReviewedReactivationRequests")
 
-  // Product Reviews
   productReviews            ProductReview[]            @relation("UserProductReviews")
   reviewHelpfulVotes        ProductReviewHelpfulVote[] @relation("UserReviewHelpfulVotes")
   productReviewReports      ProductReviewReport[]      @relation("UserProductReviewReports")
@@ -207,14 +190,11 @@ model FileUpload {
   createdAt         DateTime              @default(now())
   updatedAt         DateTime              @updatedAt
 
-  // Relations for profile images
   userProfileImages UserProfile[] @relation("UserProfileProfileImage")
 
-  // Relations for posts
   posts      Post[] @relation("PostImages")
   postVideos Post[] @relation("PostVideos")
 
-  // Relation to collection media
   collectionMedias   CollectionMedia[]   @relation("FileUpload_to_CollectionMedia")
   productMedias      ProductMedia[]      @relation("FileUpload_to_ProductMedia")
   userProfileBanners UserProfile[]       @relation("UserProfileBannerImage")
@@ -229,7 +209,6 @@ model FileUpload {
 model UserProfile {
   marketPersonalization Boolean @default(true)
   marketRegionalOptIn Boolean @default(false)
-  /// Set once when the shopper confirms they are 18 or over before Market personalisation (owner L5, 28 Nov 2026). Null = not confirmed = never personalised.
   marketAdultConfirmedAt DateTime? @db.Timestamptz(3)
   id                    String            @id @default(uuid()) @map("_id") @db.Uuid
   userId                String            @unique @db.Uuid
@@ -237,17 +216,7 @@ model UserProfile {
   firstName             String
   lastName              String
   phoneNumber           String?
-  /// Street address only. The administrative levels above it are their own
-  /// columns below, so a stored location can be read back INTO the pickers that
-  /// produced it — parsing "Ikeja, Lagos, Nigeria" back out of one free-text
-  /// field is guesswork, and guesswork is what leaves a shopper re-typing their
-  /// state every time they open the form.
   address               String?
-  /// Country / state / city as the shopper picked them, mirroring the shape
-  /// `Brand` has always had (`Brand.country`/`state`/`city`). "City" is the
-  /// same administrative level Nigeria calls a Local Government Area; the
-  /// upstream list returns one set for that level whatever it is named, so it
-  /// is one column and the UI label says both.
   country               String?
   state                 String?
   city                  String?
@@ -259,11 +228,8 @@ model UserProfile {
   bannerImageId         String?           @db.Uuid
   bannerImageFile       FileUpload?       @relation("UserProfileBannerImage", fields: [bannerImageId], references: [id])
   profileVisibility     ProfileVisibility @default(UNLOCKED)
-  // Public-display privacy toggles (owner always sees their own values).
   showUsername          Boolean           @default(true)
   showLocation          Boolean           @default(true)
-  /// Shopper identity used for size designation and feed audience.
-  /// Null means we have never asked. UNSPECIFIED means they chose not to say.
   gender                ProfileGender?
   deliveryAddresses     Json?
   createdAt             DateTime          @default(now())
@@ -353,9 +319,6 @@ model RefreshToken {
   stepUpChallenges SecurityStepUpChallenge[]
   sessionVersion Int @default(0)
   issuedAuthVersion Int @default(-1)
-  /// Generation of the current secret. Each rotation increments it; secrets
-  /// carry their generation under an HMAC tag, so an authentic earlier secret
-  /// is recognised as reuse without storing any token history.
   refreshGeneration Int @default(0)
   refreshRotatedAt DateTime?
   deviceKey String?
@@ -382,7 +345,6 @@ model RefreshToken {
   @@index([expiresAt])
 }
 
-// Credential-free session history, retained for 30 days after a session ends.
 model SecuritySessionHistory {
   id String @id @db.Uuid
   userId String @db.Uuid
@@ -402,10 +364,6 @@ model SecuritySessionHistory {
   @@index([expiresAt])
 }
 
-/// Password-lockout state for sign-in identifiers that match no account with a
-/// password. It mirrors the per-account lockout so that failure, lock and
-/// suspension responses cannot reveal whether an account exists. Keyed by an
-/// HMAC of the normalised identifier; no email or username is stored.
 model LoginIdentifierLockout {
   identifierHash String    @id
   failedAttempts Int       @default(0)
@@ -461,9 +419,6 @@ model EmailLoginCode {
   user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   purpose      LoginCodePurpose
   codeHash     String
-  /// The value this code authorises, when the purpose carries one (the new
-  /// phone number for PHONE_CHANGE). Held here rather than on User so an
-  /// unconfirmed value never sits on the account record.
   pendingValue String?
   expiresAt    DateTime
   usedAt       DateTime?
@@ -532,15 +487,7 @@ enum PasswordCredentialStatus {
 enum LoginCodePurpose {
   PASSWORD_SETUP
   DIRECT_LOGIN
-  // Confirming a new phone number. The code goes to the VERIFIED email on the
-  // account, so control of that inbox authorises the change — a new phone is
-  // unverified by definition and cannot authorise itself.
   PHONE_CHANGE
-  // Confirming a brand payout request. A session alone should not be able to
-  // move money out of the platform: a stolen or left-open session is the exact
-  // threat here, and it already carries everything needed to press the button.
-  // `pendingValue` holds `brandId|amount`, so a code issued for one payout
-  // cannot be replayed to confirm a different or larger one.
   PAYOUT_REQUEST
 }
 
@@ -692,7 +639,6 @@ enum CustomOrderExtensionResponseStatus {
   COUNTERED
   REJECTED
   EXPIRED
-  /// The stage it was buying time for was reached before the shopper answered.
   VOIDED
 }
 
@@ -715,16 +661,11 @@ enum CustomOrderTimelineEventType {
   PROGRESS_STAGE_CHANGED
   EXTENSION_REQUESTED
   EXTENSION_RESOLVED
-  /// The brand was told its production deadline is close enough to act on.
   EXTENSION_DEADLINE_WARNED
-  /// The shopper never answered; nothing was granted and an admin was called.
   EXTENSION_EXPIRED
-  /// The stage it was buying time for was reached before it was answered.
   EXTENSION_VOIDED
-  /// An admin stepped in, or stepped back out, on this order.
   ADMIN_INTERVENTION_OPENED
   ADMIN_INTERVENTION_RESOLVED
-  /// An admin wrote privately to one party (read-only for the recipient).
   ADMIN_NOTICE_SENT
   DELIVERED
   BUYER_CONFIRMED_DELIVERY
@@ -750,15 +691,11 @@ enum CustomOrderDisputeStatus {
   OPEN
   BRAND_RESPONDED
   ADMIN_REVIEW
-  /// An admin has put a resolution to the parties and is waiting on consent.
-  /// Distinct from ADMIN_REVIEW because the ball is no longer in admin's court,
-  /// and a queue that cannot tell those apart cannot be triaged.
   AWAITING_PARTY_CONSENT
   RESOLVED
   CLOSED
 }
 
-/// Whose agreement a proposed resolution needs before it can be applied.
 enum DisputeConsentParty {
   BUYER
   BRAND
@@ -771,26 +708,15 @@ enum CustomOrderDisputeResolution {
   REMAKE
   NO_ACTION
   ESCALATED
-  /// The shopper agrees to more time after all. Goes through the extension
-  /// flow and is audited against the same budget — a dispute must not become
-  /// an unlimited-time back door, which is the rule
-  /// `DISPUTE_RESPONSE_CANNOT_MOVE_DATES` already states.
   MEDIATED_EXTENSION
-  /// Order ends and the buyer is made whole. Distinct from FULL_REFUND, which
-  /// says what happened to the money but not what happened to the order.
   CANCEL_AND_REFUND
-  /// The delay was reasonable or already settled; the order carries on unchanged.
   UPHOLD_BRAND
 }
 
 enum CustomOrderLedgerAllocationType {
   BRAND_ACCEPTANCE_PORTION
   FINAL_COMPLETION_PORTION
-  /// Full shopper capture, recorded at placement. Not payable to the brand.
-  /// The 60% acceptance row is still created only when the order becomes Active.
   PLACEMENT_CAPTURE
-  /// Jump-the-queue fee. `commissionAmount` is the platform's 10% of the fee.
-  /// `netBrandAmount` is the brand's 90%, and it stays HELD until the order is Active.
   JUMP_FEE
 }
 
@@ -842,7 +768,6 @@ enum EscrowHoldStatus {
   FROZEN
   REFUNDED
   FORFEITED
-  /// A provider refund was requested; nothing may be released until it settles.
   REFUND_PENDING
 }
 
@@ -992,12 +917,6 @@ enum Gender {
   UNISEX
 }
 
-/// Person identity — not garment audience.
-///
-/// `Gender` (MEN/WOMEN/UNISEX) labels a product, measurement point, or chart
-/// body. `ProfileGender` labels a shopper. The two must not be overloaded:
-/// a jacket is MEN; Jayde is MALE. Mapping lives in
-/// `src/common/profile-gender.ts` and is the only place that translates.
 enum ProfileGender {
   MALE
   FEMALE
@@ -1089,7 +1008,6 @@ enum PresignStatus {
 }
 
 enum TagEntityType {
-  /// A design (stored in Collection).
   COLLECTION
   PRODUCT
   BRAND
@@ -1112,7 +1030,7 @@ model Thread {
   clientEventId String?  @unique
   createdAt     DateTime @default(now())
 
-  @@unique([postId, userId]) // Prevent duplicate threads
+  @@unique([postId, userId])
   @@map("Like")
 }
 
@@ -1134,37 +1052,28 @@ enum NotificationType {
   TAG_MENTION
   LOGOUT
   LOGOUT_ALL
-  // Private collection access workflow
   PRIVATE_ACCESS_REQUESTED
   PRIVATE_ACCESS_APPROVED
   PRIVATE_ACCESS_REJECTED
   PRIVATE_ACCESS_REVOKED
 
-  // Brand Patching
   BRAND_PATCH_REQUEST
   BRAND_PATCH_ACCEPTED
   BRAND_PATCH_REJECTED
-  /// A debt was raised against the brand (a refund WIEZ paid on its behalf),
-  /// or earnings were applied to one. A brand must never discover either by
-  /// noticing its balance is short.
   BRAND_BALANCE_ADJUSTED
 
-  // Orders
   ORDER_PLACED
   ORDER_STATUS_UPDATED
   ORDER_FULFILLMENT_REMINDER
   ORDER_FULFILLMENT_OVERDUE
 
-  // Bag / checkout nudges
   BAG_ITEM_ADDED
   BAG_CHECKOUT_REMINDER
 
-  // Contributions
   CONTRIBUTION_REQUEST
   CONTRIBUTION_ACCEPTED
   CONTRIBUTION_REJECTED
 
-  // Size fit reminders and sharing
   SIZE_FIT_UPDATE_REMINDER
   SIZE_FIT_SHARED
   SIZE_FIT_SHARE_REQUEST
@@ -1172,18 +1081,14 @@ enum NotificationType {
   SIZE_FIT_SHARE_REJECTED
   SIZE_FIT_RESHARED
 
-  // Wishlist availability
   WISHLIST_PRODUCT_UNAVAILABLE
   WISHLIST_PRODUCT_AVAILABLE
 
-  // Admin actions
   ADMIN_ACTION
 
-  // Featured system
   ITEM_FEATURED
   FEATURED_AUTO_REMOVED
 
-  // Brand verification
   VERIFICATION_SUBMITTED
   VERIFICATION_IN_REVIEW
   VERIFICATION_INFO_REQUESTED
@@ -1196,36 +1101,26 @@ enum NotificationType {
   VERIFICATION_NUDGE
   VERIFICATION_SLA_WARNING
   VERIFICATION_SLA_BREACH
-  /// Documents accepted; the visit is what is left.
   VERIFICATION_PHYSICAL_REQUIRED
-  /// An agent has offered times for the visit. The brand must answer.
   VERIFICATION_VISIT_PROPOSED
   VERIFICATION_VISIT_CONFIRMED
   VERIFICATION_VISIT_RESCHEDULE_REQUESTED
-  /// The agent's answer to a reschedule request, back to the brand.
   VERIFICATION_VISIT_RESCHEDULE_ACCEPTED
   VERIFICATION_VISIT_RESCHEDULE_DECLINED
   VERIFICATION_VISIT_DECLINED
-  /// Ahead of a confirmed visit, to both sides.
   VERIFICATION_VISIT_REMINDER
-  /// Somebody owes a reply and has not given one.
   VERIFICATION_VISIT_RESPONSE_DUE
-  /// The slot passed with no outcome recorded.
   VERIFICATION_VISIT_OVERDUE
   VERIFICATION_PHYSICAL_PASSED
   VERIFICATION_PHYSICAL_FAILED
-  /// To the agent: this visit is yours.
   VERIFICATION_VISIT_ASSIGNED
-  /// To the agent: a free brand asked for a video call instead of a visit.
   VERIFICATION_VIDEO_CALL_REQUESTED
   VERIFICATION_REVIEW_DELAYED
 
-  // Product Reviews
   REVIEW_REMINDER
   REVIEW_REPLY_RECEIVED
   REVIEW_HIDDEN_BY_ADMIN
 
-  // Content integrity review workflow
   CONTENT_SUBMITTED_FOR_REVIEW
   CONTENT_REVIEW_APPROVED
   CONTENT_REVIEW_REJECTED
@@ -1233,11 +1128,8 @@ enum NotificationType {
   CONTENT_RESUBMITTED
   CONTENT_PUBLISHED
   CONTENT_REVIEW_FAILED
-  // Client-side go-live/upload failure (media never finished uploading; a
-  // draft exists server-side). Recipient is routed to the draft to finish.
   CONTENT_PUBLISH_FAILED
 
-  // Custom orders
   CUSTOM_ORDER_PAYMENT_RECEIVED
   CUSTOM_ORDER_REVIEW_REQUIRED
   CUSTOM_ORDER_BRAND_ACCEPTED
@@ -1251,33 +1143,21 @@ enum NotificationType {
   CUSTOM_ORDER_ACCEPTANCE_WINDOW_REMINDER
   CUSTOM_ORDER_ISSUE_REPORTED
   CUSTOM_ORDER_DISPUTE_CREATED
-  /// A dispute passed its claim deadline with no admin owning it. Goes to
-  /// SuperAdmins, and repeats while it stays unowned — one unread alert is
-  /// indistinguishable from no alert.
   CUSTOM_ORDER_DISPUTE_UNCLAIMED
-  /// An admin claimed a dispute. Tells the shopper and the brand that a named
-  /// human now holds it, which is the point of requiring a claim at all.
   CUSTOM_ORDER_DISPUTE_CLAIMED
-  /// An admin has put a resolution to a party and is waiting on their answer.
   CUSTOM_ORDER_DISPUTE_PROPOSAL
-  /// The dispute reached an outcome.
   CUSTOM_ORDER_DISPUTE_RESOLVED
-  /// An admin asked to hand a dispute on; a SuperAdmin must decide.
   CUSTOM_ORDER_DISPUTE_HANDOVER_REQUESTED
-  /// A claimed dispute has not moved in days. Claiming is not handling, and an
-  /// owner who has gone quiet is the failure the claim requirement hides.
   CUSTOM_ORDER_DISPUTE_STALE_CLAIM
   CUSTOM_ORDER_STALE_STAGE_WARNING
   CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED
   CUSTOM_ORDER_ACCEPTANCE_SLA_RISK
 
-  // Messaging
   MESSAGE_RECEIVED
   MESSAGE_UNREAD_REMINDER
   MESSAGE_THREAD_REOPENED
   MESSAGE_MODERATED
 
-  // Admin email change approval workflow
   ADMIN_EMAIL_CHANGE_REQUESTED
   ADMIN_EMAIL_CHANGE_APPROVED
   ADMIN_EMAIL_CHANGE_REJECTED
@@ -1388,7 +1268,6 @@ enum MessageOutboxStatus {
   FAILED
 }
 
-// ====== Comment V2 (unified for posts, collections, and collection media) ======
 
 enum CommentTarget {
   POST
@@ -1473,18 +1352,16 @@ model Collection {
   draftVersion                Int                           @default(0)
   draftUpdatesInWindow        Int                           @default(0)
   draftUpdateWindowStart      DateTime?
-  // PHASE 1: Pending category support for draft collections
   pendingCategorySuggestionId String?                       @db.Uuid
   pendingCategorySuggestion   CollectionCategorySuggestion? @relation(fields: [pendingCategorySuggestionId], references: [id], onDelete: SetNull)
-  draftReason                 String? // Enum-like: "AWAITING_CATEGORY_APPROVAL", "USER_SAVED", "CATEGORY_REJECTED", "UPLOAD_INCOMPLETE"
-  pendingCategoryName         String? // Human-readable name for UI display
-  originalSuggestionId        String?                       @db.Uuid // Audit trail - maintains reference even after approval/rejection
+  draftReason                 String?
+  pendingCategoryName         String?
+  originalSuggestionId        String?                       @db.Uuid
   minPrice                    Float?
   maxPrice                    Float?
   isAvailableInStore          Boolean                       @default(false)
   customOrderEnabled          Boolean                       @default(false)
   tags                        String[]                      @default([])
-  // Optional sale/discount fields
   saleMinPrice                Float?
   saleMaxPrice                Float?
   saleStartAt                 DateTime?
@@ -1500,7 +1377,7 @@ model Collection {
   targetAgeGroup              AgeGroup                      @default(ADULT)
   createdAt                   DateTime                      @default(now())
   updatedAt                   DateTime                      @updatedAt
-  metadataEditedAt            DateTime? // Last title/description edit timestamp (30-day cooldown)
+  metadataEditedAt            DateTime?
   threadsCount                Int                           @default(0) @map("likesCount")
   dislikesCount               Int                           @default(0)
   commentsCount               Int                           @default(0)
@@ -1511,14 +1388,10 @@ model Collection {
   comments                    CollectionComment[]
   collectionCollabs           CollectionCollab[]            @relation("Collection_to_Collab")
   views                       View[]                        @relation("Collection_to_View")
-  // Access approvals for private collections
   accesses                    CollectionAccess[]
 
-  // Contributions
   contributionRequests ContributionRequest[] @relation("CollectionContributionRequests")
 
-  // E-commerce products (multi-collection membership)
-  // Featured system
   isFeaturedBlocked Boolean @default(false)
 
   products         CollectionProduct[]
@@ -1529,8 +1402,8 @@ model Collection {
   @@index([status, createdAt])
   @@index([status, collectionCollabsCount])
   @@index([status, visibility, createdAt])
-  @@index([status, pendingCategorySuggestionId]) // PHASE 1: Fast lookup of drafts waiting for category approval
-  @@index([ownerId, status, createdAt]) // PHASE 1: User's draft management
+  @@index([status, pendingCategorySuggestionId])
+  @@index([ownerId, status, createdAt])
   @@index([ownerId, domain, status, createdAt])
   @@index([ownerId, status, createdAt, id])
   @@index([ownerId, domain, status, createdAt, id])
@@ -1715,15 +1588,15 @@ model StoreCollectionProduct {
 }
 
 enum CollectionStatus {
-  DRAFT // Created but files not uploaded
-  PROCESSING // Upload or media processing is still in progress
-  IN_REVIEW // Submitted for content review and hidden from public surfaces
-  CHANGES_REQUESTED // Reviewer requested creator changes
-  REJECTED // Reviewer rejected the current publish attempt
-  FAILED // Publish attempt failed due to validation or processing
-  PUBLISHED // Fully published and visible
-  ARCHIVED // Hidden from public view
-  REMOVED // Removed by moderation or policy enforcement
+  DRAFT
+  PROCESSING
+  IN_REVIEW
+  CHANGES_REQUESTED
+  REJECTED
+  FAILED
+  PUBLISHED
+  ARCHIVED
+  REMOVED
 }
 
 enum ContentEntityType {
@@ -1762,9 +1635,6 @@ enum ContentSubmissionStatus {
   REJECTED
   CHANGES_REQUESTED
   CANCELLED
-  // The brand answered and submitted again, so this row is no longer the live
-  // one. Distinct from CANCELLED, which means the brand WITHDREW the item from
-  // review — an admin reading the queue needs to tell those apart.
   SUPERSEDED
 }
 
@@ -1858,7 +1728,6 @@ model CollectionCategory {
   storeCollections    StoreCollection[]
   products            Product[]
   types               CollectionCategoryType[]
-  // PHASE 1: Approved suggestions that created this category
   approvedSuggestions CollectionCategorySuggestion[]
 
   @@index([isActive, order])
@@ -1886,7 +1755,6 @@ model CollectionCategoryType {
   @@index([categoryId, isActive, order])
 }
 
-// ===== Category Suggestions (Phase 6) =====
 
 enum CategorySuggestionStatus {
   PENDING
@@ -1914,12 +1782,11 @@ model CollectionCategorySuggestion {
   decidedAt          DateTime?
   createdAt          DateTime                 @default(now())
   updatedAt          DateTime                 @updatedAt
-  // PHASE 1: Relation to draft collections waiting for this suggestion
   pendingCollections Collection[]
 
   @@index([status, createdAt])
   @@index([proposedByUserId, createdAt])
-  @@index([slug, status]) // PHASE 1: Duplicate detection and fast lookup
+  @@index([slug, status])
   @@unique([slug, garmentTypeSlug], map: "CollectionCategorySuggestion_slug_garmentTypeSlug_key")
 }
 
@@ -1964,7 +1831,6 @@ model CollectionMedia {
   threadsCount            Int                       @default(0) @map("likesCount")
   CollectionMediaReaction CollectionMediaReaction[]
   commentsCount           Int                       @default(0)
-  // inverse relation for cover usage
   coverOf                 Collection[]              @relation("CollectionCoverMedia")
 
   @@unique([collectionId, viewSlot])
@@ -2011,7 +1877,6 @@ model CommentReaction {
   @@unique([commentId, userId])
 }
 
-// Collection collaboration between brands (formerly CollectionPatch)
 model CollectionCollab {
   id              String     @id @map("_id") @db.Uuid
   collectionId    String     @db.Uuid
@@ -2024,13 +1889,12 @@ model CollectionCollab {
   @@map("CollectionPatch")
 }
 
-// New unified PatchConnection model for user-to-brand and brand-to-brand patching
 model PatchConnection {
   id          String      @id @map("_id") @db.Uuid
   requesterId String      @db.Uuid
   targetId    String      @db.Uuid
-  status      PatchStatus @default(ACCEPTED) // Default to ACCEPTED for user-to-brand
-  mode        PatchMode   @default(USER_TO_BRAND) // Default to USER_TO_BRAND
+  status      PatchStatus @default(ACCEPTED)
+  mode        PatchMode   @default(USER_TO_BRAND)
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
 
@@ -2128,9 +1992,6 @@ model PushDeviceToken {
   @@index([token])
 }
 
-/// Durable transactional outbox for native push notifications. One row per
-/// recipient notification; the dispatcher cron sends it to all of the
-/// recipient's active Expo tokens with retry/backoff, mirroring EmailOutbox.
 model PushOutbox {
   id             String           @id @default(uuid()) @db.Uuid
   notificationId String?          @db.Uuid
@@ -2161,9 +2022,6 @@ model PushOutbox {
   @@index([recipientId, createdAt])
 }
 
-/// Per-ticket Expo push receipt tracking. Enables the two-phase Expo delivery
-/// contract: send -> ticket (sync) -> receipt (polled later) so delayed
-/// DeviceNotRegistered / provider errors deactivate dead tokens.
 model PushDeliveryReceipt {
   id           String            @id @default(uuid()) @db.Uuid
   pushOutboxId String            @db.Uuid
@@ -2704,12 +2562,10 @@ model PresignedUpload {
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
 
-  // Pending image dispatch uses a partial index in migration 20261022103400.
   @@index([status, expiresAt])
   @@index([finalizeTargetKey, finalizeLeaseUntil])
 }
 
-// ===== Threads Analytics & Moderation =====
 
 enum ContentTarget {
   POST
@@ -2757,7 +2613,6 @@ model CollectionMediaReaction {
   @@index([userId, createdAt(sort: Desc)], map: "CollectionMediaReaction_user_time_idx")
 }
 
-// ===== New Social Models =====
 
 enum PatchStatus {
   PENDING
@@ -2808,7 +2663,7 @@ model ContributionRequest {
   id           String      @id @map("_id") @db.Uuid
   requesterId  String      @db.Uuid
   collectionId String      @db.Uuid
-  status       PatchStatus @default(PENDING) // Reuse PatchStatus (PENDING, ACCEPTED, REJECTED)
+  status       PatchStatus @default(PENDING)
   message      String?
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
@@ -2819,9 +2674,7 @@ model ContributionRequest {
   @@unique([requesterId, collectionId])
 }
 
-// ... existing models ...
 
-// ===== Brand Dashboard Models =====
 
 model Brand {
   identityChecks BrandIdentityCheck[]
@@ -2833,7 +2686,6 @@ model Brand {
   ownerId                String    @unique @db.Uuid
   owner                  User      @relation("BrandOwner", fields: [ownerId], references: [id])
 
-  // Store profile fields (store-centric)
   description        String?
   tagline            String?
   searchVector       Unsupported("tsvector")? @map("search_vector")
@@ -2846,26 +2698,15 @@ model Brand {
   businessType       String?
   companyLocation    String?
   contactEmail       String?
-  /**
-   * Whether `contactEmail` may be shown to people who are not the owner.
-   * Defaults to FALSE, and that default is the point: an address a brand
-   * entered for WIEZ to reach them with is not consent to publish it to every
-   * visitor and scraper. Publication has to be a decision the brand makes, and
-   * only the brand can make it — no admin flow sets this.
-   * Note this governs `contactEmail`, never `User.email`. The account email is
-   * a credential and is owner-only regardless of this flag.
-   */
   contactEmailPublic Boolean                  @default(false)
   responseTimeSla    String                   @default("24h")
 
-  // Social links
   socialInstagram String?
   socialFacebook  String?
   socialTwitter   String?
   socialTiktok    String?
   socialWebsite   String?
 
-  // Business and verification profile fields
   cacNumber      String? @unique
   tin            String? @unique
   ceoNin         String? @unique
@@ -2873,25 +2714,15 @@ model Brand {
   ceoLastName    String?
   industriNumber String? @unique
 
-  // Store state
   isStoreOpen      Boolean   @default(false)
-  // Set ONCE when the owner presses Publish (openStore). Studio/setup gating
-  // keys on this, never on data-completeness: verified bank details alone must
-  // NEVER unlock the studio, and pausing (isStoreOpen=false) must not re-lock it.
   storePublishedAt DateTime?
 
   currency String @default("NGN")
 
-  // Brand working schedule — powers fulfilment SLAs (business-hours mode) and
-  // store-open presentation. `workingHours` is a per-weekday map
-  // { monday..sunday: { open: "HH:mm", close: "HH:mm", closed: boolean } }
-  // interpreted in `timezone` (IANA, e.g. "Africa/Lagos"). Required before a
-  // brand can operate once STORE_WORKING_HOURS_REQUIRED is enabled (hard gate).
   workingHours              Json?
   timezone                  String?
   businessHoursConfiguredAt DateTime?
 
-  // Verification (MVP — test phase)
   verificationStatus                BrandVerificationStatus      @default(NOT_SUBMITTED)
   verificationSubmittedAt           DateTime?
   verificationReviewedAt            DateTime?
@@ -2913,12 +2744,6 @@ model Brand {
   verificationInfoRequestedAt       DateTime?
   verificationInfoRequestedItems    Json?
   verificationInfoRequestMessage    String?
-  // Set when the brand answers an admin's info request, cleared when a new
-  // request goes out. The queue needs an UNAMBIGUOUS "this brand replied to
-  // you" marker: after a resubmission the row just returns to IN_REVIEW, which
-  // looks identical to every other in-review brand, and `attemptNumber >= 2`
-  // cannot stand in for it because a fresh application after a rejection also
-  // increments that counter.
   verificationInfoRespondedAt       DateTime?
   verificationDraftData             String?
   verificationDraftUpdatedAt        DateTime?
@@ -2929,36 +2754,24 @@ model Brand {
   verificationLetterKey             String?
   verificationLetterHash            String?
   verificationLetterVersion         Int?
-  // Staged at signing time so `submit` can copy them onto the attempt. Without
-  // these the attempt's letterSignedAt/signatureMethod were never written and
-  // admin review showed "Signature method: Not recorded / Signed at: Not
-  // recorded" for every brand.
   verificationLetterSignedAt        DateTime?
   verificationLetterSignatureMethod VerificationSignatureMethod?
 
-  // Featured system
   isFeaturedBlocked    Boolean   @default(false)
   featuredCount        Int       @default(0)
   featuredPenaltyUntil DateTime?
 
-  /// Set while an admin has stopped this brand from receiving new custom orders.
-  /// Orders already on the books keep moving.
   customOrderIntakeBlockedAt    DateTime?
   customOrderIntakeBlockedById  String?   @db.Uuid
   customOrderIntakeBlockReason  String?
-  /// Brand store setup. Shoppers can pay the jump fee only when this is on
-  /// and the tier allows it.
   queueJumpEnabled              Boolean   @default(false)
-  /// Super-admin / admin override of the tier's Active cap. Null uses the tier.
   activeOrderCapOverride        Int?
   activeOrderCapOverrideUntil   DateTime?
   assignedSubscriptionTierKey   SubscriptionTierKey?
   queuePriorityStreak           Int      @default(0)
-  /// Raised when one action cancels more than 5 pending custom orders.
   massCancelAttentionAt         DateTime?
   massCancelAttentionReason     String?
 
-  // Content integrity trust policy
   contentMediaPolicyAcknowledgedAt DateTime?
   contentTrustTierOverride         BrandTrustTier?
   contentReviewModeOverride        BrandContentReviewMode?
@@ -2970,7 +2783,6 @@ model Brand {
   subscriptionQuotes BrandSubscriptionQuote[]
   payoutRecipientRetirements StorePayoutRecipientRetirement[]
 
-  // Review aggregates (cached, recomputed async)
   avgRating       Float @default(0)
   totalReviews    Int   @default(0)
   ratingBreakdown Json?
@@ -3005,39 +2817,22 @@ model Brand {
   updatedAt DateTime @updatedAt
 }
 
-/// A debt a brand owes the platform, and what has been recovered against it.
-///
-/// WIEZ refunds the shopper immediately — the shopper is not made to wait for a
-/// brand to have the money. Where the brand had already been paid for that
-/// order, the platform is out of pocket, and the difference becomes a recorded
-/// debt rather than an invisible arithmetic shortfall in a balance view.
-///
-/// Recovery comes out of what the brand earns next: each later release is
-/// applied to the oldest outstanding adjustment first, which is why
-/// `recoveredAmount` is kept here rather than inferred from a balance that
-/// nobody can explain afterwards.
 model BrandBalanceAdjustment {
   id              String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   brandId         String                       @db.Uuid
   brand           Brand                        @relation(fields: [brandId], references: [id], onDelete: Cascade)
   type            BrandBalanceAdjustmentType
   status          BrandBalanceAdjustmentStatus @default(OUTSTANDING)
-  /// Always positive. `type` says which way it moves the brand's balance.
   amount          Decimal                      @db.Decimal(18, 2)
   recoveredAmount Decimal                      @default(0) @db.Decimal(18, 2)
   currency        String                       @default("NGN")
   reason          String
-  /// The order that caused it, and the order that paid it down.
   customOrderId   String?                      @db.Uuid
   customOrder     CustomOrder?                 @relation("BrandBalanceAdjustmentCustomOrder", fields: [customOrderId], references: [id], onDelete: NoAction)
   orderId         String?                      @db.Uuid
   order           Order?                       @relation("BrandBalanceAdjustmentOrder", fields: [orderId], references: [id], onDelete: NoAction)
-  /// Stable identity of a system-raised adjustment (for example one refund),
-  /// so a retried refund or a duplicated webhook records it exactly once.
   sourceKey       String?                      @unique
-  /// Who raised it: an admin id for a manual adjustment, null for the system.
   createdById     String?                      @db.Uuid
-  /// Set once the owner was told about this committed row.
   announcedAt     DateTime?
   settledAt       DateTime?
   createdAt       DateTime                     @default(now())
@@ -3052,20 +2847,17 @@ model BrandBalanceAdjustment {
   @@index([customOrderId])
 }
 
-/// One payment against one debt, so the history reads as a statement.
 model BrandBalanceRecovery {
   id            String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   adjustmentId  String                 @db.Uuid
   adjustment    BrandBalanceAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Cascade)
   amount        Decimal                @db.Decimal(18, 2)
   currency      String                 @default("NGN")
-  /// The order whose earnings paid this down.
   customOrderId String?                @db.Uuid
   customOrder   CustomOrder?           @relation("BrandBalanceRecoveryCustomOrder", fields: [customOrderId], references: [id], onDelete: NoAction)
   orderId       String?                @db.Uuid
   order         Order?                 @relation("BrandBalanceRecoveryOrder", fields: [orderId], references: [id], onDelete: NoAction)
   note          String?
-  /// Set once the owner was told about this committed row.
   announcedAt   DateTime?
   createdAt     DateTime               @default(now())
 
@@ -3075,13 +2867,9 @@ model BrandBalanceRecovery {
 }
 
 enum BrandBalanceAdjustmentType {
-  /// The platform refunded a shopper money the brand had already been paid.
   REFUND_CLAWBACK
-  /// A chargeback the platform absorbed on the brand's behalf.
   CHARGEBACK
-  /// An admin-entered correction.
   MANUAL_DEBIT
-  /// An admin-entered credit (reduces or cancels a debt).
   MANUAL_CREDIT
 }
 
@@ -3089,7 +2877,6 @@ enum BrandBalanceAdjustmentStatus {
   OUTSTANDING
   PARTIALLY_RECOVERED
   RECOVERED
-  /// Written off by an admin; no longer recovered from earnings.
   WAIVED
 }
 
@@ -3159,8 +2946,6 @@ model BrandStaffInvite {
   @@index([expiresAt])
 }
 
-/// Sold capacity for custom orders. The current price lives here.
-/// A brand's own row copies the price at insert and does not follow later edits.
 model SubscriptionTier {
   key              SubscriptionTierKey @id
   name             String
@@ -3182,7 +2967,6 @@ model BrandSubscription {
   brand            Brand                   @relation(fields: [brandId], references: [id], onDelete: Cascade)
   tierKey          SubscriptionTierKey
   tier             SubscriptionTier        @relation(fields: [tierKey], references: [key], onDelete: Restrict)
-  /// Naira amount charged for this row, including renewals of this same row.
   priceSnapshotNgn Int
   status           BrandSubscriptionStatus @default(PENDING)
   currentPeriodStart DateTime
@@ -3191,7 +2975,6 @@ model BrandSubscription {
   cancelRequestedAt DateTime?
   recoveryUntil DateTime?
   scheduledTierKey SubscriptionTierKey?
-  /// Approved recurring price of the scheduled plan; never reprice from the catalogue.
   scheduledPriceSnapshotNgn Int?
   providerAuthorizationCode String?
   providerCustomerEmail String?
@@ -3210,7 +2993,6 @@ model BrandSubscription {
   @@index([savedPaymentMethodId])
 }
 
-/// A temporary add or subtract applied to every tier's Active cap.
 model CapacityCampaign {
   id          String                     @id @default(uuid()) @db.Uuid
   deltaActive Int
@@ -3271,7 +3053,6 @@ model BrandSubscriptionInvoice {
   @@index([status, nextAttemptAt])
 }
 
-/// One approved provider instruction. Uncertain dispatch is reconciled, never replayed.
 model BrandSubscriptionCheckoutCommand {
   id String @id @default(uuid()) @db.Uuid
   invoiceId String @db.Uuid
@@ -3291,7 +3072,6 @@ model BrandSubscriptionCheckoutCommand {
   @@index([invoiceId, createdAt])
 }
 
-// A five-minute owner-visible offer; consuming it never creates a second payment.
 model BrandSubscriptionQuote {
   id String @id @default(uuid()) @db.Uuid
   brandId String @db.Uuid
@@ -3313,12 +3093,9 @@ model BrandSubscriptionQuote {
   createdAt DateTime @default(now())
 
   @@index([brandId, actorId, expiresAt])
-  // Expired unused offers have a partial expiry index in the migration.
   @@index([invoiceId])
 }
 
-/// Every provider capture is retained separately, including duplicate and late
-/// captures that must be refunded without minting another entitlement period.
 model BrandSubscriptionPaymentCapture {
   paystackMerchantId String?
   paystackEnvironment String?
@@ -3373,8 +3150,6 @@ model CustomOrderQueueRefund {
   @@index([status, lockedAt, id], map: "CustomOrderQueueRefund_status_lockedAt_idx")
 }
 
-/// Generic Runway notice for brands. Seasonal bonuses and free-order periods
-/// use the same shape. The visual treatment can change later.
 model RunwayBrandNotice {
   id          String                @id @default(uuid()) @db.Uuid
   title       String
@@ -3450,18 +3225,6 @@ model BrandVerificationAttempt {
   @@index([letterOfConfirmationKey])
 }
 
-/// The last step of verification: somebody goes and looks.
-///
-/// Documents prove a brand exists on paper. This step is the one that proves
-/// there is a real workspace, real packaging and real branding behind the
-/// paperwork, and it is carried out by a human who visits. Modelled as its own
-/// record rather than more columns on the attempt because it has a lifecycle of
-/// its own — an owner, a scheduling negotiation with the brand, evidence, and a
-/// decision — and because a brand may see several of those beats before anyone
-/// reaches a verdict.
-///
-/// One per attempt: re-verifying means a new attempt, not a second visit
-/// stapled to the old one.
 model BrandPhysicalVerification {
   id        String                     @id @map("_id") @db.Uuid
   attemptId String                     @unique @db.Uuid
@@ -3470,19 +3233,14 @@ model BrandPhysicalVerification {
   brand     Brand                      @relation(fields: [brandId], references: [id], onDelete: Cascade)
   status    PhysicalVerificationStatus @default(PENDING_ASSIGNMENT)
 
-  /// Who is doing the visit. Set by a SuperAdmin assigning it, or by an agent
-  /// claiming it off the queue — `assignedById` distinguishes the two.
   assignedAgentId String?   @db.Uuid
   assignedById    String?   @db.Uuid
   assignedAt      DateTime?
   claimedAt       DateTime?
 
-  /// The slots the agent offered, as ISO strings. The brand may only pick one
-  /// of these, which is what keeps the negotiation bounded.
   proposedSlots        Json?
   scheduleProposedAt   DateTime?
   scheduleProposedById String?   @db.Uuid
-  /// The slot currently agreed. Null until the brand accepts one.
   selectedSlotAt       DateTime?
 
   brandResponse     PhysicalVerificationBrandResponse?
@@ -3490,27 +3248,13 @@ model BrandPhysicalVerification {
   brandResponseNote String?
   rescheduleCount   Int                                @default(0)
 
-  /// How the check happens (owner, Nov 2026). A brand on the free plan may
-  /// switch to a live VIDEO_CALL, showing its workstation and tools; the agent
-  /// still uploads proof (screenshots from the call). Paid brands are visited.
   mode                 PhysicalVerificationMode @default(IN_PERSON)
-  /// The call link the agent sends with video-call times.
   meetingUrl           String?
-  /// When the brand asked for a video call instead of a visit.
   videoCallRequestedAt DateTime?
 
-  /// Reminder bookkeeping.
-  ///
-  /// The slot is already stored, so nobody should have to remember the visit
-  /// themselves. These are the "already sent" marks that keep the cron
-  /// idempotent — without them a job running every quarter hour would send the
-  /// same reminder until the appointment arrived.
   reminderDayBeforeAt   DateTime?
   reminderHourBeforeAt  DateTime?
-  /// Last nudge to whoever owes a reply (brand on a proposal, agent on a
-  /// reschedule request). One field, because only one side can owe at a time.
   awaitingReplyNudgedAt DateTime?
-  /// The slot came and went with no outcome recorded.
   overdueNudgedAt       DateTime?
 
   visitCompletedAt DateTime?
@@ -3524,15 +3268,11 @@ model BrandPhysicalVerification {
   createdAt DateTime                    @default(now())
   updatedAt DateTime                    @updatedAt
 
-  /// The unassigned queue, ordered oldest first.
   @@index([status, createdAt])
-  /// An agent's own workload.
   @@index([assignedAgentId, status])
   @@index([brandId])
 }
 
-/// Evidence from the visit. At least a few of these are required before a
-/// verdict can be recorded — a pass with no proof is just an assertion.
 model PhysicalVerificationProof {
   id                     String                        @id @map("_id") @db.Uuid
   physicalVerificationId String                        @db.Uuid
@@ -3644,7 +3384,6 @@ model StorePaymentAccount {
   transferRecipientLastSyncAt DateTime?
   lastSyncError               String?
   metadata                    Json?
-  /// Increments whenever the bank destination (fingerprint) changes. Ownership evidence and payouts bind to it.
   destinationRevision         Int                       @default(1)
   createdAt                   DateTime                  @default(now())
   updatedAt                   DateTime                  @updatedAt
@@ -3654,8 +3393,6 @@ model StorePaymentAccount {
   @@unique([paystackMerchantId, paystackEnvironment, transferRecipientCode], map: "StoreAccount_transferRecipientCode_scope")
 }
 
-// Bank identity uses a separate, stable HMAC key, never a plaintext account number.
-/// Historical payout routing information retained when the brand moves to another merchant.
 model PaystackDestinationHistory {
   brandId String @db.Uuid
   merchantId String
@@ -3686,9 +3423,6 @@ enum DestinationOwnershipSubject {
   UNDETERMINED
 }
 
-/// Proof that one exact payout destination revision belongs to the authorised person or legal entity.
-/// One row per brand destination revision; a new bank destination opens a new revision and supersedes the old row.
-/// Holds no bank number, provider payload or identity evidence, only references and outcomes.
 model PayoutDestinationOwnership {
   id                  String                      @id @default(uuid()) @db.Uuid
   brandId             String                      @db.Uuid
@@ -3737,7 +3471,6 @@ model StorePayoutBankClaim {
   @@unique([paystackMerchantId, paystackEnvironment, recipientCode], map: "StorePayoutBankClaim_recipientCode_scope")
 }
 
-// One release gate; readers share the lock, preparation requires exclusive access.
 model StorePayoutIdentityState {
   id String @id
   keyId String?
@@ -3745,7 +3478,6 @@ model StorePayoutIdentityState {
   updatedAt DateTime @updatedAt
 }
 
-// Provider commands are admitted with approval, then executed outside DB transactions.
 model StorePaymentAccountSync {
   paystackMerchantId String?
   paystackEnvironment String?
@@ -3771,7 +3503,6 @@ model StorePaymentAccountSync {
   @@index([finishedAt, leaseExpiresAt])
 }
 
-// Deactivation is deferred until no pending payout still depends on the old recipient.
 model StorePayoutRecipientRetirement {
   paystackMerchantId String?
   paystackEnvironment String?
@@ -3839,7 +3570,6 @@ model TagBinding {
   @@index([tagId, createdAt(sort: Desc)])
 }
 
-// Durable coalesced projections retain deletion instructions after a source disappears.
 model TagProjectionOutbox {
   entityType TagEntityType
   entityId String @db.Uuid
@@ -3887,7 +3617,7 @@ model Order {
   shippingAddress Json?
   contactInfo     Json?
   sizeFitSnapshot Json?
-  items           Json // [{productId, qty, price, thumbnail, name}]
+  items           Json
   orderItems      OrderItem[]
   totalAmount     Decimal     @db.Decimal(10, 2)
   shippingCost    Decimal     @default(0) @db.Decimal(10, 2)
@@ -3925,12 +3655,6 @@ model Order {
   @@index([unifiedCheckoutSessionId])
 }
 
-/// One provider refund of one standard order's own share of its capture.
-/// `amount`/`currency` are what the shopper paid for this order;
-/// `settlementAmount`/`settlementCurrency` are the escrow's NGN amount at the
-/// original payment rate. Status lifecycle matches CustomOrderQueueRefund:
-/// REQUESTED → SUBMITTING → PROCESSING → SETTLED, plus FAILED (definitely not
-/// submitted) and NEEDS_ATTENTION (uncertain; never resubmitted automatically).
 model StandardOrderRefund {
   providerIdentities ProviderRefundIdentity[]
   id                 String         @id @default(uuid()) @db.Uuid
@@ -3958,7 +3682,6 @@ model StandardOrderRefund {
   lastError          String?
   actorId            String?        @db.Uuid
   settledAt          DateTime?
-  /// Set once the shopper was told the provider processed the refund.
   buyerNotifiedAt    DateTime?
   createdAt          DateTime       @default(now())
   updatedAt          DateTime       @updatedAt
@@ -3968,8 +3691,6 @@ model StandardOrderRefund {
   @@index([paymentAttemptId])
 }
 
-/// One provider refund has exactly one typed owner across both refund domains.
-/// Retained identity history cannot be assigned to another logical refund.
 enum LateCaptureRecoveryStatus {
   DETECTED
   REFUND_PENDING
@@ -4086,8 +3807,6 @@ model EscrowHold {
   @@index([buyerId])
 }
 
-/// One account per (code, currency). Amounts in different currencies never
-/// share a balance; every entry's account currency equals its transaction's.
 model LedgerAccount {
   id              String            @id @default(uuid()) @db.Uuid
   code            String
@@ -4254,8 +3973,6 @@ model CustomOrder {
   configurationVersionId        String                               @db.Uuid
   configurationVersion          CustomOrderConfigurationVersion      @relation(fields: [configurationVersionId], references: [id], onDelete: Restrict)
   status                        CustomOrderStatus                    @default(DRAFT)
-  /// Queue seat. Existing rows are backfilled from `status`. New paid orders
-  /// that cannot take an Active seat land in PENDING or UP_NEXT.
   lane                          CustomOrderLane?
   queuePosition                 Int?
   queuedAt                      DateTime?
@@ -4302,14 +4019,9 @@ model CustomOrder {
   promisedProductionAt          DateTime?
   promisedDispatchAt            DateTime?
   promisedDeliveryAt            DateTime?
-  /// The promises as they stood when the buyer paid, kept so an accepted
-  /// extension cannot erase what the brand originally committed to. Null until
-  /// the first extension is granted: before that `promised*` IS the original.
   originalPromisedProductionAt  DateTime?
   originalPromisedDispatchAt    DateTime?
   originalPromisedDeliveryAt    DateTime?
-  /// Extension budget, counted in DAYS GRANTED rather than requests — two
-  /// requests of three days is still six days the shopper did not sign up for.
   totalExtensionDaysGranted     Int                                  @default(0)
   approvedExtensionCount        Int                                  @default(0)
   currentProgressStage          CustomOrderProgressStage             @default(ORDER_PLACED)
@@ -4335,24 +4047,13 @@ model CustomOrder {
   adminAttentionClearedById     String?                              @db.Uuid
   brandAdminNoticeAt            DateTime?
   brandAdminNoticeAckAt         DateTime?
-  /// The shopper's half of the one-way admin notice channel the brand already
-  /// had. Admin writes, the shopper reads and acknowledges — never a reply.
   buyerAdminNoticeAt            DateTime?
   buyerAdminNoticeAckAt         DateTime?
-  /// A lighter signal than `DISPUTED`: an order an admin has to steer, raised
-  /// alongside the dispute so a rejected extension cannot fall through the gap
-  /// between "a dispute exists" and "somebody is actually on it".
   adminInterventionAt           DateTime?
   adminInterventionReason       String?
   adminInterventionResolvedAt   DateTime?
   adminInterventionResolvedById String?                              @db.Uuid
-  /// A brand carrying a debt must say, in words, that it understands this
-  /// order's earnings will be applied to that debt before it can accept the
-  /// work. Recorded here rather than inferred, because "they knew" is exactly
-  /// the thing that gets argued about afterwards.
   brandDebtAckAt                DateTime?
-  /// What was owed at the moment they acknowledged, so the notice they agreed
-  /// to can be reproduced even after the debt has moved.
   brandDebtAckAmount            Decimal?                             @db.Decimal(18, 2)
   createdAt                     DateTime                             @default(now())
   updatedAt                     DateTime                             @updatedAt
@@ -4371,9 +4072,6 @@ model CustomOrder {
   measurementContributions      CustomOrderMeasurementContribution[]
   lifecycleReviews              Review[]                             @relation("ReviewCustomOrder")
   reviewPrompts                 ReviewPrompt[]                       @relation("ReviewPromptCustomOrder")
-  // Partial composite for the active attention queue is applied in migration
-  // 20260722140000_custom_order_attention_partial_index (Prisma cannot express
-  // partial WHERE clauses in schema indexes).
 
   @@unique([checkoutIntentId])
   @@unique([buyerId, idempotencyKey])
@@ -4386,7 +4084,6 @@ model CustomOrder {
   @@index([measurementRetentionUntil, retentionHoldUntil, anonymizedAt])
   @@index([adminAttentionRequiredAt])
   @@index([adminInterventionAt])
-  // The deadline sweeps read production/delivery promises on live orders only.
   @@index([status, promisedProductionAt])
   @@index([brandId, lane, queuePosition])
   @@index([brandId, lane, adminPromotionHeld, queuePriority, queuePosition], map: "CustomOrder_waiting_selection_idx")
@@ -4735,30 +4432,18 @@ model CustomOrderExtensionRequest {
   reason              String
   buyerResponseStatus CustomOrderExtensionResponseStatus @default(OPEN)
   buyerCounterDays    Int?
-  /// Optional note the shopper leaves when accepting or rejecting. Optional by
-  /// design — requiring a reason to say no is a way of discouraging no.
   buyerNote           String?
-  /// Optional note the brand leaves when answering a counter.
   brandNote           String?
-  /// The deadline for the shopper to answer. Silence past it EXPIRES the
-  /// request and escalates to an admin; it never counts as consent.
   respondByAt         DateTime?
-  /// Days actually granted, which is the counter value when one was accepted.
-  /// Kept separately from `requestedExtraDays` so the budget is auditable.
   appliedExtraDays    Int?
   expiredAt           DateTime?
-  /// Set when the stage this request was buying time for has already been
-  /// reached, so a stale request stops asking the shopper for nothing.
   voidedAt            DateTime?
-  /// 1 for the order's first request, 2 for the second. Only approved requests
-  /// consume the budget, so this is a label, not the counter.
   sequence            Int                                @default(1)
   resolvedAt          DateTime?
   createdAt           DateTime                           @default(now())
   updatedAt           DateTime                           @updatedAt
 
   @@index([customOrderId, buyerResponseStatus])
-  // The expiry sweep reads open requests by deadline across all orders.
   @@index([buyerResponseStatus, respondByAt])
 }
 
@@ -4853,23 +4538,12 @@ model CustomOrderDispute {
   createdAt        DateTime                      @default(now())
   updatedAt        DateTime                      @updatedAt
 
-  /// ── Ownership ──────────────────────────────────────────────────────────
-  /// Who is actually working this dispute. `assignedAdminId` existed but was
-  /// never written by anything and had no endpoint behind it, so every dispute
-  /// the platform raised sat ownerless. A dispute nobody owns is a dispute
-  /// nobody answers for.
   claimedByAdminId String?   @db.Uuid
   claimedAt        DateTime?
-  /// When it must be claimed by. Set at open; the sweep escalates past this.
   claimDueAt       DateTime?
-  /// When a SuperAdmin was last told this is still sitting unclaimed.
   escalatedAt      DateTime?
   escalationCount  Int       @default(0)
 
-  /// ── Handover ───────────────────────────────────────────────────────────
-  /// Ownership cannot simply be dropped. An admin who wants out must name a
-  /// successor and have a SuperAdmin approve the move, so a dispute can never
-  /// be quietly abandoned back into the queue it was claimed from.
   handoverToAdminId    String?   @db.Uuid
   handoverRequestedAt  DateTime?
   handoverReason       String?
@@ -4878,18 +4552,11 @@ model CustomOrderDispute {
   handoverRejectedAt   DateTime?
   handoverRejectReason String?
 
-  /// ── Mediation ──────────────────────────────────────────────────────────
-  /// An admin does not simply rule; they can broker. A proposal that moves a
-  /// date or moves money is put TO the parties and applied only once whoever
-  /// it binds has agreed — which is what makes "admin got the shopper to allow
-  /// the extension" a real state rather than an admin overriding consent.
   proposedResolution   CustomOrderDisputeResolution?
   proposedByAdminId    String?                       @db.Uuid
   proposedAt           DateTime?
   proposalNote         String?
-  /// Only for MEDIATED_EXTENSION. Audited against the same extension budget.
   proposalExtraDays    Int?
-  /// Only for PARTIAL_REFUND.
   proposalRefundAmount Decimal?                      @db.Decimal(10, 2)
   proposalConsentBy    DisputeConsentParty?
   proposalRespondByAt  DateTime?
@@ -4897,14 +4564,11 @@ model CustomOrderDispute {
   buyerDeclinedAt      DateTime?
   brandConsentAt       DateTime?
   brandDeclinedAt      DateTime?
-  /// Which admin actually signed the outcome, as distinct from who held it.
   resolvedByAdminId    String?                       @db.Uuid
 
   @@index([customOrderId, status])
   @@index([status, openedAt])
-  /// The unclaimed-escalation sweep: everything still unowned past its due time.
   @@index([claimedByAdminId, claimDueAt])
-  /// A dispute admin's own queue.
   @@index([claimedByAdminId, status])
 }
 
@@ -5238,7 +4902,6 @@ model SizingDispute {
 model Payout {
   paystackMerchantId String?
   paystackEnvironment String?
-  /// Destination revision and ownership evidence the payout was authorised against. Null on historical payouts.
   destinationRevision    Int?
   destinationOwnershipId String? @db.Uuid
   id                      String                         @id @map("_id") @db.Uuid
@@ -5661,9 +5324,7 @@ model FinancialDocument {
   @@index([customOrderId])
 }
 
-// ===== Store Drafts ===== (REMOVED - store setup uses Brand fields directly)
 
-// ===== E-Commerce Store Models =====
 
 enum ProductFirstPublicationSource {
   OBSERVED
@@ -5700,12 +5361,9 @@ model Product {
   effectivePriceComputedAt DateTime?                @db.Timestamptz(3)
   effectivePriceValidUntil DateTime?                @db.Timestamptz(3)
   priceChangeXid          Unsupported("xid8")?
-  /// Derived by trg_product_market_flags; never written by the application.
   marketEligibleBase      Boolean                  @default(false)
-  /// Derived by trg_product_market_flags; never written by the application.
   marketCoverReady        Boolean                  @default(false)
 
-  // Product details
   sku              String?
   weight           Decimal? @db.Decimal(10, 3)
   weightUnit       String?  @default("kg")
@@ -5713,9 +5371,8 @@ model Product {
   careInstructions String?
   costPerItem      Decimal? @db.Decimal(10, 2)
 
-  // Variants
-  sizes                  String[]       @default([]) // ["XS", "S", "M", "L", "XL", "XXL"]
-  sizeStock              Json? // {"XS": 5, "S": 10, "M": 0, "L": 8}
+  sizes                  String[]       @default([])
+  sizeStock              Json?
   sizingMode             SizingMode     @default(NONE)
   rtwSizeSystem          String?
   rtwSizeType            RtwSizeType?
@@ -5725,16 +5382,14 @@ model Product {
   customFreeformPointIds String[]       @default([])
   fitPreference          FitPreference?
   targetAgeGroup         AgeGroup       @default(ADULT)
-  colors                 String[]       @default([]) // ["Navy", "Indigo", "Burgundy"]
-  colorImages            Json? // {"Navy": "url1", "Indigo": "url2"}
-  colorHexCodes          Json? // {"Navy": "#1E3A5F", "Indigo": "#4F46E5"}
+  colors                 String[]       @default([])
+  colorImages            Json?
+  colorHexCodes          Json?
 
-  // Media
-  images    String[]       @default([]) // Array of image URLs
+  images    String[]       @default([])
   thumbnail String?
   media     ProductMedia[] @relation("Product_to_Media")
 
-  // Inventory
   totalStock                          Int       @default(0)
   lowStockThreshold                   Int       @default(5)
   trackInventory                      Boolean   @default(true)
@@ -5743,49 +5398,41 @@ model Product {
   customOrderOutOfStockReminderSentAt DateTime?
   customOrderOutOfStockDiscontinueAt  DateTime?
 
-  // Metadata
   tags              String[]         @default([])
   gender            CollectionType   @default(EVERYBODY)
   isActive          Boolean          @default(true)
   publicationStatus CollectionStatus @default(DRAFT)
-  isFeatured        Boolean          @default(false) // @deprecated — use FeaturedItem table
+  isFeatured        Boolean          @default(false)
   isFeaturedBlocked Boolean          @default(false)
   isPhysicalProduct Boolean          @default(true)
   customsRegion     String?
 
-  // Policies
   returnsEligible Boolean @default(true)
 
-  // SEO
   metaTitle       String?
   metaDescription String?
 
-  // Scheduling
   publishAt         DateTime?
   publishNotifiedAt DateTime?
   firstPublishedAt       DateTime? @db.Timestamptz(3)
   firstPublicationSource ProductFirstPublicationSource?
   lastRelistedAt         DateTime? @db.Timestamptz(3)
 
-  // Engagement
   viewsCount   Int @default(0)
   threadsCount Int @default(0) @map("likesCount")
 
-  // Review aggregates (cached, recomputed async)
   avgRating       Float @default(0)
   totalReviews    Int   @default(0)
   ratingBreakdown Json?
 
-  // Soft delete & Archive
   deletedAt           DateTime?
-  archivedAt          DateTime? // When product was archived
-  archiveExpiresAt    DateTime? // Auto-delete date (60 days from archive)
-  archiveLastReminder DateTime? // Last 7-day reminder sent
+  archivedAt          DateTime?
+  archiveExpiresAt    DateTime?
+  archiveLastReminder DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // Relations
   cartItems             CartItem[]
   orderItems            OrderItem[]
   checkoutSessionLines  CheckoutSessionLine[]
@@ -5805,7 +5452,6 @@ model Product {
   marketSectionExposures MarketSectionExposure[]
   reviewPrompts         ReviewPrompt[]           @relation("ReviewPromptProduct")
 
-  // Performance indexes
   @@index([tags], type: Gin, map: "Product_market_tags_idx")
   @@index([priceChangeXid, id], map: "Product_market_price_change_idx")
   @@index([effectivePriceComputedAt, id], map: "Product_market_price_computed_idx")
@@ -5868,14 +5514,8 @@ model ContentSubmission {
   reasonNote         String?
   submittedAt        DateTime                 @default(now())
   reviewedAt         DateTime?
-  // What the reviewer could see when this was submitted, and a hash of it.
-  // Comparing consecutive submissions for one item is how the system knows
-  // whether a brand answering a change request actually changed anything —
-  // before this, republishing an untouched item went straight back into the
-  // queue as new work.
   contentFingerprint String?                  @db.VarChar(64)
   contentSnapshot    Json?
-  /// Plain-language list of what changed since the previous submission.
   changeSummary      Json?
   createdAt          DateTime                 @default(now())
   updatedAt          DateTime                 @updatedAt
@@ -5930,11 +5570,9 @@ model ProductVariant {
   productId String  @db.Uuid
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
-  // Variant dimensions (nullable to support size-only, color-only, or full size+color)
   size  String?
   color String?
 
-  // Variant-specific overrides
   sku                   String?
   price                 Decimal?               @db.Decimal(10, 2)
   stock                 Int                    @default(0)
@@ -6011,7 +5649,6 @@ model CartItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // PostgreSQL NULLS NOT DISTINCT treats missing options as one bag selection.
   @@unique([userId, productId, selectedSize, selectedColor])
   @@index([userId])
 }
@@ -6029,7 +5666,6 @@ model WishlistItem {
   @@index([userId])
 }
 
-// ===== Structured Filter Dimensions =====
 
 enum FilterEntityType {
   COLLECTION
@@ -6080,10 +5716,8 @@ model EntityFilter {
   entityId      String           @db.Uuid
   createdAt     DateTime         @default(now())
 
-  // Optional back-reference for Product direct relation queries
   productId String?  @db.Uuid
   product   Product? @relation("ProductEntityFilters", fields: [productId], references: [id], onDelete: Cascade)
-  // designId retained as a scalar for historical rows; the Design table was dropped.
   designId  String?  @db.Uuid
 
   @@unique([filterValueId, entityType, entityId])
@@ -6093,35 +5727,30 @@ model EntityFilter {
   @@index([designId])
 }
 
-// ===== Featured System =====
 
 model FeaturedItem {
   placementKey String @default("HOME_FEATURED") @db.VarChar(80)
   position Int @default(0)
   id         String @id @map("_id") @db.Uuid
-  entityType String // "PRODUCT" | "DESIGN"
+  entityType String
   entityId   String @db.Uuid
   brandId    String @db.Uuid
   brand      Brand  @relation(fields: [brandId], references: [id], onDelete: Cascade)
 
-  // Time window
   startsAt  DateTime
   expiresAt DateTime
   isActive  Boolean  @default(true)
 
-  // Admin context
   featuredById String    @db.Uuid
   featuredBy   User      @relation("FeaturedByAdmin", fields: [featuredById], references: [id])
   removedById  String?   @db.Uuid
   removedBy    User?     @relation("RemovedByAdmin", fields: [removedById], references: [id])
   removedAt    DateTime?
-  removeReason String? // "MANUAL" | "ITEM_DEACTIVATED" | "ITEM_DELETED" | "BRAND_SUSPENDED" | "EXPIRED"
+  removeReason String?
 
-  // Images — admin selects which images to show
   displayImages String[] @default([])
   useCoverOnly  Boolean  @default(true)
 
-  // Performance snapshot (populated on expiry/removal)
   viewsDelta   Int?
   threadsDelta Int?
   clicksDelta  Int?
@@ -6129,7 +5758,6 @@ model FeaturedItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // Active-only uniqueness is enforced by partial indexes; history is unlimited.
   @@index([entityType, entityId, isActive])
   @@index([isActive, expiresAt])
   @@index([brandId, isActive])
@@ -6137,7 +5765,6 @@ model FeaturedItem {
   @@index([startsAt])
 }
 
-// ===== Admin Console Models =====
 
 enum UserStatus {
   ACTIVE
@@ -6150,8 +5777,6 @@ enum BrandVerificationStatus {
   PENDING
   IN_REVIEW
   ADDITIONAL_INFO_REQUESTED
-  /// Documents accepted; the brand is waiting on the physical visit. Not
-  /// APPROVED — nothing is verified until somebody has been and looked.
   PHYSICAL_PENDING
   APPROVED
   REJECTED
@@ -6159,7 +5784,6 @@ enum BrandVerificationStatus {
 }
 
 enum PhysicalVerificationStatus {
-  /// Documents passed, nobody owns the visit yet. This is the queue.
   PENDING_ASSIGNMENT
   ASSIGNED
   SCHEDULE_PROPOSED
@@ -6168,22 +5792,16 @@ enum PhysicalVerificationStatus {
   VISIT_COMPLETED
   PASSED
   FAILED
-  /// The agent refused a reschedule and postponed with no new date. Not
-  /// terminal: the agent revives it by proposing times again.
   ON_HOLD
-  /// The brand refused the visit. Terminal, and it fails the whole attempt.
   DECLINED
 }
 
-/// The only three things a brand may say to a visit request. Free text cannot
-/// move this state machine — a reply is one of these or it is a note.
 enum PhysicalVerificationBrandResponse {
   AGREED
   RESCHEDULE_REQUESTED
   DECLINED
 }
 
-/// How physical verification happens. VIDEO_CALL is for free brands only.
 enum PhysicalVerificationMode {
   IN_PERSON
   VIDEO_CALL
@@ -6660,9 +6278,6 @@ model MarketSectionExposure {
   @@map("market_section_exposure")
 }
 
-/// WP01/WP17: products withdrawn while their eligibility flag refresh skipped
-/// a locked row. Readers hide them until the sweep repairs the flag. No
-/// relation on purpose: an FK check would wait on the holder's row lock.
 model MarketProductFlagHold {
   productId String   @id @db.Uuid
   createdAt DateTime @default(now()) @db.Timestamptz(3)
@@ -6944,7 +6559,6 @@ model AccountReactivationRequest {
   @@index([userId, status, createdAt])
 }
 
-// ===== Product Reviews =====
 
 enum ProductReviewStatus {
   PUBLISHED
@@ -7084,7 +6698,6 @@ model Review {
   collection          StoreCollection?   @relation("ReviewStoreCollection", fields: [collectionId], references: [id], onDelete: SetNull)
   legacyCollectionId  String?            @db.Uuid
   legacyCollection    Collection?        @relation("ReviewLegacyCollection", fields: [legacyCollectionId], references: [id], onDelete: SetNull)
-  // designId retained as a scalar for historical rows; the Design table was dropped.
   designId            String?            @db.Uuid
   orderId             String?            @db.Uuid
   order               Order?             @relation("ReviewOrder", fields: [orderId], references: [id], onDelete: SetNull)
@@ -7139,7 +6752,6 @@ model ReviewPrompt {
   collection         StoreCollection?   @relation("ReviewPromptStoreCollection", fields: [collectionId], references: [id], onDelete: SetNull)
   legacyCollectionId String?            @db.Uuid
   legacyCollection   Collection?        @relation("ReviewPromptLegacyCollection", fields: [legacyCollectionId], references: [id], onDelete: SetNull)
-  // designId retained as a scalar for historical rows; the Design table was dropped.
   designId           String?            @db.Uuid
   targetType         ReviewTargetType
   status             ReviewPromptStatus @default(PENDING)
@@ -7166,7 +6778,6 @@ model ReviewPrompt {
   @@map("review_prompts")
 }
 
-// ─── System Configuration (key-value, admin-managed) ─────────────────────────
 enum MarketSignalTargetType {
   PRODUCT
   COLLECTION
@@ -7464,7 +7075,6 @@ model SystemConfig {
   @@map("system_config")
 }
 
-// ====== Admin Email Change Approval Workflow ======
 
 enum AdminEmailChangeStatus {
   PENDING_VERIFICATION
@@ -7496,7 +7106,6 @@ model AdminEmailChangeRequest {
   @@map("admin_email_change_requests")
 }
 
-// Durable storage side effects are committed together with the file-row deletion.
 model StorageObjectDeletion {
   s3Key         String    @id
   processingFileId String? @db.Uuid

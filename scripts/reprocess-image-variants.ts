@@ -6,24 +6,6 @@ import {
   IMAGE_PROCESS_BATCH_JOB,
 } from '../src/queue/queue.constants';
 
-/**
- * Re-encode existing image variants after an encoder-settings change, into the
- * NEXT asset version (new URLs — variant objects are cached immutably at the
- * edge, so in-place rewrites would never reach clients). The worker
- * (weaz-worker) does the work; keep it running while this drains.
- *
- * Selects only READY images whose current DETAIL WebP was encoded above
- * `--max-quality` (default 80, the current DETAIL setting), so it is safe to
- * re-run: files already re-encoded are not selected again. A file that fails
- * keeps its current version and stays in the feed.
- *
- * Usage:
- *   npx ts-node scripts/reprocess-image-variants.ts --dry-run
- *   npx ts-node scripts/reprocess-image-variants.ts --apply [--limit=50] [--batch-size=10]
- *
- * On the SIT box prefix with TS_NODE_TRANSPILE_ONLY=1 (ts-node OOMs otherwise).
- * Start with a small --limit and check the feed before running the rest.
- */
 
 const EXCLUDED_FILE_TYPES = [
   'POST_VIDEO',
@@ -57,9 +39,6 @@ async function main() {
   const limit = getPositiveInt('--limit');
   const batchSize = getPositiveInt('--batch-size', 10)!;
   const maxQuality = getPositiveInt('--max-quality', 80)!;
-  // --min-quality=N selects the opposite: DETAIL WebPs encoded BELOW N, to
-  // re-encode them UP after the quality setting was raised. When given, it
-  // replaces the --max-quality filter.
   const minQuality = getPositiveInt('--min-quality');
   if (batchSize > 100) throw new Error('--batch-size must be 1..100.');
 
@@ -113,8 +92,6 @@ async function main() {
     const fileIds = candidates
       .slice(i, i + batchSize)
       .map((row: any) => row.id);
-    // attempts: 1 — a re-encode never throws per file (see processOne), so a
-    // retry could only re-run, and re-version, files that already succeeded.
     await queue.add(
       IMAGE_PROCESS_BATCH_JOB,
       { fileIds, force: true, newVersion: true },

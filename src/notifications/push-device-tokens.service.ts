@@ -75,10 +75,6 @@ export class PushDeviceTokensService {
       disabledReason: null,
     };
 
-    // `token` is globally unique, so a physical device token can only belong to
-    // one user at a time. Registration transfers ownership to the current user
-    // instead of deleting/recreating rows, preserving failure history and
-    // preventing the previous user from receiving pushes for this device later.
     const record = await this.prisma.pushDeviceToken.upsert({
       where: { token },
       create: createData,

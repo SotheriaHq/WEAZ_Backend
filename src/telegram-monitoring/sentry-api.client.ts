@@ -25,11 +25,6 @@ export class SentryApiUnavailableError extends Error {
   }
 }
 
-/**
- * Read-only Sentry REST client (issue details + issue search). Optional: when
- * SENTRY_API_TOKEN / SENTRY_ORG_SLUG are absent every call throws
- * SentryApiUnavailableError and callers degrade to webhook-only data.
- */
 @Injectable()
 export class SentryApiClient {
   constructor(private readonly config: TelegramMonitoringConfig) {}
@@ -48,11 +43,6 @@ export class SentryApiClient {
     return toSummary(issue);
   }
 
-  /**
-   * Triage details from the issue's most recent event. The REST event shape
-   * keeps exception/request under `entries[]`; it is folded into the webhook
-   * shape so one extractor (with one set of scrubbing rules) serves both.
-   */
   async getLatestEventDetails(issueId: string): Promise<SentryEventDetails> {
     if (!/^\d{1,20}$/.test(issueId)) {
       throw new SentryApiUnavailableError('invalid issue id');
@@ -78,10 +68,6 @@ export class SentryApiClient {
     });
   }
 
-  /**
-   * Issues matching `query` in one environment between start and end. The
-   * `count`/`userCount` Sentry returns are scoped to the requested period.
-   */
   async searchIssues(params: {
     query: string;
     start: Date;

@@ -36,8 +36,6 @@ export class AdaptiveAccessService {
   async authorize(operation: AdaptiveOperation, risk: SessionRiskState) {
     return this.authorizeCurrent(operation, risk);
   }
-  /** Reads may finish after a grant/session/window changes. Recheck their
-   * current database state without consuming a mutation's one-use approval. */
   async revalidateRead(operation: AdaptiveOperation) {
     if ((!['GET', 'HEAD'].includes(operation.method) &&
       !(operation.method === 'POST' && operation.readOnlyResponse === true)) ||
@@ -45,8 +43,6 @@ export class AdaptiveAccessService {
       throw new BadRequestException('Read authorization requires a read operation');
     return this.authorizeCurrent(operation, null);
   }
-  /** Completion is not another admission. In particular a consumed/deleted
-   * critical-action proof must not create a new428 and replay a committed command. */
   async revalidateCommand(operation: AdaptiveOperation, replacement?: Readonly<SecurityActor>) {
     await this.prisma.$transaction(async tx => {
       const actor = replacement ?? operation.actor;
@@ -68,8 +64,6 @@ export class AdaptiveAccessService {
       const { user, session } = await lockCurrentSecurityActor(tx, operation.actor);
       await assertMandatoryAdaptiveScope(tx, operation);
       const proof = await this.findProof(tx, operation);
-      // Recovery/status reads remain reachable while challenged, but never
-      // after revocation. The actor/parent/account checks above still apply.
       const recoveryRead = !risk && operation.policy.scope === 'SELF' && operation.policy.sensitivity === 'ACCOUNT' &&
         /^\/auth\/security\/mfa(?:\/|$)/.test(operation.route);
       const currentRisk = risk ?? { actorId: operation.actor.id, sessionId: operation.actor.sid,
@@ -122,7 +116,6 @@ export class AdaptiveAccessService {
       authVersion: operation.actor.authVersion, operationDigest: operation.operationDigest, proofHash: secretDigest(secret),
       sensitivity: 'CRITICAL_CHANGE', verifiedAt: { not: null }, usedAt: null, expiresAt: { gt: new Date() } } });
   }
-  /** Must run INSIDE the existing protected mutation's transaction, before writes. */
   async consumeInTransaction(tx: Prisma.TransactionClient, operation: AdaptiveOperation) {
     return enforceCriticalTransaction(tx, operation);
   }

@@ -19,8 +19,6 @@ export class RequestPhoneChangeDto {
 export class ConfirmPhoneChangeDto {
   @ApiProperty({ example: '123456' })
   @IsString()
-  // Exactly six digits. A looser rule here would let a typo reach the verify
-  // path and burn one of the five attempts on input that could never match.
   @Matches(/^\d{6}$/, { message: 'Enter the 6-digit code from your email' })
   code!: string;
 }

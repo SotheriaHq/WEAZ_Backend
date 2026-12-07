@@ -18,7 +18,6 @@ import {
   MarketIntelligenceScheduler,
 } from './market-intelligence.processor';
 
-/** Import exclusively into the queue-worker application graph. */
 @Module({
   imports: [
     PrismaModule,
@@ -33,7 +32,6 @@ import {
   ],
 })
 export class MarketIntelligenceWorkerModule {
-  /** WP-06 binds MARKET_LEXICON_REBUILDER with useExisting/useFactory in its module. */
   static withLexicon(options: {
     imports: ModuleMetadata['imports'];
     provider: Provider<MarketLexiconRebuilder>;

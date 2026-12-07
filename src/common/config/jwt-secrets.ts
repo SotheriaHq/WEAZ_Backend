@@ -1,9 +1,5 @@
 import { ConfigService } from '@nestjs/config';
 
-/**
- * Supports zero-downtime JWT rotation via JWT_ACCESS_SECRET_PREVIOUS.
- * Signing always uses the current secret; verification accepts current or previous.
- */
 export function getJwtSigningSecret(config: ConfigService): string {
   const secret = config.get<string>('JWT_ACCESS_SECRET')?.trim();
   if (!secret) {

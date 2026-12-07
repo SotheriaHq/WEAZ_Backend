@@ -2,7 +2,6 @@ import { MessageThread, Prisma } from '@prisma/client';
 
 export type PlacementThreadOrigin = 'LINKED' | 'PAIR' | 'LEGACY';
 
-/** Lock the selected row; callers read its current data in a new statement after any wait. */
 export async function lockStandardPlacementThread(
   tx: Prisma.TransactionClient,
   input: { orderId: string; brandId: string; buyerId: string; pairKey: string },

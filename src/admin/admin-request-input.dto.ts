@@ -27,12 +27,6 @@ import {
 } from 'class-validator';
 import { MAX_COMMERCE_AMOUNT } from '../common/pricing/commerce-amount';
 
-/**
- * Request bodies for administrative operations that previously took inline
- * object types, which skip runtime validation entirely. Each class matches
- * the shape the handler already declared; ids that reach UUID columns are
- * checked as UUIDs, text is bounded and numbers fit their columns.
- */
 const INT4_MAX = 2_147_483_647;
 const TEXT = 2000;
 const LONG_TEXT = 4000;
@@ -51,10 +45,6 @@ export class AdminRequiredReasonDto {
   reason!: string;
 }
 
-/**
- * Late-capture recovery actions (Cycle B). `expectedReference` guards against
- * acting on the wrong record; it is the payment reference the admin is looking at.
- */
 export class LateCaptureRefundDto {
   @IsOptional()
   @IsString()
@@ -101,7 +91,6 @@ export class ReconciliationRunDto {
   scope!: 'PAYMENTS' | 'PAYOUTS' | 'LEDGER_INTEGRITY';
 }
 
-/** The service clamps to 1–100; out-of-range values are refused, not clamped. */
 export class SettlementRepairDto {
   @IsOptional()
   @IsInt()

@@ -99,10 +99,6 @@ export class AdminFinanceService {
     @Optional() private readonly paymentService?: PaymentService,
   ) {}
 
-  /**
-   * Bounded repair of paid custom orders missing settlement artifacts.
-   * Idempotent; does not re-release already released allocations (ledger keys).
-   */
   async repairCustomOrderSettlements(
     actorId: string,
     req: Request,

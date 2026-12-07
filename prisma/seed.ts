@@ -38,7 +38,6 @@ async function upsertCategory(
     select: { id: true },
   });
 
-  // Reference defaults are inserted once; admin edits to existing rows are kept.
   if (existing) {
     return existing.id;
   }
@@ -91,7 +90,6 @@ async function upsertCategoryType(
 async function ensureDefaultTaxonomy() {
   const idsBySlug = new Map<string, string>();
 
-  // 1. Upsert main categories
   for (const category of DEFAULT_COLLECTION_CATEGORIES) {
     const id = await upsertCategory(
       category.slug,
@@ -102,7 +100,6 @@ async function ensureDefaultTaxonomy() {
     idsBySlug.set(category.slug, id);
   }
 
-  // 3. Upsert sub-categories (scoped per parent)
   for (const [parentSlug, subCategories] of Object.entries(
     DEFAULT_SUB_CATEGORIES,
   )) {
@@ -120,7 +117,6 @@ async function ensureDefaultTaxonomy() {
     }
   }
 
-  // 5. Seed filter dimensions + values
   for (const dim of DEFAULT_FILTER_DIMENSIONS) {
     const existingDim = await prisma.filterDimension.findUnique({
       where: { slug: dim.slug },
@@ -195,7 +191,6 @@ async function main() {
     systemConfig,
   ).seedDefaults();
 
-  // Log final counts
   const [totalTags, approvedTags, pendingTags, rejectedTags] =
     await Promise.all([
       (prisma as any).tag.count(),

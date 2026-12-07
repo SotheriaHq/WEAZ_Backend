@@ -1,7 +1,3 @@
--- Lockout state for sign-in identifiers that match no account with a password,
--- so failure, lock and suspension responses do not reveal whether an account
--- exists. Keyed by an HMAC of the normalised identifier; no email or username
--- is stored. Rows are pruned by the existing auth cleanup job.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 CREATE TABLE "LoginIdentifierLockout" (

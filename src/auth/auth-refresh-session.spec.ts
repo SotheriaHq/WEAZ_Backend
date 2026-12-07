@@ -6,14 +6,6 @@ import {
 } from '@nestjs/common';
 import { AuthController } from './auth.controller';
 
-/**
- * WP-02 (Wave 0, W0-03): POST /auth/refresh used to clear both session
- * cookies on ANY failure. A 503 (session store briefly unreachable) or a 409
- * (another tab rotated the token first and already set fresh cookies) then
- * left the browser without a refresh cookie, so the next refresh was a 401
- * "Refresh token not found" and the person was signed out by a temporary
- * fault. Only a confirmed rejection may end the session.
- */
 describe('POST /auth/refresh: only a confirmed rejection ends the session (WP-02)', () => {
   function setup(outcome: () => Promise<unknown>, cookies: Record<string, string> = { refreshToken: 'session.secret' }) {
     const tokenService = { refreshToken: jest.fn(outcome) };
