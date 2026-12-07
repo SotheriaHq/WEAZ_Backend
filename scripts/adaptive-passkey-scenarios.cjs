@@ -1,4 +1,3 @@
-// Real WebAuthn verification against ephemeral P-256 credentials in a disposable database.
 const assert = require('node:assert/strict');
 const { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } = require('node:crypto');
 const { ConfigService } = require('@nestjs/config');

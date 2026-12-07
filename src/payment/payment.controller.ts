@@ -35,6 +35,7 @@ import {
   SavedPaymentMethodMutationResult,
   ReconcileStalePaymentsDto,
   SimulatePaymentAttemptDto,
+  UnifiedCheckoutQuoteDto,
   VerifyPaymentDto,
 } from './payment.types';
 import { Request } from 'express';
@@ -135,11 +136,16 @@ export class PaymentController {
     return this.fxRateService.getDisplayRates(query);
   }
 
+  @Post('quote-unified')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async quoteUnified(@Body() dto: UnifiedCheckoutQuoteDto, @Req() req: Request) {
+    const userId = (req as any).user?.id ?? (req as any).user?.sub;
+    return this.paymentService.quoteUnifiedCheckout(userId, dto.shippingState);
+  }
+
   @Post('initialize-unified')
   @UseGuards(JwtAuthGuard)
-  // Paid: initializes a Paystack transaction/charge. Per-user cap (Rule 32) so a
-  // buggy/malicious client can't spin up provider transactions; idempotency keys
-  // already dedupe legitimate retries of the same checkout.
   @Throttle({ default: { limit: 8, ttl: 60000 } })
   @UseInterceptors(IdempotencyInterceptor)
   async initializeUnified(
@@ -189,13 +195,6 @@ export class PaymentController {
     return this.paymentService.listSavedPaymentCards(userId);
   }
 
-  /**
-   * Remember a card for next time. Fingerprint only — see RecordSavedCardDto.
-   *
-   * Not behind the canonical-saved-methods gate that `remove` and `default`
-   * use: those manage rows the payment path created, whereas this is how the
-   * first row gets there at all.
-   */
   @Post('saved-cards/record')
   @UseGuards(JwtAuthGuard)
   @Throttle({ default: { limit: 5, ttl: 60000 } })
@@ -247,7 +246,6 @@ export class PaymentController {
 
   @Post('cards/validate')
   @UseGuards(JwtAuthGuard)
-  // Paid: validates a card via Paystack. Per-user cap (Rule 32).
   @Throttle({ default: { limit: 8, ttl: 60000 } })
   @UseInterceptors(IdempotencyInterceptor)
   async validateCard(@Body() dto: ValidatePaymentCardDto, @Req() req: Request) {
@@ -280,9 +278,6 @@ export class PaymentController {
 
   @Post('verify')
   @UseGuards(JwtAuthGuard)
-  // Calls Paystack verify. Higher per-user cap than init because the return page
-  // auto-polls verification every 10s (~6/min) plus manual retries; 30/min keeps
-  // that working while still capping abuse (Rule 32).
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async verify(@Body() dto: VerifyPaymentDto, @Req() req: Request) {
     const userId = (req as any).user?.id ?? (req as any).user?.sub;
@@ -310,17 +305,6 @@ export class PaymentController {
     return this.paymentRuntimeHealthService.getRuntimeHealth();
   }
 
-  /**
-   * The admin-triggered twin of the ten-minute cron in
-   * `payment-ops.cron.service.ts`. The service method and its DTO already
-   * existed and the admin console already called this path — there was simply
-   * no route, so the button answered `Cannot POST /payment/reconcile/stale`
-   * every time.
-   *
-   * Both DTO fields are optional and the service defaults them (30 minutes,
-   * 60 attempts), so the console can post an empty body. It reads as a repair
-   * action, so it is gated like one.
-   */
   @Post('reconcile/stale')
   @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
   @Roles(Role.SuperAdmin, Role.Admin)
@@ -334,13 +318,6 @@ export class PaymentController {
     return this.paymentService.reconcileStalePaymentAttempts(dto ?? {}, userId);
   }
 
-  /**
-   * Retired webhook URLs. Gateways post to `/webhooks/paystack` and
-   * `/webhooks/flutterwave`; these old paths only answer 410 with that
-   * instruction, so a misconfigured dashboard is easy to diagnose. They never
-   * process a payload. `@IsPublic()` keeps the global guard from turning the
-   * instruction into a bare 401.
-   */
   @IsPublic()
   @Post('webhook/paystack')
   paystackWebhook(): never {

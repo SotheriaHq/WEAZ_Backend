@@ -1,19 +1,13 @@
--- CreateEnum
 CREATE TYPE "OrderStatus" AS ENUM ('PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'RETURNED');
 
--- CreateEnum
 CREATE TYPE "PaymentStatus" AS ENUM ('PENDING', 'PAID', 'FAILED', 'REFUNDED');
 
--- CreateEnum
 CREATE TYPE "PayoutStatus" AS ENUM ('PENDING', 'PROCESSING', 'PAID', 'FAILED');
 
--- DropIndex
 DROP INDEX "ContributionRequest_collectionId_status_idx";
 
--- DropIndex
 DROP INDEX "ContributionRequest_requesterId_collectionId_key";
 
--- CreateTable
 CREATE TABLE "Brand" (
     "_id" UUID NOT NULL,
     "name" TEXT NOT NULL,
@@ -28,7 +22,6 @@ CREATE TABLE "Brand" (
     CONSTRAINT "Brand_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateTable
 CREATE TABLE "Order" (
     "_id" UUID NOT NULL,
     "brandId" UUID NOT NULL,
@@ -44,7 +37,6 @@ CREATE TABLE "Order" (
     CONSTRAINT "Order_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateTable
 CREATE TABLE "Payout" (
     "_id" UUID NOT NULL,
     "brandId" UUID NOT NULL,
@@ -58,23 +50,16 @@ CREATE TABLE "Payout" (
     CONSTRAINT "Payout_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "Brand_ownerId_key" ON "Brand"("ownerId");
 
--- CreateIndex
 CREATE INDEX "Order_brandId_idx" ON "Order"("brandId");
 
--- CreateIndex
 CREATE INDEX "Order_brandId_status_idx" ON "Order"("brandId", "status");
 
--- CreateIndex
 CREATE INDEX "Payout_brandId_idx" ON "Payout"("brandId");
 
--- AddForeignKey
 ALTER TABLE "Brand" ADD CONSTRAINT "Brand_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User"("_id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "Order" ADD CONSTRAINT "Order_brandId_fkey" FOREIGN KEY ("brandId") REFERENCES "Brand"("_id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "Payout" ADD CONSTRAINT "Payout_brandId_fkey" FOREIGN KEY ("brandId") REFERENCES "Brand"("_id") ON DELETE RESTRICT ON UPDATE CASCADE;

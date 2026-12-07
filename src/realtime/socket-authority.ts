@@ -11,8 +11,6 @@ type CurrentSocketAuthority = {
   parentExpiresAt: Date | null; role: string; status: string; authVersion: number; mustResetPassword: boolean;
 };
 
-/** One bounded relational query per batch, never one query per socket. Socket
- * claims were signature-verified at connect; current DB authority still wins. */
 export async function authorizedSockets(prisma: PrismaService, sockets: readonly Socket[]): Promise<Socket[]> {
   if (sockets.length > 100) throw new RangeError('Socket authority requires bounded batches');
   const ids = [...new Set(sockets.map(socket => socket.data.principalClaims?.sid).filter(id => typeof id === 'string' && resourceUuid.test(id)))];
@@ -37,8 +35,6 @@ export async function authorizedSockets(prisma: PrismaService, sockets: readonly
       parentValid && evaluatePrincipalPolicy({ id: session.userId, role: session.role, status: session.status,
         authVersion: session.authVersion, mustResetPassword: session.mustResetPassword }, claims).outcome === 'allow';
     if (!valid) { if (socket.connected) socket.disconnect(true); continue; }
-    // A challenge keeps MFA recovery reachable over HTTP but pauses content
-    // delivery/presence until stronger verification normalizes the session.
     if (session.riskState === 'NORMAL' && (!session.parentSessionId || session.parentRiskState === 'NORMAL')) allowed.push(socket);
   }
   return allowed;

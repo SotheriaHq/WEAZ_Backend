@@ -34,7 +34,6 @@ export interface PipelineDatabaseRow {
   fileId: string | null;
   projection: PipelineHydrated['item'] | null;
   scarcity: PipelineHydrated['scarcity'] | null;
-  /** Server-only full-set key. Never serialized as a public card field. */
   orderKey?: readonly (string | number)[];
 }
 interface SourceQueryOptions {
@@ -46,7 +45,6 @@ interface SourceQueryOptions {
 const instant = (now: Date) => Prisma.sql`${now.toISOString()}::timestamptz`;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
-/** Compatibility export; both preview and full-set catalogue use one source predicate. */
 export function pipelineProductSourceSql(
   source: PipelineSource,
   now: Date,
@@ -69,9 +67,6 @@ function productScope(
       ? { productIds: request.cachedIds }
       : {}),
   });
-  // Product sources select only cards that can render (approved, ready cover),
-  // the same rule as catalogue counts and card capture, so planning never
-  // spends a rail slot on a product hydration would drop.
   const filters = marketCatalogProductFiltersSql(
     [request.filters, ...request.fixedFilterLayers],
     request.asOf,
@@ -124,8 +119,6 @@ function jaccard(left: Prisma.Sql, right: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`COALESCE((SELECT count(*)::float8 FROM (SELECT unnest(${left}) INTERSECT SELECT unnest(${right})) overlap)
     /NULLIF((SELECT count(*)::float8 FROM (SELECT unnest(${left}) UNION SELECT unnest(${right})) combined),0),0)`;
 }
-/** 0-1 match of a product to the viewer's taste: brand weighs 0.6 and
- * category 0.4 in each window; the 7-day window weighs 0.6, 30-day 0.4. */
 function affinityScoreSql(viewerId: string): Prisma.Sql {
   const weight = (vector: string, column: Prisma.Sql) =>
     Prisma.sql`COALESCE((SELECT max((liked->>'w')::float8) FROM jsonb_array_elements(taste.${Prisma.raw(`"${vector}"`)}) liked
@@ -137,7 +130,6 @@ function affinityScoreSql(viewerId: string): Prisma.Sql {
     +0.4*(0.6*${weight('brands', brand)}+0.4*${weight('categories', category)}))) FROM user_market_affinity taste
     WHERE taste."userId"=${viewerId}::uuid)`;
 }
-/** 0-1 share of the state's top intent; the (state, intent desc) index serves the max. */
 function regionalScoreSql(state: string): Prisma.Sql {
   return Prisma.sql`(SELECT LEAST(1::float8,GREATEST(0::float8,regional."intent28d"/NULLIF((SELECT max(top."intent28d")
     FROM market_item_features_regional top WHERE top.state=regional.state),0)))
@@ -171,8 +163,6 @@ function productQuery(
   const actors = metric('actors7d', Prisma.sql`f."actors7d"`);
   const stockValue = Prisma.sql`CASE WHEN EXISTS(SELECT 1 FROM "ProductVariant" variant WHERE variant."productId"=p."_id")
     THEN (SELECT min(variant.stock) FROM "ProductVariant" variant WHERE variant."productId"=p."_id" AND variant.stock>0) ELSE NULLIF(p."totalStock",0) END`;
-  // Personal sources reuse two existing shapes: AFFINITY ranks like SIMILAR
-  // (a 0-1 score), RECENTLY_VIEWED orders like CURATED (seconds since the view).
   const byOrder =
     source.kind === 'curated' || source.kind === 'recently_viewed';
   const byScore =
@@ -205,9 +195,6 @@ function productQuery(
         : source.kind === 'regional'
           ? regionalScoreSql(source.state)
           : Prisma.sql`NULL::float8`;
-  // The key these sources sort by is needed for the order, its cursor and the
-  // candidate. OFFSET 0 keeps it one evaluation per product; keys the sort does
-  // not use stay in the select list, where only the served rows pay for them.
   const sorted =
     options.keysOnly === true
       ? null
@@ -269,7 +256,6 @@ function productQuery(
     ORDER BY ${ordering} ${options.unbounded ? Prisma.empty : Prisma.sql`LIMIT ${Math.min(request.limit, 61)}`}`;
 }
 
-/** Nonproduct cards are explicit public projections; owner contact fields are never selected. */
 function projection(
   type: PipelineCandidate['entityType'],
   id: Prisma.Sql,
@@ -412,8 +398,6 @@ function nonproductQuery(
       ${options.keysOnly ? Prisma.sql`AND ${pipelineNativeKeyAfterSql(source, [Prisma.sql`c."createdAt"`, Prisma.sql`c."_id"`], options.after)}` : Prisma.empty}
       ORDER BY c."createdAt" DESC,c."_id" DESC LIMIT ${options.keysOnly ? (options.pageLimit ?? 61) : Math.min(61, request.limit)}`;
   }
-  // Every brand/category/look card gets its cover from an eligible, matching
-  // product. This anchor also makes later public batch file authorization exact.
   const members = Prisma.sql`SELECT p."_id",p."brandId",p."categoryId",p."firstPublishedAt" FROM "Product" p WHERE ${eligible}`;
   let table: Prisma.Sql;
   let type: PipelineCandidate['entityType'];
@@ -523,7 +507,6 @@ function nonproductQuery(
     ORDER BY ${options.keysOnly ? pipelineNativeKeyOrderSql(source, keyExpressions) : Prisma.sql`${order} ASC,${entityDate} DESC,${entityId} ASC`} LIMIT ${options.keysOnly ? (options.pageLimit ?? 61) : Math.min(61, request.limit)}`;
 }
 
-/** Full-set keys have no preview cap and omit expensive public projections. */
 export function pipelineSourceKeysSql(
   request: PipelineSourceRequest,
   viewer: MarketCatalogViewer,

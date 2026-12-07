@@ -113,8 +113,6 @@ export class CreateCustomOrderConfigurationDto {
   @Max(7)
   productionLeadDays: number;
 
-  // Phase 2B: delivery/production range is locked to 1-7 days (was 2-14).
-  // 1 day is valid; anything above 7 is rejected.
   @IsInt()
   @Min(1)
   @Max(7)
@@ -186,8 +184,6 @@ export class QueryVisibleCustomOrderConfigurationsDto {
 
   @ValidateIf((_object, value) => value !== undefined)
   @Transform(({ obj, key }) => {
-    // Read the original input: global implicit conversion has already made
-    // Boolean('false') true before property transforms receive `value`.
     const value: unknown = obj[key];
     if (value === 'true') return true;
     if (value === 'false') return false;
@@ -196,12 +192,10 @@ export class QueryVisibleCustomOrderConfigurationsDto {
   @IsBoolean()
   isActive?: boolean;
 
-  /** Scope list to one brand (owner/staff must own it; not a public dump). */
   @IsOptional()
   @IsUUID()
   brandId?: string;
 
-  /** Scope list to one catalog source (with sourceId). */
   @IsOptional()
   @IsEnum(CustomOrderSourceType)
   sourceType?: CustomOrderSourceType;

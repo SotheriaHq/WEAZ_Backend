@@ -14,7 +14,6 @@ export function subscriptionAuthorizationStorageReady(): boolean {
   return Boolean(key());
 }
 
-/** Reuse the configured payment-token key, with brand-bound authenticated data. */
 export function encryptSubscriptionAuthorization(
   value: string,
   brandId: string,

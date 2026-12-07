@@ -15,13 +15,6 @@ interface InitiateCustomOrderRefundParams {
   actorId?: string;
 }
 
-/**
- * Custom-order refunds are requested here and carried out by the durable
- * queue-refund engine: an order-scoped amount is reserved inside the caller's
- * transaction, and the provider call, confirmation and settlement happen later
- * outside any lock. This service never contacts a payment provider and never
- * refunds a whole unified capture.
- */
 @Injectable()
 export class CustomOrderRefundService {
   constructor(private readonly queue: CustomOrderQueueService) {}
@@ -62,7 +55,6 @@ export class CustomOrderRefundService {
     }
 
     if (order.paymentStatus === PaymentStatus.REFUNDED) {
-      // Already refunded in full: idempotent, and never a second provider refund.
       const refund = await tx.customOrderQueueRefund.findFirst({
         where: { customOrderId: order.id },
         orderBy: { createdAt: 'desc' },

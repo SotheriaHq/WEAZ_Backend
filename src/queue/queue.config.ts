@@ -13,8 +13,6 @@ const buildCommonRedisOptionsFromEnv = (
   enableReadyCheck: false,
   lazyConnect: true,
   maxRetriesPerRequest: 1,
-  // Returning null here ends the connection for good. One Redis restart then
-  // left every queue, worker and heartbeat dead in a process that looked healthy.
   retryStrategy: (attempt: number) =>
     Math.min(attempt * 200, REDIS_RECONNECT_MAX_DELAY_MS),
 });

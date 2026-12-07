@@ -38,7 +38,6 @@ const state = (
   price: null,
   ...updates,
 });
-// Sign malformed fixtures so negative tests exercise post-authentication parsing too.
 const sign = (value: unknown, secret = SECRET) => {
   const body = Buffer.from(
     typeof value === 'string' ? value : JSON.stringify(value),

@@ -7,7 +7,6 @@ const REFRESH_MS = 60 * 60 * 1000;
 const DISPLAY_STALE_MS = 72 * 60 * 60 * 1000;
 const FAILURE_BACKOFF_MS = 30_000;
 
-/** One bounded upstream table per process/hour, shared by concurrent requests. */
 export class FxMarketRates {
   private table: Table | null = null;
   private pending: Promise<Table> | null = null;
@@ -55,13 +54,10 @@ export class FxMarketRates {
 
   private async fetchTable(): Promise<Table> {
     const base = new URL(this.baseUrl);
-    // Production must use HTTPS; loopback HTTP supports repeatable HTTP fixtures.
     if (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(base.hostname))) {
       throw new ServiceUnavailableException('FX_PROVIDER_URL_INVALID');
     }
     const url = new URL(`${base.pathname.replace(/\/$/, '')}/v2/rates`, base);
-    // USD observations avoid inverting the provider's rounded NGN->USD rate.
-    // The public contract still exposes NGN as the application's base currency.
     url.searchParams.set('base', 'USD');
     const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new ServiceUnavailableException('FX_PROVIDER_UNAVAILABLE');
@@ -73,9 +69,6 @@ export class FxMarketRates {
       if (!row || row.base !== 'USD' || typeof row.quote !== 'string' || typeof row.rate !== 'number' || !Number.isFinite(row.rate) || row.rate <= 0 || typeof row.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) {
         throw new ServiceUnavailableException('FX_PROVIDER_RESPONSE_INVALID');
       }
-      // Since November 2026 the provider also lists crypto assets (AAVE, ALGO, ...)
-      // whose codes are not three letters. Only ISO-4217-shaped currency codes can
-      // price anything here, so skip the rest instead of rejecting the whole table.
       if (!/^[A-Z]{3}$/.test(row.quote)) continue;
       const observedAt = Date.parse(`${row.date}T00:00:00Z`);
       if (!Number.isFinite(observedAt) || observedAt > now + 86400000 || now - observedAt > 7 * 86400000) continue;

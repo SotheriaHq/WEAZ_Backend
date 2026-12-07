@@ -267,8 +267,6 @@ export class RunwayFeedService {
     if (this.expiring) return;
     this.expiring = true;
     try {
-      // Separate short statements keep locks and transaction work bounded.
-      // Multiple instances skip each other's rows rather than waiting.
       const sessions = await this.prisma.$executeRaw(Prisma.sql`
         WITH expired AS (
           SELECT id FROM "RunwayFeedSession"
@@ -305,7 +303,6 @@ export class RunwayFeedService {
     }
   }
 
-  /** `actorActive` is the caller's account check from the same request. */
   private async affinity(
     userId: string | undefined,
     key: RunwayKey,
@@ -330,8 +327,6 @@ export class RunwayFeedService {
     if (!actor || actor.status !== 'ACTIVE' || actor.deactivatedAt !== null)
       return result;
     const readAt = new Date(Math.max(now.getTime(), Date.now()));
-    // A profile whose earliest source expires within one session is rebuilt
-    // from the usable window instead of ranking a session it cannot outlive.
     if (
       cached &&
       readableRunwayBehaviorCache(cached, readAt, reset?.resetAt) &&
@@ -751,8 +746,6 @@ export class RunwayFeedService {
       return actor?.status === 'ACTIVE' && actor.deactivatedAt === null;
     };
     if (!(await activeActor())) return emptyPage();
-    // The request's account check is reused for affinity; only a first page,
-    // after its long asynchronous construction, checks the account again.
     let recheckActor = false;
     const scope =
       RUNWAY_BEHAVIOR_CACHE_VERSION +
@@ -843,8 +836,6 @@ export class RunwayFeedService {
         this.affinity(userId, key, now, true),
       ]);
       recheckActor = Boolean(userId);
-      // A session never outlives the behaviour it is ranked from. Evidence that
-      // expires sooner gives this session the non-personalised ranking.
       const loadedDeadline =
         this.affinitySourceDeadlines.get(loaded) ?? Infinity;
       const coversSession =
@@ -859,8 +850,6 @@ export class RunwayFeedService {
           .slice(0, 12)
           .map((entry) => entry[0]);
       const fashionIds = top(affinity.fashion);
-      // Cap every feature lookup before merging: a common facet must not scan
-      // or sort its full history, or crowd out a shopper's favourite brands.
       const fashionMatches = fashionIds.length
         ? await this.prisma.$queryRaw<Array<{ entityId: string }>>(Prisma.sql`
         SELECT matches."entityId" FROM unnest(ARRAY[${Prisma.join(fashionIds.map((id) => Prisma.sql`${id}::uuid`))}]::uuid[]) feature(id)
@@ -980,8 +969,6 @@ export class RunwayFeedService {
         }));
       sessionId = randomUUID();
       if (behaviorDeadline <= Date.now()) {
-        // Behaviour expired during construction: continue with the
-        // non-personalised ranking and drop behaviour-derived candidates.
         affinity = emptyRunwayAffinity();
         behaviorDeadline = Infinity;
         candidates = candidates.filter((row) => publicIds.has(row.id));
@@ -1024,7 +1011,6 @@ export class RunwayFeedService {
     `)
         : [];
     const hiddenIds = new Set(hidden.map((row) => row.id));
-    // Reached only once the session's own lifetime has ended.
     if (behaviorDeadline <= Date.now()) return emptyPage();
     if (recheckActor && !(await activeActor())) return emptyPage();
     const page: string[] = [];

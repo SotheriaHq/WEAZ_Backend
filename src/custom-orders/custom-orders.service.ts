@@ -61,8 +61,6 @@ import {
   resolveGarmentMeasurementTemplate,
   resolveSourceMeasurementGender,
 } from './custom-order-measurement-contract.util';
-// Extension policy: the rush-fee block, the day budget, and the response
-// deadline all live in one module so the brand, buyer and cron paths agree.
 import {
   assertExtensionGrantAllowed,
   assertExtensionRequestAllowed,
@@ -73,8 +71,6 @@ import {
   resolveExtensionTargetDate,
   resolveRespondByAt,
 } from './custom-order-extension.policy';
-// Dispute policy: which complaints need a photograph, and when an order is late
-// enough to escalate at all.
 import {
   DISPUTE_POLICY,
   isDelayClassIssue,
@@ -467,11 +463,6 @@ type CheckoutBagLine = {
   resumePath: string | null;
 };
 
-/**
- * True when the brand has an admin notice (reminder / dispute) it hasn't
- * acknowledged yet — drives the studio queue 📣 flag. A newer notice than the
- * last acknowledgement re-raises the flag.
- */
 const hasUnreadBrandAdminNotice = (order: {
   brandAdminNoticeAt?: Date | string | null;
   brandAdminNoticeAckAt?: Date | string | null;
@@ -482,10 +473,6 @@ const hasUnreadBrandAdminNotice = (order: {
   return new Date(order.brandAdminNoticeAckAt).getTime() < noticeAt;
 };
 
-/**
- * The shopper's equivalent of the brand flag above. Same shape, same rule: a
- * notice newer than the last acknowledgement re-raises it.
- */
 const hasUnreadBuyerAdminNotice = (order: {
   buyerAdminNoticeAt?: Date | string | null;
   buyerAdminNoticeAckAt?: Date | string | null;
@@ -555,9 +542,6 @@ const pickFirstRenderableMediaUrl = (candidates: unknown[]): string | null => {
   return null;
 };
 
-// All renderable source angles (deduped, order preserved). Same normalization as
-// pickFirstRenderableMediaUrl so the buyer/brand order view can show every angle
-// the designer posted, not just the cover.
 const pickRenderableMediaUrls = (candidates: unknown[]): string[] => {
   const seen = new Set<string>();
   const urls: string[] = [];
@@ -604,8 +588,6 @@ export class CustomOrdersService {
   }): Promise<void> {
     if (!this.notifications) return;
 
-    // Kept separate: an untitled configuration must not produce "your custom
-    // order for your custom order".
     const title = args.configurationTitle?.trim() || null;
     const message = title
       ? `You've successfully bagged your custom order for ${title}. Complete checkout soon so your price lock does not expire.`
@@ -628,11 +610,6 @@ export class CustomOrdersService {
         },
         target: {
           type: 'SYSTEM',
-          // A bag can contain multiple custom-order checkout sessions. Using
-          // the shared `buyer-bag` target made NotificationsService treat a
-          // newly submitted custom order as a duplicate of any bag event in
-          // the preceding minute, so neither its inbox row nor email outbox
-          // row was created.
           id: `${CUSTOM_ORDER_BAG_NOTIFICATION_TARGET_PREFIX}:${args.checkoutSessionId}`,
           // No `preview` — see the note in `store.service.notifyBuyerBagItemAdded`.
         },
@@ -645,10 +622,6 @@ export class CustomOrdersService {
     }
   }
 
-  /**
-   * Fire-and-forget nudge to the brand owner when a shopper is blocked from a
-   * custom order because the store isn't verified. Deduped ~24h. Never throws.
-   */
   private nudgeBrandUnverifiedOrderAttempt(brandId: string): void {
     void (async () => {
       try {
@@ -875,8 +848,6 @@ export class CustomOrdersService {
   }
 
   async createOrder(userId: string, dto: CreateCustomOrderDto) {
-    // Brand accounts are sellers only — the bag/eligibility UI already blocks
-    // them, but the submission API must be the authority (project rule).
     const actingUser = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { type: true },
@@ -1057,7 +1028,6 @@ export class CustomOrdersService {
       submittedMeasurementValues,
     );
 
-    // Automatically update/sync measurements to profile (no IDOR - using authenticated userId)
     await this.syncMeasurementsToProfile(userId, submittedMeasurementValues);
 
     if (!alreadySubmitted) {
@@ -1510,10 +1480,6 @@ export class CustomOrdersService {
   }
 
   async listBuyerOrders(userId: string, query: QueryCustomOrdersDto) {
-    // Include PENDING_PAYMENT orders so that legacy orders created before the
-    // payment-first refactor remain visible and retriable by buyers.  In the
-    // current flow CustomOrder rows are only materialised after payment (ACCEPTED
-    // status), so PENDING_PAYMENT records are exclusively legacy rows.
     return this.listOrders({ buyerId: userId }, query);
   }
 
@@ -1709,25 +1675,10 @@ export class CustomOrdersService {
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "CustomOrderCheckoutIntent" WHERE "id" = ${session.checkoutIntentId}::uuid FOR UPDATE`;
 
-      /*
-        A bag line is locked only while a payment still has a CLAIM on it.
-
-        These three queries used to select `status` and then ignore it: the guard
-        fired on the mere existence of a row, so one declined or abandoned
-        attempt pinned the item in the buyer's bag forever — "this checkout line
-        cannot be removed because payment processing has started for it", with no
-        payment in progress and no way out. Selecting a field and never reading
-        it is the tell that the status check was intended and never written.
-
-        What must stay protected is a payment that is still in flight or has
-        already succeeded. A dead attempt is history, not a lock.
-      */
       const LIVE_ATTEMPT_STATUSES = [
         'PENDING',
         'REQUIRES_ACTION',
         'PROCESSING',
-        // PAID blocks too: the money moved, so the line is no longer the
-        // buyer's to discard.
         'PAID',
       ];
       const LIVE_CHECKOUT_SESSION_STATUSES: CheckoutSessionStatus[] = [
@@ -1742,8 +1693,6 @@ export class CustomOrdersService {
           tx.paymentAttemptCheckoutIntentLink.findFirst({
             where: {
               checkoutIntentId: session.checkoutIntentId,
-              // 'RELEASED' is written when an attempt is abandoned; anything
-              // else ('PENDING', 'COMMITTED') still claims the intent.
               status: { not: 'RELEASED' },
             },
             select: {
@@ -2245,7 +2194,6 @@ export class CustomOrdersService {
         );
       });
 
-    // Terminal completion self-resolves any leftover attention flag.
     await clearAdminAttention(this.prisma, customOrderId, userId);
 
     return {
@@ -2275,20 +2223,6 @@ export class CustomOrdersService {
       throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
     }
 
-    /*
-      A complaint about lateness is not a complaint about a garment.
-
-      Everything below this was written for something that arrived and is wrong:
-      it demands a photograph, flips the order to DELIVERY_ISSUE_REPORTED, and
-      forfeits the final payout tranche. Applied to an order still in production
-      that is simply overdue, the photograph is impossible (there is nothing to
-      photograph), the status is a lie, and stopping the maker is the opposite
-      of what the shopper wants — they want the thing they paid for.
-
-      So delay-class takes its own path: the order keeps its status and the brand
-      keeps working, while the dispute and the admin intervention are raised
-      around it.
-    */
     const delayClass = isDelayClassIssue(dto.issueType);
     if (delayClass) {
       return this.openDelayDispute(userId, order, dto, now);
@@ -2334,9 +2268,6 @@ export class CustomOrdersService {
             openedById: userId,
             reasonType: dto.issueType,
             buyerStatement: dto.description.trim(),
-            // Start the claim clock. A dispute nobody owns is a dispute nobody
-            // answers for, so it enters the admin queue with a deadline rather
-            // than waiting to be noticed.
             claimDueAt: resolveClaimDueAt(new Date()),
           },
         });
@@ -2347,7 +2278,6 @@ export class CustomOrdersService {
         data: {
           status: CustomOrderStatus.DELIVERY_ISSUE_REPORTED,
           issueReportedAt: now,
-          // Flag the brand's queue so they see (and can respond to) the dispute.
           brandAdminNoticeAt: now,
           timelineEvents: {
             create: [
@@ -2414,8 +2344,6 @@ export class CustomOrdersService {
       { reasonType: dto.issueType },
     );
 
-    // Sticky admin attention + admin fan-out so the dashboard flag lights up
-    // immediately (not only after the next ops cron cycle).
     await this.flagOrderForAdminAttention(customOrderId, 'ISSUE_REPORTED', {
       issueType: dto.issueType,
     });
@@ -2427,20 +2355,6 @@ export class CustomOrdersService {
     };
   }
 
-  /**
-   * A dispute about an order that is simply late.
-   *
-   * Three things make it different from the delivery-issue path. The order KEEPS
-   * its status, because production has not stopped and the shopper's remedy is
-   * still the garment. No photograph is required, because there is nothing to
-   * photograph. And an open extension request is voided on the way in: a brand
-   * asking for more time while the shopper is formally objecting to the time
-   * already taken is two processes asking opposite questions at once.
-   *
-   * The payout freeze needs no code here — `queueEligibleCustomOrderPayouts` and
-   * `autoCompleteExpiredAcceptanceWindows` already exclude orders carrying an
-   * open dispute, so raising one stops the money by itself.
-   */
   private assertDelayDisputeEligibility(
     order: {
       status: CustomOrderStatus;
@@ -2475,8 +2389,6 @@ export class CustomOrdersService {
       );
     }
 
-    // Raising the same complaint the morning after a resolution is how one
-    // disagreement becomes a standing queue item.
     const lastResolved = existingDisputes
       .map((entry) => entry.resolvedAt)
       .filter((value): value is Date => Boolean(value))
@@ -2493,9 +2405,6 @@ export class CustomOrdersService {
 
   private async openDelayDispute(
     userId: string,
-    // Structural, not the Prisma payload type: this only reads a handful of
-    // scalars plus the disputes relation, and naming the full include here ties
-    // the method to whatever `detailIncludes` happens to select today.
     order: {
       id: string;
       brandId: string;
@@ -2543,15 +2452,11 @@ export class CustomOrdersService {
           openedById: userId,
           reasonType: dto.issueType,
           buyerStatement: statement,
-          // The brand owes an answer, and the clock is visible to both sides.
           brandRespondByAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
-          // ARU owes one too: the dispute enters the admin queue with its own
-          // claim deadline rather than waiting to be noticed.
           claimDueAt: resolveClaimDueAt(now),
         },
       });
 
-      // One of the two processes has to stop. The dispute is the louder one.
       await tx.customOrderExtensionRequest.updateMany({
         where: {
           customOrderId: order.id,
@@ -2567,7 +2472,6 @@ export class CustomOrdersService {
       return tx.customOrder.update({
         where: { id: order.id },
         data: {
-          // Status is deliberately untouched: the maker keeps making.
           brandAdminNoticeAt: now,
           adminInterventionAt: now,
           adminInterventionReason:
@@ -2576,15 +2480,6 @@ export class CustomOrdersService {
               : 'PRODUCTION_OVERDUE',
           adminInterventionResolvedAt: null,
           adminInterventionResolvedById: null,
-          /*
-            Hold the measurements for the duration.
-
-            Anonymization runs daily off `measurementRetentionUntil`, and a
-            dispute that outlives it destroys the record it would be argued
-            from. A support hold is the mechanism that already exists for this;
-            it is applied automatically here because remembering to set one by
-            hand, on every dispute, is not a plan.
-          */
           ...((order as any).retentionHoldType
             ? {}
             : {
@@ -2657,18 +2552,6 @@ export class CustomOrdersService {
     };
   }
 
-  /**
-   * The shopper closes their own delay dispute.
-   *
-   * Usually because the garment finally turned up and they would rather have it
-   * than argue — "accept it late". Letting them end it themselves is the
-   * difference between a dispute that resolves and one that sits open because
-   * nobody with the authority to close it has looked at it this week.
-   *
-   * Only the buyer's own DELAY disputes, and only ones an admin has not already
-   * taken over: once it is in ADMIN_REVIEW there is money or a refund in play
-   * and the shopper withdrawing does not settle that by itself.
-   */
   async closeDelayDispute(
     userId: string,
     customOrderId: string,
@@ -2712,9 +2595,7 @@ export class CustomOrdersService {
       return tx.customOrder.update({
         where: { id: customOrderId },
         data: {
-          // The intervention closes with it: there is nothing left to steer.
           adminInterventionResolvedAt: now,
-          // And the measurements go back on their normal retention clock.
           ...(order.retentionHoldReason === 'Open delay dispute'
             ? {
                 retentionHoldType: null,
@@ -2802,14 +2683,9 @@ export class CustomOrdersService {
           'Only one extension counter is allowed per order',
         );
       }
-      // A counter is an offer of a DIFFERENT number of days, so it is checked
-      // against the budget on its own terms — the figure validated when the
-      // request was raised is not the figure being offered now.
       assertExtensionGrantAllowed({ order, days: counterDays as number });
     }
 
-    // Re-checked at the moment of granting: the request may have sat open while
-    // a second one was granted, and a rush fee may have been added since.
     const grantedDays = extensionRequest.requestedExtraDays;
     if (response === CustomOrderExtensionResponseStatus.ACCEPTED) {
       assertExtensionGrantAllowed({ order, days: grantedDays });
@@ -2925,8 +2801,6 @@ export class CustomOrdersService {
             reasonType: CustomOrderIssueType.UNREASONABLE_DELAY,
             buyerStatement:
               buyerNote ?? 'Buyer rejected brand extension request',
-            // This is the dispute Emmanuel's rejection raised and nobody ever
-            // saw. It now carries a claim deadline into the admin queue.
             claimDueAt: resolveClaimDueAt(resolvedAt),
           },
         });
@@ -2935,11 +2809,7 @@ export class CustomOrdersService {
           where: { id: customOrderId },
           data: {
             status: CustomOrderStatus.DISPUTED,
-            // Flag the brand's queue for the newly opened dispute.
             brandAdminNoticeAt: new Date(),
-            // A dispute is a fact about the order; an intervention is a job
-            // somebody owns. Raising both means a declined extension cannot sit
-            // in the gap between the two.
             adminInterventionAt: resolvedAt,
             adminInterventionReason: 'EXTENSION_REJECTED',
             adminInterventionResolvedAt: null,
@@ -2972,8 +2842,6 @@ export class CustomOrdersService {
         include: this.detailIncludes,
       });
 
-      // Every party hears about it. Before this, a buyer's answer notified nobody:
-      // the brand found out by noticing its own dates had moved, or did not.
       if (response === CustomOrderExtensionResponseStatus.ACCEPTED) {
         await this.queueBrandNotification(
           order.brandId,
@@ -3010,8 +2878,6 @@ export class CustomOrdersService {
           userId,
           tx,
         );
-        // The shopper gets written confirmation of what declining actually did —
-        // the single most common misreading is that it cancels the order.
         await this.queueBuyerNotification(
           order.buyerId,
           'CUSTOM_ORDER_EXTENSION_RESOLVED' as NotificationType,
@@ -3099,8 +2965,6 @@ export class CustomOrdersService {
       );
     }
 
-    // The counter is the figure being granted, so the budget is checked against
-    // it — not against what the brand originally asked for.
     if (dto.response === CustomOrderExtensionResponseStatus.ACCEPTED) {
       assertExtensionGrantAllowed({
         order,
@@ -3234,15 +3098,6 @@ export class CustomOrdersService {
     };
   }
 
-  /**
-   * The shopper's half of the one-way admin notice channel.
-   *
-   * The brand has had this since admin reminders shipped (`brandAdminNotice*`):
-   * an admin writes, the other side reads and marks it seen, and nobody replies
-   * in it. The shopper had no equivalent, so the only way an admin could reach
-   * them was the shared buyer-brand thread — which is the opposite of a private
-   * word with one party.
-   */
   async ackBuyerAdminNotices(userId: string, customOrderId: string) {
     const order = await this.prisma.customOrder.findFirst({
       where: { id: customOrderId, buyerId: userId },
@@ -3301,8 +3156,6 @@ export class CustomOrdersService {
     );
     const updatedAtMs = dto.updatedAtMs ?? Date.now();
 
-    // This shares the preference row with notification settings. Merge only
-    // this subtree in the locked UPDATE, never replace an earlier whole-row read.
     const changed = await this.prisma.$executeRaw(Prisma.sql`
       UPDATE "User" AS u
       SET "notificationSettings" = jsonb_set(
@@ -3416,9 +3269,6 @@ export class CustomOrdersService {
         ownerUserId,
         brandId,
       );
-    // Include PENDING_PAYMENT orders so that legacy pre-refactor orders remain
-    // visible to brands.  New orders skip PENDING_PAYMENT entirely (created
-    // directly in ACCEPTED after payment confirmation).
     return this.listOrders({ brandId: resolvedBrandId }, query);
   }
 
@@ -3460,11 +3310,6 @@ export class CustomOrdersService {
     };
   }
 
-  /**
-   * Brand marks the admin-notice queue flag as seen for this order. This is a
-   * read-only acknowledgement — brands never reply to admin here; it only
-   * clears the 📣 "unread admin notice" badge on the studio queue/detail.
-   */
   async acknowledgeBrandAdminNotices(
     ownerUserId: string,
     brandId: string,
@@ -3491,13 +3336,6 @@ export class CustomOrdersService {
     };
   }
 
-  /**
-   * Brand submits its single, structured response to an admin-adjudicated
-   * dispute. One-time only: once `brandResponse` is set (or the dispute is
-   * resolved/closed) the brand can no longer edit it. Notifies admins so they
-   * can adjudicate with the brand's side on record. Brands never chat on
-   * disputes — this is the sole write path they get.
-   */
   async respondToBrandDispute(
     ownerUserId: string,
     brandId: string,
@@ -3560,8 +3398,6 @@ export class CustomOrdersService {
       },
     });
 
-    // Admin fan-out (fire-and-forget) so the dashboard attention flag lights up
-    // and admins can adjudicate with the brand's side now on record.
     this.flagOrderForAdminAttention(customOrderId, 'DISPUTE_BRAND_RESPONDED', {
       disputeId,
     });
@@ -3614,15 +3450,6 @@ export class CustomOrdersService {
       throw new BadRequestException('CUSTOM_ORDER_INVALID_STATE');
     }
 
-    /*
-      A brand carrying a debt has to say so before it takes the work on.
-
-      The shopper has already paid, and the brand is about to commit weeks to
-      this. If the earnings then vanish into a clawback nobody mentioned, that is
-      a second dispute of our own making. The brand must acknowledge the amount
-      it owes — and the amount is written onto the order with the timestamp, so
-      the notice they agreed to can be reproduced after the balance has moved.
-    */
     const debt = await this.brandBalance.getDebtSnapshot(resolvedBrandId);
     if (debt.inDebt && !dto.acknowledgeDebt) {
       throw new BadRequestException('CUSTOM_ORDER_BRAND_DEBT_ACK_REQUIRED');
@@ -3665,11 +3492,6 @@ export class CustomOrdersService {
         data: {
           status: CustomOrderStatus.ACCEPTED,
           acceptedAt: now,
-          /*
-            Stamped only when there was something to acknowledge, and stamped
-            WITH the amount: the debt moves as later orders pay it down, so a
-            bare timestamp could not reproduce the notice the brand agreed to.
-          */
           ...(debt.inDebt
             ? {
                 brandDebtAckAt: now,
@@ -3783,7 +3605,6 @@ export class CustomOrdersService {
       ownerUserId,
     );
 
-    // Brand acceptance self-resolves BRAND_ACCEPTANCE_TIMEOUT attention.
     await clearAdminAttention(this.prisma, customOrderId, ownerUserId);
 
     return {
@@ -3934,8 +3755,6 @@ export class CustomOrdersService {
         'CUSTOM_ORDER_EXTENSION_NOT_ALLOWED_FOR_STATE',
       );
     }
-    // Rush fee, outstanding request, extension count and day budget — one place,
-    // shared with the acceptance path so the two cannot drift.
     let { sequence } = assertExtensionRequestAllowed({
       order,
       requests: order.extensionRequests,
@@ -4024,8 +3843,6 @@ export class CustomOrdersService {
           targetType: dto.targetType,
           sequence,
           respondByAt: respondByAt.toISOString(),
-          // The deep link carries the request, so a tap lands ON the decision
-          // instead of on an order screen the shopper then has to search.
           ...(createdRequest
             ? {
                 targetUrl: `/custom-orders/${customOrderId}/extensions/${createdRequest.id}`,
@@ -4224,7 +4041,6 @@ export class CustomOrdersService {
       submittedMeasurementValues,
     );
 
-    // Automatically update/sync measurements to profile (no IDOR - using authenticated userId)
     await this.syncMeasurementsToProfile(userId, submittedMeasurementValues);
 
     const yardProfile = this.parseConfigurationYardProfile(
@@ -4368,9 +4184,6 @@ export class CustomOrdersService {
   }
 
   private emitBuyerOrderUpdated(recipientId: string, customOrderId: string) {
-    // Immediate realtime sync, emitted directly from the API process (NOT via
-    // the BullMQ notification worker), so the buyer's Orders tab re-fetches the
-    // moment the custom order changes — even if the worker is lagging or down.
     void Promise.resolve(
       this.notifications?.emitOrderUpdated([recipientId], {
         kind: 'CUSTOM',
@@ -4415,10 +4228,6 @@ export class CustomOrdersService {
     else await this.sideEffects.enqueueNotification(params);
   }
 
-  /**
-   * Raise the sticky admin-attention flag and notify active admins. Fire-and-forget
-   * after the buyer mutation so issue/dispute latency is not blocked on fan-out.
-   */
   private flagOrderForAdminAttention(
     customOrderId: string,
     reason: AdminAttentionReason,
@@ -4617,14 +4426,6 @@ export class CustomOrdersService {
     };
   }
 
-  /**
-   * Public reuse hook: resolve the real content title/brand/media for orders
-   * whose stored snapshot is the generic "Custom order configuration". Lets the
-   * admin console show the same real titles ("Yello", "Eyi") the buyer/brand
-   * surfaces already show, instead of the generic config name. Generic over the
-   * row shape so a narrow admin `select` keeps its own type; the underlying
-   * hydrator only reads/writes the source snapshot fields.
-   */
   async hydrateAdminOrderSnapshots<
     T extends {
       sourceType: CustomOrderSourceType;
@@ -5907,7 +5708,6 @@ export class CustomOrdersService {
     });
 
     const byKey = new Set(points.map((point) => point.key));
-    // Enforce baseline requirements even if seeded registry rows are not present in an environment.
     return orderedKeys.filter((key) => byKey.size === 0 || byKey.has(key));
   }
 
@@ -6190,7 +5990,6 @@ export class CustomOrdersService {
       };
     }
 
-    // Designs are DESIGN-domain collections; a design's id is its collection id.
     const design = await this.prisma.collection.findUnique({
       where: { id: sourceId },
       select: {
@@ -6355,7 +6154,6 @@ export class CustomOrdersService {
       };
     }
 
-    // Designs are DESIGN-domain collections; a design's id is its collection id.
     const design = await this.prisma.collection.findUnique({
       where: { id: sourceId },
       include: {
@@ -6399,10 +6197,6 @@ export class CustomOrdersService {
     };
   }
 
-  // Resolve every renderable angle for a custom order's source design/product.
-  // Best-effort: if the source was deleted/unresolvable we fall back to the
-  // stored cover so the order view never breaks. Callers already enforce buyer/
-  // brand ownership, so this adds no new access surface (no IDOR).
   private async resolveSourceMediaUrlsSafe(
     sourceType: CustomOrderSourceType,
     sourceId: string,
@@ -6454,23 +6248,6 @@ export class CustomOrdersService {
     return transitions[currentStatus]?.includes(nextStatus) ?? false;
   }
 
-  /**
-   * Move the promises an accepted extension bought, and record what it cost.
-   *
-   * Three things were wrong with doing this as a bare date bump:
-   *
-   * 1. The original promise was overwritten, so after one extension nobody could
-   *    say what the brand had committed to. `original*` is written once, on the
-   *    first extension, and never touched again.
-   * 2. The payout and auto-complete crons key off `buyerAcceptanceWindowEndsAt`
-   *    and the delivery promise. Extending delivery without moving the window
-   *    meant an order could auto-complete and release the brand's money while it
-   *    was still in production. The window and the measurement retention clock
-   *    move with the deadline they were derived from.
-   * 3. Nothing counted. The budget (two extensions, six days) is only
-   *    enforceable if every grant increments it in the same transaction that
-   *    moves the dates.
-   */
   private async applyExtensionDays(
     tx: Prisma.TransactionClient,
     customOrderId: string,
@@ -6494,7 +6271,6 @@ export class CustomOrdersService {
     await tx.customOrder.update({
       where: { id: customOrderId },
       data: {
-        // Snapshot the commitment once, before the first shift lands.
         ...(isFirstExtension
           ? {
               originalPromisedProductionAt: order.promisedProductionAt,
@@ -6508,9 +6284,7 @@ export class CustomOrdersService {
         promisedDispatchAt: movesProduction
           ? shift(order.promisedDispatchAt)
           : order.promisedDispatchAt,
-        // Delivery always moves: time added anywhere upstream arrives late.
         promisedDeliveryAt: shift(order.promisedDeliveryAt),
-        // Keep the downstream clocks in step with the promise they came from.
         buyerAcceptanceWindowEndsAt: shift(order.buyerAcceptanceWindowEndsAt),
         measurementRetentionUntil: shift(order.measurementRetentionUntil),
         totalExtensionDaysGranted: { increment: grantedExtraDays },
@@ -6582,14 +6356,6 @@ export class CustomOrdersService {
       measurementCount: Object.keys(measurementSnapshot).length,
       currentProgressStage: order.currentProgressStage,
       promisedDeliveryAt: order.promisedDeliveryAt,
-      /**
-       * The countdown, on the LIST payload.
-       *
-       * A shopper had to open an order to discover it was running late — the
-       * row showed the date it was placed and nothing about the date it is due.
-       * Resolved server-side so a row and the screen it opens can never
-       * disagree, and so a client never has to know the lead-time rules.
-       */
       schedule: serializeOrderSchedule(
         resolveOrderSchedule({
           status: order.status,
@@ -6604,7 +6370,6 @@ export class CustomOrdersService {
           deliveredAt: order.deliveredAt ?? null,
         }),
       ),
-      // Read-only admin-notice flag for the brand queue (📣 until acknowledged).
       hasUnreadAdminNotice: hasUnreadBrandAdminNotice(order),
       createdAt: order.createdAt,
       updatedAt: order.updatedAt,
@@ -6612,8 +6377,6 @@ export class CustomOrdersService {
   }
 
   private mapDetail(order: any, options?: { sourceMediaUrls?: string[] }) {
-    // Resolved once: the dispute gate and the countdown must not disagree about
-    // when this order is due, which is what happened when each worked it out.
     const detailSchedule = resolveOrderSchedule({
       status: order.status,
       promisedProductionAt: order.promisedProductionAt ?? null,
@@ -6651,8 +6414,6 @@ export class CustomOrdersService {
         title: order.sourceTitleSnapshot,
         slug: order.sourceSlugSnapshot,
         primaryMediaUrl: order.sourcePrimaryMediaUrlSnapshot,
-        // All angles the designer posted (falls back to the single cover). Lets
-        // the order view render a gallery instead of just the cover photo.
         mediaUrls: sourceMediaUrls,
         brandName: order.sourceBrandNameSnapshot,
       },
@@ -6665,8 +6426,6 @@ export class CustomOrdersService {
         const fabricCharge = Number(raw.fabricCharge ?? 0);
         const rushFee = Number(raw.rushFee ?? raw.rush ?? 0);
         const subtotal = Number(raw.subtotal ?? raw.outfitTotal ?? 0);
-        // Prefer explicit productionCharge when stored; otherwise derive labor
-        // as outfitTotal - fabric - rush (outfitTotal already includes rush).
         const explicitProduction = Number(
           raw.productionCharge ?? raw.baseProductionCharge ?? 0,
         );
@@ -6718,24 +6477,15 @@ export class CustomOrdersService {
       issues: order.issues,
       disputes: order.disputes,
       timelineEvents: order.timelineEvents,
-      // Read-only admin-notice state so the brand detail can render the notices
-      // panel + acknowledge control (brand never replies to admin).
       brandAdminNoticeAt: order.brandAdminNoticeAt ?? null,
       brandAdminNoticeAckAt: order.brandAdminNoticeAckAt ?? null,
       hasUnreadAdminNotice: hasUnreadBrandAdminNotice(order),
-      // The shopper's half of the same channel.
       buyerAdminNoticeAt: order.buyerAdminNoticeAt ?? null,
       buyerAdminNoticeAckAt: order.buyerAdminNoticeAckAt ?? null,
       hasUnreadBuyerAdminNotice: hasUnreadBuyerAdminNotice(order),
-      // What the brand committed to before any extension moved it, so both
-      // sides can see the original promise beside the current one.
       originalPromisedProductionAt: order.originalPromisedProductionAt ?? null,
       originalPromisedDispatchAt: order.originalPromisedDispatchAt ?? null,
       originalPromisedDeliveryAt: order.originalPromisedDeliveryAt ?? null,
-      /**
-       * The extension budget, resolved server-side so no client re-derives the
-       * policy. `rushBlocked` is why a brand may see no request control at all.
-       */
       extensionPolicy: {
         ...readExtensionBudget(order),
         maxDaysPerRequest: EXTENSION_POLICY.maxDaysPerRequest,
@@ -6746,27 +6496,8 @@ export class CustomOrdersService {
       adminInterventionAt: order.adminInterventionAt ?? null,
       adminInterventionReason: order.adminInterventionReason ?? null,
       adminInterventionResolvedAt: order.adminInterventionResolvedAt ?? null,
-      /**
-       * Whether this order can be escalated for lateness, decided server-side.
-       *
-       * Both clients would otherwise have to re-implement the grace period, the
-       * which-promise-is-missed precedence and the one-open-dispute rule, and
-       * the first time they disagreed with the API a shopper would be shown a
-       * button that fails. The clients render the verdict and the copy; they do
-       * not compute it.
-       */
       delayDispute: resolveDelayEligibility({
         status: order.status,
-        /*
-          The EXPECTED dates, not the recorded ones.
-
-          `promised*` is only written at payment confirmation, so an order
-          accepted by any other path carries nulls and this resolver answered
-          `NO_PROMISE_RECORDED` — no button, however late the order ran. The
-          schedule falls back to the lead times the brand published at store
-          setup, which are snapshotted on every order, so lateness is now
-          measurable on all of them. See `custom-order-schedule.policy.ts`.
-        */
         promisedProductionAt: detailSchedule.expectedProductionAt,
         promisedDeliveryAt: detailSchedule.expectedDeliveryAt,
         currentProgressStage: order.currentProgressStage ?? null,
@@ -6778,7 +6509,6 @@ export class CustomOrdersService {
             )
           : false,
       }),
-      /** The countdown both clients render, resolved once here. */
       schedule: serializeOrderSchedule(detailSchedule),
       createdAt: order.createdAt,
       updatedAt: order.updatedAt,
@@ -6804,7 +6534,6 @@ export class CustomOrdersService {
       return;
     }
     if (!tx) {
-      // Failing to sync must never fail the order that carried the measurements.
       await this.prisma
         .$transaction((locked) =>
           this.syncMeasurementsToProfile(userId, measurementValues, locked),

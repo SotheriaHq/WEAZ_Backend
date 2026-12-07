@@ -65,8 +65,6 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
   await assert.rejects(tokenService.refreshToken(next.refreshToken, { headers: { 'x-client-platform': 'mobile' } }, { cookie() {} }), error => error.getStatus() === 401);
   record('a consumed refresh secret cannot revoke after rotation; the original signed access credential still permits native logout of that same session during an in-flight rotation');
 
-  // Exercise the actual controller decorators and ordinary JWT guard as HTTP,
-  // with a real signed credential and the same disposable database.
   const values = [null, tokenService, tokenService.configService, { create: async () => undefined }, null, null];
   class RevocationFixture {}
   Module({ controllers: [AuthController], providers: Reflect.getMetadata('design:paramtypes', AuthController)

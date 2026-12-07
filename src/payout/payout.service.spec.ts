@@ -31,12 +31,9 @@ describe('PayoutService', () => {
         updateMany: jest.fn(),
       },
       payout: { create: jest.fn() },
-      // Destination revision 1, no ownership proof yet; enforcement is off by default.
       storePaymentAccount: { findUnique: jest.fn().mockResolvedValue({ destinationRevision: 1 }) },
       payoutDestinationOwnership: { findUnique: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn(),
-      // Run the callback against the same mock; every write in these flows is
-      // asserted directly rather than through a real transaction.
       $transaction: jest.fn(async (fn: any) => fn(prisma)),
     };
 
@@ -68,8 +65,6 @@ describe('PayoutService', () => {
         { provide: PasswordService, useValue: passwordService },
         { provide: EmailService, useValue: emailService },
         {
-          // The overview now reports the brand's recorded debt alongside the
-          // balance arithmetic, so the service needs the balance ledger.
           provide: BrandBalanceService,
           useValue: {
             getDebtSnapshot: jest.fn().mockResolvedValue({
@@ -103,8 +98,6 @@ describe('PayoutService', () => {
 
     service = module.get<PayoutService>(PayoutService);
 
-    // The money maths is exercised elsewhere; these tests are about the
-    // authorisation gate in front of it.
     jest
       .spyOn(service as any, 'assertBrandExists')
       .mockResolvedValue(undefined);
@@ -132,8 +125,6 @@ describe('PayoutService', () => {
     });
 
   it('takes the withdrawable balance from the ledger position alone', async () => {
-    // Paid orders without an escrow hold used to be added at face value; they
-    // are repaired into holds instead and must never be read here.
     const client = {
       $queryRaw: jest.fn().mockResolvedValue([
         {
@@ -173,10 +164,6 @@ describe('PayoutService', () => {
       expect(prisma.payout.create).not.toHaveBeenCalled();
     });
 
-    /*
-      The code IS the second factor. Sending it to an address nobody has proven
-      control of hands that factor to whoever typed the address in.
-    */
     it('refuses when the account email is not verified', async () => {
       prisma.user.findUnique.mockResolvedValue({
         id: USER_ID,
@@ -243,7 +230,6 @@ describe('PayoutService', () => {
     });
 
     beforeEach(() => {
-      // Attempt reservation and the final spend claim both use updateMany.
       prisma.emailLoginCode.updateMany.mockResolvedValue({ count: 1 });
     });
 
@@ -285,11 +271,6 @@ describe('PayoutService', () => {
       );
     });
 
-    /*
-      Two tabs, or an impatient double press. The claim is an atomic updateMany
-      against the same predicate the code was found by, so the second one sees
-      zero rows and gets nothing.
-    */
     it('produces no payout when the code was already claimed', async () => {
       prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode());
       prisma.emailLoginCode.updateMany
@@ -321,7 +302,6 @@ describe('PayoutService', () => {
         service.confirmPayoutRequest(BRAND_ID, '000000', USER_ID),
       ).rejects.toBeInstanceOf(BadRequestException);
 
-      // Reserved before the comparison, conditionally on the remaining budget.
       expect(prisma.emailLoginCode.updateMany).toHaveBeenCalledWith({
         where: {
           id: 'code-1',
@@ -339,7 +319,6 @@ describe('PayoutService', () => {
       prisma.emailLoginCode.findFirst.mockResolvedValue(
         liveCode({ attempts: 4 }),
       );
-      // Another request took the last attempt between the read and this write.
       prisma.emailLoginCode.updateMany.mockResolvedValue({ count: 0 });
 
       await expect(

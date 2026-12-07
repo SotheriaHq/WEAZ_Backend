@@ -27,21 +27,10 @@ import {
   mapAdminUserDisplay,
 } from '../admin-user-display.helper';
 
-/** Rows returned per overview section. Keeps the admin modal payload bounded. */
 const ADMIN_BRAND_OVERVIEW_SLICE = 25;
 
-/**
- * Dispute lookup is a reverse scan over the brand's order ids because `Dispute`
- * stores an untyped (targetType, targetId) pointer with no brand relation. The
- * cap keeps the `IN (...)` list from growing without bound on busy brands.
- */
 const ADMIN_BRAND_DISPUTE_SCAN_LIMIT = 2000;
 
-/**
- * Nudges the platform sends a BRAND about an order it needs to move forward.
- * Buyer-side reminders (e.g. CUSTOM_ORDER_ACCEPTANCE_WINDOW_REMINDER) are
- * deliberately excluded — they are never delivered to the brand owner.
- */
 const BRAND_ORDER_REMINDER_TYPES: NotificationType[] = [
   NotificationType.ORDER_FULFILLMENT_REMINDER,
   NotificationType.ORDER_FULFILLMENT_OVERDUE,
@@ -92,20 +81,11 @@ export class AdminBrandsService {
         name: true,
         ownerId: true,
         isStoreOpen: true,
-        // `isStoreOpen` alone cannot tell an admin whether OPENING a store is a
-        // sensible action. A brand that never finished setup (no bank details,
-        // no policy, never published) has `storePublishedAt = null`, and forcing
-        // its store open would publish an empty storefront that fails every
-        // downstream gate. The list needs the same signal `/store/status`
-        // already gives the owner.
         storePublishedAt: true,
         description: true,
         logo: true,
         createdAt: true,
         updatedAt: true,
-        // The brand directory had no verification signal at all, so an admin
-        // scanning the list could not tell a verified brand from an unverified
-        // one without opening each row.
         verificationStatus: true,
         owner: {
           select: adminUserDisplaySelect,
@@ -145,15 +125,6 @@ export class AdminBrandsService {
     return { ...brand, owner: mapAdminUserDisplay(brand.owner) };
   }
 
-  /**
-   * One read for everything the admin brand-manage surface shows: storefront
-   * reachability, verification reviewability, content counts, money movement,
-   * the order reminders the platform sent this brand, and its disputes.
-   *
-   * It exists as a single endpoint on purpose — the modal previously had to
-   * guess (e.g. it always offered "Open verification review", even for brands
-   * that never submitted anything) because no payload told it the truth.
-   */
   async getOverview(brandId: string) {
     const brand = await this.prisma.brand.findUnique({
       where: { id: brandId },
@@ -176,12 +147,10 @@ export class AdminBrandsService {
 
     const ownerId = brand.ownerId;
     const status = brand.verificationStatus;
-    // A review can only be OPENED while a submission is awaiting a decision.
     const isReviewOpen =
       status === BrandVerificationStatus.PENDING ||
       status === BrandVerificationStatus.IN_REVIEW ||
       status === BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED;
-    // Anything other than NOT_SUBMITTED means a record exists to look at.
     const hasSubmission = status !== BrandVerificationStatus.NOT_SUBMITTED;
 
     const collectionBase = { ownerId, deletedAt: null } as const;
@@ -292,8 +261,6 @@ export class AdminBrandsService {
         }),
       ]);
 
-    // Disputes carry a loose (targetType, targetId) pointer with no brand
-    // relation, so the brand's order ids are the only way back to them.
     const [orderIdRows, customOrderIdRows] = await Promise.all([
       this.prisma.order.findMany({
         where: { brandId },
@@ -378,8 +345,6 @@ export class AdminBrandsService {
           direction: 'IN' as const,
           title: order.sourceTitleSnapshot || 'Custom order',
           reference: order.paymentReference ?? null,
-          // Custom orders keep the grand total inside the buyer price summary;
-          // there is no scalar total column to sum.
           amount: toNumber(summary.grandTotal),
           currency: order.currency,
           status: order.status,
@@ -446,8 +411,6 @@ export class AdminBrandsService {
         isStoreOpen: brand.isStoreOpen,
         storePublishedAt: brand.storePublishedAt,
         createdAt: brand.createdAt,
-        // The public storefront resolves by the owner's username and 404s while
-        // the store is closed — mirror that so the client can't offer a dead link.
         storefrontSlug:
           brand.isStoreOpen &&
           brand.owner?.type === UserType.BRAND &&
@@ -547,14 +510,12 @@ export class AdminBrandsService {
     if (!brand) throw new NotFoundException('Brand not found');
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      // Force close the store
       const result = await tx.brand.update({
         where: { id: brandId },
         data: { isStoreOpen: false },
         select: { id: true, name: true, isStoreOpen: true },
       });
 
-      // Suspend the brand owner's account
       await tx.user.update({
         where: { id: brand.ownerId },
         data: {
@@ -673,17 +634,6 @@ export class AdminBrandsService {
       throw new BadRequestException('Rejection reason is required');
     }
 
-    /*
-      The SECOND door onto the same decision.
-
-      `BrandVerificationService.reviewVerification` is the reviewer's path
-      (requires IN_REVIEW and the assigned reviewer); this one is the direct
-      admin path on `PATCH /admin/brands/:id/verification` and requires only
-      PENDING. Both end in a verification status, so both have to respect the
-      same rule: approving the DOCUMENTS is not approving the brand. Left as it
-      was, this route would hand out the badge without anyone ever visiting —
-      which is exactly the hole the visit step exists to close.
-    */
     const newStatus =
       dto.decision === 'APPROVED'
         ? BrandVerificationStatus.PHYSICAL_PENDING
@@ -719,11 +669,6 @@ export class AdminBrandsService {
         },
       });
 
-      /*
-        Same transaction as the status change: a brand in PHYSICAL_PENDING with
-        no visit record has nothing to act on and shows up in no queue, so it
-        would simply stop, invisibly.
-      */
       if (dto.decision === 'APPROVED') {
         const latestAttempt = await tx.brandVerificationAttempt.findFirst({
           where: { brandId },
@@ -749,9 +694,7 @@ export class AdminBrandsService {
           actorId,
           payload: {
             brandId,
-            // The push greets the brand by name ("Aru <brand> 🎉").
             brandName: brand.name,
-            // Free brands are told they may choose a live video call.
             videoCallAllowed:
               await this.physicalVerification.videoCallAllowed(brandId),
             documentsApprovedAt: new Date().toISOString(),
@@ -761,14 +704,9 @@ export class AdminBrandsService {
       );
     }
 
-    // Send email notification
     const appName = this.emailService.getAppName();
     if (brand.owner?.email) {
       if (dto.decision === 'APPROVED') {
-        /*
-          No "you are verified" email here any more — nothing has been verified
-          beyond the paperwork. That email is sent when the visit passes.
-        */
         void appName;
       } else {
         const mail = emailTemplates.brandVerificationRejectedEmail(

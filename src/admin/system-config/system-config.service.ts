@@ -4,7 +4,6 @@ import { AdminAuditAction, Prisma } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
 
-/** Default file-size limits in bytes */
 export const DEFAULT_FILE_SIZE_LIMITS: Record<string, number> = {
   'upload.maxSize.profileImage': 2 * 1024 * 1024, // 2 MB
   'upload.maxSize.bannerImage': 2 * 1024 * 1024, // 2 MB
@@ -35,7 +34,6 @@ export const DEFAULT_BOOLEAN_CONFIGS: Record<string, boolean> = {
   'messaging.brandToBrand.enabled': false,
 };
 
-/** Descriptions for each config key */
 const KEY_DESCRIPTIONS: Record<string, string> = {
   'upload.maxSize.profileImage': 'Max file size for profile images (bytes)',
   'upload.maxSize.bannerImage': 'Max file size for banner images (bytes)',
@@ -77,7 +75,6 @@ const KEY_DESCRIPTIONS: Record<string, string> = {
 export class SystemConfigService {
   private readonly logger = new Logger(SystemConfigService.name);
 
-  /** In-memory cache — refreshed on write and periodically */
   private cache: Map<string, string> = new Map();
   private cacheLoadedAt = 0;
   private cacheRevision = 0;
@@ -86,9 +83,6 @@ export class SystemConfigService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  /* ------------------------------------------------------------------ */
-  /*  Seed defaults (idempotent — call on app start)                     */
-  /* ------------------------------------------------------------------ */
 
   async seedDefaults(): Promise<void> {
     const defaults = {
@@ -112,14 +106,10 @@ export class SystemConfigService {
     await this.refreshCache();
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Cache helpers                                                      */
-  /* ------------------------------------------------------------------ */
 
   private async refreshCache(): Promise<void> {
     if (this.cacheRefresh) return this.cacheRefresh;
     this.cacheRefresh = (async () => {
-      // A committed administrative write invalidates any earlier read snapshot.
       for (;;) {
         const revision = this.cacheRevision;
         const rows = await this.prisma.systemConfig.findMany();
@@ -145,13 +135,11 @@ export class SystemConfigService {
     }
   }
 
-  /** Get a raw config value (string). Returns null if missing. */
   async getValue(key: string): Promise<string | null> {
     await this.ensureCache();
     return this.cache.get(key) ?? null;
   }
 
-  /** Get a numeric config value. Falls back to the hardcoded default. */
   async getNumber(key: string): Promise<number> {
     const raw = await this.getValue(key);
     if (raw !== null) {
@@ -174,17 +162,14 @@ export class SystemConfigService {
     return DEFAULT_BOOLEAN_CONFIGS[key] ?? false;
   }
 
-  /** Get the max upload size (bytes) for a given FileType key. */
   async getMaxFileSize(configKey: string): Promise<number> {
     return this.getNumber(configKey);
   }
 
-  /** List all config entries (admin UI). */
   async listAll() {
     return this.prisma.systemConfig.findMany({ orderBy: { key: 'asc' } });
   }
 
-  /** Get all upload size limits as a flat map for the frontend. */
   async getUploadLimits(): Promise<Record<string, number>> {
     await this.ensureCache();
     const limits: Record<string, number> = {};
@@ -197,14 +182,10 @@ export class SystemConfigService {
     return limits;
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Admin write                                                        */
-  /* ------------------------------------------------------------------ */
 
   private async lockSettingsWrites(
     tx: Prisma.TransactionClient,
   ): Promise<void> {
-    // Administrative writes only; normal configuration reads never acquire this lock.
     await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(23711, 0)`);
   }
 
@@ -275,7 +256,6 @@ export class SystemConfigService {
     return updated;
   }
 
-  /** A bulk save and its per-key audit records commit together. */
   async bulkUpdate(
     entries: { key: string; value: string }[],
     actorId: string,

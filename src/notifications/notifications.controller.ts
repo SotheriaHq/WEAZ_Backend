@@ -38,11 +38,6 @@ export class NotificationsController {
     private readonly pushNotifications: PushNotificationsService,
   ) {}
 
-  /**
-   * Ops/admin read-only view of native push delivery health: outbox status
-   * breakdown, pending backlog, exhausted (DLQ) count, active tokens, and the
-   * receipt-error histogram for the window. Powers Phase 3 observability.
-   */
   @Get('push/metrics')
   @UseGuards(RolesGuard, AdminPermissionGuard)
   @Roles(Role.SuperAdmin, Role.Admin)

@@ -28,7 +28,6 @@ const packageMigrations = [
   '20261115090900_market_indexes_concurrently',
   '20261115091000_signal_tables_autovacuum',
 ];
-// Group 10 adds these to the identity tables that lacked an age-ordered index.
 const PRIVACY_AGE_INDEXES = [
   'user_seen_items_createdAt__id_idx',
   'market_section_signals_createdAt__id_idx',
@@ -120,8 +119,6 @@ async function main() {
       try {
         await admin.query('CREATE DATABASE "' + name + '"');
         created = true;
-        // Migrations dated after the package may build on its tables, so they
-        // apply after it, in the same name order production uses.
         const lastPackage = packageMigrations[packageMigrations.length - 1];
         const others = fs
           .readdirSync(migrationRoot, { withFileTypes: true })
@@ -182,8 +179,6 @@ async function main() {
           );
         if (populated) {
           migrate();
-          // Fail the real concurrent-index migration after two successful
-          // statements, using only this disposable database's owned names.
           await db.query(
             'CREATE INDEX "Product_market_category_publication_idx" ON "Product" (price)',
           );
@@ -391,9 +386,6 @@ async function main() {
           path.join(work, '.tmp/market-schema-drift.sql'),
           diff.stdout,
         );
-        // Historical hand-written generated columns/defaults are deliberately
-        // outside Prisma's model. Never execute this comparison as a migration.
-        // This package's managed tables and fields must nevertheless match.
         for (const owned of [
           'firstPublishedAt',
           'firstPublicationSource',
@@ -437,7 +429,6 @@ async function main() {
         if (connected) await db.end();
         if (created)
           await admin.query('DROP DATABASE "' + name + '" WITH (FORCE)');
-        // Only this invocation's registered temporary directory is eligible.
         const resolved = fs.realpathSync(scratch);
         assert(path.dirname(resolved) === fs.realpathSync(os.tmpdir()));
         assert(

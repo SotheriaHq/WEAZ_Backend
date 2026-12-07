@@ -12,7 +12,6 @@ describe('resilient PostgreSQL pool', () => {
     const client = new EventEmitter();
     pool.emit('connect', client);
     const ended = new Error('Connection terminated unexpectedly');
-    // Without a listener, EventEmitter throws on an unhandled 'error' event.
     expect(() => client.emit('error', ended)).not.toThrow();
     expect(onError).toHaveBeenCalledWith(ended);
     await pool.end();

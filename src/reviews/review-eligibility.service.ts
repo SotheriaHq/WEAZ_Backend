@@ -588,7 +588,6 @@ export class ReviewEligibilityService {
       throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
     }
 
-    // OD-FG-2: staff of the brand may buy from it but not review it.
     if ((await findStaffBrandIds(this.prisma, userId, [brandId])).size > 0) {
       throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
     }

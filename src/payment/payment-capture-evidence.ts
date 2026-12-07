@@ -1,0 +1,97 @@
+import { Prisma } from '@prisma/client';
+import { toExactMinorUnits } from 'src/common/utils/money.util';
+
+export type CaptureDisposition =
+  | 'APPLIED'
+  | 'LATE_LIABILITY'
+  | 'EXCESS_REVIEW'
+  | 'UNRESOLVED_REVIEW';
+
+export type CaptureEvidenceAttempt = {
+  id: string;
+  reference: string;
+  provider: string | null;
+  providerMode?: string | null;
+  paystackEnvironment?: string | null;
+  paystackMerchantId?: string | null;
+  amount: Prisma.Decimal | number | string;
+  currency: string;
+};
+
+export function captureMinorUnits(
+  amount: Prisma.Decimal | number | string | null | undefined,
+  currency: string,
+): bigint | null {
+  if (amount === null || amount === undefined || amount === '') return null;
+  try {
+    return toExactMinorUnits(amount, currency, { allowZero: true });
+  } catch {
+    return null;
+  }
+}
+
+export function classifyAdditionalCapture(input: {
+  attemptStatus: string;
+  alreadyLateCaptured: boolean;
+  settledTransactionId: string | null | undefined;
+  incomingTransactionId: string | null | undefined;
+}): CaptureDisposition {
+  const incoming = String(input.incomingTransactionId ?? '').trim();
+  const settled = String(input.settledTransactionId ?? '').trim();
+  const settledAlready =
+    input.attemptStatus === 'PAID' || input.alreadyLateCaptured;
+  if (!settledAlready) return 'LATE_LIABILITY';
+  if (!incoming) return 'UNRESOLVED_REVIEW';
+  if (!settled) return 'UNRESOLVED_REVIEW';
+  if (incoming === settled) {
+    return input.attemptStatus === 'PAID' ? 'APPLIED' : 'LATE_LIABILITY';
+  }
+  return 'EXCESS_REVIEW';
+}
+
+export async function registerCaptureEvidence(
+  tx: Pick<Prisma.TransactionClient, 'paymentCaptureEvidence'>,
+  input: {
+    attempt: CaptureEvidenceAttempt;
+    providerTransactionId: string | null | undefined;
+    amount: Prisma.Decimal | number | string | null | undefined;
+    currency: string | null | undefined;
+    disposition: CaptureDisposition;
+    source: string;
+  },
+): Promise<boolean> {
+  const transactionId = String(input.providerTransactionId ?? '').trim();
+  if (!transactionId || !tx.paymentCaptureEvidence?.createMany) return false;
+  const currency = String(input.currency || input.attempt.currency || '')
+    .trim()
+    .toUpperCase();
+  const amountMinor =
+    captureMinorUnits(input.amount, currency) ??
+    captureMinorUnits(input.attempt.amount, currency);
+  if (!currency || amountMinor === null) return false;
+  const created = await tx.paymentCaptureEvidence.createMany({
+    data: [
+      {
+        paymentAttemptId: input.attempt.id,
+        provider: String(input.attempt.provider || 'UNKNOWN')
+          .trim()
+          .toUpperCase()
+          .slice(0, 20),
+        environment: String(
+          input.attempt.paystackEnvironment || input.attempt.providerMode || 'unknown',
+        ).slice(0, 10),
+        paystackMerchantId: input.attempt.paystackMerchantId
+          ? String(input.attempt.paystackMerchantId).slice(0, 64)
+          : null,
+        providerTransactionId: transactionId.slice(0, 64),
+        reference: String(input.attempt.reference).slice(0, 120),
+        currency: currency.slice(0, 3),
+        amountMinor,
+        disposition: input.disposition,
+        discoverySource: String(input.source || 'unknown').slice(0, 40),
+      },
+    ],
+    skipDuplicates: true,
+  });
+  return created.count > 0;
+}

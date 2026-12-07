@@ -3,10 +3,8 @@ import { SEARCH_STOP_WORDS } from '../core/search-token.service';
 
 const normalizer = new SearchQueryNormalizer();
 
-/** Possessives fold away ("men's" is "men"), never into a stray "s" token. */
 const POSSESSIVE = /(?<=[\p{L}\p{N}])['’ʼ`]s(?![\p{L}\p{N}])/gu;
 
-/** Query and lexicon forms share one normaliser, so both sides fold alike. */
 export function normalizeLexiconText(raw: string | null | undefined): string {
   return normalizer.normalize(String(raw ?? '').replace(POSSESSIVE, ''));
 }
@@ -15,7 +13,6 @@ export function lexiconTokens(normalized: string): string[] {
   return normalized ? normalized.split(' ').filter(Boolean) : [];
 }
 
-/** Conservative English plural folding for matching keys only. */
 export function singularize(word: string): string {
   if (word.length <= 3 || /\d/.test(word)) return word;
   if (word.endsWith('ies') && word.length > 4) return word.slice(0, -3) + 'y';
@@ -25,7 +22,6 @@ export function singularize(word: string): string {
   return word.endsWith('s') ? word.slice(0, -1) : word;
 }
 
-/** Stop words never decide a match: "iro and buba" and "iro buba" share a key. */
 export function matchKeyTokens(tokens: readonly string[]): string[] {
   return tokens
     .filter((token) => !SEARCH_STOP_WORDS.has(token))
@@ -36,7 +32,6 @@ export function formKey(raw: string | null | undefined): string {
   return matchKeyTokens(lexiconTokens(normalizeLexiconText(raw))).join(' ');
 }
 
-/** pg_trgm-compatible trigram set: each word padded by two leading spaces and one trailing. */
 export function trigrams(value: string): Set<string> {
   const result = new Set<string>();
   for (const word of value.split(/[^\p{L}\p{N}]+/u)) {
@@ -55,10 +50,6 @@ export function trigramSimilarity(left: Set<string>, right: Set<string>) {
   return shared / (left.size + right.size - shared);
 }
 
-/**
- * Optimal-string-alignment distance with an early exit once every cell in a
- * row exceeds the bound. Callers only bound short single tokens (<= 24 chars).
- */
 export function boundedEditDistance(
   left: string,
   right: string,

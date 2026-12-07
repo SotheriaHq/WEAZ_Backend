@@ -90,7 +90,6 @@ export class SearchController {
     );
   }
 
-  // Readiness probe — must answer without credentials.
   @IsPublic()
   @Get('health')
   @ApiOperation({ summary: 'Report search subsystem readiness' })

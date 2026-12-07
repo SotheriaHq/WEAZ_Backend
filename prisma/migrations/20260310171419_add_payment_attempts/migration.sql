@@ -1,4 +1,3 @@
--- CreateTable
 CREATE TABLE "PaymentAttempt" (
     "id" UUID NOT NULL,
     "buyerId" UUID,
@@ -28,7 +27,6 @@ CREATE TABLE "PaymentAttempt" (
     CONSTRAINT "PaymentAttempt_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "PaymentEvent" (
     "id" UUID NOT NULL,
     "paymentAttemptId" UUID NOT NULL,
@@ -40,14 +38,10 @@ CREATE TABLE "PaymentEvent" (
     CONSTRAINT "PaymentEvent_pkey" PRIMARY KEY ("id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "PaymentAttempt_reference_key" ON "PaymentAttempt"("reference");
 
--- CreateIndex
 CREATE INDEX "PaymentAttempt_buyerId_createdAt_idx" ON "PaymentAttempt"("buyerId", "createdAt");
 
--- CreateIndex
 CREATE INDEX "PaymentAttempt_status_createdAt_idx" ON "PaymentAttempt"("status", "createdAt");
 
--- CreateIndex
 CREATE INDEX "PaymentEvent_paymentAttemptId_createdAt_idx" ON "PaymentEvent"("paymentAttemptId", "createdAt");

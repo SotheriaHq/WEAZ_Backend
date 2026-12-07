@@ -53,7 +53,6 @@ describe('Market taste profile job', () => {
     const plan = planMarketAffinityBatches(rows, [], 2);
     expect(plan).toHaveLength(2);
     expect(plan[0].userIds).toEqual([a, b]);
-    // c first appears at row 4, so this batch may only cover rows 0-3.
     expect(plan[0].watermark).toEqual({
       at: rows[3].createdAt.toISOString(),
       id: rows[3].id,

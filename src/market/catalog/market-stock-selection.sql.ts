@@ -4,14 +4,12 @@ import { normalizeTokenSql } from '../../common/utils/sql-text-normalization';
 
 const aliases = { p: Prisma.sql`p`, mp: Prisma.sql`mp` } as const;
 
-/** Internal SQL expressions only; these never come from request parameters. */
 export interface MarketStockCandidate {
   readonly color?: Prisma.Sql;
   readonly size?: Prisma.Sql;
   readonly channel?: 'ANY' | 'STOCK' | 'CUSTOM';
 }
 
-/** All fixed/user selections describe one SKU, not one SKU per predicate. */
 export function marketStockSelectionSql(
   layers: readonly CanonicalMarketFilters[],
   alias: keyof typeof aliases = 'p',
@@ -130,16 +128,6 @@ const andSql = (conditions: readonly Prisma.Sql[]) =>
     ? Prisma.sql`AND ${Prisma.join(conditions, ' AND ')}`
     : Prisma.empty;
 
-/**
- * Set-based form of evaluating `marketStockSelectionSql(layers, 'p',
- * { [facet]: option })` once per product × vocabulary option. Returns rows
- * `(id, value)`: every raw option of a product in `source` (a relation aliased
- * `p`) for which that per-option predicate holds. Every admitted option is
- * already in the product's facet vocabulary, so grouping these rows by token
- * gives the same counts without the product × option cross join.
- * Colour uses the ANY channel; size uses the STOCK channel (the caller counts
- * the custom-fit channel separately).
- */
 export function marketStockOptionRowsSql(
   layers: readonly CanonicalMarketFilters[],
   source: Prisma.Sql,

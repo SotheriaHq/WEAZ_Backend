@@ -1,13 +1,3 @@
--- WP17: stored Market eligibility flags so catalogue, search and sections stop
--- re-deriving brand/owner/collection/cover rules per row on every read.
---   marketEligibleBase = eligibleProductSql minus the publishAt clock check
---   marketCoverReady   = marketRenderableCoverSql
--- publishAt stays a live predicate in readers because it changes with time,
--- not with a row write. Writes to Product recompute the flags in a BEFORE
--- trigger; writes to the other source tables refresh affected products. Those
--- refreshes skip rows locked by another transaction (never wait, never
--- deadlock); the price sweep calls aru_market_repair_product_flags to repair
--- any row left stale by such a race.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
@@ -16,14 +6,11 @@ ALTER TABLE "Product"
   ADD COLUMN "marketEligibleBase" BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN "marketCoverReady" BOOLEAN NOT NULL DEFAULT false;
 
--- ECMAScript WhiteSpace plus LineTerminator, matching trimSql().
 CREATE FUNCTION aru_market_trim(value text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT btrim(value, U&'\0009\000a\000b\000c\000d\0020\00a0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200a\2028\2029\202f\205f\3000\feff')
 $$;
 
--- plpgsql, not sql: a sql function taking a row cannot be inlined and would be
--- re-planned on every call; plpgsql caches its plans per session.
 CREATE FUNCTION aru_market_product_base_eligible(p "Product") RETURNS boolean
 LANGUAGE plpgsql STABLE AS $$
 BEGIN
@@ -88,10 +75,6 @@ BEGIN
 END;
 $$;
 
--- Product writes: the flags are always derived, so a direct write of either
--- flag is overwritten with the computed value. The one exception is the write
--- made by aru_market_refresh_products from inside another trigger (depth > 1)
--- that changes no source column: it already carries freshly computed values.
 CREATE FUNCTION aru_market_product_flags() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -116,10 +99,6 @@ BEFORE INSERT OR UPDATE OF "isActive","publicationStatus","deletedAt","archivedA
 ON "Product"
 FOR EACH ROW EXECUTE FUNCTION aru_market_product_flags();
 
--- Called from the source-table triggers. Computes each rule once, then locks
--- and writes only rows whose flags differ, skipping rows another transaction
--- holds (rows locked by this transaction are not skipped). A row skipped here
--- is repaired by aru_market_repair_product_flags.
 CREATE FUNCTION aru_market_refresh_products(ids uuid[]) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -148,7 +127,6 @@ BEGIN
 END;
 $$;
 
--- Bounded drift repair for the scheduled sweep. Returns rows repaired.
 CREATE FUNCTION aru_market_repair_product_flags(max_rows integer) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -266,16 +244,9 @@ CREATE TRIGGER trg_file_variant_market_flags_update
 AFTER UPDATE OF "s3Url","assetVersion","fileUploadId" ON "FileVariant"
 FOR EACH ROW EXECUTE FUNCTION aru_market_flags_file_variant();
 
--- Current statistics first, so the rule plans use indexes during the backfill.
 ANALYZE "Product", "Brand", "User", "StoreCollection", "StoreCollectionProduct",
   "ProductMedia", "FileUpload", "FileVariant";
 
--- Backfill the flags and nothing else. Every BEFORE UPDATE trigger on Product
--- would run for each row (trg_product_publication_dates would infer
--- firstPublishedAt and trg_product_price_cache would recompute effectivePrice),
--- doing the bounded market backfill's work inside this transaction. Product's
--- user triggers are off for this one statement, and the flags are computed
--- explicitly. Rows already correct are left alone.
 ALTER TABLE "Product" DISABLE TRIGGER USER;
 UPDATE "Product" p
 SET "marketEligibleBase" = aru_market_product_base_eligible(p),
@@ -284,9 +255,6 @@ WHERE p."marketEligibleBase" IS DISTINCT FROM aru_market_product_base_eligible(p
    OR p."marketCoverReady" IS DISTINCT FROM aru_market_product_cover_ready(p);
 ALTER TABLE "Product" ENABLE TRIGGER USER;
 
--- Statistics again, now that the flags hold real values: the readers filter on
--- them, and stats taken before the backfill say every flag is false, which
--- steers the price and newest pages off their ordered partial indexes.
 ANALYZE "Product";
 
 COMMIT;

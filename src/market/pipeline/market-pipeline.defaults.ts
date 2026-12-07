@@ -1,7 +1,6 @@
 import { parsePipelineSpec } from './market-pipeline.schema';
 import { PipelineSpec, PipelineTemplate } from './market-pipeline.types';
 
-/** Values migrate the existing rails; no client rail needs to invent its own pool. */
 export function defaultPipelineSpecs(
   eligibleProductCount?: number,
 ): readonly PipelineSpec[] {
@@ -24,8 +23,6 @@ export function defaultPipelineSpecs(
       ...extra,
     });
   }
-  // The facade already has a bounded catalogue first page. A complete short page
-  // establishes this count without an additional full-catalogue COUNT query.
   if (eligibleProductCount !== undefined && eligibleProductCount < 8)
     return [
       spec('explore-market', 'CATALOG_FILTER', 0, {
@@ -37,14 +34,10 @@ export function defaultPipelineSpecs(
     spec('hot-right-now', 'TREND', 0),
     spec('fresh-drops', 'NEW_RELEASES', 1),
     spec('picked-for-you', 'AFFINITY', 2),
-    // Personal rails (WP11) on their classic keys, so a classic pause pauses
-    // both. Without R2 and an opted-in viewer they are skipped outright: no
-    // fallback, no query, no section slot.
     spec('still-thinking-about-these', 'RECENTLY_VIEWED', 2, {
       capacity: { minItems: 2 },
     }),
     spec('more-from-brands-you-like', 'FOLLOWED_BRANDS', 2),
-    // WP12 on its classic key; skipped unless regional applies to the viewer.
     spec('loved-near-you', 'REGIONAL_POPULAR', 2),
     spec('new-designers-to-watch', 'NEW_DESIGNERS', 3),
     spec('shop-by-style', 'CATEGORY_TILES', 4, { capacity: { minItems: 3 } }),

@@ -29,11 +29,6 @@ export class PatchingController {
     return userId;
   }
 
-  /**
-   * Counted per ACCOUNT (see AppThrottlerGuard). The app coalesces rapid taps
-   * into one request for the final state, so 20 a minute is far above any
-   * real use and only stops a script or a stuck client from hammering it.
-   */
   @Post('patches')
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @UseGuards(AuthGuard('jwt'), new UserTypeGuard(UserType.REGULAR))
@@ -73,11 +68,8 @@ export class UserPatchesController {
   @Get()
   @UseGuards(AuthGuard('jwt'))
   async getUserPatches(@Param('userId') userId: string, @Req() req) {
-    // Allow users to see their own patches, or if they have permission to view others
     const viewerId = this.getAuthUserId(req);
     if (viewerId !== userId) {
-      // For now, only allow viewing own patches
-      // In the future, this could be expanded based on privacy settings
       throw new ForbiddenException(
         'Permission denied: Can only view own patches',
       );

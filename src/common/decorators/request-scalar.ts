@@ -1,7 +1,5 @@
 import { Transform } from 'class-transformer';
 
-// Inspect the wire value before implicit class-transformer coercion. Preserve
-// textual form values, while leaving invalid types for class-validator.
 export const RequestBoolean = () =>
   Transform(({ obj, key }) => {
     const raw: unknown = obj[key];

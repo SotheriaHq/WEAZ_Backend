@@ -6,8 +6,6 @@ import { PipelineCandidateCache } from './market-pipeline.cache';
 import { RedisPipelineCandidateCache } from './market-pipeline.delivery';
 import { MARKET_PIPELINE_CACHE } from './market-pipeline.service';
 
-/** Reuse the existing API queue connection. No extra Redis client, background
- * connection loop or unbounded offline command queue is introduced here. */
 export function createMarketPipelineCache(
   queue: Pick<Queue, 'client'>,
 ): PipelineCandidateCache {

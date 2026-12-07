@@ -29,35 +29,22 @@ import {
 } from './market-pipeline.types';
 
 export const PIPELINE_MAX_SECTIONS = 8;
-// Captured-memory port calls are not database round trips. Eight rails can need
-// multiple window/fallback reads plus hydration from the same bounded capture.
 export const PIPELINE_MAX_PORT_CALLS = 96;
 export const PIPELINE_SECTION_TIMEOUT_MS = 250;
 export const PIPELINE_PAGE_TIMEOUT_MS = 550;
-/** New releases widen to 60 days below this many candidates (Home and See All). */
 export const NEW_RELEASES_WIDEN_BELOW = 8;
-/** ...and to 90 days below this many. */
 export const NEW_RELEASES_WIDEN_AGAIN_BELOW = 4;
-/** Extra ranked candidates captured per planned rail, so a card that fails
- * final media/eligibility checks is replaced instead of shortening the rail. */
 export const PIPELINE_CAPTURE_RESERVE = 2;
-/** Largest preview a validated spec may request (see the spec parser). */
 export const PIPELINE_MAX_PREVIEW = 12;
-/** Upper bound of distinct cards one page can capture and sign. */
 export const PIPELINE_CAPTURE_LIMIT =
   PIPELINE_MAX_SECTIONS * (PIPELINE_MAX_PREVIEW + PIPELINE_CAPTURE_RESERVE);
 
 export interface MarketPipelineComposerOptions {
-  /** Select cards from captured candidate rows without hydration. Used to
-   * decide which cards to capture before the real composition runs. */
   readonly planning?: boolean;
-  /** Stop after this many rendered sections (1-8, default 8). */
   readonly sectionLimit?: number;
-  /** Monotonic clock in milliseconds; injectable for deterministic tests. */
   readonly now?: () => number;
 }
 
-/** Shared by capture and composition so both address the same source pool. */
 export function pipelineSuppressionMode(
   context: Pick<PipelineContext, 'surface' | 'filters' | 'productId'>,
 ): 'public_pool' | 'viewer' {
@@ -108,7 +95,6 @@ async function bounded<T>(
   }
 }
 
-/** WP12: the default regional title names the viewer's declared state. */
 export function pipelineSectionTitle(
   spec: PipelineSpec,
   context: PipelineContext,
@@ -244,7 +230,6 @@ function cardKey(row: RankedRow): string {
   return `${row.candidate.entityType}:${row.candidate.id}`;
 }
 
-/** No framework singleton stores a viewer, a placed set, suppression or hydrated cards. */
 export class MarketPipelineComposer {
   private readonly now: () => number;
   private readonly sectionLimit: number;
@@ -273,8 +258,6 @@ export class MarketPipelineComposer {
     return (await this.run(inputs, inputContext)).page;
   }
 
-  /** Card keys (`ENTITY:id`) the real composition will place, plus reserves.
-   * Selection uses the same fallback, dedupe, diversity and repeat rules. */
   async plan(
     inputs: readonly unknown[],
     inputContext: PipelineContext,
@@ -352,7 +335,6 @@ export class MarketPipelineComposer {
               );
             let candidates = await retrieve();
             validCandidates(candidates, spec, spec.params.candidateLimit);
-            // Window extension is a source restriction, not padding with older arbitrary cards.
             if (
               spec.template === 'NEW_RELEASES' &&
               candidates.length < NEW_RELEASES_WIDEN_BELOW &&
@@ -418,7 +400,6 @@ export class MarketPipelineComposer {
                   )
                     continue;
                 }
-                // Missing media can shift positions; repeats never enter the first two.
                 if (
                   row.repeatOf &&
                   (chosen.length < 2 ||
@@ -526,8 +507,6 @@ export class MarketPipelineComposer {
       if (builtRows) {
         builtCount++;
         if (built) sections.push(built);
-        // validHydration guarantees item.sourceId === candidate.id, so planning
-        // and rendering record identical placements.
         for (const row of builtRows) {
           if (row.repeatOf) repeats++;
           else placed.set(cardKey(row), original.key);

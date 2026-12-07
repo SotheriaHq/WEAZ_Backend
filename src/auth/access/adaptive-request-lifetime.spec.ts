@@ -57,8 +57,6 @@ describe('adaptive HTTP request lifetime', () => {
     if (end === 'unsubscribe') subscription.unsubscribe();
     if (end === 'aborted') fixture.request.emit('aborted');
     if (end === 'close') fixture.response.emit('close');
-    // Completion now includes the asynchronous final actor check, including
-    // an EMPTY handler. Its authority lease lasts until that check finishes.
     if (end === 'complete') await new Promise(resolve => setImmediate(resolve));
     expect(context?.request.active).toBe(false);
     expect(subscription.closed).toBe(true);

@@ -1,6 +1,3 @@
-// Proves the WP13 Market discovery report query against real PostgreSQL.
-// Uses a new loopback-only database built from the full migration history and
-// drops it afterwards; never touches an app database.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -82,7 +79,6 @@ async function main() {
           thumbnail: 'fixtures/' + id + '.jpg',
         },
       });
-      // An approved, ready cover, so the product is in the renderable cohort.
       const ownerId = (await prisma.brand.findUnique({ where: { id: brandId }, select: { ownerId: true } })).ownerId;
       const fileId = randomUUID();
       await prisma.$executeRaw`INSERT INTO "FileUpload"("_id","userId","originalName","fileName","fileType","mimeType",size,"s3Key","s3Url","processingStatus","updatedAt")
@@ -91,8 +87,6 @@ async function main() {
         VALUES (gen_random_uuid(),${id}::uuid,${fileId}::uuid,${brandId}::uuid,${ownerId}::uuid,'FRONT',now())`;
       return id;
     };
-    // Scenarios share one database; each opens only its own brands' stores,
-    // which is exactly how the cohort changes in production.
     const allBrands = [];
     const only = (brands) =>
       prisma.$executeRaw`UPDATE "Brand" SET "isStoreOpen" = ("_id" = ANY(${brands}::uuid[]))
@@ -109,12 +103,10 @@ async function main() {
     const expose = (sectionKey, productId, epoch, slot) =>
       prisma.$executeRaw`INSERT INTO market_section_exposure("sectionKey","productId",epoch,slot)
         VALUES (${sectionKey},${productId}::uuid,${epoch}::timestamptz,${slot})`;
-    // In the window: brand A 3 placements, brand B 1, across two sections.
     await expose('fresh-drops', a[0], '2026-11-28T06:00:00.000Z', 0);
     await expose('fresh-drops', a[1], '2026-11-28T06:00:00.000Z', 1);
     await expose('fresh-drops', b[0], '2026-11-28T06:00:00.000Z', 2);
     await expose('almost-gone', a[2], '2026-11-28T12:00:00.000Z', 9);
-    // Outside the window: ignored.
     await expose('fresh-drops', unseen, '2026-11-28T18:00:00.000Z', 0);
     await prisma.userContentSuppression.create({
       data: { targetType: 'PRODUCT', targetId: a[0], suppressionType: 'HIDE_ITEM', createdAt: new Date('2026-11-28T07:00:00.000Z') },
@@ -136,9 +128,7 @@ async function main() {
     });
 
     await check('computes brand diversity in the first 8 and the brand Gini', async () => {
-      // fresh-drops@06:00 has 2 brands in slots 0-2; almost-gone's item is slot 9.
       assert.equal(row.top8Brands, 2);
-      // Exposures by brand [1, 3]: G = 2*(1*1+2*3)/(2*4) - 3/2 = 0.25.
       assert.ok(Math.abs(row.brandGini - 0.25) < 1e-9, String(row.brandGini));
     });
 
@@ -149,7 +139,6 @@ async function main() {
       ]);
     });
 
-    // 20 eligible brands, one product each.
     const many = [];
     for (let i = 0; i < 20; i++) {
       const brand = await makeBrand();
@@ -160,13 +149,11 @@ async function main() {
 
     await check('a monopoly over 20 eligible brands breaches the 0.8 guardrail (0.95), not 0', async () => {
       await only(manyBrands);
-      // Epochs are 6-hour boundaries and slots 0-11 (table check); vary the section.
       for (let i = 0; i < 10; i++)
         await expose('monopoly-' + i, many[0].product, '2026-11-20T00:00:00.000Z', 0);
       const r = await report('2026-11-20T00:00:00.000Z', '2026-11-20T06:00:00.000Z');
       assert.equal(r.eligibleBrands, 20);
       assert.equal(r.brandsExposed, 1);
-      // Sorted [0 x19, n]: G = 2*20n/(20n) - 21/20 = 0.95.
       assert.ok(Math.abs(r.brandGini - 0.95) < 1e-9, String(r.brandGini));
       assert.ok(r.brandGini > 0.8);
     });
@@ -194,7 +181,6 @@ async function main() {
     });
 
     await check('catalogue turnover cannot push coverage past 100%', async () => {
-      // 20 products shown in the window, then 15 of their brands close.
       await only(manyBrands.slice(0, 5));
       const r = await report('2026-11-21T00:00:00.000Z', '2026-11-21T12:00:00.000Z');
       assert.equal(r.exposures, 40, 'placements still count every row');

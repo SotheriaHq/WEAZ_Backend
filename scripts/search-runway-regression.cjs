@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-/**
- * SEARCH-CORE-4/5 search + Runway pinned-feed regression.
- *
- * Live API smoke that guards the high-value contracts:
- *   - Search Core relevance (avery cotour fixed, Jaff products excluded).
- *   - Default Runway feed shape unchanged.
- *   - Runway search-pinned feed: safe shape, anchor-first, keyset pagination,
- *     and clean exhaustion on empty/no-match queries.
- *
- * Resilient to sparse local data: a real design is discovered from the default
- * feed and reused as the known-query/anchor. If the DB has no public designs,
- * the design-dependent checks are reported as skipped rather than failing.
- *
- * Usage: node scripts/search-runway-regression.cjs [baseUrl]
- *   baseUrl defaults to http://127.0.0.1:3040
- */
 const http = require('http');
 const https = require('https');
 
@@ -72,7 +56,6 @@ function skip(label, reason) {
 async function run() {
   console.log(`SEARCH-CORE-4/5 regression against ${BASE}\n`);
 
-  // ---- Search Core relevance ----
   console.log('Search Core relevance:');
   const avery = await get('/v1/search?q=avery%20cotour');
   const averyItems = avery.data?.items ?? [];
@@ -111,7 +94,6 @@ async function run() {
     (suggest.data?.products?.total ?? 0) === 0,
   );
 
-  // ---- Default Runway feed unchanged ----
   console.log('\nDefault Runway feed:');
   const def = await get('/collections/market?limit=10');
   check('GET /collections/market -> 200', def.status === 200);
@@ -130,13 +112,11 @@ async function run() {
     defExplicit.status === 200 && !('feedMode' in (defExplicit.data ?? {})),
   );
 
-  // Discover a real design to drive design-dependent checks.
   const sampleDesign = (def.data?.items ?? [])[0] ?? null;
   const designId = sampleDesign?.designId ?? null;
   const designTitle = (sampleDesign?.title ?? '').trim();
   const knownQuery = designTitle || 'adire';
 
-  // ---- Runway search-pinned feed ----
   console.log('\nRunway search-pinned feed:');
   const pinnedShapeKeys = [
     'feedMode',
@@ -228,7 +208,6 @@ async function run() {
       anchoredIds.filter((id) => id === designId).length === 1,
     );
 
-    // Keyset pagination must not duplicate rows across pages.
     const page1 = await get(
       `/collections/market?feedMode=searchPinned&query=${encodeURIComponent(
         knownQuery,

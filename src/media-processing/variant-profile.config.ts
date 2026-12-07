@@ -14,8 +14,6 @@ export type VariantProfile = {
   jpegFallbackQuality?: number;
 };
 
-// Codec quality numbers use different scales. WebP is near-lossless (not its
-// lossy 4:2:0 mode); AVIF is calibrated separately. Asset versions keep old URLs immutable.
 export const IMAGE_VARIANT_PROFILES: VariantProfile[] = [
   { kind: 'AVATAR', maxWidth: 256, quality: 90, avifQuality: 75, jpegFallbackQuality: 96 },
   { kind: 'BANNER', maxWidth: 1920, quality: 92, avifQuality: 75, jpegFallbackQuality: 96 },

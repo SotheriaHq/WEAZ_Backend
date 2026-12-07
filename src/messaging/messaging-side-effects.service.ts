@@ -193,20 +193,20 @@ export class MessagingSideEffectsService {
     const reminders: Prisma.MessageNotificationOutboxCreateManyInput[] = [];
     for (const participant of participants) {
       if (!(await this.access.canReadThread(participant.userId, participant.threadId))) continue;
-      /*
-        The unread nudge is for the side that OWES a reply.
 
-        `role` was selected here and never read, so every participant on a
-        thread got reminded — including the shopper, who was told "You have
-        unread order messages waiting" about their own order. For a shopper
-        that is not a task: they are waiting on the brand, the thread is one
-        tap away in their inbox, and the reminder fires every 30 minutes until
-        they open it. A brand with many orders is exactly who the nudge is for,
-        because for them an unread thread IS a piece of work sitting still.
 
-        ADMIN is included: a support agent on a thread is also on the hook for
-        an answer. BUYER and SYSTEM are not.
-      */
+
+
+
+
+
+
+
+
+
+
+
+
       if (
         participant.role !== MessageParticipantRole.BRAND_OWNER &&
         participant.role !== MessageParticipantRole.ADMIN
@@ -407,7 +407,6 @@ export class MessagingSideEffectsService {
     }
   }
 
-  /** Recipients holding a live socket right now — see `getConnectedUserIds`. */
   async getConnectedRecipientIds(userIds: string[]): Promise<string[]> {
     if (!this.events?.getConnectedUserIds) return [];
     try {
@@ -417,17 +416,17 @@ export class MessagingSideEffectsService {
     }
   }
 
-  /**
-   * Tell the SENDER their message landed.
-   *
-   * This is the missing half of the tick pipeline. The recipient's arrival was
-   * recorded server-side, but nothing told the sender — their client only found
-   * out by refetching the thread, so the second tick appeared whenever the next
-   * poll or unrelated `thread.updated` happened to fire.
-   *
-   * It carries the message ids so the sender's client can update those bubbles
-   * in place instead of re-fetching the conversation to discover what changed.
-   */
+
+
+
+
+
+
+
+
+
+
+
   async emitMessageDelivered(
     thread: MessageThread,
     senderUserId: string,
@@ -463,10 +462,9 @@ export class MessagingSideEffectsService {
       ts: Date.now(),
     };
 
-    // Emit to the reader themselves
+
     if (await this.access.canReadThread(actorId, thread.id)) void this.events?.emitAuthorized(`USER:${actorId}`, 'message.read', payload);
 
-    // Also emit to all other participants so senders can update their tick status
     if (broadcastToParticipantIds?.length) {
       for (const pid of broadcastToParticipantIds) {
         if (pid !== actorId && await this.access.canReadThread(pid, thread.id)) {

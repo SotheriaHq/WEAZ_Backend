@@ -1,8 +1,3 @@
--- TagBinding keeps (entityType, entityId) for its readers, and gains one typed,
--- generated reference per target table so PostgreSQL rejects bindings to rows
--- that do not exist and removes bindings when their target row is deleted.
--- Nothing is converted: a design binding stays COLLECTION and a store
--- collection binding must already use STORE_COLLECTION.
 DO $$
 BEGIN
   IF EXISTS (

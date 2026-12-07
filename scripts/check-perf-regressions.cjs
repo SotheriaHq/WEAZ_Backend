@@ -31,8 +31,6 @@ assertIncludes('src/designs/mappers/design-response.mapper.ts', 's3Url: null', '
 assertIncludes('src/designs/mappers/design-response.mapper.ts', 'variants: sanitizedVariants', 'private media variant URLs must be stripped');
 assertIncludes('src/designs/mappers/design-response.mapper.spec.ts', 'keeps private explicit design media owner-gated by omitting direct storage URLs', 'private media leak test must remain');
 
-// This optional local-only tool was removed in f0a1377. If restored, its
-// safety guards must still hold; normal CI verifies the tracked privacy tests.
 if (fs.existsSync(path.join(repoRoot, 'scripts/seed-phase5c-private-media.ts'))) {
   assertIncludes('scripts/seed-phase5c-private-media.ts', 'THREADLY_PHASE5C_PRIVATE_MEDIA_FIXTURE', 'fixture script must require an explicit local flag');
   assertIncludes('scripts/seed-phase5c-private-media.ts', "NODE_ENV || '').toLowerCase() === 'production'", 'fixture script must refuse production');

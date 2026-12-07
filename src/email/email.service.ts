@@ -58,12 +58,6 @@ type SendNowResult = {
   intendedRecipientLabel: string | null;
 };
 
-/**
- * Subjects carry user-chosen names (brand, username). Request sanitisation
- * keeps line breaks for multi-line text, so a name can still hold CR/LF or a
- * Unicode line separator. A subject is a single header line: fold every line
- * break and other control character into one space before it is stored or sent.
- */
 export function toSingleLineEmailSubject(subject: string): string {
   return String(subject ?? '')
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')

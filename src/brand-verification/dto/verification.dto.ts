@@ -29,12 +29,6 @@ import {
 } from '../../common/decorators/is-phone-number.decorator';
 import { PHONE_E164_MAX_LENGTH } from '../../common/utils/phone-number';
 
-/**
- * Trims before validating, so whitespace cannot satisfy a required field.
- *
- * `@IsNotEmpty()` on its own rejects `''` but happily accepts `'   '`, which
- * is the same hole with an extra step.
- */
 const TrimmedRequiredString = () =>
   applyDecorators(
     Transform(({ value }) => (typeof value === 'string' ? value.trim() : value)),
@@ -42,13 +36,6 @@ const TrimmedRequiredString = () =>
     IsNotEmpty(),
   );
 
-/**
- * Every field here is load-bearing: `businessAddress` is what
- * `companyLocation` is built from, and it is printed on the verification
- * letter. `@IsString()` alone let `{ street: '', city: '', state: '',
- * country: '' }` through — a submission that passes validation and produces an
- * empty address — so each one is now required and trimmed.
- */
 export class VerificationBusinessAddressDto {
   @TrimmedRequiredString()
   street: string;

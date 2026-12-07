@@ -1,4 +1,3 @@
-// Shared owner-fencing protocol; existing standard-order imports stay stable.
 export {
   REFUND_LEASE_MS as STANDARD_REFUND_LEASE_MS,
   loadStaleRefunds as loadStaleStandardRefunds,

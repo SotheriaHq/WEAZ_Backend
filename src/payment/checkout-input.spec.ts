@@ -52,7 +52,7 @@ const dto = {
 function fixture(lines: unknown[]) {
   const prisma = {
     cartItem: { findMany: jest.fn().mockResolvedValue(lines) },
-    checkoutSession: { findFirst: jest.fn().mockResolvedValue(null) },
+    checkoutSession: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(),
   };
   const fx = { quoteAndPersist: jest.fn() };

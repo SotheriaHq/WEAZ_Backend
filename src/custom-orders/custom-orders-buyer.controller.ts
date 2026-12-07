@@ -83,8 +83,6 @@ export class CustomOrdersBuyerController {
   }
 
   @Post('payment/verify')
-  // Calls Paystack verify; auto-polled by the payment-return page. 30/min per
-  // user keeps polling working while capping abuse (Rule 32).
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async verifyPaymentByReference(
     @Req() req: Request & { user: { id: string } },
@@ -101,7 +99,6 @@ export class CustomOrdersBuyerController {
   }
 
   @Post(':id/payment/verify')
-  // Calls Paystack verify; auto-polled by the payment-return page (Rule 32).
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async verifyPayment(
     @Param('id') id: string,
@@ -276,15 +273,6 @@ export class CustomOrdersBuyerController {
     );
   }
 
-  /**
-   * Mark admin notices on this order as seen. Read-only channel: the shopper
-   * acknowledges, never replies — the same contract the brand side has.
-   */
-  /**
-   * The shopper ends their own delay dispute — usually because the piece
-   * finally arrived and they would rather have it than argue. Only their own
-   * delay-class disputes, and only before an admin has taken it over.
-   */
   @Post(':id/disputes/:disputeId/close')
   async closeDelayDispute(
     @Param('id') id: string,
@@ -315,14 +303,6 @@ export class CustomOrdersBuyerController {
     return this.ordersService.ackBuyerAdminNotices(req.user.id, id);
   }
 
-  /**
-   * The shopper's answer to a resolution ARU has proposed.
-   *
-   * This is the half of mediation that is not an admin's to press. The whole
-   * reason a mediated extension is a proposal rather than a ruling is that the
-   * shopper already refused more time once; applying it over their head would
-   * make that refusal — and the entire extension flow — meaningless.
-   */
   @Post(':id/disputes/:disputeId/proposal/respond')
   async respondToDisputeProposal(
     @Param('id') id: string,

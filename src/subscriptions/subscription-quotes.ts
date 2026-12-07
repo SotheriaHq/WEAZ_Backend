@@ -25,7 +25,6 @@ const quoteChanged = () =>
   });
 export const SUBSCRIPTION_QUOTE_TTL_MS = 300_000;
 
-/** Routine timestamps must not invalidate a price; material agreement changes must. */
 export function subscriptionAgreementFingerprint(
   current: BrandSubscription | null,
 ): string | null {
@@ -121,7 +120,6 @@ export async function loadHeldSubscriptionQuote(
   };
 }
 
-/** Consume with the approved financial mutation; rollback restores quote and proof together. */
 export async function consumeSubscriptionQuote(
   tx: Prisma.TransactionClient,
   id: string,
@@ -147,7 +145,6 @@ export async function consumeSubscriptionQuote(
   if (consumed.count !== 1) throw quoteChanged();
 }
 
-/** Included in exact-action approval before the controller can prepare a payment. */
 export async function subscriptionQuoteApprovalState(
   client: PrismaService | Prisma.TransactionClient,
   id: unknown,

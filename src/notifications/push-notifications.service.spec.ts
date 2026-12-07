@@ -58,6 +58,7 @@ class TestPushNotificationsService extends PushNotificationsService {
 
 describe('PushNotificationsService', () => {
   let prisma: {
+    $queryRaw: jest.Mock;
     pushDeviceToken: {
       findMany: jest.Mock;
       update: jest.Mock;
@@ -71,6 +72,7 @@ describe('PushNotificationsService', () => {
 
   beforeEach(() => {
     prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: '33333333-3333-4333-8333-333333333333' }]),
       pushDeviceToken: {
         findMany: jest.fn(),
         update: jest.fn().mockResolvedValue({}),
@@ -169,8 +171,6 @@ describe('PushNotificationsService', () => {
     expect(client.sendPushNotificationsAsync).toHaveBeenCalledWith([
       expect.objectContaining({
         to: 'ExponentPushToken[abcdef1234567890]',
-        // The type's own title and a per-type line; never the old
-        // "Something new for you on ARU" (SIT, Nov 2026).
         title: 'New thread 🧵',
         body: 'Aru 👋 Someone threaded your work.',
         sound: 'default',
@@ -193,8 +193,8 @@ describe('PushNotificationsService', () => {
       payload: {
         type: 'message',
         category: 'message',
-        threadId: 'thread-123',
-        conversationId: 'thread-123',
+        threadId: '33333333-3333-4333-8333-333333333333',
+        conversationId: '33333333-3333-4333-8333-333333333333',
         messageId: 'message-123',
         orderId: null,
         customOrderId: 'custom-order-123',
@@ -224,8 +224,8 @@ describe('PushNotificationsService', () => {
           notificationType: NotificationType.MESSAGE_RECEIVED,
           type: 'message',
           category: 'message',
-          threadId: 'thread-123',
-          conversationId: 'thread-123',
+          threadId: '33333333-3333-4333-8333-333333333333',
+          conversationId: '33333333-3333-4333-8333-333333333333',
           messageId: 'message-123',
           orderId: null,
           customOrderId: 'custom-order-123',

@@ -33,7 +33,6 @@ export class FxRateService {
     ) ?? null;
     const table = await this.marketRates.getTable(true);
     const localCurrencies = countryCode ? COUNTRY_CURRENCIES[countryCode].currencies.filter(code => supported.has(code) && table.rates[code]) : [];
-    // A country can have several legal currencies. Do not invent a preference.
     const displayCurrency = override ?? (localCurrencies.length === 1 ? localCurrencies[0] : this.baseCurrency);
     if (!table.rates[displayCurrency]) throw new BadRequestException('Unsupported currency code');
     const base = new Prisma.Decimal(table.rates.NGN.rate);
@@ -43,7 +42,6 @@ export class FxRateService {
     }]));
     rates.NGN = { rate: 1, asOf: table.rates.NGN.date };
     return {
-      // Shoppers are charged in this currency whatever they choose to read.
       baseCurrency: this.baseCurrency, chargeCurrency: CHARGE_CURRENCIES[0], displayCurrency, countryCode,
       selectionSource: override ? 'EXPLICIT' : localCurrencies.length === 1 ? 'COUNTRY' : 'BASE_FALLBACK',
       countryCurrencies: localCurrencies, needsCurrencyChoice: !override && localCurrencies.length > 1,
@@ -171,8 +169,6 @@ export class FxRateService {
       };
     }
 
-    // Initialization records the payment's conversion before capture. Reuse
-    // it during verification; current market rates cannot repair old money.
     if (params.attempt.exchangeRateSnapshotId) {
       const snapshot = params.attempt.exchangeRateSnapshot ?? await this.prisma.exchangeRateSnapshot.findUnique({ where: { id: params.attempt.exchangeRateSnapshotId } });
       if (!snapshot || snapshot.id !== params.attempt.exchangeRateSnapshotId || snapshot.baseCurrency !== originalCurrency || snapshot.quoteCurrency !== this.baseCurrency || !snapshot.rate.isFinite() || !snapshot.rate.greaterThan(0)) {

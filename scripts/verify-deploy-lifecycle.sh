@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Runs the real deploy script only against a temporary app and command stubs.
 set -euo pipefail
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 fixture_dir="$(mktemp -d /tmp/wiez-deploy-lifecycle.XXXXXX)"
@@ -12,7 +11,6 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$fixture_dir/bin"
 cat > "$fixture_dir/bin/command-stub" <<'SH'
-#!/usr/bin/env bash
 set -euo pipefail
 name="$(basename "$0")"
 echo "$name $*" >> "$fixture_app/events"
@@ -98,8 +96,6 @@ for fixture_mode in success migration-failure install-failure build-failure pref
   echo "PASS: deployment lifecycle $fixture_mode"
 done
 
-# Preserve schema knowledge across process lifetimes. A second attempt can see
-# zero pending migrations although the first already changed the schema.
 fixture_app="$fixture_dir/repair-retry"
 mkdir -p "$fixture_app/dist"
 touch "$fixture_app/dist/main.js" "$fixture_app/dist/worker.js" "$fixture_app/ecosystem.config.js"

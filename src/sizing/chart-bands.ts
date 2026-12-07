@@ -1,21 +1,3 @@
-/**
- * Letter-code body bands the engine designates against.
- *
- * Operational chart rows in the database still carry per-size ranges, including
- * length measurements. Those rows are a brand/region GRADE. The letter on a
- * shopper's profile is a SIZE DESIGNATION, and ISO 8559-2 / EN 13402 / ASTM
- * D6240 publish that designation by primary girth, separately for men and
- * women, and with different US vs European groupings.
- *
- * Applied only to regional / international fallback charts — a product that
- * ships its own chart keeps the brand's numbers.
- *
- * Sources:
- * - EN 13402-3 letter codes (men chest, women bust)
- * - ASTM D6240 grouped alpha (US men)
- * - ISO 8559-2: primary dimension designates; sleeve/inseam/height are length
- *   class, not girth size
- */
 
 import type { SizingBody } from '../common/profile-gender';
 
@@ -29,10 +11,6 @@ export type GirthBand = {
 const ALPHA_ORDER = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL'] as const;
 export type AlphaSize = (typeof ALPHA_ORDER)[number];
 
-/**
- * EN 13402-3 Table 42 (men) and the matching women's letter-code table.
- * Each letter combines two 4 cm numeric steps.
- */
 const EN_MEN: Record<AlphaSize, GirthBand> = {
   XS: { chestBust: [78, 86], waist: [66, 74], hipSeat: [78, 86], neckCollar: [35, 37] },
   S: { chestBust: [86, 94], waist: [74, 82], hipSeat: [86, 94], neckCollar: [37, 39] },
@@ -55,11 +33,6 @@ const EN_WOMEN: Record<AlphaSize, GirthBand> = {
   '4XL': { chestBust: [130, 143], waist: [114, 126], hipSeat: [138, 152], neckCollar: [45, 48] },
 };
 
-/**
- * ASTM D6240 grouped into the same alpha letters US retail actually prints.
- * A 50–52" (127–132 cm) chest is US XXL, not 3XL — that mismatch is how a
- * shopper who buys XXL was shown 3XL.
- */
 const US_MEN: Record<AlphaSize, GirthBand> = {
   XS: { chestBust: [81, 86], waist: [66, 71], hipSeat: [81, 86], neckCollar: [35, 37] },
   S: { chestBust: [86, 94], waist: [71, 79], hipSeat: [86, 94], neckCollar: [37, 39] },
@@ -88,8 +61,6 @@ export function bandsFor(
 ): Record<AlphaSize, GirthBand> {
   const isUs = region === 'US';
   if (body === 'WOMEN') return isUs ? US_WOMEN : EN_WOMEN;
-  // MEN and UNISEX share the men's letter codes: unisex alpha in the industry
-  // is a men's chest ladder. WOMEN is the only table that designates by bust.
   return isUs ? US_MEN : EN_MEN;
 }
 
@@ -97,12 +68,6 @@ export function isAlphaSize(label: string): label is AlphaSize {
   return (ALPHA_ORDER as readonly string[]).includes(label);
 }
 
-/**
- * Overlay standard designation bands onto fallback chart rows.
- *
- * Length columns (sleeve, inseam, height, shoulder) are left on the row —
- * they qualify a length class, they do not rename the size.
- */
 export function applyBodyBands<T extends Record<string, any>>(
   rows: T[],
   region: string,

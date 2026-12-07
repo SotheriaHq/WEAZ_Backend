@@ -6,11 +6,6 @@ import type { MessageField } from './telegram-message.format';
 import { formatDuration } from './telegram-message.format';
 import { scrubSentryText } from './sentry-alert.parser';
 
-/**
- * Builders that turn domain facts into monitoring events. Business services
- * call `telegramEvents?.record(builder(...))` AFTER their write commits, so
- * the call site stays one line and the formatting rules live here.
- */
 
 type RequestLike = { headers?: Record<string, unknown> } | null | undefined;
 
@@ -23,7 +18,6 @@ export function clientPlatform(req: RequestLike): string {
   return 'Web';
 }
 
-// ------------------------------------------------------------------ signup
 
 export function signupSucceeded(input: {
   user: {
@@ -76,15 +70,12 @@ const SIGNUP_SYSTEM_FAILURE_MESSAGES = [
   'failed to create user:',
 ];
 
-/** Expected user mistakes vs system faults, for a signup that threw. */
 export function classifySignupError(error: unknown): {
   system: boolean;
   status: number;
   code: string;
   message: string;
 } {
-  // Unique-constraint race between the duplicate pre-check and the insert:
-  // the service answers 409 EMAIL_ALREADY_EXISTS, an expected outcome.
   if ((error as { code?: unknown })?.code === 'P2002') {
     return {
       system: false,
@@ -143,8 +134,6 @@ export function signupFailed(input: {
       ['Account type', input.accountType],
       ['Platform', clientPlatform(input.req)],
     ],
-    // Only immediate (system) failures are rendered per attempt; the email is
-    // what lets the owner contact the person who could not sign up.
     identity:
       outcome.system && input.email
         ? { email: input.email, accountType: input.accountType }
@@ -154,7 +143,6 @@ export function signupFailed(input: {
   };
 }
 
-// ---------------------------------------------------------------- payments
 
 type AttemptLike = {
   id: string;
@@ -281,7 +269,6 @@ export function checkoutCompleted(input: {
   };
 }
 
-// ---------------------------------------------------------- verification
 
 export function verificationDecision(input: {
   stage: 'Document review' | 'Physical visit';
@@ -324,7 +311,6 @@ export function verificationDecision(input: {
   };
 }
 
-// --------------------------------------------------- operational alerts
 
 const IMMEDIATE_CATEGORIES = new Set([
   'PAYMENT',
@@ -335,14 +321,6 @@ const IMMEDIATE_CATEGORIES = new Set([
   'MIGRATION',
 ]);
 
-/**
- * Policy for alerts already recorded through MonitoringService:
- *   - 5xx responses          → threshold burst alert (each one is in Sentry)
- *   - 401/403 responses      → report counter only
- *   - critical, admin-routed, or error-level money/upload/queue/security
- *                             → immediate
- *   - everything else        → report counter only
- */
 export function operationalAlertEvent(
   alert: SanitizedOperationalAlert,
   adminRouted: boolean,
@@ -376,7 +354,6 @@ export function operationalAlertEvent(
     )
     .slice(0, 10)
     .map(([key, value]) => [key, scrubSentryText(value, 160)]);
-  // 30-minute buckets: a recurring alert re-notifies at most twice an hour.
   const bucket = Math.floor(
     new Date(alert.emittedAt).getTime() / (30 * 60_000),
   );

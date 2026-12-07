@@ -54,8 +54,6 @@ module.exports = async function verifyVerificationDocuments({ prisma, makeUser, 
     error => error.getStatus?.() === 400 && error.message === 'File is still in use');
   record('a correction snapshots validated evidence and retains an available original while asynchronous processing is pending');
 
-  // Historical evidence remains valid after a genuine ownership transfer; an
-  // arbitrary foreign replacement must not acquire that historical authority.
   await prisma.brand.delete({ where: { id: other.brandId } });
   await prisma.brand.update({ where: { id: owner.brandId }, data: { ownerId: other.actor.id,
     verificationStatus: 'ADDITIONAL_INFO_REQUESTED' } });

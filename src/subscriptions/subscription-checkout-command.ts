@@ -36,7 +36,6 @@ type Instruction = {
   submittedReferences: string[];
 };
 
-/** Immutable, encrypted payment instruction; only the admitted transaction may create it. */
 export class SubscriptionCheckoutCommands {
   constructor(
     private readonly prisma: PrismaService,
@@ -382,7 +381,6 @@ export class SubscriptionCheckoutCommands {
         );
         return this.result(id);
       }
-      // Verify each durably named reference. A missing submitted reference is uncertainty, not permission to debit.
       for (const reference of [
         ...new Set([...cmd.priorReferences, cmd.reference]),
       ]) {
@@ -444,8 +442,6 @@ export class SubscriptionCheckoutCommands {
         );
         return this.result(id);
       }
-      // Card removal and committed dispatch are ordered by the same account lock.
-      // Once marked, the provider instruction is in flight and can only be reconciled.
       assertActivePaystackOrigin(invoice);
       requirePaystackExecution('INITIALIZE');
       if (cmd.savedCardId) requirePaystackExecution('SAVED_CHARGE');
@@ -460,7 +456,6 @@ export class SubscriptionCheckoutCommands {
         );
         return this.result(id);
       }
-      // This committed marker is the point of no replay, including a crash immediately before HTTP.
       if (
         marked !== 'MARKED' ||
         !(await this.preflight(id, leaseToken, row.commandCiphertext))
@@ -523,7 +518,6 @@ export class SubscriptionCheckoutCommands {
       });
       return this.result(id);
     } catch {
-      // Provider timeouts and local failures are recorded without depending on the initiating session.
       const fresh =
         await this.prisma.brandSubscriptionCheckoutCommand.findUniqueOrThrow({
           where: { id },

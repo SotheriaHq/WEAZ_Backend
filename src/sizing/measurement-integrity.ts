@@ -1,41 +1,7 @@
-/**
- * Measurement integrity — is this set of numbers a body at all?
- *
- * The size engine used to score whatever it was handed. A profile carrying a
- * 45 cm chest and a 26 cm hip (both physically impossible on an adult) produced
- * a confident-looking "4XL", because a value far outside every row of the chart
- * scores zero against every row and therefore stops influencing the ranking at
- * all — the garbage went quiet instead of going loud.
- *
- * So integrity is checked BEFORE scoring, and a measurement that fails is
- * withheld from the engine and named to the shopper.
- *
- * ## Two rules about HOW it is named
- *
- * **1. Height is the anchor.** Almost nobody mis-measures their own height, and
- * every other body dimension is proportional to it, so "for 182 cm, a waist is
- * usually 73–124 cm" is a REFERENCE the shopper can check themselves. A bare
- * global range cannot catch a 56 cm waist on a tall adult (it is a real waist on
- * a small one), and a ratio between two *measured* values is unusable the moment
- * either of them is the wrong one.
- *
- * **2. Never argue, and never guess out loud.** An earlier version asserted the
- * mistake — "26 looks like inches, that is 66 cm" — and a shopper who had in fact
- * measured in centimetres was told they had not. Worse, 66 cm is not a plausible
- * hip either: the correction was offered purely because it landed inside a wide
- * global band, the shopper accepted it, and the profile got a NEW wrong number
- * with our name on it. A correction is now offered only when it lands inside the
- * height-anchored band for that measurement, which means it is a correction we
- * can actually stand behind. When nothing fits, the copy gives the expected range
- * and points at the guide, and says nothing about what the shopper did.
- *
- * Pure module — no Nest, no Prisma, no I/O — so it is unit-testable directly.
- */
 
 import type { CanonicalMeasurementKey } from './measurement-normalization.service';
 
 export type MeasurementProblemCode =
-  /** Outside the range any adult body occupies. */
   | 'IMPLAUSIBLE'
   /** Possible on any body, but not on one of this height. */
   | 'OUT_OF_PROPORTION'
@@ -48,26 +14,11 @@ export type MeasurementProblem = {
   key: CanonicalMeasurementKey;
   code: MeasurementProblemCode;
   value: number;
-  /** Shopper-facing. States the expected range; never asserts what they did. */
   message: string;
-  /** The height-anchored band, when there was one, so a client can show it. */
   expected?: { min: number; max: number };
-  /**
-   * Only present when the correction lands inside the expected band — i.e. when
-   * we can stand behind it. Absent means "we could not work out what this is",
-   * which is an honest thing to say and a safe thing to leave alone.
-   */
   suggestedValue?: number;
 };
 
-/**
- * The range each measurement occupies across adult human bodies, in cm.
- *
- * Deliberately WIDER than any size chart. This is not "is this a normal body",
- * it is "is this a body" — the widest documented adult extremes sit comfortably
- * inside these bounds, so a real person is never told their measurement is
- * wrong. Anything outside is a data-entry mistake, not a customer.
- */
 export const PLAUSIBLE_RANGE_CM: Record<
   CanonicalMeasurementKey,
   { min: number; max: number }
@@ -82,18 +33,6 @@ export const PLAUSIBLE_RANGE_CM: Record<
   NECK_COLLAR: { min: 25, max: 65 },
 };
 
-/**
- * Each measurement as a fraction of standing height.
- *
- * Anthropometric proportion bands, set wide enough to contain every real adult
- * build from the leanest to the heaviest — the girth bands in particular span
- * roughly a BMI 15 to BMI 45 body, which is far outside what any size chart
- * covers. They are here to catch a number that describes a different body from
- * the rest of the profile, not to police anyone's shape.
- *
- * Height itself is absent on purpose: it is the reference, so it has nothing to
- * be checked against but the global band above.
- */
 const HEIGHT_PROPORTION_BANDS: Partial<
   Record<CanonicalMeasurementKey, { min: number; max: number }>
 > = {
@@ -106,7 +45,6 @@ const HEIGHT_PROPORTION_BANDS: Partial<
   NECK_COLLAR: { min: 0.16, max: 0.27 },
 };
 
-/** Girths are measured all the way round; halving one is the classic mistake. */
 const GIRTH_KEYS: CanonicalMeasurementKey[] = [
   'CHEST_BUST',
   'WAIST',
@@ -114,7 +52,6 @@ const GIRTH_KEYS: CanonicalMeasurementKey[] = [
   'NECK_COLLAR',
 ];
 
-/** How each point is actually taken, in the words the fittings guide uses. */
 const HOW_TO_TAKE: Record<CanonicalMeasurementKey, string> = {
   HEIGHT: 'standing straight, barefoot, crown of the head to the floor',
   CHEST_BUST: 'all the way around the fullest part, under the arms',
@@ -156,11 +93,6 @@ function inPlausibleRange(key: CanonicalMeasurementKey, value: number): boolean 
   return value >= range.min && value <= range.max;
 }
 
-/**
- * The band this measurement should fall in for a body of this height, narrowed
- * by the global plausible range. Null when height is unknown or the measurement
- * has no proportion to height.
- */
 export function expectedBandForHeight(
   key: CanonicalMeasurementKey,
   heightCm: number | null,
@@ -175,14 +107,6 @@ export function expectedBandForHeight(
   };
 }
 
-/**
- * Try to explain the value as a known data-entry mistake — but only accept an
- * explanation whose RESULT lands inside `band`.
- *
- * That gate is the whole point. Without it, any smallish number in a girth field
- * could be "explained" as a halved girth or as inches, and the shopper is handed
- * a confident correction that is simply a different wrong number.
- */
 function correctionWithin(
   key: CanonicalMeasurementKey,
   value: number,
@@ -215,10 +139,6 @@ function describe(
   const label = labelFor(key);
   const how = HOW_TO_TAKE[key];
 
-  /*
-    A correction we can stand behind is offered as a QUESTION. The shopper is
-    the authority on their own body; we are the ones who might be wrong.
-  */
   if (correction) {
     const unitNote =
       correction.code === 'LIKELY_HALF_GIRTH'
@@ -236,13 +156,6 @@ function describe(
   return `${label} reads ${value} cm, which is outside the range ${article} ${label} can be (${global.min}–${global.max} cm). Worth re-taking it — ${how} — and checking your unit is set to centimetres.`;
 }
 
-/**
- * Split a normalized measurement set into what the engine may score and what it
- * must not.
- *
- * `trusted` is what gets scored. Everything that failed is in `problems`, keyed
- * and worded so a client can point at the offending field.
- */
 export function auditMeasurements(measurements: Record<string, number>): {
   trusted: Record<string, number>;
   problems: MeasurementProblem[];
@@ -270,11 +183,6 @@ export function auditMeasurements(measurements: Record<string, number>): {
       continue;
     }
 
-    /*
-      A correction is only ever proposed against the height-anchored band. With
-      no height there is no band we trust enough to correct against, so the
-      shopper gets the reference range and the guide, and no guess.
-    */
     const correction = band ? correctionWithin(canonical, value, band) : null;
     const code: MeasurementProblemCode = correction
       ? correction.code

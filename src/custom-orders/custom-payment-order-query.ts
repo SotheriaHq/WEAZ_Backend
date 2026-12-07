@@ -32,7 +32,6 @@ export type CustomPaymentOrder = Pick<
   };
 };
 
-/** Current payment-command facts; profile media and authorization data are not hydrated. */
 export async function loadCustomPaymentOrder(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   id: string,

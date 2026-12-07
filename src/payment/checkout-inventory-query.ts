@@ -17,7 +17,6 @@ export type LockedCheckoutProduct = Prisma.ProductGetPayload<{
   select: typeof PRODUCT_INVENTORY_SELECT;
 }>;
 
-/** Evaluate current sellability only after the product lock has been acquired. */
 export function isSellableAfterLock(
   product: LockedCheckoutProduct | null | undefined,
   now = new Date(),
@@ -53,7 +52,6 @@ export async function lockCheckoutProducts(
       SELECT "_id" FROM "Product" WHERE "_id" IN (${Prisma.join(page.map((id) => Prisma.sql`${id}::uuid`))})
       ORDER BY "_id" FOR UPDATE
     `);
-    // Read after locks, never reuse pre-transaction stock snapshots.
     const rows = await tx.product.findMany({
       where: { id: { in: page } },
       select: PRODUCT_INVENTORY_SELECT,
@@ -77,7 +75,6 @@ export async function lockCheckoutVariants(
   }
 }
 
-/** Caller holds the checkout session lock and supplies its RESERVED rows. */
 export async function releaseCheckoutReservations(
   tx: Prisma.TransactionClient,
   reservations: Reservation[],

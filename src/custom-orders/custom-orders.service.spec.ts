@@ -181,8 +181,6 @@ describe('CustomOrdersService', () => {
         .mockImplementation(async (brandId: string) => brandId),
     };
 
-    // Default: the brand owes nothing, so acceptance is unaffected. Tests that
-    // care about the debt gate override this.
     brandBalance = {
       getDebtSnapshot: jest.fn().mockResolvedValue({
         outstanding: 0,
@@ -238,8 +236,6 @@ describe('CustomOrdersService', () => {
         },
         BagValidationService,
         {
-          // Accepting a custom order now checks whether the brand owes ARU
-          // money, because a brand in debt has to acknowledge it first.
           provide: BrandBalanceService,
           useValue: brandBalance,
         },
@@ -257,14 +253,6 @@ describe('CustomOrdersService', () => {
     delete process.env.CUSTOM_ORDER_CANCEL_WINDOW_MS;
   });
 
-  /**
-   * A declined or abandoned payment must not pin an item in the buyer's bag.
-   *
-   * The guard used to fire on the mere EXISTENCE of a PaymentAttempt row, so one
-   * failed saved-card charge made the line permanently unremovable — the buyer
-   * got "this checkout line cannot be removed because payment processing has
-   * started for it" with no payment in progress and no way out.
-   */
   describe('removeCheckoutBagLine', () => {
     const buildTx = () => ({
       $queryRaw: jest.fn().mockResolvedValue([]),
@@ -304,12 +292,6 @@ describe('CustomOrdersService', () => {
       });
     });
 
-    /*
-      Asserts the FILTERS, not just the outcome. Mocking the queries to return
-      null would pass against the unfixed service too — the defect was that the
-      queries asked "does any row exist", so the query shape is the thing that
-      has to be pinned.
-    */
     it('counts only live payments as a lock', async () => {
       const tx = buildTx();
       prisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
@@ -501,7 +483,6 @@ describe('CustomOrdersService', () => {
   });
 
   it('creates a dispute and marks the order disputed when a buyer rejects an extension request', async () => {
-    // The brand owner has to resolve for the brand-side notification to be sent.
     prisma.brand.findUnique.mockResolvedValue({ ownerId: 'owner_1' });
     prisma.customOrder.findFirst.mockResolvedValue(
       buildOrder({
@@ -590,9 +571,7 @@ describe('CustomOrdersService', () => {
       data: {
         buyerResponseStatus: CustomOrderExtensionResponseStatus.REJECTED,
         buyerCounterDays: null,
-        // Declining without a comment is allowed — the note is optional.
         buyerNote: null,
-        // Nothing was granted, so nothing is charged against the day budget.
         appliedExtraDays: null,
         resolvedAt: expect.any(Date),
       },
@@ -603,9 +582,6 @@ describe('CustomOrdersService', () => {
         openedById: 'buyer_1',
         reasonType: CustomOrderIssueType.UNREASONABLE_DELAY,
         buyerStatement: 'Buyer rejected brand extension request',
-        // This is the dispute a rejection raises, and it must enter the admin
-        // queue with a deadline — the whole reason these were invisible before
-        // is that nothing ever had to own one.
         claimDueAt: expect.any(Date),
       },
     });
@@ -613,10 +589,7 @@ describe('CustomOrdersService', () => {
       where: { id: 'co_1' },
       data: {
         status: CustomOrderStatus.DISPUTED,
-        // Flags the brand's queue so the dispute surfaces as an admin notice.
         brandAdminNoticeAt: expect.any(Date),
-        // The dispute is the fact; the intervention is the job somebody owns.
-        // Both are raised so a declined extension cannot fall between them.
         adminInterventionAt: expect.any(Date),
         adminInterventionReason: 'EXTENSION_REJECTED',
         adminInterventionResolvedAt: null,
@@ -647,15 +620,12 @@ describe('CustomOrdersService', () => {
     expect(result.data.status).toBe(CustomOrderStatus.DISPUTED);
     expect(result.data.disputes).toHaveLength(1);
 
-    // The brand is told, which it previously never was: before this, a buyer's
-    // answer notified nobody and the brand found out by noticing its own dates.
     expect(sideEffects.enqueueNotification).toHaveBeenCalledWith(
       expect.objectContaining({
         notificationType: 'CUSTOM_ORDER_BUYER_REJECTED_EXTENSION',
       }),
       tx,
     );
-    // And the shopper gets it in writing that declining did not cancel anything.
     expect(sideEffects.enqueueNotification).toHaveBeenCalledWith(
       expect.objectContaining({
         notificationType: 'CUSTOM_ORDER_EXTENSION_RESOLVED',
@@ -741,7 +711,6 @@ describe('CustomOrdersService', () => {
         openedById: 'buyer_1',
         reasonType: CustomOrderIssueType.MEASUREMENT_NON_COMPLIANCE,
         buyerStatement: 'The jacket sleeves are too short.',
-        // Every dispute enters the queue owing someone an owner.
         claimDueAt: expect.any(Date),
       },
     });
@@ -761,13 +730,10 @@ describe('CustomOrdersService', () => {
         status: CustomOrderLedgerAllocationStatus.FORFEITED,
       },
     });
-    // Brand + buyer notifications; admin fan-out only when admins exist.
-    // Brand + buyer notifications; admin fan-out is async after return.
     expect(sideEffects.enqueueNotification).toHaveBeenCalledTimes(2);
     expect(result.statusCode).toBe(200);
     expect(result.data.status).toBe(CustomOrderStatus.DELIVERY_ISSUE_REPORTED);
 
-    // Fire-and-forget attention flag still runs (flush microtasks).
     await new Promise((resolve) => setImmediate(resolve));
     expect(prisma.customOrder.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -824,7 +790,6 @@ describe('CustomOrdersService', () => {
       evidenceJson: { photos: ['https://example.com/p.jpg'] },
     });
 
-    // Async fan-out: poll until admin notify lands (or timeout).
     await new Promise<void>((resolve, reject) => {
       const started = Date.now();
       const tick = () => {
@@ -852,7 +817,6 @@ describe('CustomOrdersService', () => {
         }),
       }),
     );
-    // Brand + buyer + admin fan-out
     expect(sideEffects.enqueueNotification).toHaveBeenCalledTimes(3);
     expect(sideEffects.enqueueNotification).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -960,9 +924,6 @@ describe('CustomOrdersService', () => {
 
   it('takes a delay dispute with no photo once the promise has actually been missed', async () => {
     prisma.brand.findUnique.mockResolvedValue({ ownerId: 'owner_1' });
-    // Overdue by a day and a half: past the production promise AND past the
-    // 24-hour grace that exists so a maker running an afternoon late is not
-    // escalated for it.
     const order = buildOrder({
       status: CustomOrderStatus.IN_PRODUCTION,
       promisedProductionAt: new Date(Date.now() - 36 * 60 * 60 * 1000),
@@ -993,14 +954,10 @@ describe('CustomOrdersService', () => {
     });
 
     expect(result.statusCode).toBe(201);
-    // The maker keeps making: the remedy a late shopper wants is the garment.
     const updateArgs = tx.customOrder.update.mock.calls[0][0];
     expect(updateArgs.data.status).toBeUndefined();
-    // An admin owns it from here, and the measurements are held for the record.
     expect(updateArgs.data.adminInterventionReason).toBe('PRODUCTION_OVERDUE');
     expect(updateArgs.data.retentionHoldType).toBe('SUPPORT');
-    // Any extension request still sitting with the shopper is voided: two
-    // processes cannot ask them opposite things at once.
     expect(tx.customOrderExtensionRequest.updateMany).toHaveBeenCalled();
   });
 
@@ -1050,8 +1007,8 @@ describe('CustomOrdersService', () => {
     prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
 
     prisma.$queryRaw.mockResolvedValue([{ id: 'brand_1' }]);
-    // One granted extension: asking again is allowed. The old rule counted every
-    // row and locked the brand out for the life of the order.
+
+
     prisma.customOrder.findFirst.mockResolvedValue(
       buildOrder({
         status: CustomOrderStatus.IN_PRODUCTION,
@@ -1085,7 +1042,6 @@ describe('CustomOrdersService', () => {
       }),
     ).resolves.toEqual(expect.objectContaining({ statusCode: 201 }));
 
-    // Two granted: the shopper has been asked twice and that is the cap.
     prisma.customOrder.findFirst.mockResolvedValue(
       buildOrder({
         status: CustomOrderStatus.IN_PRODUCTION,
@@ -1126,8 +1082,6 @@ describe('CustomOrdersService', () => {
 
   it('never grants an extension on an order the shopper paid a rush fee on', async () => {
     prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
-    // There is no honest version of "we charged you for speed and now need
-    // longer", so the request is refused before anything else is considered.
     prisma.customOrder.findFirst.mockResolvedValue(
       buildOrder({
         status: CustomOrderStatus.IN_PRODUCTION,
@@ -1171,7 +1125,6 @@ describe('CustomOrdersService', () => {
       brand: prisma.brand,
       customOrder: {
         findFirst: prisma.customOrder.findFirst,
-        // applyExtensionDays re-reads the order inside the transaction.
         findUnique: jest.fn().mockResolvedValue({
           id: 'co_1',
           promisedProductionAt: new Date('2026-04-05T10:00:00.000Z'),
@@ -1213,8 +1166,8 @@ describe('CustomOrdersService', () => {
     });
 
     const grantUpdate = tx.customOrder.update.mock.calls[0][0];
-    // The commitment is snapshotted before the shift lands, and the downstream
-    // clocks move with it so payout cannot release while production continues.
+
+
     expect(grantUpdate.data.originalPromisedDeliveryAt).toEqual(
       originalDelivery,
     );

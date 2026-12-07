@@ -31,18 +31,11 @@ type OrderSettlementInput = {
   discountAmount?: Prisma.Decimal | number | null;
 };
 
-/** Holds that may still pay the brand. A refund-pending hold may not. */
 const RELEASABLE: EscrowHoldStatus[] = [
   EscrowHoldStatus.HELD,
   EscrowHoldStatus.PARTIALLY_RELEASED,
 ];
 
-/**
- * Standard-order escrow. Every transition locks the hold row first, so a
- * release and a refund for the same order serialize and the second sees the
- * first's result. Lock order with the rest of finance: order → hold → refund
- * row → brand → debt rows → ledger accounts.
- */
 @Injectable()
 export class StandardOrderEscrowService {
   constructor(
@@ -54,7 +47,6 @@ export class StandardOrderEscrowService {
     private readonly brandBalance: BrandBalanceService,
   ) {}
 
-  /** Lock and read the current hold row for an order in one statement, or null. */
   async lockHoldByOrderId(
     tx: Prisma.TransactionClient,
     orderId: string,
@@ -73,11 +65,6 @@ export class StandardOrderEscrowService {
     return rows[0] ?? null;
   }
 
-  /**
-   * Create the hold for each newly paid order. `settlementAmount` is these
-   * orders' share of the capture in `currency` (NGN at the original payment
-   * rate); existing holds keep their purchase-time terms.
-   */
   async ensureHoldsForPaidOrders(
     tx: Prisma.TransactionClient,
     orders: OrderSettlementInput[],
@@ -137,7 +124,6 @@ export class StandardOrderEscrowService {
         calculations,
         tx,
       );
-    // Brands before ledger accounts, in a stable order, as every money path does.
     for (const brandId of [
       ...new Set(orders.map((order) => order.brandId)),
     ].sort()) {
@@ -204,7 +190,6 @@ export class StandardOrderEscrowService {
     return this.releaseUpfrontHold(tx, hold, snapshot);
   }
 
-  /** Caller holds the hold row lock. */
   private async releaseUpfrontHold(
     tx: Prisma.TransactionClient,
     hold: EscrowHold,
@@ -255,7 +240,6 @@ export class StandardOrderEscrowService {
     return this.markDeliveryEligibility(tx, hold, settlementHours, condition);
   }
 
-  /** Caller holds the hold row lock. */
   private async markDeliveryEligibility(
     tx: Prisma.TransactionClient,
     hold: EscrowHold,
@@ -417,12 +401,6 @@ export class StandardOrderEscrowService {
     });
   }
 
-  /**
-   * A refund was requested for this order. The hold stops paying the brand,
-   * everything it held or released moves to refund payable, and any released
-   * brand money is recorded once as a clawback keyed to this refund. Caller
-   * holds the order lock; this takes the hold lock. Idempotent.
-   */
   async reserveRefund(
     tx: Prisma.TransactionClient,
     params: { orderId: string; refundId: string; reason: string },
@@ -460,13 +438,6 @@ export class StandardOrderEscrowService {
       split,
     });
 
-    /*
-      Standard orders settle the other way round — the goods reach the shopper
-      before the brand is paid out — but the same shortfall is possible: the
-      first release fires on dispatch, and a refund after that is money the
-      brand has already been credited. The released hold no longer counts
-      towards the brand's position; this row says why, exactly once per refund.
-    */
     if (split.releasedNet.greaterThan(0)) {
       await this.brandBalance.raiseAdjustment(tx, {
         brandId: hold.brandId,
@@ -482,7 +453,6 @@ export class StandardOrderEscrowService {
     return { hold: updated, split };
   }
 
-  /** The provider confirmed the refund. Caller holds refund and order locks. */
   async settleRefund(
     tx: Prisma.TransactionClient,
     params: {
@@ -515,7 +485,6 @@ export class StandardOrderEscrowService {
     return updated;
   }
 
-  /** Released, unrefunded brand money from standard orders, exactly. */
   async getReleasedBalance(brandId: string, currency = 'NGN') {
     const [row] = await this.prisma.$queryRaw<
       Array<{ released: Prisma.Decimal }>

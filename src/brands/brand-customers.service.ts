@@ -36,8 +36,6 @@ export class BrandCustomersService {
       );
     await this.prisma.$transaction(async tx => {
       await tx.$queryRaw(Prisma.sql`SELECT "_id" FROM "Brand" WHERE "_id" = ${brandId}::uuid FOR UPDATE`);
-      // Subscription writers share the brand lock. Read their committed state
-      // in a new statement and evaluate expiry at the actual database write.
       const changed = await tx.$executeRaw(Prisma.sql`
         WITH latest AS (
           SELECT status, "priceSnapshotNgn", "currentPeriodEnd" FROM "BrandSubscription"
@@ -68,8 +66,6 @@ export class BrandCustomersService {
     const settings = await this.commerce.get(brandId);
     const search = query.search?.trim().toLowerCase() ?? '';
     const offset = (query.page - 1) * query.limit;
-    // Aggregate in Postgres: never download an entire order history to group it.
-    // UNION ALL counts each standard/custom order once, irrespective of line count.
     const [result] = await this.prisma.$queryRaw<
       Array<{ items: unknown[]; total: bigint }>
     >(Prisma.sql`
@@ -107,7 +103,6 @@ export class BrandCustomersService {
       page: query.page,
       limit: query.limit,
       hasNextPage: offset + query.limit < total,
-      // ORDERS_READ staff need classification, not private subscription data.
       settings: { effectiveMinimumOrders: settings.effectiveMinimumOrders },
     };
   }

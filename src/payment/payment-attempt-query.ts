@@ -1,6 +1,5 @@
 import { PaymentAttempt, Prisma } from '@prisma/client';
 
-/** Acquire the capture lock and read its current native fields in one command. */
 export async function lockPaymentAttempt(
   tx: Prisma.TransactionClient,
   reference: string,

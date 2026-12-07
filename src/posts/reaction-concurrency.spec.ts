@@ -7,12 +7,6 @@ import { CommentsService } from './comments/comments.service';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-/**
- * The real column behind a Prisma field. Raw SQL bypasses `@map`, so a lock
- * query naming the FIELD (`"threadsCount"`) fails in Postgres with 42703 —
- * which is what every thread toggle did on SIT until 20 Nov 2026, while these
- * in-memory tests passed.
- */
 const schema = readFileSync(join(__dirname, '../../prisma/schema.prisma'), 'utf8');
 function columnFor(model: string, field: string): string {
   const block = schema.match(new RegExp(`\\nmodel ${model} \\{([\\s\\S]*?)\\n\\}`))?.[1] ?? '';
@@ -20,7 +14,6 @@ function columnFor(model: string, field: string): string {
   return line.match(/@map\("([^"]+)"\)/)?.[1] ?? field;
 }
 
-/** In-memory DB semantics exercise the real methods; PostgreSQL lock behavior is an integration gate. */
 function reactionFixture(kind: 'post' | 'collection' | 'media' | 'comment' | 'legacy', initialCount = 0) {
   const state = { threadsCount: initialCount, dislikesCount: 0, visibility: 'PUBLIC' };
   const rows = new Map<string, { id: string; type: ReactionType }>();
@@ -62,7 +55,6 @@ function reactionFixture(kind: 'post' | 'collection' | 'media' | 'comment' | 'le
         expect(query).toContain('FOR UPDATE');
         if (query.includes('threadsCount')) {
           const column = columnFor(table, 'threadsCount');
-          // Selected by its real column name, aliased back to the field.
           expect(query).toContain(column === 'threadsCount' ? '"threadsCount"' : `"${column}" AS "threadsCount"`);
         }
         locks.push(query);

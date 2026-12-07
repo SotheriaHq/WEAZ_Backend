@@ -119,8 +119,6 @@ const PUSH_OUTBOX_BATCH_SIZE = 100;
 const PUSH_OUTBOX_CONCURRENCY = 10;
 const PUSH_DELIVERY_TIMEOUT_MS = 30_000;
 const PUSH_OUTBOX_DISPATCH_CRON = '*/10 * * * * *';
-// Wait briefly before polling a ticket's receipt (Expo needs time to attempt
-// delivery); receipts are retained by Expo for roughly a day.
 const PUSH_RECEIPT_MIN_AGE_MS = 60_000;
 const PUSH_RECEIPT_MAX_AGE_MS = 23 * 60 * 60 * 1000;
 const PUSH_OUTBOX_COMPLETED_RETENTION_DAYS = 14;
@@ -350,11 +348,6 @@ export class PushNotificationsService {
     return this.composeExpoMessage(args.token, payload);
   }
 
-  /**
-   * Build the device-agnostic push payload (everything except the per-device
-   * `to` token and the freshly-resolved badge). Shared by the inline sender, the
-   * durable outbox enqueue snapshot, and the dispatcher.
-   */
   buildPushPayload(args: {
     notification: PushDeliveryNotification;
     settings: NotificationSettings;
@@ -362,8 +355,6 @@ export class PushNotificationsService {
     const payload = this.toRecord(args.notification.payload);
     const showPreview = args.settings.push.showPreview;
     const presentation = getPushPresentation(args.notification.type, payload);
-    // Previews off hides the CONTENT, not the meaning: the per-type line says
-    // what kind of thing happened ("Changes requested on one of your uploads").
     const body = showPreview
       ? this.formatPushBody(args.notification, presentation.hiddenBody)
       : presentation.hiddenBody;
@@ -382,7 +373,6 @@ export class PushNotificationsService {
       ...messageRoutingData,
     };
     return {
-      // The type's own title in both modes; titles never reveal content.
       title: presentation.title,
       body,
       data,
@@ -412,12 +402,6 @@ export class PushNotificationsService {
     return message;
   }
 
-  /**
-   * Surface generic per-type routing ids in the push `data` so the client can
-   * route ANY notification type (not just messages) to the exact content. For
-   * message types these are also set (with possible nulls) by
-   * `extractMessageRoutingData`, which is spread last and therefore wins.
-   */
   private extractRoutingFields(
     notification: PushDeliveryNotification,
     payload: Record<string, any> | null,
@@ -480,11 +464,6 @@ export class PushNotificationsService {
     return data;
   }
 
-  /**
-   * The push body with previews on: the type's short push copy when it has
-   * one, else its inbox formatter. A missing config or a formatter that throws
-   * falls back to the type's own preview-off line — never a generic one.
-   */
   private formatPushBody(
     notification: PushDeliveryNotification,
     typeFallback: string,
@@ -648,17 +627,7 @@ export class PushNotificationsService {
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // Durable delivery: transactional outbox + retry + two-phase receipts.
-  // Mirrors the email outbox pattern so push survives process restarts, retries
-  // transient Expo failures with backoff, and reaps dead tokens via receipts.
-  // ---------------------------------------------------------------------------
 
-  /**
-   * Enqueue a push for durable delivery. Applies the same gating as the inline
-   * sender (push enabled / type enabled / quiet hours) and snapshots the fully
-   * built payload so the dispatcher needs no settings at send time.
-   */
   async enqueue(
     args: {
       recipientId: string;
@@ -852,7 +821,6 @@ export class PushNotificationsService {
       for (const chunk of chunks) {
         const chunkEntries = validEntries.slice(cursor, cursor + chunk.length);
         cursor += chunk.length;
-        // Renew before each external chunk; a stale owner must stop before another send.
         if (!(await this.writePushClaim(row, {}))) return 'SKIPPED';
         const tickets = await this.withPushDeliveryTimeout(
           expo.sendPushNotificationsAsync(chunk),
@@ -929,7 +897,6 @@ export class PushNotificationsService {
             checkedAt: now,
           });
         }
-        // Persist each accepted chunk before starting the next one so retries skip its tickets.
         if (!(await this.writePushClaim(row, {}, receiptRows, tokenUpdates)))
           return 'SKIPPED';
         if (retryRequired)
@@ -1046,8 +1013,6 @@ export class PushNotificationsService {
         where: { recipientId: { in: ids }, isRead: false },
         _count: { _all: true },
       });
-      // Badges are a display snapshot for this concurrency group. Device tokens
-      // remain a fresh per-attempt read after the delivery claim.
       for (const id of ids) badges.set(id, 0);
       for (const group of groups)
         badges.set(group.recipientId, group._count._all);
@@ -1175,10 +1140,6 @@ export class PushNotificationsService {
     });
   }
 
-  /**
-   * Aggregate push delivery health for ops dashboards / alerting.
-   * `windowHours` scopes the receipt-error breakdown and recent throughput.
-   */
   async getPushDeliveryMetrics(windowHours = 24): Promise<{
     windowHours: number;
     outboxByStatus: Record<string, number>;
@@ -1312,9 +1273,6 @@ export class PushNotificationsService {
   }
 
   protected createExpoClient(ExpoClient: ExpoStaticLike): ExpoClientLike {
-    // Expo "Enhanced push security": when enabled on the EAS project, every
-    // push API call must carry the account access token. Optional otherwise —
-    // without the env the client still works against unlocked projects.
     const accessToken = process.env.EXPO_ACCESS_TOKEN?.trim();
     return accessToken ? new ExpoClient({ accessToken }) : new ExpoClient();
   }
@@ -1326,7 +1284,6 @@ export class PushNotificationsService {
   }
 
   private async importEsmModule<T>(specifier: string): Promise<T> {
-    // The backend emits CommonJS while expo-server-sdk is ESM-only.
     const dynamicImport = new Function(
       'specifier',
       'return import(specifier)',

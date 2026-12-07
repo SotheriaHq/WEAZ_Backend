@@ -54,12 +54,6 @@ function conflict(code: string, message: string): never {
   throw new ConflictException({ code, message });
 }
 
-/**
- * Draft, preview, publish and version history for Market section specs.
- * Every write runs in one transaction with its audit entry; the WP02 database
- * triggers are the final guard that the served row always equals an immutable
- * published snapshot.
- */
 @Injectable()
 export class AdminMarketSectionLifecycleService {
   constructor(
@@ -70,7 +64,6 @@ export class AdminMarketSectionLifecycleService {
     @Optional() private readonly served?: MarketPublishedSpecsService,
   ) {}
 
-  /** Serving re-reads published specs once a live change commits. */
   private async afterCommit<T>(work: Promise<T>): Promise<T> {
     const result = await work;
     this.served?.invalidate();
@@ -173,7 +166,6 @@ export class AdminMarketSectionLifecycleService {
       row?.draftDefinition as unknown as MarketSectionDraftDefinition | null;
     if (!row || !draft)
       throw new NotFoundException('Save a draft to preview it.');
-    // Preview shows the draft as a live guest would see it, whatever its status.
     const candidate = parsePipelineSpec({ ...draft.spec, status: 'ACTIVE' });
     const specs = mergeSectionSpecs(
       await this.publishedSpecs(this.prisma, key),
@@ -203,7 +195,6 @@ export class AdminMarketSectionLifecycleService {
     const reason = this.requiredReason(input.reason);
     return this.afterCommit(
       this.prisma.$transaction(async (tx) => {
-        // Rails first, then the row: the same lock order as the classic PATCH.
         await lockClassicRails(tx);
         const row = await this.lock(tx, key);
         if (!row.draftDefinition)
@@ -249,7 +240,6 @@ export class AdminMarketSectionLifecycleService {
     const rule = STATUS_CHANGES[change];
     return this.afterCommit(
       this.prisma.$transaction(async (tx) => {
-        // Rails first, then the row: the same lock order as the classic PATCH.
         await lockClassicRails(tx);
         const row = await this.lockPublished(tx, key);
         const current = row.spec as unknown as PipelineSpec;
@@ -305,7 +295,6 @@ export class AdminMarketSectionLifecycleService {
     const reason = this.requiredReason(input.reason);
     return this.afterCommit(
       this.prisma.$transaction(async (tx) => {
-        // Rails first, then the row: the same lock order as the classic PATCH.
         await lockClassicRails(tx);
         const row = await this.lockPublished(tx, key);
         const source = await tx.marketSectionConfigVersion.findUnique({
@@ -328,7 +317,6 @@ export class AdminMarketSectionLifecycleService {
     );
   }
 
-  /** Publish a new version derived from an existing spec (status change or restore). */
   private async republish(
     tx: Tx,
     row: MarketSectionConfig,
@@ -371,7 +359,6 @@ export class AdminMarketSectionLifecycleService {
       key: row.sectionKey,
       version: row.specVersion + 1,
     });
-    // Early feedback: the draft must fit the set serving would see.
     mergeSectionSpecs(others, spec);
     const definition = {
       spec,
@@ -419,7 +406,6 @@ export class AdminMarketSectionLifecycleService {
     actorId: string,
     others: Prisma.JsonValue[],
   ) {
-    // Re-validate the stored draft against today's parser and the live set.
     const spec = parsePipelineSpec(draft.spec);
     mergeSectionSpecs(others, spec);
     await this.assertClassicRailRemains(tx, row.sectionKey, draft);
@@ -453,11 +439,6 @@ export class AdminMarketSectionLifecycleService {
     };
   }
 
-  /**
-   * Classic Market keeps at least one active rail, as the classic PATCH
-   * requires. Any key counts: a V2 spec published on a custom classic row
-   * hides it too. Reads inside the transaction, under `lockClassicRails`.
-   */
   private async assertClassicRailRemains(
     tx: Tx,
     key: string,
@@ -482,7 +463,6 @@ export class AdminMarketSectionLifecycleService {
     exceptKey: string,
   ): Promise<Prisma.JsonValue[]> {
     const rows = await client.marketSectionConfig.findMany({
-      // The projection trigger keeps `spec` set exactly when a version is published.
       where: {
         publishedVersionId: { not: null },
         sectionKey: { not: exceptKey },
@@ -494,7 +474,6 @@ export class AdminMarketSectionLifecycleService {
   }
 
   private async lock(tx: Tx, key: string): Promise<MarketSectionConfig> {
-    // Serialises draft, publish and restore per section.
     const locked = await tx.$queryRaw<{ id: string }[]>`
       SELECT "_id" AS id FROM "MarketSectionConfig"
       WHERE "sectionKey" = ${key} FOR UPDATE`;
@@ -534,7 +513,6 @@ export class AdminMarketSectionLifecycleService {
       select: { id: true },
     });
     if (!existing) {
-      // A first draft must not change what either Market serves today.
       await tx.marketSectionConfig.createMany({
         data: [this.unpublishedRow(key, actorId)],
         skipDuplicates: true,
@@ -551,7 +529,6 @@ export class AdminMarketSectionLifecycleService {
       (config) => config.sectionKey === key,
     );
     if (classic) {
-      // `source` is a read-model tag, not a column.
       const columns: Partial<typeof classic> = { ...classic };
       delete columns.source;
       return {

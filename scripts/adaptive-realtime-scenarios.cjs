@@ -6,8 +6,6 @@ const { Server } = require('socket.io');
 const { EventsGateway } = require('../src/realtime/events.gateway');
 const { NotificationRealtimeBusService } = require('../src/realtime/notification-realtime-bus.service');
 
-// Minimal Engine.IO v4 / Socket.IO websocket test peer. No production network,
-// browser automation or uninstalled SDK is used; all servers bind loopback.
 async function peer(port, token) {
   const socket = new WebSocket(`ws://127.0.0.1:${port}/socket.io/?EIO=4&transport=websocket`);
   const events = []; let disconnected = false;

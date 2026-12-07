@@ -17,14 +17,6 @@ import * as Sentry from '@sentry/nestjs';
 import { isSentryEnabled } from 'src/common/observability/sentry.instrument';
 import { diagnosticReference } from 'src/common/errors/diagnostic-reference';
 
-/**
- * A 428 security challenge is only useful if the client can act on it: the web
- * and mobile apps open the step-up dialog from these fields (fthreadly
- * `parseSecurityChallenge` rejects a challenge without `sensitivity`,
- * `challengeId`/`parentSessionId`, `expiresAt` and `serverNow`). The generic
- * body below used to drop them, so no real user could complete a step-up.
- * Allowlisted and only for these codes on a 428; proofs never travel here.
- */
 const SECURITY_CHALLENGE_CODES = new Set([
   'STEP_UP_REQUIRED',
   'MFA_ENROLLMENT_REQUIRED',
@@ -46,12 +38,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
   constructor(private readonly monitoring?: MonitoringService) {}
 
-  /**
-   * Postgres could not parse a request value as its column type (22P02,
-   * invalid_text_representation). Under `@prisma/adapter-pg` that surfaces as
-   * P2007 with the driver's original code (probed 1 December). Other P2007
-   * causes stay server faults.
-   */
   private isInvalidInputValue(exception: unknown): boolean {
     if (
       !(exception instanceof Prisma.PrismaClientKnownRequestError) ||
@@ -74,10 +60,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
         .trim()
         .toLowerCase() === 'production';
 
-    // Client disconnected mid-request (page reload/navigation tore down an
-    // in-flight body). Not a server fault — respond quietly as 400 and skip
-    // Sentry/alerting: these were surfacing as 500 noise (e.g. wizard
-    // autosaves aborted by navigation).
     if (this.isClientAbortError(exception)) {
       if (!response.headersSent && !response.writableEnded) {
         response.status(HttpStatus.BAD_REQUEST).json({
@@ -93,20 +75,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
     let status: number;
     let message: string | object;
     let errors: any = undefined;
-    /**
-     * A stable identifier for THIS failure, when the thrower supplies one.
-     *
-     * Clients that need to do something about an error — open the screen that
-     * fixes it, rather than print a sentence and stop — were left matching on
-     * prose, which breaks the moment anyone improves the wording. This filter
-     * used to build its response from a fixed set of keys, so a `code` on the
-     * exception body was silently dropped and there was no way to send one.
-     *
-     * Additive and opt-in: only a string `code` is forwarded, only when the
-     * thrower put one there, so every existing error is byte-for-byte what it
-     * was. Never forwarded for a 5xx in production, for the same reason the
-     * message is not: a server fault tells the client nothing about itself.
-     */
     let code: string | undefined;
     let challenge: Record<string, unknown> | undefined;
 
@@ -115,7 +83,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
       const exceptionResponse = exception.getResponse();
 
       if (typeof exceptionResponse === 'object' && exceptionResponse !== null) {
-        // Handle validation errors specifically
         const responseObj = exceptionResponse as any;
         if (isProduction && status >= 500) {
           message = 'Internal server error';
@@ -151,8 +118,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
             : exceptionResponse;
       }
     } else if (this.isInvalidInputValue(exception)) {
-      // A malformed value for a typed column (a non-UUID id in a URL, say)
-      // is the client's input, not a server fault. The value is not echoed.
       status = HttpStatus.BAD_REQUEST;
       message = 'Invalid input value';
     } else {
@@ -170,11 +135,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
     this.emitExceptionAlert(status, request, safePath, exception);
     this.captureSentryException(status, request, exception);
 
-    // Additive (WP-03 PR-A): the request id a person can quote to support.
-    // Only a short plain token is echoed; otherwise the key is left out.
     const reference = diagnosticReference(request);
 
-    // Response format
     const errorResponse = {
       statusCode: status,
       timestamp: new Date().toISOString(),
@@ -189,8 +151,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
     response.status(status).json(errorResponse);
   }
 
-  /** raw-body/express emit BadRequestError('request aborted') with code
-   *  ECONNABORTED / type 'request.aborted' when the CLIENT drops mid-body. */
   private isClientAbortError(exception: unknown): boolean {
     if (!exception || typeof exception !== 'object') return false;
     const candidate = exception as {

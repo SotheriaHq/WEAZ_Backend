@@ -91,8 +91,6 @@ const ITEM_TARGET_TYPES = new Set<MarketSignalTargetType>([
   MarketSignalTargetType.CATEGORY,
 ]);
 
-// Bounded waits that lost: pool or transaction start, connection limit, lock,
-// statement and deadlock. Every one rolls the whole unit of work back.
 const BUSY_PRISMA_CODES = new Set(['P2024', 'P2028', 'P2034', 'P2037']);
 const BUSY_DATABASE_CODES = new Set(['55P03', '57014', '40P01', '53300']);
 
@@ -104,11 +102,6 @@ function isMarketSignalContention(error: unknown): boolean {
   );
 }
 
-/**
- * Account erasure and telemetry share one bounded database unit of work.
- * Contention is a retryable 503: clients keep the batch queued, and receipts
- * make the replay idempotent. Other failures keep their own meaning.
- */
 export async function withMarketSignalTransaction<T>(
   prisma: PrismaService,
   work: (tx: Prisma.TransactionClient) => Promise<T>,
@@ -162,10 +155,6 @@ export class MarketSignalAggregationService {
         });
   }
 
-  /**
-   * A caller that supplies its transaction already holds the account lock and
-   * has checked the account in it; only a standalone batch repeats that here.
-   */
   private async lockActiveActor(
     identity: MarketSignalAggregationIdentity,
     client: Prisma.TransactionClient,
@@ -193,8 +182,6 @@ export class MarketSignalAggregationService {
       this.addEventToBuckets(buckets, event, bucketDate, observedAt);
     }
 
-    // One parameterized statement increments every global bucket. Ordering the
-    // inserts inside PostgreSQL gives all accounts the same row-lock order.
     const ordered = [...buckets.values()].sort((a, b) =>
       a.aggregateKey < b.aggregateKey
         ? -1
@@ -244,10 +231,6 @@ export class MarketSignalAggregationService {
   async rebuildDailyAggregatesFromStoredSignals(
     options: MarketSignalAggregateRebuildOptions,
   ): Promise<MarketSignalAggregateRebuildResult> {
-    // A closed UTC day cannot remain wholly inside a rolling 24-hour source
-    // window once a rebuild starts. Replacing totals would also lose concurrent
-    // incremental contributions. Retain the endpoint, but require an audited
-    // complete, anonymized source before implementing a replacement rebuild.
     void options;
     throw new ServiceUnavailableException(
       'A complete daily source window is unavailable under R1; retained global totals are preserved',
@@ -385,8 +368,6 @@ export class MarketSignalAggregationService {
       event.targetType,
       event.targetId,
     ];
-    // Delimiters inside a section, block or target cannot alias another tuple.
-    // Existing totals remain untouched and readers group their explicit columns.
     return `${day}|global|v2|${createHash('sha256').update(JSON.stringify(tuple)).digest('hex')}`;
   }
 

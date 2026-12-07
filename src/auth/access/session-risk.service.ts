@@ -7,8 +7,6 @@ import { PrismaService } from 'src/prisma/prisma.service';
 import type { SecurityActor } from './security-actor';
 import { evaluateSessionRisk, type SessionRiskState } from './session-risk.engine';
 
-// One bounded, five-minute bucket per authenticated session, shared by replicas.
-// Redis TIME and a monotonic cursor handle concurrency and process restarts.
 const OBSERVE = `
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -64,8 +62,6 @@ export class SessionRiskService implements OnModuleDestroy {
         networkChanged: Boolean(session.ipAddress && hints.ip && session.ipAddress !== hints.ip),
       }, Date.now());
     } catch { throw new ServiceUnavailableException('Security state is unavailable'); }
-    // Behavioral thresholds start observational; confirmed revocation and MFA
-    // requirements are independent and can never be disabled by this setting.
     const enforceBehavior = this.config.get<string>('SECURITY_RISK_MODE', 'observe') === 'enforce';
     const state = evaluated.state === 'REVOKED' || session.riskState === 'CHALLENGE' || enforceBehavior ? evaluated.state : 'NORMAL';
     if (state !== session.riskState || evaluated.score !== session.riskScore) {

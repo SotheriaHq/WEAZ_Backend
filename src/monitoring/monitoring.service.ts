@@ -85,7 +85,6 @@ export class MonitoringService {
     return sanitized;
   }
 
-  /** Non-blocking; policy lives in `operationalAlertEvent`. */
   private forwardToTelegram(alert: SanitizedOperationalAlert): void {
     if (!this.telegramEvents) return;
     try {

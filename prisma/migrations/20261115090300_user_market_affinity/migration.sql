@@ -1,10 +1,8 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
--- CreateEnum
 CREATE TYPE "MarketEvidenceCompleteness" AS ENUM ('UNAVAILABLE', 'PARTIAL', 'COMPLETE');
 
--- CreateTable
 CREATE TABLE "user_market_affinity" (
     "userId" UUID NOT NULL,
     "brands" JSONB NOT NULL DEFAULT '[]',
@@ -32,10 +30,8 @@ CREATE TABLE "user_market_affinity" (
     CONSTRAINT "user_market_affinity_pkey" PRIMARY KEY ("userId")
 );
 
--- CreateIndex
 CREATE INDEX "user_market_affinity_expiresAt_userId_idx" ON "user_market_affinity"("expiresAt", "userId");
 
--- AddForeignKey
 ALTER TABLE "user_market_affinity" ADD CONSTRAINT "user_market_affinity_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 
@@ -110,8 +106,6 @@ ALTER TABLE user_market_affinity ADD CONSTRAINT user_market_affinity_shape_check
   AND ((jsonb_array_length("recentBrands")=0 AND jsonb_array_length("recentCategories")=0
     AND jsonb_array_length("recentDimensions")=0) OR "recentWindowStart" IS NOT NULL));
 
--- Index only entity IDs, not changing floating-point weights, for bounded
--- removal/recalculation when a referenced brand is erased.
 CREATE INDEX user_market_affinity_brand_ids_idx ON user_market_affinity
   USING GIN (jsonb_path_query_array(brands,'$[*].id'));
 CREATE INDEX user_market_affinity_recent_brand_ids_idx ON user_market_affinity

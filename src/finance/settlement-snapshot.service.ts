@@ -32,8 +32,6 @@ export class SettlementSnapshotService {
     >[] = [];
     for (let start = 0; start < calculations.length; start += 100) {
       const chunk = calculations.slice(start, start + 100);
-      // ON CONFLICT never aborts a PostgreSQL transaction. Existing immutable
-      // snapshots win; only conflict rows need a fresh shared lookup afterward.
       const inserted = await client.settlementSnapshot.createManyAndReturn({
         data: chunk.map((calculation) => this.toSnapshotData(calculation)),
         skipDuplicates: true,

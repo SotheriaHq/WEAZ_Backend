@@ -23,11 +23,6 @@ import { NotificationRealtimeBusService, type NotificationRealtimeBusEvent, type
 import type { IncomingMessage } from 'http';
 import { createOriginPolicy, isRealtimeHandshakeAllowed, type OriginPolicy } from 'src/common/http/origin-policy';
 
-/*
-  The same origin policy as HTTP CORS (main.ts), built on the first handshake:
-  this file is evaluated before ConfigModule has loaded `.env`, so reading the
-  environment at import time could miss CORS_ALLOWED_ORIGINS and NODE_ENV.
-*/
 let realtimeOriginPolicy: OriginPolicy | null = null;
 const getRealtimeOriginPolicy = (): OriginPolicy =>
   (realtimeOriginPolicy ??= createOriginPolicy({
@@ -38,15 +33,10 @@ const getRealtimeOriginPolicy = (): OriginPolicy =>
     ),
   }));
 
-/** Test seam: drop the cached policy after changing the environment. */
 export const resetRealtimeOriginPolicyForTests = (): void => {
   realtimeOriginPolicy = null;
 };
 
-/**
- * Socket.IO `allowRequest`: runs for polling AND WebSocket handshakes. The
- * `cors` option alone never refuses a WebSocket upgrade (CYCLE-H-H09-01).
- */
 export const allowRealtimeHandshake = (
   req: IncomingMessage,
   callback: (err: string | null | undefined, success: boolean) => void,
@@ -92,15 +82,7 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     this.unregisterDelivery = this.realtimeBus.registerLocalDelivery(event => this.emitAuthorizedLocal(event));
   }
 
-  /**
-   * Engine.IO answers `/socket.io/` on the raw HTTP server, before Express,
-   * so the API's security headers never reached these responses. Its
-   * `headers` event fires for every polling response and the WebSocket
-   * upgrade; one listener, registered once per process.
-   */
   afterInit(server: Server) {
-    // Validation failures never emit Engine.IO's headers event. Its normal
-    // middleware runs before protocol/session checks, covering polling errors.
     server?.engine?.use?.((req, res, next) => {
       for (const [name, value] of Object.entries(securityHeadersFor(req, {
         contentSecurityPolicy: REALTIME_CONTENT_SECURITY_POLICY,
@@ -108,8 +90,6 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
       next();
     });
     server?.engine?.on?.('headers', applyRealtimeSecurityHeaders);
-    // Namespace middleware finishes identity verification before the client can
-    // receive `connect` and immediately send its first room join.
     server.use(async (client, next) => {
       const userId = await this.authenticateSocket(client);
       if (!userId) return next(new Error('Unauthorized'));
@@ -228,10 +208,6 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     return joinedRooms < this.maxRoomsPerSocket;
   }
 
-  /**
-   * Lightweight UUID format validation (accepts standard 36-char with hyphens).
-   * Prevents Prisma P2023 errors when an empty or malformed id is passed.
-   */
   private isValidUuid(id?: string): boolean {
     if (!id) return false;
     return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
@@ -274,7 +250,6 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
           client.emit('join.denied', { room, reason: 'room_limit' });
           return;
         }
-        // USER room join must match self
         if (room.startsWith('USER:')) {
           if (room !== `USER:${userId}`) {
             client.emit('join.denied', { room });
@@ -293,7 +268,6 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
           client.emit('joined', { room });
           return;
         }
-        // Unknown room type is denied by default.
         client.emit('join.denied', { room, reason: 'unsupported_room' });
       } catch (error: any) {
         this.logger.warn(`Join failed: ${error?.message ?? error}`);
@@ -302,21 +276,6 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     return run();
   }
 
-  /**
-   * Which of these users currently has a live connection.
-   *
-   * "Delivered" means the message reached the recipient's device. The only
-   * thing that actually knows that is the socket layer: a user with at least
-   * one socket in their `USER:` room is holding the connection the message is
-   * being pushed down, so by the time this resolves the push has been handed to
-   * them. Everything else in the system infers delivery after the fact — the
-   * previous implementation waited for the recipient to OPEN the thread and
-   * fetch it, which is why a message sat on one tick until it was already read.
-   *
-   * Presence is read per user rather than in one sweep because `fetchSockets()`
-   * is room-scoped, and because it must not fail as a group: one user whose
-   * lookup throws should cost that user's receipt, not everyone's.
-   */
   async getConnectedUserIds(userIds: string[]): Promise<string[]> {
     if (!this.server || this.closed) return [];
     const unique = [...new Set(userIds.filter(id => resourceUuid.test(id)))];
@@ -343,7 +302,6 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
   async handleLeave(@MessageBody() data: { room: string }, @ConnectedSocket() client: Socket) {
     const room = typeof data?.room === 'string' && data.room.length <= 64 ? data.room : '';
     const [type, id, extra] = room.split(':');
-    // Leaving grants no authority and never touches another socket's rooms.
     if (extra || !['USER', 'POST', 'COLLECTION', 'COLLECTION_MEDIA', 'DESIGN', 'PRODUCT', 'COMMENT'].includes(type) ||
       !resourceUuid.test(id) || !client.rooms.has(room)) return;
     await client.leave(room);
@@ -354,7 +312,6 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     const members = this.server.sockets.adapter.rooms.get(room);
     if (!members) return;
     const iterator = members.values(); let remaining = members.size;
-    // Bounded cursor: concurrent joins cannot extend a delivery indefinitely.
     while (remaining > 0) {
       const batch: Socket[] = [];
       while (remaining > 0 && batch.length < 100) {
@@ -377,7 +334,6 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     for (const batch of this.socketBatches(frame.room)) {
       const viewers = [...new Set<string>(batch.map(socket => socket.data.userId).filter(id => typeof id === 'string'))];
       const audience = type === 'USER' ? new Set([id]) : await contentAudience(this.prisma, type as ContentTarget, id, viewers);
-      // Session verification is the last awaited boundary before local delivery.
       const eligible = await authorizedSockets(this.prisma, batch);
       if (this.closed) return false;
       for (const socket of eligible) {
@@ -401,7 +357,6 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     void this.emitAuthorized(room, event, { ...payload, version: 1, ts: Date.now() });
   }
 
-  // Comment events (rooms may be target rooms or COMMENT:{id} for threads on a comment)
   emitComment(
     event: 'comment.created' | 'comment.deleted' | 'comment.threaded',
     room: string,

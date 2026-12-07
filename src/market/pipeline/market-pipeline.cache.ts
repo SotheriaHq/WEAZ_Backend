@@ -6,7 +6,6 @@ import {
   PipelineSpec,
 } from './market-pipeline.types';
 
-/** A page registers at most 48 source requests (see requestsFor). */
 export const PIPELINE_CACHE_MAX_BATCH = 48;
 
 export interface PipelineCachedCandidate {
@@ -15,7 +14,6 @@ export interface PipelineCachedCandidate {
 }
 export interface PipelineCandidateCache {
   get(key: string): Promise<readonly PipelineCachedCandidate[] | null>;
-  /** One round trip for every key of a page; absent keys are omitted. */
   getMany(
     keys: readonly string[],
   ): Promise<ReadonlyMap<string, readonly PipelineCachedCandidate[]>>;
@@ -25,7 +23,6 @@ export interface PipelineCandidateCache {
     ttlSeconds: number,
   ): Promise<void>;
 }
-/** No actor identifier or suppression/seen result can enter a shared key/value. */
 export function pipelineCacheKey(
   spec: PipelineSpec,
   context: PipelineContext,
@@ -40,8 +37,6 @@ export function pipelineCacheKey(
     ].includes(spec.template)
   )
     return null;
-  // Admit only the code-default unfiltered HOME variant. User-created filter/context
-  // combinations compute directly and cannot flood Redis configured noeviction.
   if (
     context.surface !== 'HOME' ||
     Object.keys(context.filters).length ||
@@ -66,7 +61,6 @@ export function pipelineCacheKey(
   return `mkt:cand:v2:${digest}`;
 }
 
-/** Bounded local fallback, also useful as the contract test implementation. */
 export class BoundedPipelineCandidateCache implements PipelineCandidateCache {
   private readonly entries = new Map<
     string,

@@ -13,8 +13,6 @@ type ThrottlerStorageRecord = Awaited<
   ReturnType<ThrottlerStorage['increment']>
 >;
 
-// One expiring key per bucket. Redis time and one atomic script keep replicas
-// consistent; blocked retries never extend the fixed block/window expiry.
 const INCREMENT = `
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -98,8 +96,6 @@ export class RedisThrottlerStorage
         timeToBlockExpire: Math.ceil(Number(result[3]) / 1000),
       };
     } catch {
-      // Do not admit a cost-incurring request without its quota check. Never
-      // expose Redis addresses, credentials or commands in the HTTP response.
       throw new ServiceUnavailableException('Service temporarily unavailable');
     }
   }

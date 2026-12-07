@@ -28,7 +28,6 @@ const DISPATCH_TIMEOUT_MS = 5_000;
 
 export type MonitoringEventInput = {
   key: MonitoringEventKey;
-  /** Stable per business fact (e.g. payment reference): the dedupe key. */
   idempotencyKey: string;
   occurredAt?: Date;
   title?: string;
@@ -38,7 +37,6 @@ export type MonitoringEventInput = {
   identity?: UserIdentity | null;
   timeline?: TimelineEntry[];
   links?: Array<[string, string | null | undefined]>;
-  /** Optional extra report counter, e.g. `payment.failed:EXPIRED`. */
   counterSuffix?: string;
 };
 
@@ -55,15 +53,6 @@ export const SEND_JOB_OPTIONS: JobsOptions = {
   removeOnFail: 200,
 };
 
-/**
- * The only thing business code calls.
- *
- * `record()` returns synchronously and never throws: counting and enqueueing
- * happen on a detached promise bounded by a timeout, so a slow or dead Redis,
- * a full queue or a Telegram outage cannot add latency to, or fail, the user
- * operation that produced the event. Callers must invoke it AFTER their
- * transaction commits so only real outcomes are reported.
- */
 @Injectable()
 export class TelegramEventsService {
   private readonly logger = new Logger(TelegramEventsService.name);
@@ -94,7 +83,6 @@ export class TelegramEventsService {
     }
   }
 
-  /** Counter-only bump for report metrics (no message, ever). */
   count(eventKey: string, at: Date = new Date()): void {
     try {
       if (!this.config.isActive()) return;
@@ -180,7 +168,6 @@ export class TelegramEventsService {
       const count = await redis.incr(key);
       if (count === 1)
         await redis.expire(key, Math.ceil((windowMs * 2) / 1000));
-      // Exactly one message per bucket: fire on the crossing, not after it.
       if (count !== policy.threshold) return;
       const text = this.render(event, {
         title: `${policy.title} — threshold reached`,
@@ -198,11 +185,6 @@ export class TelegramEventsService {
     );
   }
 
-  /**
-   * Callers usually only hold a user id. When identity display is on, fill in
-   * username / email / account type and add "Account created" to the
-   * timeline. One indexed primary-key read, inside the dispatch timeout.
-   */
   private async withIdentity(
     event: MonitoringEventInput,
   ): Promise<MonitoringEventInput> {

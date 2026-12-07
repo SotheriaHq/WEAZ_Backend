@@ -86,7 +86,6 @@ describe('AuthService Google auth foundation', () => {
         update: jest.fn(),
         updateMany: jest.fn(),
         create: jest.fn(),
-        // Codes issued to the account inside the issuance window.
         count: jest.fn().mockResolvedValue(0),
       },
       passwordSetupToken: {
@@ -250,8 +249,6 @@ describe('AuthService Google auth foundation', () => {
         }),
       }),
     );
-    // Unverified email -> a separate "verify your email" push/in-app item. The
-    // verification email was already sent above, so this one must not email.
     expect(mockNotifications.create).toHaveBeenCalledWith(
       'user-1',
       NotificationType.SIGNUP,
@@ -279,14 +276,11 @@ describe('AuthService Google auth foundation', () => {
       },
     });
     expect(mockPrisma.user.create).not.toHaveBeenCalled();
-    // A verified owner keeps their password and sessions.
     expect(mockPrisma.user.update).not.toHaveBeenCalled();
     expect(mockPrisma.refreshToken.deleteMany).not.toHaveBeenCalled();
   });
 
   it('strips an unproven password and its sessions when Google proves the email owner', async () => {
-    // Someone signed up with this email and a password but never confirmed
-    // it. The real owner now arrives through Google.
     const squatted = {
       ...baseAuthUser,
       isEmailVerified: false,
@@ -319,8 +313,6 @@ describe('AuthService Google auth foundation', () => {
         }),
       }),
     );
-    // The new session is minted for the cleaned account, so it carries the
-    // bumped authVersion rather than one the bump just invalidated.
     expect(mockTokenService.generateTokens).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'user-1', authVersion: 4 }),
       expect.anything(),
@@ -405,8 +397,6 @@ describe('AuthService Google auth foundation', () => {
   });
 
   it('returns one login-options answer for every address without reading any account (C04-03)', async () => {
-    // A Google-only account used to get its real methods here and an unknown
-    // address got none: one request revealed whether an address had an account.
     mockPrisma.user.findUnique.mockResolvedValue({
       id: 'user-1',
       status: UserStatus.ACTIVE,
@@ -494,7 +484,6 @@ describe('AuthService Google auth foundation', () => {
         'If this account can set up a password, a verification code has been sent.',
     });
 
-    // Issuers are serialised on the account row, so the count is exact.
     expect(mockPrisma.$queryRaw).toHaveBeenCalled();
     expect(mockPrisma.emailLoginCode.count).toHaveBeenCalledWith({
       where: expect.objectContaining({
@@ -502,8 +491,6 @@ describe('AuthService Google auth foundation', () => {
         createdAt: { gt: expect.any(Date) },
       }),
     });
-    // No new code (so no fresh attempt budget), the live one is not revoked,
-    // and no mail is sent.
     expect(mockPrisma.emailLoginCode.create).not.toHaveBeenCalled();
     expect(mockPrisma.emailLoginCode.updateMany).not.toHaveBeenCalled();
     expect(mockEmailService.send).not.toHaveBeenCalled();

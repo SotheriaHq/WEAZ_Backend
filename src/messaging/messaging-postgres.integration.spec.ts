@@ -13,9 +13,6 @@ const { Client, Pool } = require('pg');
 const integration =
   process.env.RUN_MESSAGING_PG_TESTS === '1' ? describe : describe.skip;
 
-// Real PostgreSQL runs the production locks, receipt JOINs and lease claim SQL.
-// The narrow adapter supplies only the Prisma operations used by these paths;
-// authorization policy and attachment processing have their separate unit suites.
 integration(
   'Messaging concurrency on an isolated local PostgreSQL database',
   () => {

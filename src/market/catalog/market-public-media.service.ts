@@ -20,7 +20,6 @@ import {
   marketMediaAuthoritySql,
 } from './market-public-media.sql';
 
-/** Exact parents the guard returned; a file needs one of its own to be signed. */
 export interface MarketPublicMediaGrant<T> {
   readonly covers: readonly { fileId: string; productId: string }[];
   readonly logos: readonly { fileId: string; ownerId: string }[];
@@ -30,7 +29,6 @@ export interface MarketPublicMediaGrant<T> {
 }
 export interface MarketPublicMediaPlan<T> {
   readonly candidates: MarketMediaCandidates;
-  /** Pure decision over the guard rows of the same statement. */
   readonly grant: (guard: readonly unknown[]) => MarketPublicMediaGrant<T>;
 }
 export interface MarketPublicMediaResult<T> {
@@ -39,13 +37,9 @@ export interface MarketPublicMediaResult<T> {
   readonly variants: ReadonlyMap<string, Map<string, string>>;
 }
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-// One cover/gallery per unique product view slot, plus one profile logo, for
-// the existing maximum 61 captured products. Never clip an approved gallery.
 export const MARKET_PUBLIC_MEDIA_MAX_FILES =
   61 * (Object.values(ContentMediaViewSlot).length + 1);
 
-/** Parent authorization is a server-owned query inside the SAME statement that
- * reads the files. No endpoint accepts a callback or caller-vouched IDs. */
 @Injectable()
 export class MarketPublicMediaService {
   constructor(
@@ -77,7 +71,6 @@ export class MarketPublicMediaService {
         )
       )
         throw new RangeError('Invalid public media batch');
-      // Parents, files and variants in one statement and one snapshot.
       const rows =
         ids.size || candidates.guard
           ? await this.reads.statement<MarketMediaAuthorityRow[]>(
@@ -140,7 +133,6 @@ export class MarketPublicMediaService {
         code: 'CATALOGUE_MEDIA_UNAVAILABLE',
         message: 'Media delivery is updating. Please try again shortly.',
       });
-    // Local HMAC only: no provider call, database work or connection held here.
     const byId = new Map(captured.files.map((file) => [file.id, file]));
     const remember = (id: string, variantKey?: string) => {
       const file = byId.get(id);

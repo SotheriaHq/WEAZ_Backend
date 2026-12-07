@@ -512,7 +512,6 @@ describe('MessagingService', () => {
     it('reuses the existing brand window and links the order into it', async () => {
       const { service, prisma } = buildService();
       prisma.customOrder.findUnique.mockResolvedValue(customOrder);
-      // Not linked to this order yet, but a chat with the brand exists.
       prisma.messageThread.findFirst
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ id: 'pair_1' });

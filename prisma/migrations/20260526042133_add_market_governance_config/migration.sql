@@ -1,9 +1,3 @@
--- AlterEnum
--- This migration adds more than one value to an enum.
--- With PostgreSQL versions 11 and earlier, this is not possible
--- in a single migration. This can be worked around by creating
--- multiple migrations, each migration adding only one value to
--- the enum.
 
 
 ALTER TYPE "AdminAuditAction" ADD VALUE 'ADMIN_MARKET_SECTION_CONFIG_UPDATE';
@@ -16,7 +10,6 @@ ALTER TYPE "AdminAuditAction" ADD VALUE 'ADMIN_MARKET_SUGGESTION_BLOCK_CREATE';
 ALTER TYPE "AdminAuditAction" ADD VALUE 'ADMIN_MARKET_SUGGESTION_BLOCK_UPDATE';
 ALTER TYPE "AdminAuditAction" ADD VALUE 'ADMIN_MARKET_RELEASE_CONTROL_UPDATE';
 
--- CreateTable
 CREATE TABLE "MarketSectionConfig" (
     "_id" UUID NOT NULL,
     "sectionKey" VARCHAR(80) NOT NULL,
@@ -38,7 +31,6 @@ CREATE TABLE "MarketSectionConfig" (
     CONSTRAINT "MarketSectionConfig_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateTable
 CREATE TABLE "MarketRankingProfile" (
     "_id" UUID NOT NULL,
     "profileKey" VARCHAR(80) NOT NULL,
@@ -62,7 +54,6 @@ CREATE TABLE "MarketRankingProfile" (
     CONSTRAINT "MarketRankingProfile_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateTable
 CREATE TABLE "MarketRankingFormulaVersion" (
     "_id" UUID NOT NULL,
     "versionKey" VARCHAR(80) NOT NULL,
@@ -79,7 +70,6 @@ CREATE TABLE "MarketRankingFormulaVersion" (
     CONSTRAINT "MarketRankingFormulaVersion_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateTable
 CREATE TABLE "MarketSuggestionBlockConfig" (
     "_id" UUID NOT NULL,
     "blockKey" VARCHAR(120) NOT NULL,
@@ -101,53 +91,36 @@ CREATE TABLE "MarketSuggestionBlockConfig" (
     CONSTRAINT "MarketSuggestionBlockConfig_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "MarketSectionConfig_sectionKey_key" ON "MarketSectionConfig"("sectionKey");
 
--- CreateIndex
 CREATE INDEX "MarketSectionConfig_enabled_displayOrder_idx" ON "MarketSectionConfig"("enabled", "displayOrder");
 
--- CreateIndex
 CREATE INDEX "MarketSectionConfig_createdById_idx" ON "MarketSectionConfig"("createdById");
 
--- CreateIndex
 CREATE INDEX "MarketSectionConfig_updatedById_idx" ON "MarketSectionConfig"("updatedById");
 
--- CreateIndex
 CREATE UNIQUE INDEX "MarketRankingProfile_profileKey_key" ON "MarketRankingProfile"("profileKey");
 
--- CreateIndex
 CREATE INDEX "MarketRankingProfile_enabled_shadowMode_idx" ON "MarketRankingProfile"("enabled", "shadowMode");
 
--- CreateIndex
 CREATE INDEX "MarketRankingProfile_formulaVersionId_idx" ON "MarketRankingProfile"("formulaVersionId");
 
--- CreateIndex
 CREATE INDEX "MarketRankingProfile_createdById_idx" ON "MarketRankingProfile"("createdById");
 
--- CreateIndex
 CREATE INDEX "MarketRankingProfile_updatedById_idx" ON "MarketRankingProfile"("updatedById");
 
--- CreateIndex
 CREATE UNIQUE INDEX "MarketRankingFormulaVersion_versionKey_key" ON "MarketRankingFormulaVersion"("versionKey");
 
--- CreateIndex
 CREATE INDEX "MarketRankingFormulaVersion_status_activatedAt_idx" ON "MarketRankingFormulaVersion"("status", "activatedAt");
 
--- CreateIndex
 CREATE INDEX "MarketRankingFormulaVersion_createdById_idx" ON "MarketRankingFormulaVersion"("createdById");
 
--- CreateIndex
 CREATE UNIQUE INDEX "MarketSuggestionBlockConfig_blockKey_key" ON "MarketSuggestionBlockConfig"("blockKey");
 
--- CreateIndex
 CREATE INDEX "MarketSuggestionBlockConfig_context_enabled_displayOrder_idx" ON "MarketSuggestionBlockConfig"("context", "enabled", "displayOrder");
 
--- CreateIndex
 CREATE INDEX "MarketSuggestionBlockConfig_createdById_idx" ON "MarketSuggestionBlockConfig"("createdById");
 
--- CreateIndex
 CREATE INDEX "MarketSuggestionBlockConfig_updatedById_idx" ON "MarketSuggestionBlockConfig"("updatedById");
 
--- AddForeignKey
 ALTER TABLE "MarketRankingProfile" ADD CONSTRAINT "MarketRankingProfile_formulaVersionId_fkey" FOREIGN KEY ("formulaVersionId") REFERENCES "MarketRankingFormulaVersion"("_id") ON DELETE SET NULL ON UPDATE CASCADE;

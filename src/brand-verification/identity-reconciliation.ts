@@ -5,8 +5,6 @@ import { policyNumber } from './identity-privacy';
 
 type Evidence={id:string;merchant:string;code:string;firstName:string;lastName:string;outcome:string;digest:string};
 
-/** CORRELATED is reserved for independently established provider evidence. The current
- * Paystack callback has no such reference. No public or reviewer endpoint can set it. */
 export async function reconcileIdentity(prisma:PrismaService,provider=new PaystackIdentityProvider()) {
   if(!identityControls().execution) return;
   const rows=await prisma.$queryRaw<Evidence[]>`SELECT a.id,c.merchant,c.code,v."ownerLegalFirstName" AS "firstName",

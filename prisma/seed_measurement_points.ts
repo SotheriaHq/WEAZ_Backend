@@ -1,33 +1,5 @@
 import { PrismaClient } from '@prisma/client';
 
-/**
- * The measurement registry is ONE universal list — no gender split, no duplicates.
- *
- * It used to be seeded as two parallel sets (MEN_* and WOMEN_*), which produced
- * 62 rows where 18 labels were byte-identical across the two ("Bicep", "Calf",
- * "Neck", "Inseam"…) and several more were the same measurement under a
- * different name ("Arm Hole"/"Arm Hole Circumference", "Shoulder"/"Shoulder
- * Width", "Sleeve Length"/"Sleeve Length (Long)", "Stomach/Belly"/"Stomach/
- * Widest Abdomen"). A brand drafting a men's piece was therefore *hidden* from
- * measurements that apply to any body, and the two halves could drift apart
- * independently. `MeasurementPointsService.normalizeDisplayLabel()` existed only
- * to strip the MEN_/WOMEN_ prefix back off at display time — a symptom of this.
- *
- * Anatomy does not partition measurements by the gender of the wearer: a bust
- * apex measurement is needed to draft any fitted bodice, and a neck girth is a
- * neck girth. So every point below is seeded with `gender: null`, which
- * `getAll()` already treats as "always in scope" for every gender filter — one
- * registry, identical for design creation and product creation.
- *
- * Contents follow ISO 8559-1:2017's anthropometric groups (vertical / girth /
- * length / breadth / depth) cross-checked against bespoke tailoring and
- * dressmaking measurement guides. Two deliberate calls:
- *   - **Weight is NOT here.** ISO 8559 defines body *dimensions*; weight is not
- *     one, and drafting guides never take it. It only appears in ready-to-wear
- *     size-prediction calculators, which is not what this registry feeds.
- *   - **Wrist IS here.** It is a standard bespoke shirt/jacket measurement
- *     (cuff sizing), not a vestigial entry.
- */
 
 type PointSeed = {
   key: string;
@@ -40,16 +12,13 @@ type PointSeed = {
     | 'LENGTH'
     | 'GENERAL'
     | 'ACCESSORIES';
-  /** Plausible adult range in cm; used for input validation. */
   min: number;
   max: number;
-  /** Plausible child range in cm. */
   childMin: number;
   childMax: number;
 };
 
 const POINTS: PointSeed[] = [
-  // ── General (ISO vertical dimensions) ───────────────────────────────────
   {
     key: 'HEIGHT',
     label: 'Height',
@@ -62,7 +31,6 @@ const POINTS: PointSeed[] = [
     childMax: 190,
   },
 
-  // ── Upper body (ISO girth / breadth / depth) ────────────────────────────
   {
     key: 'NECK',
     label: 'Neck',
@@ -187,7 +155,6 @@ const POINTS: PointSeed[] = [
     childMax: 125,
   },
 
-  // ── Arms ────────────────────────────────────────────────────────────────
   {
     key: 'ARMHOLE',
     label: 'Armhole',
@@ -270,7 +237,6 @@ const POINTS: PointSeed[] = [
     childMax: 35,
   },
 
-  // ── Lower body ──────────────────────────────────────────────────────────
   {
     key: 'HIP_SEAT',
     label: 'Hip / Seat',
@@ -372,7 +338,6 @@ const POINTS: PointSeed[] = [
     childMax: 65,
   },
 
-  // ── Garment lengths ─────────────────────────────────────────────────────
   {
     key: 'NAPE_TO_WAIST',
     label: 'Nape to Waist (Back Length)',
@@ -435,7 +400,6 @@ const POINTS: PointSeed[] = [
     childMax: 95,
   },
 
-  // ── Accessories ─────────────────────────────────────────────────────────
   {
     key: 'HEAD_CIRCUMFERENCE',
     label: 'Head Circumference',
@@ -458,8 +422,6 @@ export async function seedMeasurementPoints(
       label: point.label,
       description: point.description,
       category: point.category,
-      // Universal by design — see the file header. `getAll()` returns
-      // null-gender points for every gender filter.
       gender: null,
       source: 'SYSTEM' as const,
       status: 'APPROVED_GLOBAL' as const,
@@ -471,7 +433,6 @@ export async function seedMeasurementPoints(
       maxValueChildCm: point.childMax,
     };
 
-    // Created once; an admin's later edits to a point are never overwritten.
     await (prisma as any).measurementPoint.upsert({
       where: { key: point.key },
       update: {},
@@ -479,10 +440,6 @@ export async function seedMeasurementPoints(
     });
   }
 
-  // Retire any SYSTEM point outside the canonical set — chiefly the legacy
-  // MEN_*/WOMEN_* pairs this list replaces. Deactivated rather than deleted so
-  // that any size chart or saved configuration still referencing one keeps its
-  // foreign key; deactivated points drop out of `getAll()`.
   const retired = await (prisma as any).measurementPoint.updateMany({
     where: {
       source: 'SYSTEM',

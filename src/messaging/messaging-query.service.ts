@@ -81,10 +81,6 @@ export class MessagingQueryService {
           select: {
             id: true,
             username: true,
-            // `type` + `brand.name` are what let `resolveDisplayName` label a
-            // brand thread with the STOREFRONT rather than the owner's given
-            // name. Without them selected the resolver cannot tell the two
-            // kinds of account apart and silently falls back to the person.
             type: true,
             brand: { select: { name: true } },
             userProfile: { select: canonicalUserProfileSelect },
@@ -134,7 +130,6 @@ export class MessagingQueryService {
     const hasNextPage = messages.length > take;
     const rawItems = hasNextPage ? messages.slice(0, -1) : messages;
 
-    // Fetch messaging privacy settings for the actor and thread participants
     const participantIds = await this.getThreadParticipantIds(threadId);
     const privacyMap = actorId
       ? await this.getMessagingPrivacy(participantIds)
@@ -167,7 +162,6 @@ export class MessagingQueryService {
         };
       }
 
-      // Compute delivery status for own messages
       let deliveryStatus: 'SENT' | 'DELIVERED' | 'READ' = 'SENT';
       if (actorId && message.senderUserId === actorId) {
         const otherParticipants = participantIds.filter((id) => id !== actorId);
@@ -176,7 +170,6 @@ export class MessagingQueryService {
             otherParticipants.includes(r.recipientId),
           );
 
-          // Check if any recipient has delivery receipts turned off
           const allRecipientsAllowDelivery = otherParticipants.every((pid) => {
             const pp = privacyMap.get(pid);
             return pp ? pp.deliveryReceipts : true;
@@ -188,7 +181,6 @@ export class MessagingQueryService {
             );
             if (allDelivered) deliveryStatus = 'DELIVERED';
 
-            // Check read — both sender and recipients must allow read receipts
             const allRecipientsAllowRead = otherParticipants.every((pid) => {
               const pp = privacyMap.get(pid);
               return pp ? pp.readReceipts : true;
@@ -231,9 +223,6 @@ export class MessagingQueryService {
                 'firstName',
               ),
               lastName: resolveRequiredProfileField(message.sender, 'lastName'),
-              // Canonical, and the field clients should render. The raw parts
-              // stay for compatibility, but joining them is not the caller's
-              // job — a brand must read as its brand name, not "first last".
               displayName: resolveDisplayName(
                 message.sender,
                 message.senderRole === 'BRAND_OWNER' ? 'Brand' : 'User',
@@ -267,15 +256,6 @@ export class MessagingQueryService {
     return { items, hasNextPage, endCursor };
   }
 
-  /**
-   * Acknowledge delivery of messages for a recipient.
-   *
-   * Returns whether receipts were actually written. The caller uses this to
-   * decide whether the sender may be told "delivered": a recipient who has
-   * turned delivery receipts off records nothing, and `deliveryStatus` will
-   * keep computing SENT for them. Emitting a delivered event regardless would
-   * put a second tick on screen that the next fetch takes straight back off.
-   */
   async acknowledgeDelivery(
     threadId: string,
     recipientId: string,
@@ -283,7 +263,6 @@ export class MessagingQueryService {
   ): Promise<boolean> {
     if (messageIds.length === 0) return false;
 
-    // Check recipient's privacy setting
     const privacy = await this.getMessagingPrivacy([recipientId]);
     const recipientPrivacy = privacy.get(recipientId) ?? {
       readReceipts: true,
@@ -308,7 +287,6 @@ export class MessagingQueryService {
     return true;
   }
 
-  /** Mark messages as read for a recipient (up to a given message) */
   async markMessagesRead(
     threadId: string,
     recipientId: string,
@@ -321,7 +299,6 @@ export class MessagingQueryService {
     };
     if (!recipientPrivacy.readReceipts) return;
 
-    // Join directly to the requested watermark and existing receipts; no per-message query loop.
     await this.prisma.$executeRaw`
       INSERT INTO "MessageDeliveryReceipt"("id","messageId","recipientId","deliveredAt","readAt","createdAt")
       SELECT gen_random_uuid(),m."id",${recipientId}::uuid,(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')

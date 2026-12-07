@@ -177,7 +177,6 @@ describe('evidence-based Market-wide sort admission', () => {
     expect(sql.text).toContain('trending."trendEligible"');
     expect(sql.text).toContain('saved.score>0');
     expect(sql.values.filter((value) => value === epochId)).toHaveLength(4);
-    // Each ranked read stops at its own floor; best selling needs one row.
     for (const limit of [8, 100, 1]) expect(sql.values).toContain(limit);
   });
   it('counts paid orders only when an eligible frozen sales product exists', () => {

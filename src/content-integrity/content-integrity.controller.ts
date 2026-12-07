@@ -21,7 +21,6 @@ import { ContentReportCreateDto } from './dto/content-report.dto';
 export class ContentIntegrityController {
   constructor(private readonly contentIntegrity: ContentIntegrityService) {}
 
-  // Static enum lookups rendered in report/appeal forms before sign-in.
   @IsPublic()
   @Get('review-reason-codes')
   reviewReasonCodes() {
@@ -40,7 +39,6 @@ export class ContentIntegrityController {
     return this.contentIntegrity.getOwnerSubmission(id, req.user.id);
   }
 
-  /** Owner-facing review timeline for one content item (all review cycles). */
   @UseGuards(JwtAuthGuard)
   @Get('my-review-history')
   getMyReviewHistory(

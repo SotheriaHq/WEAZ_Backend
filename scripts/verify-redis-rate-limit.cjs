@@ -1,5 +1,3 @@
-// Runs the production rate-limit storage against real Redis, including an outage.
-// Point REDIS_URL at a disposable database: this script only touches its own keys.
 const assert = require('node:assert/strict');
 const net = require('node:net');
 const { randomUUID } = require('node:crypto');
@@ -20,7 +18,6 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const storageFor = (url) =>
   new RedisThrottlerStorage(new ConfigService({ REDIS_URL: url }));
 
-// A TCP hop in front of Redis, so one test can cut the connection and restore it.
 function createProxy() {
   const sockets = new Set();
   const server = net.createServer((client) => {
@@ -165,7 +162,6 @@ async function main() {
   );
   await restored.cut();
 
-  // Nest must own the store's lifecycle, or shutdown leaves a socket open.
   process.env.REDIS_URL = REDIS_URL;
   const app = await NestFactory.createApplicationContext(RateLimitingModule, {
     logger: false,

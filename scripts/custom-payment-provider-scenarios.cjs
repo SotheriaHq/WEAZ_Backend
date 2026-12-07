@@ -48,7 +48,6 @@ module.exports = async function verifyCustomPayments({ prisma, queries, simulati
     const payments = new CustomOrdersPaymentsService(prisma, provider, sideEffects, {}, new FinancialDocumentsService(prisma), threads, finance, queue);
     const cron = new CustomOrderOpsCronService(prisma, sideEffects, {}, payments, { recordCronHeartbeat: async (...args) => heartbeats.push(args) }, {}, queue);
     cron.logger = { warn: message => warnings.push(message), log() {} };
-    // Existing disposable scenarios may have pending captures; keep this cron page isolated.
     await prisma.paymentAttempt.updateMany({ where: { subjectType: 'CUSTOM_ORDER' }, data: { lastVerifiedAt: new Date() } });
     const rows = [];
     for (let index = 0; index < 26; index++) rows.push(await create());
@@ -60,8 +59,6 @@ module.exports = async function verifyCustomPayments({ prisma, queries, simulati
     assert.equal((await stats()).length, 26);
     const contextReads = queries.filter(query => /AS "buyerUsername"/.test(query)).length;
     assert.equal(contextReads, 26);
-    // One cron identity scan plus one current reference read per command. The private
-    // order verifier reuses that read, but still locks/reloads before committing.
     const captureReads = queries.filter(query => /^\s*SELECT\b/i.test(query) && /FROM "public"\."PaymentAttempt"/.test(query)).length;
     assert.equal(captureReads, 27);
     assert.equal(queries.filter(query => /FROM "public"\."(?:UserProfile|FileUpload|Brand)"/.test(query)).length, 0);

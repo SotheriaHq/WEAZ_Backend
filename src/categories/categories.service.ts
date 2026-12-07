@@ -163,9 +163,6 @@ export class CategoriesService {
     );
   }
 
-  // =====================
-  // Admin — Main Categories
-  // =====================
 
   async adminList(includeInactive = false) {
     const rows = await this.prisma.collectionCategory.findMany({
@@ -716,13 +713,7 @@ export class CategoriesService {
     return updated;
   }
 
-  // =====================
-  // Public — Categories & Sub-Categories
-  // =====================
 
-  /**
-   * List all active main categories with their sub-categories.
-   */
   async listCategoriesWithSubCategories() {
     const categories = await this.prisma.collectionCategory.findMany({
       where: { isActive: true },
@@ -751,9 +742,6 @@ export class CategoriesService {
     }));
   }
 
-  /**
-   * Get sub-categories for a specific main category.
-   */
   async getSubCategoriesByCategoryId(
     categoryId: string,
     includeInactive = false,
@@ -772,14 +760,7 @@ export class CategoriesService {
     return types;
   }
 
-  // =====================
-  // Public — Filter Dimensions
-  // =====================
 
-  /**
-   * List all active filter dimensions with their values.
-   * Used by creation forms to populate filter selectors.
-   */
   async getFilterDimensions() {
     const dimensions = await this.prisma.filterDimension.findMany({
       where: { isActive: true },
@@ -809,14 +790,7 @@ export class CategoriesService {
     }));
   }
 
-  // =====================
-  // Entity Filter Management
-  // =====================
 
-  /**
-   * Set filter values for an entity (collection, store collection, design, or product).
-   * Replaces all existing filters of the given entity with the new set.
-   */
   private normalizeFilterValueIds(filterValueIds?: string[] | null): string[] {
     if (!Array.isArray(filterValueIds)) return [];
     return Array.from(
@@ -922,9 +896,6 @@ export class CategoriesService {
     return records.map((r) => r.filterValueId);
   }
 
-  /**
-   * Get filter values applied to a specific entity.
-   */
   async getEntityFilters(
     entityType: 'COLLECTION' | 'STORE_COLLECTION' | 'DESIGN' | 'PRODUCT',
     entityId: string,
@@ -951,14 +922,10 @@ export class CategoriesService {
     }));
   }
 
-  // =====================
-  // Bootstrap — Seed Default Taxonomy
-  // =====================
 
   async ensureDefaultTaxonomy() {
     const categoryIdsBySlug = new Map<string, string>();
 
-    // 1. Upsert main categories
     for (const category of DEFAULT_COLLECTION_CATEGORIES) {
       const existing = await this.prisma.collectionCategory.findUnique({
         where: { slug: category.slug },
@@ -966,7 +933,6 @@ export class CategoriesService {
       });
 
       if (existing) {
-        // Defaults are inserted once; admin edits to an existing row are kept.
         categoryIdsBySlug.set(category.slug, existing.id);
       } else {
         const created = await this.prisma.collectionCategory.create({
@@ -984,7 +950,6 @@ export class CategoriesService {
       }
     }
 
-    // 2. Deactivate legacy categories (don't delete to preserve FK integrity)
     const activeNewSlugs = new Set(
       DEFAULT_COLLECTION_CATEGORIES.map((c) => c.slug),
     );
@@ -1002,7 +967,6 @@ export class CategoriesService {
       }
     }
 
-    // 3. Upsert sub-categories (scoped per main category)
     for (const [parentSlug, subCategories] of Object.entries(
       DEFAULT_SUB_CATEGORIES,
     )) {
@@ -1036,7 +1000,6 @@ export class CategoriesService {
       }
     }
 
-    // 4. Deactivate legacy category types not in new taxonomy
     const activeSlugsPerCategory = new Map<string, Set<string>>();
     for (const [parentSlug, subs] of Object.entries(DEFAULT_SUB_CATEGORIES)) {
       const categoryId = categoryIdsBySlug.get(parentSlug);
@@ -1082,7 +1045,6 @@ export class CategoriesService {
       }
     }
 
-    // 5. Upsert filter dimensions and their values
     await this.seedFilterDimensions();
 
     this.logger.log(
@@ -1120,7 +1082,6 @@ export class CategoriesService {
         dimensionId = created.id;
       }
 
-      // Upsert values for this dimension
       for (const val of dim.values) {
         const existingValue = await this.prisma.filterValue.findFirst({
           where: { dimensionId, slug: val.slug },

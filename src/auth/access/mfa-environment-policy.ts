@@ -1,5 +1,3 @@
-/** Only trusted server configuration and a database-verified role belong here.
- * NODE_ENV is not the deployment tier: SIT also runs production Node builds. */
 export function hasSuperAdminTestMfaException(
   currentRole: string,
   appEnvironment: string | undefined = process.env.APP_ENV,

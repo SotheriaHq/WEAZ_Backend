@@ -12,11 +12,6 @@ import { ADMIN_PERMISSIONS_KEY } from '../decorators/require-permissions.decorat
 import { MonitoringService } from 'src/monitoring/monitoring.service';
 import { SessionRiskService } from 'src/auth/access/session-risk.service';
 
-/**
- * Guard that checks current admin permissions resolved by authentication.
- * SuperAdmin always bypasses (implicit full access).
- * Must be used AFTER JwtAuthGuard and RolesGuard.
- */
 @Injectable()
 export class AdminPermissionGuard implements CanActivate {
   constructor(
@@ -31,7 +26,6 @@ export class AdminPermissionGuard implements CanActivate {
       AdminPermissionCode[]
     >(ADMIN_PERMISSIONS_KEY, [context.getHandler(), context.getClass()]);
 
-    // No permissions required — allow
     if (!requiredPermissions || requiredPermissions.length === 0) {
       return true;
     }
@@ -42,12 +36,10 @@ export class AdminPermissionGuard implements CanActivate {
       throw new ForbiddenException('Authentication required');
     }
 
-    // SuperAdmin always bypasses permission checks
     if (user.role === Role.SuperAdmin) {
       return true;
     }
 
-    // Read current permissions attached by the authentication boundary
     const userPermissions: string[] = user.permissions ?? [];
 
     const hasRequired = requiredPermissions.every((perm) =>

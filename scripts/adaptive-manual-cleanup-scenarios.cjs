@@ -79,8 +79,6 @@ module.exports = async ({ prisma, makeUser, access, record }) => {
   assert.equal(await prisma.notificationChannelOutbox.count({ where: { id: { in: ids } } }), 25);
   record('manual expiry notices use bounded transactional outbox batches; lost authority rolls back the next inbox and delivery-intent batch together');
 
-  // Ordinary cron has no human request context, retaining its existing system
-  // authority. It can retry the untouched draft independently of the operator.
   assert.equal(await scheduler.deleteExpiredCollection(second.id, 'DRAFT', new Date()), true);
   record('nightly cleanup retains system authority independently of a revoked manual operator');
 };

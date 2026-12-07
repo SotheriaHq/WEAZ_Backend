@@ -1,17 +1,4 @@
-/**
- * Default taxonomy for ARU catalog metadata.
- *
- * Contract:
- * - Category = garment/item family.
- * - Sub-category = specific garment/item type under that family.
- * - Audience lives in Collection.type / Product.gender, not categories.
- * - Discovery metadata lives in FilterDimension / FilterValue / EntityFilter.
- * - Tags remain hashtags/social search terms, not taxonomy source of truth.
- */
 
-// =====================
-// Helpers
-// =====================
 
 export function toSeedSlug(name: string): string {
   return name
@@ -20,9 +7,6 @@ export function toSeedSlug(name: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-// =====================
-// Types
-// =====================
 
 export interface CategorySeed {
   slug: string;
@@ -61,9 +45,6 @@ const CATALOG_FILTER_APPLIES_TO = [
   'PRODUCT',
 ];
 
-// =====================
-// Garment Categories
-// =====================
 
 export const DEFAULT_COLLECTION_CATEGORIES: CategorySeed[] = [
   {
@@ -159,9 +140,6 @@ export const DEFAULT_COLLECTION_CATEGORIES: CategorySeed[] = [
   },
 ];
 
-// =====================
-// Garment Sub-Categories
-// =====================
 
 export const DEFAULT_SUB_CATEGORIES: Record<string, SubCategorySeed[]> = {
   'dresses-gowns': [
@@ -599,9 +577,6 @@ export const DEFAULT_SUB_CATEGORIES: Record<string, SubCategorySeed[]> = {
   ],
 };
 
-// =====================
-// Discovery Filter Dimensions
-// =====================
 
 export const DEFAULT_FILTER_DIMENSIONS: FilterDimensionSeed[] = [
   {
@@ -754,12 +729,8 @@ export const DEFAULT_FILTER_DIMENSIONS: FilterDimensionSeed[] = [
   },
 ];
 
-// =====================
-// Filter -> Hashtag Suggestions
-// =====================
 
 export const FILTER_TAG_SUGGESTIONS: Record<string, string[]> = {
-  // Style
   'casual-streetwear': ['streetwear', 'casual-style', 'daily-fit'],
   'formal-corporate': ['office-style', 'corporate-style', 'workwear'],
   'evening-luxury': ['eveningwear', 'luxury-style', 'glamour'],
@@ -770,7 +741,6 @@ export const FILTER_TAG_SUGGESTIONS: Record<string, string[]> = {
   'vintage-retro': ['vintage-style', 'retro-fashion'],
   contemporary: ['modern-fashion', 'contemporary-style'],
 
-  // Heritage and fabric
   'african-cultural': [
     'african-fashion',
     'cultural-fashion',
@@ -808,7 +778,6 @@ export const FILTER_TAG_SUGGESTIONS: Record<string, string[]> = {
   satin: ['satin-style', 'eveningwear'],
   organza: ['organza-style', 'statement-piece'],
 
-  // Occasion
   everyday: ['everyday-style', 'daily-wear', 'comfortable'],
   'office-work': ['office-style', 'work-outfit', 'corporate'],
   wedding: ['wedding-guest', 'bridal', 'aso-ebi'],
@@ -823,7 +792,6 @@ export const FILTER_TAG_SUGGESTIONS: Record<string, string[]> = {
   'naming-ceremony': ['naming-ceremony', 'traditional-wear'],
   'traditional-ceremony': ['traditional-ceremony', 'cultural-fashion'],
 
-  // Color and fit
   black: ['black-style', 'classic-look'],
   white: ['white-style', 'clean-look'],
   neutral: ['neutral-style', 'minimalist-fashion'],
@@ -849,9 +817,6 @@ export const FILTER_TAG_SUGGESTIONS: Record<string, string[]> = {
   relaxed: ['relaxed-fit', 'comfortable'],
 };
 
-// =====================
-// Legacy slugs for deactivation only
-// =====================
 
 export const LEGACY_CATEGORY_SLUGS = [
   'womens-wear',

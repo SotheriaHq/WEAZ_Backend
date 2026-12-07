@@ -1,16 +1,3 @@
-/**
- * audit-enum-values.js
- *
- * Run this before adding enum constraints to the schema.
- * It tells you every distinct value currently stored in fields
- * that are about to become enums.
- *
- * HOW TO RUN (from inside the bthreadly/ folder):
- *   node scripts/audit-enum-values.js
- *
- * OUTPUT: prints a JSON summary to the terminal.
- * Share the output with the engineer writing the migration.
- */
 
 'use strict';
 

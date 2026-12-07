@@ -34,7 +34,6 @@ export class MarketIntelligenceScheduler implements OnApplicationBootstrap {
   }
 
   async sync(): Promise<void> {
-    // Optional feature rollback never removes privacy or price maintenance.
     const config = marketIntelligenceConfig();
     if (config.activationBlocked)
       this.logger.error(
@@ -64,7 +63,6 @@ export class MarketIntelligenceScheduler implements OnApplicationBootstrap {
         schedule: { every: 3_600_000 },
       },
     ];
-    // Colons are scheduler IDs, not custom BullMQ job IDs.
     for (const { name, enabled, schedule } of schedules) {
       if (!enabled) {
         await this.queue.removeJobScheduler(name);
@@ -81,7 +79,6 @@ export class MarketIntelligenceScheduler implements OnApplicationBootstrap {
         },
       });
     }
-    // Privacy recovery starts at boot; it does not wait for the next cron tick.
     await this.queue.add(
       jobs.privacy,
       {},
@@ -126,7 +123,6 @@ export class MarketIntelligenceProcessor extends WorkerHost {
       const { value, vocabulary, asOf } =
         await this.service.computeDefaultFacets();
       let bytes = await this.defaultFacets.write(value, asOf);
-      // Filtered facet reads use these instead of rebuilding them live.
       if (vocabulary)
         bytes += await this.defaultFacets.writeVocabulary(vocabulary, asOf);
       return { status: 'completed', bytes, ms: Date.now() - started };
@@ -167,7 +163,6 @@ export class MarketIntelligenceProcessor extends WorkerHost {
               products: (result as MarketIntelligenceResult).products,
             }),
           );
-        // No partial refresh publishes. This copies the committed live generation.
         if ((result as { status: string }).status === 'completed') {
           const snapshot = await this.service.publishSnapshot();
           result = {
@@ -184,8 +179,6 @@ export class MarketIntelligenceProcessor extends WorkerHost {
               }),
             );
         }
-        // WP11b taste profiles ride the same 15-minute job (no new schedule)
-        // and only in R2. A failure here never fails the feature refresh.
         if (marketActivationState().personal) {
           try {
             result = {
@@ -202,8 +195,6 @@ export class MarketIntelligenceProcessor extends WorkerHost {
             result = { ...(result as object), affinity: { status: 'failed' } };
           }
         }
-        // WP12 per-state picks: same job, rebuilt at most hourly, only when
-        // MARKET_REGIONAL_V1 is on in R2.
         if (marketActivationState().regional) {
           try {
             result = {
@@ -229,8 +220,6 @@ export class MarketIntelligenceProcessor extends WorkerHost {
         break;
       case jobs.price:
         result = await this.service.sweepPrices();
-        // WP08 rides the same 10-minute job (no new schedule). A failure here
-        // never fails the sweep; the API then reads facet counts live.
         result = {
           ...(result as object),
           defaultFacets: await this.refreshDefaultFacets(),
@@ -240,7 +229,6 @@ export class MarketIntelligenceProcessor extends WorkerHost {
       case jobs.retention: {
         const privacy = await this.service.cleanupPrivacy();
         result = privacy;
-        // Housekeeping remains active even while optional feature production is off.
         const cleanupDeadline = Date.now() + 10_000;
         for (
           let chunk = 0;
@@ -249,7 +237,6 @@ export class MarketIntelligenceProcessor extends WorkerHost {
         ) {
           if ((await this.service.cleanupEpochs()).status !== 'backlog') break;
         }
-        // The status record is written; fail the job so retries and alerts see it.
         if (privacy.status === 'failed')
           throw new Error(
             'Market privacy cleanup failed for: ' +

@@ -117,8 +117,6 @@ export class PaymentOpsCronService {
         );
       }
 
-      // Same checkout-recovery pass: stock held by checkouts that can no
-      // longer be paid. Its own failure must not hide the finalize result.
       let stranded = { scanned: 0, released: 0, expired: 0, failed: 0 };
       try {
         const recovered =

@@ -16,7 +16,6 @@ describe('AdminPayoutsWebhookController', () => {
   });
 
   it('answers 410 with the canonical URL and processes nothing, even with the retired flag set', () => {
-    // The old flag no longer exists; setting it must not bring forwarding back.
     process.env.PAYMENT_LEGACY_PAYSTACK_WEBHOOK_ALIASES_ENABLED = 'true';
     const controller = new AdminPayoutsWebhookController();
 

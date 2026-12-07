@@ -70,7 +70,6 @@ export class AdminEmailChangeService {
     if (taken)
       throw new BadRequestException('That email address is already in use');
 
-    // Cancel any prior pending request for this admin
     await (this.prisma as any).adminEmailChangeRequest.updateMany({
       where: {
         adminId,
@@ -146,7 +145,6 @@ export class AdminEmailChangeService {
       },
     });
 
-    // Notify all SuperAdmins about the pending request
     const superAdmins = await this.prisma.user.findMany({
       where: { role: 'SuperAdmin' },
       select: { id: true },
@@ -247,7 +245,6 @@ export class AdminEmailChangeService {
       throw new BadRequestException('Request is no longer pending approval');
     }
 
-    // Check new email still available
     const taken = await (this.prisma as any).user.findFirst({
       where: {
         OR: [{ email: request.newEmail }, { pendingEmail: request.newEmail }],
@@ -261,7 +258,6 @@ export class AdminEmailChangeService {
       );
     }
 
-    // Update the admin's email
     await this.prisma.$transaction([
       (this.prisma as any).user.update({
         where: { id: request.adminId },

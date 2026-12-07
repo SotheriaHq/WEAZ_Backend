@@ -604,8 +604,6 @@ export class BagEligibilityService {
     sourceId: string,
     userId?: string,
   ): Promise<BagReadinessContract> {
-    // Resolve either a legacy collection id or an explicit Design domain id.
-    // Feed cards may pass designId when legacyCollectionId is absent.
     let design = await this.prisma.collection.findFirst({
       where: {
         id: sourceId,
@@ -630,7 +628,6 @@ export class BagEligibilityService {
       });
     }
 
-    // A design's id is its collection id; configs are keyed by that id.
     const configSourceIds = Array.from(
       new Set(
         [sourceId, design.id].filter((value): value is string =>
@@ -1003,11 +1000,6 @@ export class BagEligibilityService {
     );
   }
 
-  /**
-   * The bag shows the price checkout will charge. A sale only counts when it
-   * is above zero, below the list price and inside its window, which is the
-   * canonical rule in `resolveProductPrice`.
-   */
   private effectiveProductPrice(product: any): number {
     const resolved = resolveProductPrice({
       price: product.price ?? 0,

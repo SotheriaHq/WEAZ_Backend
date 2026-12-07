@@ -2,9 +2,6 @@ import { Prisma } from '@prisma/client';
 import { loadPublicFeaturedSummaries } from './public-featured-summary.util';
 import { AdminFeaturedService } from './admin-featured.service';
 
-// OD-E1 (owner decision, 3 December): Market reads require an owner in good
-// standing (ACTIVE, or SUSPENDED by the automatic login lockout), not a strict
-// ACTIVE. Admin suspension and deactivation stay excluded.
 const OWNER_IN_GOOD_STANDING = {
   OR: [
     { status: 'ACTIVE' },

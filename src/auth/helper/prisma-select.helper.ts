@@ -64,17 +64,6 @@ export const authUserSelect = Prisma.validator<Prisma.UserSelect>()({
     select: canonicalUserProfileSelect,
   },
 });
-/**
- * The minimum a JWT needs. `buildAuthTokenPayload` reads eight scalars plus the
- * admin permission codes; the session guards on refresh read `status`, `role`
- * and `mustResetPassword`. Nothing else.
- *
- * `authUserSelect` — brand profile, brand memberships with their brand joins,
- * user profile with both image-file joins — is the shape of a LOGIN RESPONSE.
- * Using it to mint a token made every refresh (once per client per 15 minutes,
- * the highest-volume authenticated call there is) pay for five joins whose
- * result was thrown away.
- */
 export const authTokenClaimsSelect = Prisma.validator<Prisma.UserSelect>()({
   id: true,
   username: true,
@@ -243,10 +232,6 @@ export const toAuthUsersResponse = (
 export const buildAuthTokenPayload = (
   user: AuthUser | AuthTokenClaimsUser,
 ): AuthJwtClaims => {
-  // Read the two name fields directly rather than through
-  // `resolveRequiredProfileField`, whose parameter type demands the full
-  // profile projection. The claims-only select carries just these two, which is
-  // the entire point of it.
   const base: AuthJwtClaims = {
     sub: user.id,
     username: user.username,
@@ -258,7 +243,6 @@ export const buildAuthTokenPayload = (
     authVersion: user.authVersion ?? 0,
   };
 
-  // Embed admin permissions in JWT for zero-DB-query guard checks
   if (user.role === 'SuperAdmin' || user.role === 'Admin') {
     base.permissions =
       user.adminPermissionGrants?.map((grant) => grant.permissionCode) ?? [];

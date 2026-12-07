@@ -1,7 +1,6 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
--- AlterTable
 ALTER TABLE "MarketSectionConfig" ADD COLUMN     "draftDefinition" JSONB,
 ADD COLUMN     "draftRevision" INTEGER NOT NULL DEFAULT 0,
 ADD COLUMN     "endsAt" TIMESTAMPTZ(3),
@@ -10,7 +9,6 @@ ADD COLUMN     "spec" JSONB,
 ADD COLUMN     "specVersion" INTEGER NOT NULL DEFAULT 0,
 ADD COLUMN     "startsAt" TIMESTAMPTZ(3);
 
--- CreateTable
 CREATE TABLE "MarketSectionConfigVersion" (
     "id" UUID NOT NULL,
     "configId" UUID NOT NULL,
@@ -27,25 +25,18 @@ CREATE TABLE "MarketSectionConfigVersion" (
     CONSTRAINT "MarketSectionConfigVersion_pkey" PRIMARY KEY ("id")
 );
 
--- CreateIndex
 CREATE INDEX "MarketSectionConfigVersion_publishedById_idx" ON "MarketSectionConfigVersion"("publishedById");
 
--- CreateIndex
 CREATE UNIQUE INDEX "MarketSectionConfigVersion_configId_version_key" ON "MarketSectionConfigVersion"("configId", "version");
 
--- CreateIndex
 CREATE UNIQUE INDEX "MarketSectionConfigVersion_configId_id_key" ON "MarketSectionConfigVersion"("configId", "id");
 
--- AddForeignKey
 ALTER TABLE "MarketSectionConfig" ADD CONSTRAINT "MarketSectionConfig__id_publishedVersionId_fkey" FOREIGN KEY ("_id", "publishedVersionId") REFERENCES "MarketSectionConfigVersion"("configId", "id") ON DELETE NO ACTION ON UPDATE NO ACTION;
 
--- AddForeignKey
 ALTER TABLE "MarketSectionConfigVersion" ADD CONSTRAINT "MarketSectionConfigVersion_configId_fkey" FOREIGN KEY ("configId") REFERENCES "MarketSectionConfig"("_id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "MarketSectionConfigVersion" ADD CONSTRAINT "MarketSectionConfigVersion_publishedById_fkey" FOREIGN KEY ("publishedById") REFERENCES "User"("_id") ON DELETE SET NULL ON UPDATE CASCADE;
 
--- Only small, structured definitions belong in this configuration history.
 ALTER TABLE "MarketSectionConfig" ADD CONSTRAINT market_section_draft_check CHECK (
   "draftRevision">=0 AND "specVersion">=0
   AND ("draftDefinition" IS NULL OR (
@@ -65,8 +56,6 @@ ALTER TABLE "MarketSectionConfigVersion" ADD CONSTRAINT market_section_version_s
   AND octet_length(spec::text)+octet_length(presentation::text)<=65536
   AND isfinite("publishedAt") AND length(trim(reason))>0);
 
--- Exact published projection, including presentation; independent draft saves
--- may never leak a new title, audience, order or schedule into the live facade.
 CREATE FUNCTION wiez_market_section_presentation(section "MarketSectionConfig")
 RETURNS jsonb LANGUAGE sql STABLE PARALLEL SAFE AS $$
   SELECT jsonb_build_object(
@@ -136,7 +125,6 @@ BEGIN
   IF TG_OP='DELETE' THEN
     RAISE EXCEPTION 'Published section history cannot be deleted' USING ERRCODE='23514';
   ELSIF TG_OP='UPDATE' THEN
-    -- Account erasure deidentifies the author without rewriting the definition.
     IF NEW."publishedById" IS NULL
       AND (to_jsonb(NEW)-'publishedById')=(to_jsonb(OLD)-'publishedById') THEN RETURN NEW; END IF;
     RAISE EXCEPTION 'Published section versions are immutable' USING ERRCODE='23514';

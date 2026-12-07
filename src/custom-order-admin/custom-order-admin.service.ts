@@ -253,7 +253,6 @@ export class CustomOrderAdminService {
     };
   }
 
-  /** Columns the admin table needs — never pull measurement/price JSON blobs. */
   private static readonly LIST_SELECT = {
     id: true,
     brandId: true,
@@ -277,15 +276,6 @@ export class CustomOrderAdminService {
     adminAttentionReason: true,
     anonymizedAt: true,
     brand: { select: { id: true, name: true, ownerId: true } },
-    /**
-     * Open disputes on the row, so the table can tag one.
-     *
-     * The status column is NOT enough. A delay dispute deliberately leaves the
-     * order's status alone — the maker keeps making — so an order can be in
-     * dispute while reading IN_PRODUCTION, and the admin table showed nothing
-     * at all. Filtering by the DISPUTED status finds only the subset that
-     * happens to change status.
-     */
     disputes: {
       where: {
         status: {
@@ -307,7 +297,6 @@ export class CustomOrderAdminService {
       ...(query.queueLane ? { lane: query.queueLane } : {}),
       ...(query.cancelled === true ? { cancelledAt: { not: null } } : query.cancelled === false ? { cancelledAt: null } : {}),
       ...(query.status ? { status: query.status } : {}),
-      // Any order carrying a live dispute, regardless of what its status says.
       ...(query.disputed
         ? {
             disputes: {
@@ -329,13 +318,10 @@ export class CustomOrderAdminService {
       ...this.buildAdminListSearchWhere(query.q),
     };
 
-    // Attention filter is server-side so the dashboard deep-link never lands on
-    // an empty page-1 while older flagged orders sit on later pages.
     let where: Prisma.CustomOrderWhereInput = attentionOnly
       ? adminAttentionActiveWhere(baseWhere)
       : baseWhere;
 
-    // Keyset pagination (preferred over deep OFFSET for large queues).
     if (cursorPayload) {
       where = {
         AND: [where, this.buildListCursorWhere(cursorPayload, sort)],
@@ -344,17 +330,13 @@ export class CustomOrderAdminService {
 
     const orderBy = this.buildAdminListOrderBy(sort);
     const attentionWhere = adminAttentionActiveWhere(baseWhere);
-    // Counts ignore the cursor so the footer total stays stable across pages.
     const fullFilterWhere = attentionOnly ? attentionWhere : baseWhere;
 
-    // Read-only: Promise.all (no interactive transaction). When attentionOnly,
-    // total === attentionTotal so we only count once.
     const [rawItems, total, attentionTotalMaybe] = await Promise.all([
       this.prisma.customOrder.findMany({
         where,
         select: CustomOrderAdminService.LIST_SELECT,
         orderBy,
-        // Cursor mode: no skip. Page mode: OFFSET (fine for shallow pages).
         ...(cursorPayload ? {} : { skip: (page - 1) * take }),
         take: take + 1, // one extra row to detect next page
       }),
@@ -380,8 +362,6 @@ export class CustomOrderAdminService {
           })
         : null;
 
-    // Resolve real content titles (e.g. "Yello") for rows whose snapshot is the
-    // generic "Custom order configuration" — same hydration the buyer/brand use.
     const hydratedItems =
       await this.customOrdersService.hydrateAdminOrderSnapshots(pageItems);
     const queues = this.queue ? await this.queue.present(hydratedItems.map(item => item.id)) : {};
@@ -400,12 +380,6 @@ export class CustomOrderAdminService {
     };
   }
 
-  /**
-   * Restricted search: prefer indexed exact/prefix paths over ILIKE %term%.
-   * - Full UUID → exact id (PK lookup)
-   * - Else → prefix match on title/brand (startsWith), capped length
-   *   (UUID columns cannot use string startsWith filters in Prisma)
-   */
   private buildAdminListSearchWhere(
     rawQ?: string,
   ): Prisma.CustomOrderWhereInput {
@@ -420,7 +394,6 @@ export class CustomOrderAdminService {
       return { id: q };
     }
 
-    // Prefix-only (not contains) — avoids leading-wildcard seq scans.
     return {
       OR: [
         { sourceTitleSnapshot: { startsWith: q, mode: 'insensitive' } },
@@ -438,7 +411,6 @@ export class CustomOrderAdminService {
       case 'newest':
         return [{ createdAt: 'desc' }, { id: 'desc' }];
       case 'amount':
-        // Grand total lives in buyerPriceSummaryJson — no scalar column.
         return [{ createdAt: 'desc' }, { id: 'desc' }];
       case 'attention':
       default:
@@ -529,9 +501,6 @@ export class CustomOrderAdminService {
       };
     }
 
-    // attention: flagged first (non-null desc), then nulls, then createdAt desc.
-    // After a flagged row: later flags by attentionAt, then unflagged.
-    // After an unflagged row: only older unflagged by createdAt.
     if (cursor.attentionAt) {
       return {
         OR: [
@@ -1450,9 +1419,6 @@ export class CustomOrderAdminService {
   }
 
   async getOrder(id: string) {
-    // The attempts are keyed by customOrderId, so they do not need the order
-    // row first — issuing both together keeps the detail page at one round trip
-    // instead of two sequential ones.
     const [order, paymentAttempts] = await Promise.all([
       this.prisma.customOrder.findUnique({
         where: { id },
@@ -1461,10 +1427,7 @@ export class CustomOrderAdminService {
       this.prisma.paymentAttempt.findMany({
         where: { customOrderId: id },
         orderBy: { createdAt: 'desc' },
-        // Capped: an admin needs the money trail, not an unbounded history.
         take: 10,
-        // Never the request/response snapshots — they carry provider payloads
-        // this screen has no use for.
         select: {
           id: true,
           reference: true,
@@ -1483,7 +1446,6 @@ export class CustomOrderAdminService {
       throw new NotFoundException('Custom order not found');
     }
 
-    // Resolve the real content title when the stored snapshot is generic.
     const hydrated = await this.customOrdersService.hydrateAdminOrderSnapshot(order);
 
     return {
@@ -1493,13 +1455,6 @@ export class CustomOrderAdminService {
     };
   }
 
-  /**
-   * Map the raw custom order into the structured detail the admin UI expects
-   * (nested `source`, parsed `buyerPriceSummary`, decoded JSON breakdowns) plus
-   * the sticky admin-attention signal. Previously the endpoint returned the raw
-   * Prisma row, so the detail screen showed "Source type: Unknown" / "No
-   * breakdown available" and a generic title.
-   */
   private mapAdminOrderDetail(order: any, paymentAttempts: any[] = []) {
     const asRecord = (value: unknown): Record<string, unknown> =>
       value && typeof value === 'object' && !Array.isArray(value)
@@ -1563,8 +1518,6 @@ export class CustomOrderAdminService {
       retentionHoldUntil: order.retentionHoldUntil,
       retentionHoldSetById: order.retentionHoldSetById,
       retentionHoldSetAt: order.retentionHoldSetAt,
-      // Sticky admin-attention signal (drives the detail-page danger banner).
-      // Suppress on terminal/anonymized rows (same rule as list + dashboard).
       adminAttentionRequiredAt:
         order.anonymizedAt != null ||
         TERMINAL_CUSTOM_ORDER_STATUSES.includes(order.status)
@@ -1579,8 +1532,6 @@ export class CustomOrderAdminService {
       buyerId: order.buyerId,
       buyer: this.mapDetailBuyer(order),
       payment: this.mapDetailPayment(order, paymentAttempts),
-      // What the brand promised before any extension moved it, so an admin can
-      // answer "was this late?" without reconstructing it from the timeline.
       originalPromisedProductionAt: order.originalPromisedProductionAt ?? null,
       originalPromisedDispatchAt: order.originalPromisedDispatchAt ?? null,
       originalPromisedDeliveryAt: order.originalPromisedDeliveryAt ?? null,
@@ -1618,9 +1569,6 @@ export class CustomOrderAdminService {
         issueReportedAt: order.issueReportedAt,
         buyerAcceptedAt: order.buyerAcceptedAt,
         completedAt: order.completedAt,
-        // What the admin actually asked for: when is this expected to be DONE.
-        // Once it is finished the answer is the real completion date, not the
-        // promise that is now in the past.
         expectedConclusionAt:
           order.completedAt ??
           order.buyerAcceptanceWindowEndsAt ??
@@ -1635,10 +1583,6 @@ export class CustomOrderAdminService {
         deliveryMaxDays: order.deliveryMaxDaysSnapshot ?? null,
         rushSelected: Boolean(order.rushSelected),
       },
-      // Every technical id this order hangs off, in ONE place. They used to
-      // reach the screen scattered through the raw pricing JSON, where a chart
-      // version uuid sat beside a money line as if they were the same kind of
-      // fact.
       references: {
         orderId: order.id,
         checkoutSessionId: order.unifiedCheckoutSessionId ?? null,
@@ -1663,19 +1607,6 @@ export class CustomOrderAdminService {
     };
   }
 
-  /**
-   * Who placed this order, as an admin needs to read it.
-   *
-   * Two sources exist and they disagree: the ACCOUNT (profile + email, current)
-   * and the CONTACT SNAPSHOT the shopper typed at checkout (historical, and the
-   * only thing the list endpoint has ever shown). The account wins for identity
-   * because it is the row an admin can act on; the snapshot is returned beside
-   * it, unmerged, because a delivery phone that differs from the profile phone
-   * is information, not noise.
-   *
-   * Anonymized orders keep `buyerId` but the profile is gone — the caller gets
-   * nulls and the screen says so, rather than inventing "Customer".
-   */
   private mapDetailBuyer(order: any) {
     const contact =
       order.contactInfoJson &&
@@ -1711,7 +1642,6 @@ export class CustomOrderAdminService {
 
     return {
       id: buyer?.id ?? order.buyerId ?? null,
-      // Account name first, checkout name second — never a hardcoded fallback.
       name: accountName || snapshot.name,
       username: buyer?.username ?? null,
       email: buyer?.email ?? snapshot.email,
@@ -1730,18 +1660,10 @@ export class CustomOrderAdminService {
       joinedAt: buyer?.createdAt ?? null,
       profileImage: profileImage.url ?? null,
       profileImageId: profileImage.fileId ?? null,
-      /** Exactly what the shopper typed at checkout, for the delivery contact. */
       checkoutContact: snapshot,
     };
   }
 
-  /**
-   * The money side as a transaction, not as two enum columns.
-   *
-   * `paymentStatus` alone never answered "when was this posted and did it go
-   * through" — that lives on PaymentAttempt. The newest attempt is the headline;
-   * the rest stay as a list so a retried card is visible instead of implied.
-   */
   private mapDetailPayment(order: any, paymentAttempts: any[]) {
     const attempts = (Array.isArray(paymentAttempts) ? paymentAttempts : []).map(
       (attempt) => ({
@@ -1758,8 +1680,6 @@ export class CustomOrderAdminService {
       }),
     );
     const latest = attempts[0] ?? null;
-    // Confirmation is the date money actually moved; attempts are newest-first
-    // so the first confirmed one is the successful charge.
     const confirmed = attempts.find((attempt) => attempt.confirmedAt != null) ?? null;
 
     return {
@@ -1769,9 +1689,7 @@ export class CustomOrderAdminService {
       provider: latest?.provider ?? null,
       amount: confirmed?.amount ?? latest?.amount ?? null,
       currency: confirmed?.currency ?? latest?.currency ?? order.currency ?? 'NGN',
-      /** When the transaction was first posted (the attempt was opened). */
       postedAt: attempts.length > 0 ? attempts[attempts.length - 1].createdAt : null,
-      /** When it actually cleared. Null means it never did. */
       confirmedAt: confirmed?.confirmedAt ?? null,
       lastVerifiedAt: latest?.lastVerifiedAt ?? null,
       failureMessage: latest?.failureMessage ?? null,
@@ -2019,8 +1937,6 @@ export class CustomOrderAdminService {
     const awaitingSettlement: Array<{ brandId: string; currency: string; amount: number }> = [];
     for (const group of grouped.values()) {
       if (group.currency !== BRAND_SETTLEMENT_CURRENCY) {
-        // Brands are paid in NGN at the original payment rate; an earning
-        // recorded in another currency is never paid out at face value.
         awaitingSettlement.push({
           brandId: group.brandId,
           currency: group.currency,
@@ -2064,19 +1980,6 @@ export class CustomOrderAdminService {
           }
           await assertNoPaystackDisputeForReference(tx, orderRow.paymentReference);
         }
-        /*
-          Debt comes off the top, before anything becomes payable.
-
-          This is the "deducted from subsequent orders" half of the refund
-          policy: ARU pays a refunded shopper immediately, the brand carries
-          the shortfall, and the brand's next earnings settle it — oldest debt
-          first. The brand's position already counts these eligible earnings,
-          so the payout is capped at that position: what the brand is ACTUALLY
-          owed, and an approver is never looking at a figure about to change.
-
-          A batch fully consumed by debt creates no payout at all; a zero-value
-          payout row is a thing somebody has to explain.
-        */
         const { payable, withheld } = await this.brandBalance.payableFromRelease(
           tx,
           { brandId: group.brandId, amount: group.totalAmount.toFixed(2), currency: group.currency },
@@ -2109,12 +2012,6 @@ export class CustomOrderAdminService {
             remaining > 0
               ? { payoutId }
               : {
-                  /*
-                    Fully consumed by debt. The allocation is settled — the money
-                    went to the platform rather than to the brand — so it is
-                    closed out here. Leaving it PAYOUT_ELIGIBLE would hand the
-                    same earnings to the next sweep and pay the debt down twice.
-                  */
                   status: CustomOrderLedgerAllocationStatus.PAID_OUT,
                   paidOutAt: now,
                 },
@@ -2137,7 +2034,6 @@ export class CustomOrderAdminService {
               payoutId: remaining > 0 ? payoutId : null,
               allocationCount: group.allocationIds.length,
               queuedNetAmount: Number(group.totalAmount.toFixed(2)),
-              // What the brand actually receives, and what went to its debt.
               appliedToDebt: withheld.toNumber(),
               payableAmount: remaining,
             } as Prisma.InputJsonValue,
@@ -2152,7 +2048,6 @@ export class CustomOrderAdminService {
       releasedBatches += 1;
     }
 
-    // Releasing payouts is the exact action that resolves PAYOUT_RELEASE_ELIGIBLE.
     const releasedOrderIds = Array.from(
       new Set(allocations.map((item) => item.customOrderId)),
     );
@@ -2174,9 +2069,7 @@ export class CustomOrderAdminService {
           (sum, item) => sum + Number(item.netBrandAmount ?? 0),
           0,
         ),
-        // How much of that never reached a brand because it settled a debt.
         appliedToBrandDebt: recoveredTotal.toNumber(),
-        // Earnings in another currency stay eligible until settled in NGN.
         awaitingSettlementCurrency: awaitingSettlement,
       },
     };
@@ -2209,13 +2102,10 @@ export class CustomOrderAdminService {
       },
     });
 
-    // Only clear attention when the dispute is actually closed — assigning
-    // notes / changing assignee is not a resolution.
     if (isResolved) {
       await this.clearAdminAttention(dispute.customOrderId, adminUserId);
     }
 
-    // Surface the admin's dispute decision on the brand's order queue.
     await this.prisma.customOrder.update({
       where: { id: dispute.customOrderId },
       data: { brandAdminNoticeAt: new Date() },
@@ -2356,7 +2246,6 @@ export class CustomOrderAdminService {
     });
 
     await this.clearAdminAttention(order.id, adminUserId);
-    // Surface the reminder on the brand's order queue (read-only for the brand).
     await this.prisma.customOrder.update({
       where: { id: order.id },
       data: { brandAdminNoticeAt: new Date() },
@@ -2369,19 +2258,6 @@ export class CustomOrderAdminService {
     };
   }
 
-  /**
-   * Write privately to the shopper, the brand, or each of them.
-   *
-   * The brand has had a read-only notice channel since admin reminders shipped;
-   * the shopper had nothing, so the only way to reach them was the shared thread
-   * they share with the brand — which is the opposite of a private word. This
-   * gives both sides the same shape: an ADMIN-authored timeline event the
-   * recipient reads and acknowledges, and never replies to.
-   *
-   * `BOTH` sends the SAME sentence to each, which is correct for "we are looking
-   * into this" and wrong for anything negotiated — hence one call per audience
-   * when the wording needs to differ.
-   */
   async sendOrderNotice(
     id: string,
     dto: AdminCustomOrderNoticeDto,
@@ -2419,8 +2295,6 @@ export class CustomOrderAdminService {
         },
       });
 
-      // Raising the notice timestamp is what un-acknowledges the channel, so a
-      // new notice re-raises the badge even if the last one was already read.
       await tx.customOrder.update({
         where: { id },
         data: {
@@ -2469,14 +2343,6 @@ export class CustomOrderAdminService {
     };
   }
 
-  /**
-   * Close an intervention once an admin has actually steered the order.
-   *
-   * Separate from clearing the attention flag: attention says "look at this",
-   * the intervention says "somebody owns this until it is settled". Resolving it
-   * leaves any dispute exactly as it is — a dispute is closed on the dispute, not
-   * by walking away from the intervention.
-   */
   async resolveIntervention(
     id: string,
     dto: ResolveCustomOrderInterventionDto,
@@ -2553,11 +2419,8 @@ export class CustomOrderAdminService {
       },
     });
 
-    // flagRisk raises concern — it does NOT resolve admin attention. Keep (or
-    // set) the sticky flag so the order stays visible on the dashboard.
     await markAdminAttentionFlag(this.prisma, id, 'FLAG_RISK');
 
-    // Buyer-facing copy: never reuse admin-review "take action" language.
     const shortCode = id.slice(0, 8).toUpperCase();
     await this.sideEffects.enqueueNotification({
       customOrderId: id,
@@ -2819,8 +2682,6 @@ export class CustomOrderAdminService {
     const currency =
       typeof order.currency === 'string' && order.currency ? order.currency : 'NGN';
 
-    // Hide stale flags on terminal/anonymized rows so the table badge cannot
-    // disagree with the dashboard count (which excludes them at query time).
     const isTerminal =
       order.anonymizedAt != null ||
       TERMINAL_CUSTOM_ORDER_STATUSES.includes(order.status);
@@ -2845,8 +2706,6 @@ export class CustomOrderAdminService {
       createdAt: order.createdAt,
       updatedAt: order.updatedAt,
       currency,
-      // Surface the buyer's paid total + who placed it so the admin table shows
-      // real money and a named buyer instead of "NGN 0 / No email".
       buyerPriceSummary: {
         grandTotal: Number.isFinite(parsedTotal) ? parsedTotal : 0,
         currency,
@@ -2859,8 +2718,6 @@ export class CustomOrderAdminService {
         email: typeof contactInfo.email === 'string' ? contactInfo.email : null,
         phone: typeof contactInfo.phone === 'string' ? contactInfo.phone : null,
       },
-      // Sticky "needs attention" signal (set by cron/buyer events, cleared by
-      // resolving admin actions) powering the dashboard flag + row badge.
       adminAttentionRequiredAt: attentionAt,
       adminAttentionReason: attentionAt
         ? (order.adminAttentionReason ?? null)
@@ -2872,14 +2729,6 @@ export class CustomOrderAdminService {
             ownerId: order.brand.ownerId,
           }
         : undefined,
-      /**
-       * Live disputes on this row, so the table can tag one.
-       *
-       * Separate from `status` on purpose: a delay dispute leaves the order's
-       * status untouched so the maker keeps working, which means a disputed
-       * order routinely reads IN_PRODUCTION. Showing only the status badge hid
-       * exactly the cases an admin most needs to find.
-       */
       openDisputes: Array.isArray((order as { disputes?: unknown }).disputes)
         ? (
             order as unknown as {
@@ -2894,7 +2743,6 @@ export class CustomOrderAdminService {
             id: dispute.id,
             reasonType: dispute.reasonType,
             claimed: Boolean(dispute.claimedByAdminId),
-            // Unowned past its deadline — the row the queue is shouting about.
             overdue:
               !dispute.claimedByAdminId &&
               dispute.claimDueAt != null &&
@@ -2904,10 +2752,6 @@ export class CustomOrderAdminService {
     };
   }
 
-  /**
-   * Clear the sticky "needs admin attention" flag once an admin has taken a
-   * concrete resolving action. Idempotent; never fails the parent action.
-   */
   private async clearAdminAttention(
     customOrderId: string,
     adminUserId?: string,
@@ -2932,15 +2776,8 @@ export class CustomOrderAdminService {
   }
 
   private get detailInclude() {
-    // Cap history relations so long-lived orders don't get slower forever.
-    // Frontend uses ledgerAllocations from this payload (no second fetch).
     return {
       brand: { select: { id: true, name: true, ownerId: true } },
-      // The admin opening an order has to be able to say WHO placed it. The
-      // order only stores a contact snapshot, which is whatever the shopper
-      // typed at checkout and is absent on older rows — so read the account
-      // through the canonical profile select and keep the snapshot as the
-      // fallback, never the other way round.
       buyer: {
         select: {
           id: true,

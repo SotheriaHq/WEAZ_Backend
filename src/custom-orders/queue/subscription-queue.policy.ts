@@ -1,7 +1,3 @@
-/**
- * Rules for the subscription custom-order queue.
- * Amounts are integer kobo so the split cannot drift by a fraction of a naira.
- */
 
 export const QUEUE_WAIT_MS = 42 * 24 * 60 * 60 * 1000;
 export const RETAIN_CLOSE_MS = 12 * 60 * 60 * 1000;
@@ -31,14 +27,6 @@ export const SUBSCRIPTION_TIERS: readonly TierCapacity[] = [
   { key: 'IGWE', name: 'Igwe', monthlyPriceNgn: 50_000, maxActive: 6, maxInDelivery: 5, maxUpNext: 1, queueJumpAllowed: true },
 ];
 
-/**
- * A brand with no paid plan in force — never subscribed, lapsed, past due or
- * cancelled — is on the free plan: ONE Active custom order at a time (owner,
- * Nov 2026; it used to inherit Thread's two, with intake closed). Only the
- * Active seat was set; delivery follows the entry tier (Thread, two) and
- * there is no queue-jumping, whatever plan the brand last held. Capacity
- * campaigns do not apply to it; a per-brand admin override does.
- */
 export const FREE_PLAN_CAPACITY = {
   key: 'FREE',
   name: 'Free',
@@ -57,10 +45,6 @@ export function tierCapacity(key: TierKey): TierCapacity {
   return tier;
 }
 
-/**
- * Brand override wins. Otherwise the tier cap plus the live campaign delta.
- * The result is never negative. Delivery is not changed by the campaign.
- */
 export function effectiveActiveCap(input: {
   tier: TierKey;
   brandOverride: number | null;
@@ -78,11 +62,6 @@ export type QueueAdmission = {
   queueExpiresAt: Date | null;
 };
 
-/**
- * A free Active seat goes to the order already Up Next, not to a new arrival.
- * A new arrival becomes Up Next only when that seat is empty.
- * An Active seat with nobody waiting starts production immediately.
- */
 export function decideQueueAdmission(input: {
   activeCount: number;
   upNextCount: number;
@@ -108,7 +87,6 @@ export function isQueueHold(lane: OrderLane): boolean {
   return lane === 'PENDING' || lane === 'UP_NEXT';
 }
 
-/** Shopper pays 20% of the garment price. The platform keeps 10% of that fee. */
 export function splitJumpFee(garmentPriceKobo: number): {
   feeKobo: number;
   platformKobo: number;
@@ -124,10 +102,6 @@ export function splitJumpFee(garmentPriceKobo: number): {
   };
 }
 
-/**
- * Every pre-active cancellation withholds actual VAT and 10% of each of the
- * garment subtotal and jump fee. Delivery is refundable in full.
- */
 export function preActiveRefund(input: {
   captureKobo: number;
   garmentSubtotalKobo: number;
@@ -169,7 +143,6 @@ export function retainedExpiry(now: Date): Date {
   return new Date(now.getTime() + QUEUE_WAIT_MS);
 }
 
-/** Candidates arrive in FIFO order. Held orders never participate in promotion. */
 export function selectQueueCandidate<T extends { queuePriority: number; adminPromotionHeld?: boolean }>(rows: T[], priorityStreak: number): T | undefined {
   const eligible = rows.filter(row => !row.adminPromotionHeld);
   const ordinary = eligible.find(row => row.queuePriority === 0);
@@ -181,7 +154,6 @@ export function massCancelNeedsAttention(cancelledCount: number): boolean {
   return cancelledCount > MASS_CANCEL_LIMIT;
 }
 
-/** Warning copy. Placement is still allowed. Pending stays unlimited. */
 export function openOrderWarning(openCount: number, brandName: string): string | null {
   if (openCount <= 0) return null;
   const noun = openCount === 1 ? 'open custom order' : 'open custom orders';

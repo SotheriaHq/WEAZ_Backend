@@ -1,65 +1,3 @@
-/**
- * Runway feed ranking + rotation.
- *
- * WHY: a feed ordered purely by `updatedAt desc` shows every user the exact
- * same stack in the exact same order on every load. The product rule is:
- * users should not see the same content rendered the same way on every
- * login/refresh/re-route — the feed must stay MIXED while still favouring
- * quality and freshness.
- *
- * SCORING MODEL (metrics and rules)
- * ---------------------------------
- * Every candidate row gets a quality score in [0, ~1]:
- *
- *   recency    = exp(-ageDays / 5)                    // half-life ≈ 3.5 days
- *   engagement = log1p(3*comments + 2*threads + collabs + 0.2*views) / 8
- *                (log-scaled so large brands cannot monopolise the feed)
- *   richness   = min(mediaCount, 5) / 5               // multi-photo designs
- *
- *   score = 0.50*recency + 0.35*engagement + 0.15*richness
- *
- *   New-content floor: anything published/updated < 48h ago scores at least
- *   0.6 so fresh uploads circulate even with zero engagement (critical on
- *   young environments with little data).
- *
- * ROTATION RULE (never the same order twice)
- * ------------------------------------------
- * Efraimidis–Spirakis weighted sampling: each item's sort key is
- *   key = u^(1 / w)   with u = seededUnit(seed, id) ∈ (0, 1)
- * sorted descending. Higher-weighted items float toward the top ON AVERAGE,
- * but every new seed produces a different order. The seed is generated per
- * feed session and carried inside the pagination cursor, so page 2+ of the
- * same session recomputes the identical order (stable pagination), while a
- * fresh load (no cursor) gets a fresh seed → a freshly mixed feed.
- *
- * WHY `w` IS NOT THE RAW SCORE (2026-08-21)
- * -----------------------------------------
- * It used to be `key = u^(1 / max(score, 0.05))`, feeding the raw score
- * straight in as the weight — and that made the rotation cosmetic. The score
- * band runs from ~0.05 (old, unengaged) to 0.6+ (the new-content floor), so
- * the exponent ranged from 1.67 to 20. Expected key for a fresh item is
- * ~0.63; for a stale one, u^20, it is ~0.05. The probability that anything
- * else outranks the freshest item is then negligible, so on a young
- * catalogue — where only one or two designs are inside the 48h window — the
- * SAME design opened the feed on essentially every load. That is the
- * "same content first every restart, 95% of the time" report, and it is a
- * direct contradiction of the product rule at the top of this file.
- *
- * The weight is now an affine map of the score into a bounded band. The
- * max/min ratio (~3.4) is what decides how strongly quality dominates:
- * wide enough that good content still wins more often than not, narrow
- * enough that the seed actually decides the head of the feed. Expected keys
- * across the band are roughly 0.55 (best) → 0.26 (worst), so a strong item
- * is favoured by about 2:1 rather than 12:1.
- *
- * Tune ROTATION_WEIGHT_MIN/MAX to trade freshness against variety. Do NOT go
- * back to feeding the score in raw — that is what broke it.
- *
- * DIVERSITY RULE
- * --------------
- * After the weighted shuffle, a greedy pass avoids two consecutive cards
- * from the same brand whenever another brand's card is available to swap in.
- */
 
 export interface RankableFeedRow {
   id: string;
@@ -77,21 +15,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const NEW_CONTENT_WINDOW_MS = 48 * 60 * 60 * 1000;
 const NEW_CONTENT_SCORE_FLOOR = 0.6;
 
-/**
- * Sampling-weight band. See "WHY `w` IS NOT THE RAW SCORE" above.
- *
- * `w = MIN + (MAX - MIN) * score`, so score 0 → 0.35 and score 1 → 1.2.
- */
 const ROTATION_WEIGHT_MIN = 0.35;
 const ROTATION_WEIGHT_MAX = 1.2;
 
-/** Score → Efraimidis–Spirakis sampling weight, always > 0. */
 export function rotationWeightForScore(score: number): number {
   const clamped = Math.min(1, Math.max(0, Number.isFinite(score) ? score : 0));
   return ROTATION_WEIGHT_MIN + (ROTATION_WEIGHT_MAX - ROTATION_WEIGHT_MIN) * clamped;
 }
 
-/** Deterministic 32-bit FNV-1a hash of seed+id mapped to (0, 1). */
 export function seededUnit(seed: string, itemId: string): number {
   const input = `${seed}:${itemId}`;
   let hash = 0x811c9dc5;
@@ -99,7 +30,6 @@ export function seededUnit(seed: string, itemId: string): number {
     hash ^= input.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
-  // >>> 0 → uint32; keep strictly inside (0,1) so `u ** (1/w)` never hits 0.
   return ((hash >>> 0) + 0.5) / 4294967296.5;
 }
 
@@ -134,10 +64,6 @@ export function scoreFeedRow(row: RankableFeedRow, nowMs: number): number {
   return score;
 }
 
-/**
- * Deterministic (per seed) score-weighted shuffle with a brand-diversity
- * pass. The same (rows, seed) input always produces the same order.
- */
 export function rankFeedRows<T extends RankableFeedRow>(
   rows: T[],
   seed: string,
@@ -151,8 +77,6 @@ export function rankFeedRows<T extends RankableFeedRow>(
   }));
   keyed.sort((a, b) => b.key - a.key || (a.row.id < b.row.id ? -1 : 1));
 
-  // Greedy diversity: no two consecutive cards from the same brand when a
-  // different brand's card exists further down to swap forward.
   const ordered = keyed.map((entry) => entry.row);
   for (let i = 1; i < ordered.length; i += 1) {
     if (ordered[i].ownerId !== ordered[i - 1].ownerId) continue;
@@ -168,11 +92,6 @@ export function rankFeedRows<T extends RankableFeedRow>(
   return ordered;
 }
 
-// ---------------------------------------------------------------------------
-// Mixed-feed pagination cursor: `mix_<seed>_<offset>`. Opaque to clients —
-// they already echo `nextCursor` back verbatim. Legacy id-shaped cursors keep
-// hitting the old recency path for requests in flight across a deploy.
-// ---------------------------------------------------------------------------
 
 export const MIX_CURSOR_PREFIX = 'mix_';
 

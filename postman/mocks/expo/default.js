@@ -1,5 +1,3 @@
-// Local contract subset: https://docs.expo.dev/push-notifications/sending-notifications/
-// Synthetic messages only. This simulator does not contact Expo, FCM or APNs.
 const http = require('node:http');
 const { gunzipSync } = require('node:zlib');
 const { randomUUID } = require('node:crypto');
@@ -49,7 +47,6 @@ http
         return reply(res, 400, { errors: [{ message: 'Invalid JSON' }] });
       }
     };
-    // Support Postman interception and direct local execution of the same fixture.
     if (req.body !== undefined) return handle(req.body);
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));

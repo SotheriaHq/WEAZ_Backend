@@ -1,6 +1,5 @@
 BEGIN;
 
--- Preserve cancellation history while permitting independent, replay-safe dispute refunds.
 ALTER TABLE "CustomOrderQueueRefund" ADD COLUMN "requestKey" TEXT;
 ALTER TABLE "CustomOrderQueueRefund" ADD COLUMN "kind" TEXT NOT NULL DEFAULT 'CANCELLATION';
 UPDATE "CustomOrderQueueRefund" SET "requestKey" = 'custom-order:' || "customOrderId"::text || ':cancellation';

@@ -20,7 +20,6 @@ interface CurrentSource {
   readonly fileId: string | null;
 }
 
-/** Same bounded public media gateway as catalogue cards; no legacy upload queries. */
 export class MarketPipelineMediaResolver implements PipelineMediaResolver {
   constructor(
     private readonly media: Pick<MarketPublicMediaService, 'resolve'>,
@@ -49,7 +48,6 @@ export class MarketPipelineMediaResolver implements PipelineMediaResolver {
         : [];
     const resolved = await this.media.resolve<ReadonlySet<string>>(
       async () => {
-        // The read pool's sessions already limit each statement to 250 ms.
         const current = currentPipelineSourcesSql(capture);
         return {
           candidates: {
@@ -92,8 +90,6 @@ export class MarketPipelineMediaResolver implements PipelineMediaResolver {
                 productId: card.product.id,
               })),
               logos: cards.flatMap(logoOf),
-              // The guard joined this exact approved file to its public parent
-              // in the same statement; a replacement file is never granted.
               guardedFileIds: sources.flatMap((source) =>
                 source.entityType !== 'PRODUCT' &&
                 source.fileId &&

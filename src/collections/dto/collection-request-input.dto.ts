@@ -14,7 +14,6 @@ import {
 
 const INT4_MAX = 2_147_483_647;
 
-/** Stored in an integer column; the handler defaults it to 1. */
 export class CollectionCollabDto {
   @IsOptional()
   @IsInt()
@@ -23,10 +22,8 @@ export class CollectionCollabDto {
   weight?: number;
 }
 
-/** Owner decision (1 December): an invite link stays valid for at most 14 days. */
 export const COLLECTION_INVITE_MAX_TTL_SECONDS = 14 * 24 * 60 * 60;
 
-/** The service never issues a link shorter than a minute or longer than 14 days. */
 export class CollectionInviteLinkDto {
   @IsOptional()
   @IsInt()
@@ -35,7 +32,6 @@ export class CollectionInviteLinkDto {
   ttlSeconds?: number;
 }
 
-/** Same rule the service applies: up to 1000 one-based row numbers. */
 export class RetryBulkUploadRowsDto {
   @IsOptional()
   @IsArray()
@@ -68,7 +64,6 @@ export class DraftSessionDto {
   existingToken?: string;
 }
 
-/** Free text a person writes (reasons, notes, messages). */
 export class OptionalReasonDto {
   @IsOptional()
   @IsString()

@@ -1,6 +1,3 @@
-// Real PostgreSQL proof for cart/order discovery attribution: the server-side
-// resolver never produces a value the actual migration's checks reject, and the
-// checks do reject the raw hostile values the resolver drops.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -65,7 +62,6 @@ async function main() {
     created = true;
     await db.connect();
     connected = true;
-    // Only the tables the migration alters; the migration file runs unchanged.
     await db.query(`SET statement_timeout='30s';
       CREATE TABLE "UserProfile" ("_id" uuid PRIMARY KEY);
       CREATE TABLE "OrderItem" ("_id" uuid PRIMARY KEY);
@@ -107,7 +103,6 @@ async function main() {
     });
     checks += 4;
 
-    // The database refuses what the resolver drops, so the guard is real.
     const rejected = [
       ['CartItem', 'Hot Right Now', null],
       ['CartItem', null, 4],

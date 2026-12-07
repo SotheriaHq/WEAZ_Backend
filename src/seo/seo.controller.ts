@@ -38,9 +38,6 @@ export class SeoController {
   @Header('Content-Type', 'text/html; charset=utf-8')
   async renderBotHtml(@Query('path') path: string | undefined, @Res() res: Response) {
     const meta = await this.seoService.resolvePageMeta(path ?? '/');
-    // The page is served from the API origin, which holds the session
-    // cookies, and carries brand-written text. It needs no script, style or
-    // frame, so forbid them all: the JSON-LD block is data and is not executed.
     res.setHeader('Content-Security-Policy', BOT_HTML_CONTENT_SECURITY_POLICY);
     res.status(meta.httpStatus).type('html').send(this.seoService.buildBotHtml(meta));
   }

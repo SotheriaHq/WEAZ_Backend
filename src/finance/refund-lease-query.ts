@@ -38,7 +38,6 @@ export function loadDueRefunds(
   `);
 }
 
-/** Caller holds a freshly checked lease/row lock; retain it through apply(). */
 export async function linkRefundProvider(
   db: Db,
   id: string,
@@ -46,9 +45,6 @@ export async function linkRefundProvider(
   pollMs: number,
   table: RefundTable = 'StandardOrderRefund',
 ) {
-  // Reserve the provider's identity across both refund families before linking.
-  // Two statements are intentional: after ON CONFLICT waits, READ COMMITTED
-  // must see the winner's committed identity in a fresh statement snapshot.
   const standard = table === 'StandardOrderRefund';
   await db.$executeRaw(Prisma.sql`
     INSERT INTO "ProviderRefundIdentity"(origin,provider,"providerRefundId","paymentAttemptId","standardRefundId","customRefundId")
@@ -75,7 +71,6 @@ export async function linkRefundProvider(
   `);
 }
 
-/** Freeze automatic retries before an administrator contacts the provider. */
 export function claimRefundReconciliation(
   db: Db,
   id: string,
@@ -95,7 +90,6 @@ export function claimRefundReconciliation(
   `);
 }
 
-/** Caller holds a freshly checked lease/row lock. */
 export function scheduleRefundRetry(
   db: Db,
   id: string,
@@ -151,7 +145,6 @@ export function claimRefundPoll(
   `);
 }
 
-/** Unknown submissions are looked up by one new owner, never sent again. */
 export function claimRefundResolution(
   db: Db,
   id: string,
@@ -170,7 +163,6 @@ export function claimRefundResolution(
   `);
 }
 
-/** Call only AFTER acquiring the row lock, so clock/owner are fresh after waits. */
 export async function ownsRefundLease(
   db: Db,
   id: string,

@@ -103,17 +103,12 @@ export class HelperService {
     return `${fileType}/${userId}/${timestamp}-${fileId}.${extension}`;
   }
 
-  /**
-   * Delegate presign creation to UploadService.
-   * Returns the same shape as UploadService.createPresignedUpload
-   */
   public async createPresignedUrl(
     userId: string,
     originalName: string,
     fileType: FileType,
     options?: { collectionId?: string; orderIndex?: number },
   ) {
-    // UploadService will create a presigned DB entry and return url/fields
     return this.uploadService.createPresignedUpload(
       userId,
       originalName,
@@ -123,25 +118,10 @@ export class HelperService {
     );
   }
 
-  /**
-   * Verify S3 object existence via UploadService
-   */
   public async verifyS3Object(s3Key: string): Promise<boolean> {
     return this.uploadService.verifyObjectExists(s3Key);
   }
 
-  /**
-   * Pseudonymise an IP address.
-   *
-   * This was `Buffer.from(ip).toString('base64')` — an encoding, not a hash.
-   * Anyone with read access to a stored value could decode the address in one
-   * step, which is exactly what an IP hash exists to prevent.
-   *
-   * Keyed HMAC rather than a bare digest, because the IPv4 space is small
-   * enough to enumerate: an unkeyed SHA-256 of an address is reversible by
-   * brute force in seconds. Returns null when no pepper is configured rather
-   * than falling back to something guessable.
-   */
   public hashIP(ip: string): string | null {
     const value = String(ip ?? '').trim();
     if (!value) return null;

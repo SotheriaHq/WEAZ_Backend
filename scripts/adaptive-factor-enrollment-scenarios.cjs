@@ -394,7 +394,6 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
     'explicit recovery-code regeneration replaces the old set, while a new code still authorizes the next exact security action',
   );
 
-  // This is a lifecycle fixture with a real P-256 public key, not WebAuthn signature acceptance evidence.
   const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const jwk = publicKey.export({ format: 'jwk' });
   const cose = Buffer.from(

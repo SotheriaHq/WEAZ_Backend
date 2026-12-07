@@ -1,6 +1,3 @@
-// Real R2 + disposable PostgreSQL + uniquely prefixed Redis queue. Uses actual
-// upload HTTP controller/JWT strategy, service and image-processing worker.
-// No application DB, active environment or deployment is changed.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');

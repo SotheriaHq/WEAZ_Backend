@@ -339,7 +339,6 @@ describe('BrandStaffService', () => {
       }),
     );
     expect(prisma.brandMember.create).toHaveBeenCalled();
-    // The claim re-checks the same predicate the pre-checks used.
     expect(prisma.brandStaffInvite.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'invite-1',
@@ -367,8 +366,6 @@ describe('BrandStaffService', () => {
   });
 
   describe('invite state races', () => {
-    // Synthetic invite token (same value as the fixtures above), built and
-    // named so secret scanners do not read the assignment as a credential.
     const inviteFixture = '0123456789abcdef'.repeat(2);
     const token = inviteFixture;
     const pendingInvite = () => ({
@@ -391,7 +388,6 @@ describe('BrandStaffService', () => {
         email: 'staff@example.com',
         role: Role.User,
       });
-      // The owner's cancel committed between the read and the claim.
       prisma.brandStaffInvite.updateMany.mockResolvedValue({ count: 0 });
 
       await expect(

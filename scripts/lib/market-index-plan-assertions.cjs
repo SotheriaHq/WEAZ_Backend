@@ -102,8 +102,6 @@ async function checkMarketIndexPlans(db, brand) {
     }
     visit(result.Plan);
     const acceptable = Array.isArray(expected) ? expected : [expected];
-    // Small selective results may legitimately use an older narrower index.
-    // Assert an indexed predicate, rather than pinning that optimizer choice.
     const selectiveColumn =
       label === 'brand'
         ? 'brandId'
@@ -140,17 +138,12 @@ const PRIVACY_AGE_INDEXES = {
   ],
 };
 
-// Plans the exact production age statements (EXPLAIN without ANALYZE never
-// executes the DELETE) in the steady state the every-minute sweep sees: 20,000
-// fresh rows per identity table and only a few expired ones.
 async function checkPrivacyIndexPlans(db) {
   require('ts-node').register({ transpileOnly: true });
   const {
     marketRetentionSteps,
   } = require('../../src/market/intelligence/market-intelligence.sql');
-  // The application stores UTC wall-clock timestamps and connects in UTC.
   await db.query("SET TIME ZONE 'UTC'");
-  // Append-only order: four expired rows first, then ~22 hours of fresh rows.
   const age = `(statement_timestamp() AT TIME ZONE 'UTC')-CASE WHEN n<=4
     THEN interval '2 days'-make_interval(secs=>n) ELSE make_interval(secs=>(20000-n)*3.9) END`;
   await db.query(`INSERT INTO user_feed_signals ("_id","targetType","targetId","signalType","createdAt")
@@ -172,8 +165,6 @@ async function checkPrivacyIndexPlans(db) {
   for (const [kind, [table, index]] of Object.entries(PRIVACY_AGE_INDEXES)) {
     await db.query('ANALYZE ' + table);
     const [step] = marketRetentionSteps(kind, cutoff);
-    // The selection must be index-driven; joining its <=2,000 keys back to a
-    // tiny fixture table may legitimately hash a sequential scan.
     for (const [statement, scanFree] of [
       [step.delete, false],
       [step.remaining, true],

@@ -1,12 +1,3 @@
-// Order, cart and inventory proof: runs the production PaymentService,
-// StoreService and OrderService paths against a disposable loopback
-// PostgreSQL database (fresh migrations, synthetic users and products,
-// separate pooled connections for races) and drops it afterwards.
-//
-//   node scripts/verify-cycle-e-commerce-concurrency.cjs [--env <path to .env>] [--out <evidence.json>]
-//
-// Only a loopback DATABASE_URL is accepted. Nothing here calls a payment
-// provider: every attempt is created in the database directly.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -36,7 +27,6 @@ const { CustomOrderQueueService } = require('../src/custom-orders/queue/custom-o
 const { eligibleBrandSql, eligibleProductWhere } = require('../src/market/eligibility/market-eligibility');
 
 Logger.overrideLogger(['error']);
-// No provider can be reached from this proof, whatever the .env holds.
 for (const key of Object.keys(process.env)) if (/PAYSTACK|FLUTTERWAVE/i.test(key)) delete process.env[key];
 process.env.PAYMENTS_MODE = 'live';
 const settle = (promise) =>
@@ -46,8 +36,6 @@ const settle = (promise) =>
   );
 
 function paymentFor(prisma) {
-  // Post-commit side effects (escrow sync, notifications) are stubbed: the
-  // invariants proved here are attempts, orders, reservations and stock.
   return Object.assign(Object.create(PaymentService.prototype), {
     prisma,
     logger: new Logger('cycle-e-proof'),
@@ -67,7 +55,6 @@ function paymentFor(prisma) {
 }
 
 function storeFor(prisma) {
-  // Optional services stay unset, as the production code guards for them.
   return Object.assign(Object.create(StoreService.prototype), { prisma });
 }
 
@@ -126,13 +113,6 @@ async function bag(prisma, userId, productId, quantity = 1, extra = {}) {
   return id;
 }
 
-/**
- * Production reservation path: drafts from the real cart, products locked and
- * re-read, sellability checked after the lock, variants locked, then the real
- * reserveUnifiedStandardLineInventory per line, all in one transaction with
- * the session and attempt rows, exactly as initializeUnifiedCheckout lays them
- * out (the gateway call is not part of the reservation transaction).
- */
 async function reserveCheckout(prisma, buyerId, attemptOverrides = {}) {
   const payment = paymentFor(prisma);
   const drafts = await payment.loadUnifiedStandardLineDrafts(buyerId);
@@ -183,7 +163,6 @@ const reservationStatuses = async (prisma, sessionId) =>
     .map((row) => row.status).sort();
 
 async function inventoryScenarios(prisma, otherPrisma, cases) {
-  // E3-LAST-UNIT: two shoppers, one unit, separate connections, overlapped.
   {
     const { brandId } = await createBrand(prisma);
     const productId = await createProduct(prisma, brandId, 1);
@@ -202,7 +181,6 @@ async function inventoryScenarios(prisma, otherPrisma, cases) {
     cases.push({ id: 'E3-LAST-UNIT', invariant: 'two shoppers cannot both acquire the final unit', result: '1 reserved, 1 refused, stock 0, loser rolled back' });
   }
 
-  // E3-LAST-UNIT-VARIANT: variant stock is enforced the same way.
   {
     const { brandId } = await createBrand(prisma);
     const productId = await createProduct(prisma, brandId, 3, { sizes: ['M'] });
@@ -222,7 +200,6 @@ async function inventoryScenarios(prisma, otherPrisma, cases) {
     cases.push({ id: 'E3-LAST-UNIT-VARIANT', invariant: 'variant-level stock cannot be oversold', result: 'variant stock 0, product total 3 -> 2, one refusal' });
   }
 
-  // E3-MULTI-ITEM-ROLLBACK: one short line rolls back every reservation.
   {
     const { brandId } = await createBrand(prisma);
     const plenty = await createProduct(prisma, brandId, 5);
@@ -239,7 +216,6 @@ async function inventoryScenarios(prisma, otherPrisma, cases) {
     cases.push({ id: 'E3-MULTI-ITEM-ROLLBACK', invariant: 'a failed multi-item reservation leaves no partial reservation', result: 'stock 5 unchanged, 0 reservations, 0 sessions' });
   }
 
-  // E10-DOUBLE-RELEASE and E10-CONCURRENT-RELEASE.
   {
     const { brandId } = await createBrand(prisma);
     const productId = await createProduct(prisma, brandId, 4);
@@ -273,26 +249,20 @@ async function strandedScenarios(prisma, otherPrisma, cases) {
     return { ...checkout, productId, buyer };
   }
 
-  // Fault injection: the terminal status committed but the release after it never ran.
   const failed = await stranded(5, 2, {});
   await prisma.paymentAttempt.update({ where: { reference: failed.reference }, data: { status: 'FAILED', expiresAt: past } });
-  // Live bank transfer on SIT: nothing ever expires it.
   const bankTransfer = await stranded(5, 1, { provider: 'BANK_TRANSFER', paymentMethod: 'BANK_TRANSFER', status: 'REQUIRES_ACTION', expiresAt: past });
-  // Controls that must not be touched.
   const paid = await stranded(5, 1, { status: 'PAID', expiresAt: past });
 
-  // Earlier scenarios' live attempts must not reach the old sweep's provider check.
   await prisma.paymentAttempt.updateMany({
     where: { reference: { notIn: [failed.reference, bankTransfer.reference, paid.reference] } },
     data: { providerMode: 'mock' },
   });
-  // The defect: the existing stale sweep does not return either stranded stock.
   const before = await paymentFor(prisma).reconcileStalePaymentAttempts({ olderThanMinutes: 0, limit: 60 }, 'proof')
     .catch((error) => ({ error: String(error?.message ?? error) }));
   assert.equal(await stockOf(prisma, failed.productId), 3, 'stale sweep leaves the failed attempt stranded');
   assert.equal(await stockOf(prisma, bankTransfer.productId), 4, 'stale sweep leaves the bank-transfer attempt stranded');
   assert.ok(before.error || before.skipped.some((entry) => entry.includes('unsupported-gateway')));
-  // Created after the old sweep, which expires overdue live Paystack attempts itself.
   const paystackLive = await stranded(5, 1, { status: 'PROCESSING', expiresAt: past });
 
   const runs = await Promise.all([
@@ -320,7 +290,6 @@ async function strandedScenarios(prisma, otherPrisma, cases) {
 }
 
 async function eligibilityScenarios(prisma, cases) {
-  // E5-OWNER-STANDING.
   {
     const { ownerId, brandId } = await createBrand(prisma);
     const productId = await createProduct(prisma, brandId, 5);
@@ -354,7 +323,6 @@ async function eligibilityScenarios(prisma, cases) {
     cases.push({ id: 'E5-OWNER-STANDING', invariant: 'no new purchase from a suspended or deactivated owner; login lockout exempt (DD-1 rule)', result: 'suspended: checkout 400 + bag refused; deactivated: 400; lockout: allowed; active: allowed' });
   }
 
-  // E5-COLLECTION-WITHDRAWN.
   {
     const { ownerId, brandId } = await createBrand(prisma);
     const inCollection = await createProduct(prisma, brandId, 5);
@@ -392,7 +360,6 @@ async function transitionScenarios(prisma, otherPrisma, cases) {
     return id;
   };
 
-  // E8-CONFIRM-VS-RETURN: the brand's return lands between the buyer's read and write.
   for (const variant of ['fixed', 'control']) {
     const orderId = await order('DELIVERED', { deliveredAt: new Date() });
     const interleaved = new Proxy(prisma, {
@@ -418,7 +385,6 @@ async function transitionScenarios(prisma, otherPrisma, cases) {
       assert.equal(final.status, 'RETURNED');
       assert.equal(final.buyerConfirmedDeliveryAt, null);
     } else {
-      // The pre-fix statement (unconditional update by id) under the same interleaving.
       await interleaved.order.findFirst({ where: { id: orderId } });
       await prisma.order.update({ where: { id: orderId }, data: { status: 'DELIVERED', buyerConfirmedDeliveryAt: new Date() } });
       assert.equal((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).status, 'DELIVERED');
@@ -426,7 +392,6 @@ async function transitionScenarios(prisma, otherPrisma, cases) {
   }
   cases.push({ id: 'E8-CONFIRM-VS-RETURN', invariant: 'a stale buyer confirmation cannot reverse a brand return', result: 'fixed: 409, status stays RETURNED; control (pre-fix statement, same interleaving): overwritten to DELIVERED' });
 
-  // E8-DOUBLE-CONFIRM: two confirmations race on separate connections.
   {
     const orderId = await order('SHIPPED');
     const results = await Promise.all([
@@ -438,7 +403,6 @@ async function transitionScenarios(prisma, otherPrisma, cases) {
     cases.push({ id: 'E8-DOUBLE-CONFIRM', invariant: 'concurrent confirmations apply once', result: '1 confirmed, 1 409' });
   }
 
-  // E9-CANCEL-VS-SHIP: admin SLA cancel vs brand ship, production services.
   {
     let cancelWins = 0;
     let shipWins = 0;
@@ -470,7 +434,6 @@ function orderServiceWithRefunds(prisma, refunds) {
   );
 }
 
-/** Intercepts the first read of `method` on prisma.order and runs `between` after it. */
 function interleaveOrderRead(prisma, method, between) {
   let fired = false;
   return new Proxy(prisma, {
@@ -492,8 +455,6 @@ function interleaveOrderRead(prisma, method, between) {
 }
 
 async function odE1Scenarios(prisma, cases) {
-  // OD-E1 (owner decision, 3 December): a login lockout must not stop commerce;
-  // admin suspension and deactivation still do. Real lockout service, real SQL.
   const { ownerId, brandId } = await createBrand(prisma);
   const productId = await createProduct(prisma, brandId, 5, { thumbnail: 'https://cdn.example/item.webp' });
   const buyer = await createUser(prisma);
@@ -517,7 +478,6 @@ async function odE1Scenarios(prisma, cases) {
   const results = {};
   allEqual((results.active = await surfaces()), true, 'active owner');
 
-  // Real failed-login policy until it suspends the owner.
   let outcome;
   for (let i = 0; i < 20; i += 1) {
     const state = await prisma.user.findUniqueOrThrow({ where: { id: ownerId } });
@@ -531,7 +491,6 @@ async function odE1Scenarios(prisma, cases) {
   assert.equal(lockout.isAutoLockoutSuspension?.(locked.adminSuspendedReason) ?? true, true);
   allEqual((results.lockout = await surfaces()), true, 'login lockout');
 
-  // Existing order continuity while locked out.
   const orderId = randomUUID();
   await prisma.order.create({ data: { id: orderId, brandId, buyerId: buyer, customerName: 'Synthetic Buyer', items: [], status: 'PROCESSING', totalAmount: new Prisma.Decimal('1000.00'), paymentStatus: 'PAID', currency: 'NGN' } });
   const shipped = await settle(orderServiceFor(prisma).updateStatus(ownerId, orderId, 'SHIPPED', ownerId));
@@ -539,14 +498,12 @@ async function odE1Scenarios(prisma, cases) {
   const confirmed = await settle(storeFor(prisma).confirmOrderDelivery(buyer, orderId));
   assert.equal(confirmed.ok, true, `buyer confirmation during lockout: ${confirmed.message}`);
 
-  // Admin converts the lockout into a suspension (reason only changes).
   await prisma.user.update({ where: { id: ownerId }, data: { adminSuspendedReason: adminSuspensionReason('Fraud review') } });
   allEqual((results.adminSuspended = await surfaces()), false, 'admin suspension');
   await prisma.user.update({ where: { id: ownerId }, data: { adminSuspendedReason: adminSuspensionReason(`${LOGIN_LOCKOUT_SUSPENSION_REASON} (typed by an admin)`) } });
   allEqual((results.adminTextLookingLikeLockout = await surfaces()), false, 'admin text that looks like a lockout');
   await prisma.user.update({ where: { id: ownerId }, data: { status: 'DEACTIVATED', deactivatedAt: new Date(), adminSuspendedReason: null, adminSuspendedAt: null } });
   allEqual((results.deactivated = await surfaces()), false, 'deactivated');
-  // Lockout again, then the password-reset reactivation (Cycle C).
   await prisma.user.update({ where: { id: ownerId }, data: { status: 'SUSPENDED', deactivatedAt: null, adminSuspendedAt: new Date(), adminSuspendedReason: LOGIN_LOCKOUT_SUSPENSION_REASON } });
   await prisma.user.update({ where: { id: ownerId }, data: lockout.getPasswordResetClearData(true) });
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: ownerId } })).status, 'ACTIVE');
@@ -559,7 +516,6 @@ async function odE1Scenarios(prisma, cases) {
 }
 
 async function cancelShipScenarios(prisma, otherPrisma, cases) {
-  // Cycle E 6.2: both outcomes of admin SLA cancel vs brand ship, forced in order.
   const { ownerId, brandId } = await createBrand(prisma);
   const buyer = await createUser(prisma);
   const productId = await createProduct(prisma, brandId, 3);
@@ -577,7 +533,6 @@ async function cancelShipScenarios(prisma, otherPrisma, cases) {
     const status = await final(id);
     assert.equal(status, expectStatus, `${label}: final status`);
     assert.deepEqual(refunds, expectRefunds ? [id] : [], `${label}: refunds`);
-    // Fulfilment and cancellation stay closed afterwards.
     const lateShip = await settle(orderServiceWithRefunds(prisma, refunds).updateStatus(ownerId, id, 'SHIPPED', ownerId));
     const lateCancel = await settle(orderServiceWithRefunds(prisma, refunds).cancelOverdueOrderByAdmin(id, 'admin-proof'));
     if (status === 'CANCELLED') assert.equal(lateShip.ok, false, `${label}: cancelled order cannot ship`);
@@ -630,7 +585,6 @@ async function cancelShipScenarios(prisma, otherPrisma, cases) {
 }
 
 async function recoveryScenarios(prisma, otherPrisma, cases) {
-  // Cycle E 6.3: interruption, payment confirmation racing recovery.
   const past = new Date(Date.now() - 60 * 60 * 1000);
   const { brandId } = await createBrand(prisma);
   async function stranded(attemptOverrides) {
@@ -645,7 +599,6 @@ async function recoveryScenarios(prisma, otherPrisma, cases) {
   const orderCount = (sessionId) => prisma.order.count({ where: { unifiedCheckoutSessionId: sessionId } });
   const rows = [];
 
-  // Crash inside a run: the release throws for this row; the next run completes it.
   {
     const s = await stranded({});
     await prisma.paymentAttempt.update({ where: { reference: s.reference }, data: { status: 'FAILED', expiresAt: past } });
@@ -661,7 +614,6 @@ async function recoveryScenarios(prisma, otherPrisma, cases) {
     assert.equal(await stockOf(prisma, s.productId), 5);
     rows.push(`crash mid-run: stock 4 -> 5 on the next run (released ${second.released}), third run scanned 0`);
   }
-  // Process died between the EXPIRED commit and the release.
   {
     const s = await stranded(bankTransfer);
     await prisma.paymentAttempt.update({ where: { reference: s.reference }, data: { status: 'EXPIRED' } });
@@ -670,7 +622,6 @@ async function recoveryScenarios(prisma, otherPrisma, cases) {
     assert.deepEqual(await reservationStatuses(prisma, s.sessionId), ['RELEASED']);
     rows.push(`expired but never released: released on the next run (${run.released})`);
   }
-  // Confirmation first, then recovery.
   {
     const s = await stranded(bankTransfer);
     await paymentFor(prisma).applyAttemptStatus(s.reference, '', 'PAID', 'webhook');
@@ -681,7 +632,6 @@ async function recoveryScenarios(prisma, otherPrisma, cases) {
     assert.ok(!reservations.includes('RELEASED'), 'recovery never releases a paid checkout');
     rows.push(`confirm then recover: orders ${orders}, reservations ${reservations.join('/')}, stock 4, recovery scanned ${run.scanned}`);
   }
-  // Recovery first, then a late confirmation.
   {
     const s = await stranded(bankTransfer);
     await paymentFor(prisma).recoverStrandedCheckoutReservations();
@@ -692,7 +642,6 @@ async function recoveryScenarios(prisma, otherPrisma, cases) {
     assert.equal(await stockOf(prisma, s.productId), 5, 'no second restoration');
     rows.push(`recover then late confirm: attempt stays ${attempt.status}, no order, stock 5 (late-capture record is Cycle B REV-05)`);
   }
-  // Concurrent confirmation and recovery, two connections, five rounds.
   {
     let paidWins = 0;
     let recoveryWins = 0;
@@ -785,6 +734,26 @@ async function ijScenarios(prisma, otherPrisma, cases) {
   assert.equal(outcome.ok, false);
   assert.match(outcome.message, /permission/);
   await prisma.$transaction(tx => assertBrandPermissionInTransaction(tx, ownerId, brandId, 'orders.update'));
+  const { MessagingAccessService } = require('../src/messaging/messaging-access.service');
+  const { MessagingPolicyService } = require('../src/messaging/messaging-policy.service');
+  const { BrandPermissionService } = require('../src/brands/permissions/brand-permission.service');
+  const { MessagingService } = require('../src/messaging/messaging.service');
+  const { canDeliverMessageNotification } = require('../src/messaging/message-delivery-access');
+  const permissions = new BrandPermissionService(prisma);
+  const access = new MessagingAccessService(prisma, permissions, new MessagingPolicyService());
+  const threadId = randomUUID();
+  await prisma.messageThread.create({ data: { id: threadId, contextType: 'DIRECT', conversationType: 'BUYER_BRAND', brandId, buyerId: buyer, buyerUserId: buyer, brandOwnerUserId: ownerId,
+    participants: { create: [{ userId: staff, role: 'BRAND_OWNER' }, { userId: ownerId, role: 'BRAND_OWNER', archivedAt: new Date() }, { userId: buyer, role: 'BUYER' }] } } });
+  assert.equal(await access.canReadThread(staff, threadId), false, 'saved staff participant cannot restore revoked message access');
+  assert.equal(await canDeliverMessageNotification(prisma, staff, 'MESSAGE_RECEIVED', { threadId }), false);
+  assert.equal(await canDeliverMessageNotification(prisma, buyer, 'MESSAGE_RECEIVED', { threadId }), true);
+  const messaging = Object.assign(Object.create(MessagingService.prototype), { prisma, access,
+    query: { getSummariesForActor: async () => ({ [threadId]: { unreadCount: 0, archivedAt: new Date() } }) } });
+  const archived = await messaging.getInboxForActor(ownerId, { filter: 'archived' });
+  assert.ok(archived.items.some(item => item.threadId === threadId || item.id === threadId), 'authorized owner retains their archived brand conversation');
+  const revokedInbox = await messaging.getInboxForActor(staff, {});
+  assert.equal(revokedInbox.items.length, 0);
+  cases.push({ id: 'J16-REVOKED-PARTICIPANT', invariant: 'historical staff participant cannot read or receive delayed messages; buyer and current owner archived inbox remain available', result: 'PASS' });
   cases.push({ id: 'I08-REVOKE-BARRIER', invariant: 'revocation owns the member lock while a second connection waits; after revoke commits, stale staff action is denied and owner remains authorized', result: 'PASS' });
 }
 

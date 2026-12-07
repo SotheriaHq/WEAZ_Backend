@@ -1,6 +1,5 @@
 import { BrandSubscription, Prisma, SubscriptionTier } from '@prisma/client';
 
-/** Current agreement and approved scheduled price, read inside the brand lock. */
 export async function loadSubscriptionRenewalContext(
   tx: Prisma.TransactionClient,
   id: string,
@@ -33,7 +32,6 @@ export async function loadSubscriptionRenewalContext(
   };
 }
 
-/** Fresh after prior-reference checks, before deciding whether another debit is allowed. */
 export async function loadSubscriptionDebitContext(
   tx: Prisma.TransactionClient,
   id: string,

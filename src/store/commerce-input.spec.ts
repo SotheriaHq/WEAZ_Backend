@@ -18,7 +18,6 @@ import {
 import { commerceAmount } from '../common/pricing/commerce-amount';
 import { ApplyTemplateDto } from '../collections/dto/collection-products.dto';
 
-// The production validation pipe (after input sanitization).
 const pipe: PipeTransform = createGlobalValidationPipes({ warn: () => undefined, error: () => undefined })[1];
 const body = (metatype: new () => object, input: object) =>
   pipe.transform(sanitizeRequestInput(input), { type: 'body', metatype });

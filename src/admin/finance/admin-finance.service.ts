@@ -99,10 +99,6 @@ export class AdminFinanceService {
     @Optional() private readonly paymentService?: PaymentService,
   ) {}
 
-  /**
-   * Bounded repair of paid custom orders missing settlement artifacts.
-   * Idempotent; does not re-release already released allocations (ledger keys).
-   */
   async repairCustomOrderSettlements(
     actorId: string,
     req: Request,
@@ -2406,6 +2402,30 @@ export class AdminFinanceService {
         userAgent: req.headers['user-agent'] ?? null,
       },
     }));
+  }
+
+  async getWebhookReceiptHealth() {
+    if (!this.paymentService) {
+      throw new ConflictException('Payment service unavailable');
+    }
+    return this.paymentService.getWebhookReceiptHealth();
+  }
+
+  async redriveWebhookReceipt(receiptId: string, actorId: string, req: Request) {
+    if (!this.paymentService) {
+      throw new ConflictException('Payment service unavailable');
+    }
+    const result = await this.paymentService.redriveWebhookReceipt(receiptId, actorId);
+    if (!result.redriven) {
+      throw new ConflictException('Webhook receipt is not awaiting review');
+    }
+    await this.recordAudit(req, actorId, AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RESOLVE, {
+      targetId: receiptId,
+      targetType: 'PaymentWebhookReceipt',
+      previousState: { reviewRequired: true },
+      newState: { redriven: true },
+    });
+    return result;
   }
 
   async listLateCaptureRecoveries(params?: {

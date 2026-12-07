@@ -139,21 +139,6 @@ describe('ImageService', () => {
     ).rejects.toThrow('8MB');
   });
 
-  /**
-   * The only guard that can catch a stale Prisma `include`.
-   *
-   * Prisma validates includes at CALL time, not compile time, so `tsc` is blind
-   * to a relation name that does not exist and every mocked test happily returns
-   * whatever key the mock invents. That combination let a `designMedias` include
-   * survive the 2026-07-24 removal of the Design models and return 500 from every
-   * media URL, the owner catalog and the drafts tab for two days
-   * (2026-07-28 17:52 → 2026-07-30), while this suite stayed green.
-   *
-   * So: read schema.prisma and assert the include only names fields that really
-   * exist. This is schema-driven, not a hardcoded denylist — when the physical
-   * DesignMedia table is modelled, adding `designMedias` back starts passing on
-   * its own, which is exactly the behaviour we want from a guard.
-   */
   describe('publicFileAccessInclude schema agreement', () => {
     const schemaPath = path.join(
       __dirname,
@@ -167,13 +152,11 @@ describe('ImageService', () => {
       const schema = fs.readFileSync(schemaPath, 'utf8');
       const start = schema.indexOf(`model ${model} {`);
       expect(start).toBeGreaterThan(-1);
-      // Model blocks close on a line that is exactly `}`.
       const end = schema.indexOf('\n}', start);
       const body = schema.slice(start, end).split('\n').slice(1);
       const names: string[] = [];
       for (const raw of body) {
         const line = raw.trim();
-        // Skip blanks, comments and block attributes (@@index/@@unique/@@map).
         if (!line || line.startsWith('//') || line.startsWith('@@')) continue;
         const name = line.split(/\s+/)[0];
         if (name) names.push(name);
@@ -213,10 +196,6 @@ describe('ImageService', () => {
     });
 
     it('loads the discriminator the design/store split depends on', () => {
-      // isPublicDesignFile / isPublicStoreCollectionFile filter on
-      // collection.domain and fail closed when it is absent, so dropping it from
-      // the select would silently deny every design and store media URL rather
-      // than erroring. Assert it is fetched.
       const include = (service as any).publicFileAccessInclude();
       expect(include.collectionMedias.include.collection.select.domain).toBe(
         true,
@@ -507,12 +486,6 @@ describe('ImageService', () => {
     expect(getSignedUrl).not.toHaveBeenCalled();
   });
 
-  // A design is `Collection(domain = DESIGN)` and its media are CollectionMedia
-  // rows, so these two cases must be expressed through `collectionMedias`. They
-  // previously used a `designMedias` key, which is not a relation on FileUpload
-  // at all — the mock happily returned it, the assertions passed, and the real
-  // Prisma include that named the same key threw PrismaClientValidationError in
-  // production for two days. Do not reintroduce it here.
   it('public-url-by-key signs POST_IMAGE only when joined to a published public design', async () => {
     const key =
       'POST_IMAGE/356db4ba-548b-465e-81f9-98d4df3fbd24/1783765982379-40efa895-603d-4ebd-b20f-a0c0db5398ff.jpg';
@@ -661,10 +634,6 @@ describe('ImageService', () => {
     };
 
     it('resolves a DRAFT cover that the anonymous batch drops', async () => {
-      // The exact production bug: `getMyDraftCollections` / owner catalog rows
-      // are authorized by their own query, but the anonymous gate wants
-      // PUBLISHED + PUBLIC, so it returned an empty map and every draft card
-      // rendered a broken image.
       stubFiles([draftCoverFile]);
       await expect(
         service.getBatchPublicSignedUrls(['file_draft']),
@@ -679,8 +648,6 @@ describe('ImageService', () => {
     });
 
     it('signs non-public files even when a public CDN base is configured', async () => {
-      // Trusting the caller's row-level authorization must not turn draft or
-      // private media into an anonymously fetchable CDN object URL.
       (service as any).configService = {
         get: jest.fn((key: string) =>
           key === 'MEDIA_PUBLIC_BASE_URL' ? 'https://cdn.example' : undefined,
@@ -697,7 +664,6 @@ describe('ImageService', () => {
     });
 
     it('still refuses a file that is not displayable', async () => {
-      // The caller vouches for authorization, never for availability.
       stubFiles([
         { ...draftCoverFile, processingStatus: 'FAILED' },
         { ...draftCoverFile, id: 'file_no_key', s3Key: '' },

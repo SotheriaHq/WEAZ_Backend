@@ -2,19 +2,6 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PatchMode, PatchStatus } from '@prisma/client';
 import { PatchingService } from './patching.service';
 
-/**
- * A brand has TWO ids and callers legitimately hold either.
- *
- * `PatchConnection.targetId` is a User id. But the market feed puts
- * `Brand.id` in `brand.id`, so every patch attempted from the Runway sent a
- * `Brand.id` to an endpoint that looked it up in `prisma.user` — 404 "Brand not
- * found" on web and native alike. `checkPatchStatus` failed more quietly: it
- * matched no connection and answered `isPatched: false`, so the pill also read
- * "not patched" for brands the shopper had already patched.
- *
- * `BrandsService.getBrandOrThrow` has always accepted both, so both are part of
- * this API's `:brandId` contract. These tests pin that patching agrees.
- */
 
 const BRAND_USER_ID = 'brand-user-id';
 const BRAND_RECORD_ID = 'brand-record-id';
@@ -37,7 +24,6 @@ describe('PatchingService brand id resolution', () => {
   };
   let service: PatchingService;
 
-  /** Only `BRAND_USER_ID` exists in `user`; `BRAND_RECORD_ID` only in `brand`. */
   const wireBrandLookups = () => {
     prisma.user.findUnique.mockImplementation(async ({ where }: any) => {
       if (where.id === BRAND_USER_ID) {
@@ -83,8 +69,6 @@ describe('PatchingService brand id resolution', () => {
 
       await service.patchBrand(SHOPPER_ID, BRAND_RECORD_ID);
 
-      // The connection must be written against the USER id, never the Brand id —
-      // that is what every read of this table (and /users/:id/patches) uses.
       expect(prisma.patchConnection.createMany).toHaveBeenCalledTimes(1);
       const created = prisma.patchConnection.createMany.mock.calls[0][0].data[0];
       expect(created.targetId).toBe(BRAND_USER_ID);
@@ -116,8 +100,6 @@ describe('PatchingService brand id resolution', () => {
     });
 
     it('rejects self-patching through the Brand id, not just the user id', async () => {
-      // The owner holds their own Brand.id: without resolving FIRST, the
-      // requesterId === brandId guard compares two different ids and lets it past.
       prisma.user.findUnique.mockImplementation(async ({ where }: any) =>
         where.id === BRAND_USER_ID
           ? { id: BRAND_USER_ID, type: 'REGULAR', username: 'owner', brand: null }
@@ -202,8 +184,6 @@ describe('PatchingService brand id resolution', () => {
         'unknown-id',
       ]);
 
-      // Both spellings of the same brand answer true; the client looks results
-      // up by the id it holds, so the keys must be the requested ones.
       expect(result.items).toEqual([
         { targetId: BRAND_RECORD_ID, isPatched: true },
         { targetId: BRAND_USER_ID, isPatched: true },
@@ -233,7 +213,6 @@ describe('PatchingService brand id resolution', () => {
 
       await service.checkPatchBatch(SHOPPER_ID, [BRAND_USER_ID, BRAND_RECORD_ID]);
 
-      // Two queries for a screenful of brands, not two per brand.
       expect(prisma.user.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.brand.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.brand.findMany.mock.calls[0][0].where.id.in).toEqual([BRAND_RECORD_ID]);

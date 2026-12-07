@@ -25,7 +25,6 @@ import {
 type Tx = Prisma.TransactionClient;
 type Reader = Pick<Tx, 'payoutDestinationOwnership' | 'storePaymentAccount'>;
 
-/** Columns ordinary brand and admin-list responses may see. No bank values, no evidence. */
 const SAFE_OWNERSHIP_SELECT = {
   id: true,
   destinationRevision: true,
@@ -42,12 +41,6 @@ const SAFE_OWNERSHIP_SELECT = {
 const lockBrand = (tx: Tx, brandId: string) =>
   tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id"=${brandId}::uuid FOR UPDATE`;
 
-/**
- * Called inside the payout-account sync's fenced finalize transaction, with the brand locked.
- * A changed bank fingerprint opens a new destination revision: the old proof is superseded in
- * the same transaction (history is kept, never rewritten) and the candidate awaits evaluation.
- * Returns the revision the account row must carry.
- */
 export async function openDestinationRevision(
   tx: Tx,
   input: {
@@ -93,11 +86,6 @@ export async function openDestinationRevision(
   return revision;
 }
 
-/**
- * Evaluates the current destination revision for the authorised subject. Provider and identity
- * reads happen before the write; the write is fenced by the revision it evaluated, so a late
- * evaluation can never overwrite a newer destination or a reviewer's decision.
- */
 export async function evaluateDestinationOwnership(
   prisma: Pick<Prisma.TransactionClient, '$queryRaw'> & {
     $transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
@@ -125,9 +113,6 @@ export async function evaluateDestinationOwnership(
       FROM "BrandIdentityCheck" a JOIN "IdentityCustomer" c ON c.id=a."customerId"
       WHERE a."brandId"=${input.brandId}::uuid AND c.subject=${input.actorId}::uuid AND a.state='VERIFIED'
       ORDER BY a."verifiedAt" DESC LIMIT 1`;
-    // The Phase 2 reader is the authority on identity. It returns null while identity
-    // execution is off (SIT), for a different subject, purpose, policy, merchant or
-    // consent version, and for withdrawn or expired evidence. Null leaves ownership unverified.
     const identity = binding
       ? await readPersonalIdentityResult(tx, input.actorId, {
           subject: binding.subject,
@@ -160,7 +145,6 @@ export async function evaluateDestinationOwnership(
                     lastName: facts.application.ownerLegalLastName,
                   }
                 : null,
-            // No approved provider capability links a verified person to an exact bank account yet.
             bankLinkage: 'UNAVAILABLE',
           },
           now,
@@ -182,7 +166,6 @@ export async function evaluateDestinationOwnership(
       where: { brandId: input.brandId },
       select: { destinationRevision: true, bankClaimFingerprint: true },
     });
-    // Fence: a destination changed while we evaluated, so this result describes an old account.
     if (
       !account ||
       account.destinationRevision !== facts.account.destinationRevision ||
@@ -227,7 +210,6 @@ export type DestinationState = {
   eligibility: PayoutEligibility;
 };
 
-/** One indexed lookup on (brandId, destinationRevision). */
 export async function readDestinationState(
   client: Reader,
   brandId: string,
@@ -259,7 +241,6 @@ export async function readDestinationState(
   };
 }
 
-/** Brand-facing projection of the ownership state. Safe reason codes only. */
 export function presentOwnership(state: DestinationState) {
   const reasonCode = state.ownership?.reasonCode ?? null;
   return {
@@ -273,11 +254,6 @@ export function presentOwnership(state: DestinationState) {
   };
 }
 
-/**
- * The shared destination-eligibility gate for every path that can authorise a new payout or
- * transfer. Must run inside the transaction that reserves or admits the payout, after the
- * brand lock, so a destination change cannot slip between the check and the write.
- */
 export async function assertDestinationEligible(
   tx: Reader,
   brandId: string,
@@ -308,7 +284,6 @@ export async function assertDestinationEligible(
   return { revision: account.destinationRevision, ownershipId: state.ownership?.id ?? null };
 }
 
-/** Assigns a review to a reviewer. Bound to the exact revision; stale assignments are refused. */
 export async function assignDestinationReviewer(
   tx: Tx,
   input: { actorId: string; brandId: string; destinationRevision: number; reviewerId: string; ip?: string | null; userAgent?: string | null },
@@ -357,10 +332,6 @@ async function currentReviewable(tx: Tx, brandId: string, destinationRevision: n
   return row;
 }
 
-/**
- * An authorised reviewer's decision on one exact destination revision. The reviewer must be
- * the assigned reviewer when one is assigned, and can never be an owner of the brand.
- */
 export async function decideDestinationOwnership(
   tx: Tx,
   input: {
@@ -435,10 +406,6 @@ export async function decideDestinationOwnership(
   return updated;
 }
 
-/**
- * Bounded review queue: one ownership query and one brand-name query for the whole page,
- * regardless of page size (Prisma's select-relation batching). No bank values leave here.
- */
 export async function listDestinationReviews(
   client: Pick<Tx, 'payoutDestinationOwnership'>,
   input: { cursor?: string | null; take?: number; status?: 'REVIEW_REQUIRED' | 'PENDING' },

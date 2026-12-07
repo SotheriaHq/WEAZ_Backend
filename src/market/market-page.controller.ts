@@ -18,8 +18,6 @@ import { MarketPipelineDeliveryService } from './market-pipeline-delivery.servic
 
 type PageRequest = Request & { user?: { id?: string; sub?: string } };
 
-/** Aborts when the client disconnects before a response is written. Always
- * call `dispose` when the work settles so no listener outlives the request. */
 export function requestAbortScope(req: Partial<Request> | undefined): {
   readonly signal: AbortSignal;
   readonly dispose: () => void;

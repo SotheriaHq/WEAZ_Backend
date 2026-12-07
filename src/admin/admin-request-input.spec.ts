@@ -91,7 +91,6 @@ class ProbeController {
   }
 }
 
-// HTTP round trips; generous timeout for a shared, loaded machine.
 jest.setTimeout(30_000);
 
 describe('request bodies that previously skipped validation', () => {
@@ -153,7 +152,6 @@ describe('request bodies that previously skipped validation', () => {
     expect(
       (await post('payout', { amount: 2500.5 }).expect(201)).body.dto.amount,
     ).toBe(2500.5);
-    // Before: a text amount reached `amount.toFixed` and the request failed with a 500.
     await post('payout', { amount: 'lots' }).expect(400);
     await post('payout', { amount: 0 }).expect(400);
     await post('payout', { amount: 1.005 }).expect(400);
@@ -226,7 +224,6 @@ describe('request bodies that previously skipped validation', () => {
     await post('collab', { weight: 2_147_483_648 }).expect(400);
     await post('invite', { ttlSeconds: 3600 }).expect(201);
     await post('invite', { ttlSeconds: 59 }).expect(400);
-    // Owner decision: at most 14 days.
     await post('invite', { ttlSeconds: 1_209_600 }).expect(201);
     await post('invite', { ttlSeconds: 1_209_601 }).expect(400);
     await post('invite', { ttlSeconds: 'soon' }).expect(400);

@@ -6,11 +6,6 @@ import {
 import { AllExceptionsFilter } from './All-exception.filter';
 import { AppException } from 'src/common/errors';
 
-/**
- * WP-03 PR-A: error bodies gain an optional `reference` (the request id the
- * server already logs and returns as x-request-id). Additive only: every
- * legacy key keeps its value and nothing internal is added.
- */
 describe('AllExceptionsFilter diagnostic reference (WP-03 PR-A)', () => {
   const originalNodeEnv = process.env.NODE_ENV;
   afterEach(() => {

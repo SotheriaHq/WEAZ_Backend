@@ -1,5 +1,3 @@
--- Drain all previous API/refund workers before this migration and restart all
--- workers on the owner-fenced release. Never invent an owner for an uncertain POST.
 BEGIN;
 LOCK TABLE "CustomOrderQueueRefund" IN ACCESS EXCLUSIVE MODE;
 DO $$ BEGIN

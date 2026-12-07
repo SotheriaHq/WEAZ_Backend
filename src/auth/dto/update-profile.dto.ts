@@ -48,11 +48,6 @@ export class UpdateProfileDto {
   @IsString({ message: 'Address must be a string' })
   address?: string;
 
-  /*
-    Administrative location, as picked. Sent even when cleared — an empty string
-    is how a client says "erase what you have", which `@IsOptional()` alone
-    would otherwise make indistinguishable from "leave it alone".
-  */
   @IsOptional()
   @IsString({ message: 'Country must be a string' })
   @MaxLength(120)

@@ -12,10 +12,6 @@ type ValidationLogger = {
   error: (...args: unknown[]) => void;
 };
 
-/**
- * The application's global request pipes, in order. Shared by bootstrap and
- * the HTTP tests so both exercise exactly the production configuration.
- */
 export function createGlobalValidationPipes(
   logger: ValidationLogger,
 ): PipeTransform[] {

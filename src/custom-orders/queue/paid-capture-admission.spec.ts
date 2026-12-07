@@ -1,7 +1,6 @@
 import { CustomOrdersPaymentsService } from '../custom-orders-payments.service';
 import { PaymentService } from 'src/payment/payment.service';
 
-/** Exercise both real capture entry points; only storage/provider boundaries are stubbed. */
 describe('custom-order capture admission transaction', () => {
   function fixture(failAdmission = false, alreadyCaptured = false) {
     let committed: Record<string, any> = {
@@ -54,6 +53,16 @@ describe('custom-order capture admission transaction', () => {
         if (sql.includes('FROM "PaymentAttempt"'))
           return [{ ...attempt, status: pending.attemptStatus }];
         if (sql.includes('FROM "CheckoutSession"')) return [session];
+        if (sql.includes('"paymentStatus", currency, "buyerPriceSummaryJson"'))
+          return [
+            {
+              status: 'PENDING_PAYMENT',
+              paymentStatus: 'PENDING',
+              currency: order.currency,
+              buyerPriceSummaryJson: order.buyerPriceSummaryJson,
+              cancelledAt: null,
+            },
+          ];
         throw new Error(`Unexpected transactional admission query: ${sql}`);
       }),
       paymentAttempt: {
@@ -227,7 +236,6 @@ describe('custom-order capture admission transaction', () => {
   it.each([false, true])(
     'unified capture admits before completion, rollback=%s',
     async (fail) => {
-      // Unified finalization starts after the provider capture is already recorded.
       const h = fixture(fail, true);
       const service = unified(h);
       if (fail) {

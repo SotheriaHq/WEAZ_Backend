@@ -79,30 +79,6 @@ const ACTIVE_DISPUTE_STATUSES: ReadonlySet<AdminDisputeStatus> = new Set([
   AdminDisputeStatus.REOPENED,
 ]);
 
-/**
- * Everything needed to NAME a participant, in one place.
- *
- * `type` and `brand.name` are load-bearing, not extra: `resolveDisplayName`
- * uses them to tell a brand account from a person, and a row selected without
- * them silently labels a brand thread with the owner's given name instead of
- * the storefront. All six messaging queries share this select so that cannot
- * happen on one path and not another.
- */
-/**
- * The content a message is ABOUT, lifted off the send DTO into message metadata.
- *
- * A remark only makes sense against the thing it refers to. "Can this be made
- * in navy?" sent from a design's screen is a complete sentence there and an
- * unanswerable one in an inbox, and the brand cannot ask the shopper to
- * remember which of forty pieces they were looking at. So whenever a message is
- * composed from a piece of content — a design on the Runway, a product in the
- * Market — the reference travels with it and the clients render it as a
- * tappable card above the text.
- *
- * Returns `undefined` rather than `{}` when there is no reference, because the
- * caller spreads this into a Prisma `create` and an empty object would overwrite
- * `metadataJson` with `{}` instead of leaving it null.
- */
 type ContentContextInput = {
   contextDesignId?: string;
   contextDesignTitle?: string;
@@ -175,16 +151,6 @@ export class MessagingService {
     };
   }
 
-  /**
-   * Delegates to the canonical resolver. Kept as a method so the six existing
-   * call sites read unchanged.
-   *
-   * What changed underneath: this used to be `firstName || username || id`.
-   * That showed shoppers as a bare given name, showed BRANDS as the owner's
-   * given name, and — via the `id` arm — could put a raw UUID in a push
-   * notification title. `resolveDisplayName` names a brand by its brand name
-   * and a person by their full name, and never falls back to an id.
-   */
   private resolveUserDisplayName(user: any, fallback: string): string {
     return resolveDisplayName(user, fallback);
   }
@@ -335,7 +301,6 @@ export class MessagingService {
     return { ...result, thread };
   }
 
-  /** When a user fetches messages, automatically acknowledge delivery for messages from others */
   private async acknowledgeDeliveryForActor(
     threadId: string,
     actorId: string,
@@ -358,18 +323,6 @@ export class MessagingService {
     const thread = await this.query.getThreadById(threadId);
     if (!thread) return;
 
-    /*
-      Tell each SENDER which of their messages just landed — not everyone that
-      the thread changed.
-
-      This used to broadcast `thread.updated` to every participant, which every
-      client answers with a full thread refetch. So one person opening a
-      conversation made everybody in it re-download it, and the sender's second
-      tick arrived only once that round trip completed. A targeted
-      `message.delivered` carrying the ids updates exactly the bubbles that
-      changed, for exactly the person whose ticks they are, and costs no
-      requests at all.
-    */
     const bySender = new Map<string, string[]>();
     for (const message of fromOthers) {
       const senderId = message.senderUserId as string;
@@ -384,19 +337,6 @@ export class MessagingService {
     }
   }
 
-  /**
-   * Record delivery the moment the message is pushed, not when it is opened.
-   *
-   * A recipient holding a live socket has the message on their device as soon
-   * as `message.created` goes out — that is what delivery means. Waiting for
-   * them to open the thread and fetch it made the first tick outlive the actual
-   * delivery by however long it took them to look, which is why the sender saw
-   * one tick, then two, then read, all bunched together after the fact.
-   *
-   * Delivery is only claimed when EVERY other participant is accounted for: on
-   * a two-party thread that is the one recipient, and on a group thread a
-   * single offline member correctly holds the message at one tick.
-   */
   private async markDeliveredToConnectedRecipients(
     thread: MessageThread,
     message: { id: string; senderUserId?: string | null },
@@ -714,7 +654,6 @@ export class MessagingService {
 
       const contentContextMeta = buildContentContextMeta(dto);
 
-      // Validate that replyToMessageId belongs to the same thread (if provided)
       const safeReplyToMessageId = dto.replyToMessageId
         ? await tx.message
             .findFirst({
@@ -819,8 +758,6 @@ export class MessagingService {
       createdAt: message.createdAt,
     });
     this.sideEffects.emitThreadInvalidation(thread, recipientIds);
-    // Fire-and-forget: presence and receipt writes must never sit between the
-    // sender pressing send and the response coming back.
     void this.markDeliveredToConnectedRecipients(
       thread,
       message,
@@ -1066,11 +1003,6 @@ export class MessagingService {
               (thread.subjectSnapshotJson as any)?.type || '',
             ).toUpperCase() === 'CUSTOM_FIT_INQUIRY');
         const isDirect = thread.contextType === MessageContextType.DIRECT;
-        /*
-          Falls back to '' (then to the "#abc12345" titles below), never to
-          `counterpart.user.id`: a UUID reads as corruption in a conversation
-          list, and "Conversation #A1B2C3D4" is at least a legible label.
-        */
         const counterpartName = counterpart?.user
           ? this.resolveUserDisplayName(counterpart.user, '') || null
           : null;
@@ -1235,14 +1167,6 @@ export class MessagingService {
     );
   }
 
-  /**
-   * Is there already a conversation this order belongs in?
-   *
-   * Read-only. It answers the order screen's label question — "Go to
-   * conversation" when a window with that brand exists, "Open conversation"
-   * when one does not — and must never create a thread because somebody looked
-   * at an order.
-   */
   async findOrderConversationForActor(
     actorId: string,
     dto: OrderConversationDto,
@@ -1252,19 +1176,6 @@ export class MessagingService {
     return { exists: Boolean(thread), threadId: thread?.id ?? null };
   }
 
-  /**
-   * Open the conversation for an order: reuse the window, never add one.
-   *
-   * `resolveConversationForActor` only matched a thread already LINKED to the
-   * order, so a buyer who had never written about this particular order got a
-   * 404 and landed on a blank messages screen — even with a live chat with that
-   * very brand. Custom orders paid through unified checkout made it the common
-   * case: that path never runs `ensureOrderPlacedThread`, so nothing is linked.
-   *
-   * An order's conversation is the buyer<->brand pair thread. This finds it (or
-   * creates the one pair thread, never a second) and links the order into it,
-   * so the conversation opens with the order attached.
-   */
   async openOrderConversationForActor(
     actorId: string,
     dto: OrderConversationDto,
@@ -1279,8 +1190,6 @@ export class MessagingService {
         brandOwnerUserId: context.brandOwnerUserId,
         contextType: MessageContextType.DIRECT,
       });
-      // A draft custom order is still the buyer's private workspace; the brand
-      // should not see it in the thread's order list before it is placed.
       if (context.linkable) {
         await this.linkContextToThreadInTx(
           tx,
@@ -1296,8 +1205,6 @@ export class MessagingService {
     const isCustom = context.contextType === MessageContextType.CUSTOM_ORDER;
     return {
       ...route,
-      // Pair threads carry no order columns of their own; hand back the order
-      // that was asked about so the client attaches it.
       orderId: isCustom ? route.orderId : context.contextId,
       customOrderId: isCustom ? context.contextId : route.customOrderId,
       created: !existing,
@@ -1377,8 +1284,6 @@ export class MessagingService {
       context.contextType === MessageContextType.CUSTOM_ORDER
         ? this.findActorThreadByCustomOrderId(actorId, context.contextId)
         : this.findActorThreadByOrderId(actorId, context.contextId),
-      // Same pair lookup `getOrCreateBuyerBrandThreadInTx` uses, including the
-      // pre-pairKey threads it adopts, so "exists" here means it would reuse.
       this.prisma.messageThread.findFirst({
         where: {
           participants: { some: { userId: actorId } },
@@ -3142,8 +3047,6 @@ export class MessagingService {
           message: {
             ...existing,
             sender: this.mapUserDisplay(existing.sender),
-            // See the note on the non-replay return below: the send response
-            // has to carry a delivery status or the sender's bubble has no tick.
             deliveryStatus: 'SENT' as const,
           },
           replay: true,
@@ -3289,23 +3192,6 @@ export class MessagingService {
         message: {
           ...message,
           sender: this.mapUserDisplay(message.sender),
-          /*
-            A sent message is SENT.
-
-            This endpoint returned the raw row, which has no `deliveryStatus` —
-            that field is computed in `messaging-query.service` from the receipt
-            table, and only on the LIST query. Clients render a tick only when
-            the field is present, so a freshly sent message had no tick at all
-            until something re-fetched the thread. The mobile client used to do
-            exactly that after every send, which hid the gap; when that refetch
-            was removed (it was re-rendering the whole list under the composer)
-            the missing field became the visible "ticks are gone" regression.
-
-            SENT is the correct and only honest value here: the row exists on
-            the server, and no delivery receipt can have been written yet —
-            `markDeliveredToConnectedRecipients` runs after this returns and
-            pushes DELIVERED/READ over the socket.
-          */
           deliveryStatus: 'SENT' as const,
         },
         replay: false,
@@ -4514,31 +4400,11 @@ export class MessagingService {
         : `/messages?${qp.toString()}`;
     }
 
-    /*
-      No thread, no order, no custom order — but this is still a notification
-      about a MESSAGE, so it belongs in the inbox.
-
-      This used to return '/settings?tab=notifications', and that string was
-      stored on the notification and then obeyed by the client ahead of all of
-      its message-type routing. Tapping "You have unread order messages waiting"
-      opened the notifications settings screen: the screen the reader had just
-      tapped from, with no way to reach the message it was telling them about.
-
-      The inbox is the right answer even when we cannot say which thread. The
-      reader takes it from there, and the one destination that is certainly
-      wrong is the screen they came from.
-    */
     return recipientRole === MessageParticipantRole.BRAND_OWNER
       ? '/studio/messages'
       : '/messages';
   }
 
-  /**
-   * Returns the canonical order-detail page URL for a given thread actor.
-   * Used by the "View Order" action in the inbox UI — distinct from targetUrl
-   * which is optimised for notification deep-links (always opens the messaging
-   * surface).  Returns null for inquiry threads or when IDs are missing.
-   */
   private resolveOrderDetailUrl(
     contextType: MessageContextType,
     orderId: string | null,

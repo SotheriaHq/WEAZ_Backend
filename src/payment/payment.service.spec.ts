@@ -449,15 +449,6 @@ describe('PaymentService', () => {
     expect(result.nextAction?.type).toBe('INLINE_POPUP');
   });
 
-  /*
-    A saved card is charged server-side and must never produce a window.
-
-    This path used to post to `POST /charge`, Paystack's CUSTOM FLOW api, which
-    answered `open_url` — a 3-D Secure link owned by the issuer that honours no
-    callback. The web navigated the whole tab to it, the buyer landed on
-    Paystack's "Please close this web page to continue" dead end, and the charge
-    was never confirmed. The endpoint is the fix, so the endpoint is the test.
-  */
   it('charges a saved card through charge_authorization, never the custom-flow /charge endpoint', async () => {
     process.env.PAYSTACK_SECRET_KEY = testSecret;
 
@@ -507,9 +498,6 @@ describe('PaymentService', () => {
       '"authorization_code":"AUTH_saved_1"',
     );
 
-    // Paystack binds an authorization to the email that created it, and the
-    // checkout lets the buyer edit the payer email freely. The typed one must
-    // never reach this call.
     expect(String(requestInit.body)).toContain(
       '"email":"authorizing@example.com"',
     );
@@ -736,7 +724,6 @@ describe('PaymentService', () => {
       nextAction: null,
       expiresAt: new Date(Date.now() + 30 * 60 * 1000),
     };
-    // Read after the product lock: checkout re-checks sellability there.
     const lockedProduct = {
       id: 'product-1',
       totalStock: 0,
@@ -775,6 +762,7 @@ describe('PaymentService', () => {
     };
     const prisma = {
       checkoutSession: {
+        findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),
       },
       $transaction: jest.fn((callback) => callback(tx)),
@@ -919,7 +907,6 @@ describe('PaymentService', () => {
       }),
     );
 
-    // A product deleted while the shopper was checking out is refused after the lock.
     tx.product.findMany.mockResolvedValue([
       { ...lockedProduct, deletedAt: new Date() },
     ]);
@@ -1160,6 +1147,7 @@ describe('PaymentService', () => {
     );
 
     jest.spyOn(target as any, 'recordWebhookReceipt').mockResolvedValue({
+      receiptId: 'receipt-queue-fallback',
       gateway: 'PAYSTACK',
       reference: 'TH-UC-queue-fallback',
       providerEventKey: 'paystack:charge.success:TH-UC-queue-fallback',
@@ -1168,8 +1156,8 @@ describe('PaymentService', () => {
       processedAt: null,
     });
     const processSpy = jest
-      .spyOn(target as any, 'processWebhookPayload')
-      .mockResolvedValue(undefined);
+      .spyOn(target as any, 'processWebhookReceipt')
+      .mockResolvedValue('PROCESSED');
 
     await expect(
       target.enqueueWebhook(
@@ -1187,15 +1175,99 @@ describe('PaymentService', () => {
     ).resolves.toBeUndefined();
 
     expect(processSpy).toHaveBeenCalledWith(
-      'PAYSTACK',
-      { event: 'charge.success', data: { reference: 'TH-UC-queue-fallback' } },
-      'TH-UC-queue-fallback',
       'paystack:charge.success:TH-UC-queue-fallback',
       expect.objectContaining({
         source: 'INLINE_FALLBACK',
         correlationId: 'corr-queue-fallback',
       }),
     );
+  });
+
+  it('keeps the durable receipt and returns without throwing when queue and inline fallback both fail', async () => {
+    const target = new PaymentService(
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {
+        enqueuePaymentWebhook: jest
+          .fn()
+          .mockRejectedValue(new Error('queue unavailable')),
+      } as any,
+    );
+    jest.spyOn(target as any, 'recordWebhookReceipt').mockResolvedValue({
+      receiptId: 'receipt-double-fail',
+      gateway: 'PAYSTACK',
+      reference: 'TH-UC-double-fail',
+      providerEventKey: 'paystack:charge.success:TH-UC-double-fail',
+      attemptId: 'attempt-double-fail',
+      correlationId: 'corr-double-fail',
+      processedAt: null,
+    });
+    jest
+      .spyOn(target as any, 'processWebhookReceipt')
+      .mockRejectedValue(new Error(`provider verify down ${['sk', 'test', 'abcdef0123456789'].join('_')}`));
+    const alertSpy = jest
+      .spyOn(target as any, 'emitReliabilityAlert')
+      .mockImplementation(() => undefined);
+
+    await expect(
+      target.enqueueWebhook(
+        'PAYSTACK',
+        { event: 'charge.success', data: { reference: 'TH-UC-double-fail' } },
+        { headers: {}, rawBody: '{}', correlationId: 'corr-double-fail' },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(alertSpy).toHaveBeenCalledWith(
+      'PAYMENT_WEBHOOK_PIPELINE_FAILURE',
+      expect.objectContaining({ reference: 'TH-UC-double-fail' }),
+    );
+    expect(JSON.stringify(alertSpy.mock.calls)).not.toContain('sk_test_abcdef');
+  });
+
+  it('enqueues only the receipt key and never the provider payload', async () => {
+    const enqueuePaymentWebhook = jest.fn().mockResolvedValue(undefined);
+    const target = new PaymentService(
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { enqueuePaymentWebhook } as any,
+    );
+    jest.spyOn(target as any, 'recordWebhookReceipt').mockResolvedValue({
+      receiptId: 'receipt-minimal-job',
+      gateway: 'PAYSTACK',
+      reference: 'TH-UC-minimal-job',
+      providerEventKey: 'paystack:charge.success:TH-UC-minimal-job',
+      attemptId: 'attempt-minimal-job',
+      correlationId: 'corr-minimal-job',
+      processedAt: null,
+    });
+
+    await target.enqueueWebhook(
+      'PAYSTACK',
+      {
+        event: 'charge.success',
+        data: {
+          reference: 'TH-UC-minimal-job',
+          authorization: { authorization_code: 'AUTH_secret', signature: 'SIG_secret' },
+          customer: { email: 'buyer@example.test' },
+        },
+      },
+      { headers: {}, rawBody: '{}', correlationId: 'corr-minimal-job' },
+    );
+
+    expect(enqueuePaymentWebhook).toHaveBeenCalledWith({
+      version: 2,
+      receiptId: 'receipt-minimal-job',
+      gateway: 'PAYSTACK',
+      providerEventKey: 'paystack:charge.success:TH-UC-minimal-job',
+      reference: 'TH-UC-minimal-job',
+      correlationId: 'corr-minimal-job',
+    });
   });
 
   it('dedupes duplicate webhook receipts by durable provider event key', async () => {
@@ -1219,6 +1291,7 @@ describe('PaymentService', () => {
               ),
             ),
           findFirst: jest.fn().mockResolvedValue({
+            id: 'receipt-dup-existing',
             processedAt,
             correlationId: 'corr-dup-existing',
           }),
@@ -1252,6 +1325,7 @@ describe('PaymentService', () => {
         },
       ),
     ).resolves.toEqual({
+      receiptId: 'receipt-dup-existing',
       gateway: 'PAYSTACK',
       reference: 'TH-UC-dup-1',
       providerEventKey:
@@ -1283,28 +1357,35 @@ describe('PaymentService', () => {
     );
   });
 
-  it('audits and marks paid webhook amount mismatches without applying paid status', async () => {
+  it('records signed amount contradictions for review without applying paid status', async () => {
+    const attemptRow = {
+      id: 'attempt-mismatch-1',
+      ...origin, provider: 'PAYSTACK',
+      buyerId: 'buyer_1',
+      reference: 'TH-UC-mismatch-1',
+      status: 'PROCESSING',
+      amount: 145,
+      currency: 'NGN',
+      correlationId: 'corr-mismatch',
+      subjectType: 'UNIFIED_CHECKOUT',
+      responseSnapshot: {},
+      savedPaymentMethodId: null,
+      requestSnapshot: {},
+    };
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([attemptRow]),
+      paymentAttempt: { update: jest.fn().mockResolvedValue({}) },
+      operationalAlert: { upsert: jest.fn().mockResolvedValue({}) },
+    };
     const prisma = {
       paymentAttempt: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: 'attempt-mismatch-1',
-          ...origin, provider: 'PAYSTACK',
-          buyerId: 'buyer_1',
-          reference: 'TH-UC-mismatch-1',
-          status: 'PROCESSING',
-          amount: 145,
-          currency: 'NGN',
-          correlationId: 'corr-mismatch',
-          subjectType: 'UNIFIED_CHECKOUT',
-          responseSnapshot: {},
-        }),
-      },
-      webhookIngressAudit: {
-        create: jest.fn().mockResolvedValue({}),
+        findUnique: jest.fn().mockResolvedValue(attemptRow),
       },
       paymentEvent: {
+        create: jest.fn().mockResolvedValue({ id: 'evidence-1' }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $transaction: jest.fn(async (callback: any) => callback(tx)),
     };
     const target = new PaymentService(
       prisma as any,
@@ -1328,6 +1409,7 @@ describe('PaymentService', () => {
         event: 'charge.success',
         data: {
           reference: 'TH-UC-mismatch-1',
+          domain: 'test',
           status: 'success',
           amount: 14000,
           currency: 'NGN',
@@ -1340,24 +1422,89 @@ describe('PaymentService', () => {
       { source: 'INLINE_DIRECT', correlationId: 'corr-mismatch' },
     );
 
-    expect(prisma.webhookIngressAudit.create).toHaveBeenCalledWith(
+    expect(prisma.paymentEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          rejectionReason: 'AMOUNT_CURRENCY_MISMATCH',
-          reference: 'TH-UC-mismatch-1',
+          type: 'PROVIDER_EVIDENCE_DISCREPANCY',
           paymentAttemptId: 'attempt-mismatch-1',
+          providerEventKey: 'evidence:attempt-mismatch-1:provider-tx-mismatch:UNDERPAID',
         }),
       }),
     );
+    expect(tx.paymentAttempt.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          responseSnapshot: expect.objectContaining({
+            recoveryAction: 'PAYMENT_UNDER_REVIEW',
+            providerEvidenceReview: expect.objectContaining({
+              outcome: 'DISCREPANCY',
+              reasons: ['UNDERPAID'],
+            }),
+          }),
+        },
+      }),
+    );
+    expect(tx.operationalAlert.upsert).toHaveBeenCalled();
     expect(alertSpy).toHaveBeenCalledWith(
-      'PAYMENT_WEBHOOK_AMOUNT_CURRENCY_MISMATCH',
+      'PAYMENT_PROVIDER_EVIDENCE_DISCREPANCY',
       expect.objectContaining({
         reference: 'TH-UC-mismatch-1',
-        expectedAmount: 145,
-        receivedAmount: 140,
+        outcome: 'DISCREPANCY',
+        reasons: ['UNDERPAID'],
       }),
     );
     expect(applyAttemptStatusSpy).not.toHaveBeenCalled();
+    expect(prisma.paymentEvent.updateMany).toHaveBeenCalled();
+  });
+
+  it('does not mark a non-success signed event as paid even when its body claims success', async () => {
+    const attemptRow = {
+      id: 'attempt-refund-claim',
+      ...origin, provider: 'PAYSTACK',
+      buyerId: 'buyer_1',
+      reference: 'TH-UC-refund-claim',
+      status: 'PROCESSING',
+      amount: 145,
+      currency: 'NGN',
+      correlationId: 'corr-refund-claim',
+      subjectType: 'UNIFIED_CHECKOUT',
+      responseSnapshot: {},
+    };
+    const prisma = {
+      paymentAttempt: { findUnique: jest.fn().mockResolvedValue(attemptRow) },
+      paymentEvent: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const target = new PaymentService(
+      prisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const applyAttemptStatusSpy = jest.spyOn(target as any, 'applyAttemptStatus');
+    const verifySpy = jest.spyOn(target as any, 'verifyPaystackAttempt');
+
+    await (target as any).processWebhookPayload(
+      'PAYSTACK',
+      {
+        event: 'refund.processed',
+        data: {
+          reference: 'TH-UC-refund-claim',
+          domain: 'test',
+          status: 'success',
+          amount: 14500,
+          currency: 'NGN',
+          id: 'provider-refund-1',
+        },
+      },
+      'TH-UC-refund-claim',
+      'test:fixture:PAYSTACK:refund.processed:TH-UC-refund-claim:provider-refund-1',
+      { source: 'INLINE_DIRECT', correlationId: 'corr-refund-claim' },
+    );
+
+    expect(applyAttemptStatusSpy).not.toHaveBeenCalled();
+    expect(verifySpy).not.toHaveBeenCalled();
     expect(prisma.paymentEvent.updateMany).toHaveBeenCalled();
   });
 
@@ -1516,8 +1663,14 @@ describe('PaymentService', () => {
         amount: 145,
         currency: 'NGN',
       }),
-    ).rejects.toThrow(
-      'Provider verification reference does not match the payment attempt',
+    ).resolves.toEqual(
+      expect.objectContaining({
+        status: 'PROCESSING',
+        evidence: expect.objectContaining({
+          outcome: 'DISCREPANCY',
+          reasons: expect.arrayContaining(['REFERENCE_MISMATCH']),
+        }),
+      }),
     );
   });
 
@@ -1541,8 +1694,15 @@ describe('PaymentService', () => {
         amount: 145,
         currency: 'NGN',
       }),
-    ).rejects.toThrow(
-      'Provider verification payload is missing the amount field',
+    ).resolves.toEqual(
+      expect.objectContaining({
+        status: 'PROCESSING',
+        authorization: null,
+        evidence: expect.objectContaining({
+          outcome: 'INCOMPLETE',
+          reasons: expect.arrayContaining(['INVALID_AMOUNT']),
+        }),
+      }),
     );
   });
 
@@ -2048,12 +2208,9 @@ describe('PaymentService', () => {
       const noChannel = snapshotFor('');
       const card = snapshotFor('CARD');
 
-      // Bank transfer: the client sends no channel, the gateway stores
-      // BANK_TRANSFER. A retry of the same checkout must still match.
       expect(
         matches({ channel: 'BANK_TRANSFER', requestSnapshot: {} }, noChannel),
       ).toBe(true);
-      // A different channel from the client is a different checkout.
       expect(
         matches(
           { channel: 'CARD', requestSnapshot: { channel: 'CARD' } },
@@ -2061,8 +2218,6 @@ describe('PaymentService', () => {
           card,
         ),
       ).toBe(false);
-      // Attempts stored before the request snapshot carried a channel still
-      // match on the gateway's channel.
       expect(matches({ channel: 'CARD', requestSnapshot: {} }, card)).toBe(
         true,
       );
@@ -2082,6 +2237,7 @@ describe('PaymentService', () => {
       };
       const prisma = {
         checkoutSession: {
+          findMany: jest.fn().mockResolvedValue([]),
           findFirst: jest
             .fn()
             .mockResolvedValueOnce(null)
@@ -2331,6 +2487,26 @@ describe('PaymentService', () => {
       const finalizeSpy = jest
         .spyOn(target as any, 'finalizeUnifiedCheckoutAttempt')
         .mockResolvedValue(null);
+      const verifySpy = jest
+        .spyOn(target as any, 'verifyPaystackAttempt')
+        .mockResolvedValue({
+          status: 'PAID',
+          evidence: {
+            outcome: 'CONFIRMED',
+            reasons: [],
+            rawStatus: 'success',
+            reference: 'TH-UC-superseded',
+            transactionId: '998877',
+            currency: 'NGN',
+            amountMinor: 1450000,
+            expectedMinor: 1450000,
+          },
+          rawStatus: 'success',
+          reference: 'TH-UC-superseded',
+          transactionId: '998877',
+          amount: 14500,
+          currency: 'NGN',
+        });
 
       await (target as any).processWebhookPayload(
         'PAYSTACK',
@@ -2339,6 +2515,7 @@ describe('PaymentService', () => {
           data: {
             id: 998877,
             reference: 'TH-UC-superseded',
+            domain: 'test',
             status: 'success',
             amount: 1450000,
             currency: 'NGN',
@@ -2349,6 +2526,7 @@ describe('PaymentService', () => {
         { source: 'QUEUE', correlationId: 'corr-late' },
       );
 
+      expect(verifySpy).toHaveBeenCalled();
       expect(finalizeSpy).not.toHaveBeenCalled();
       expect(tx.paymentEvent.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2448,6 +2626,13 @@ describe('PaymentService', () => {
         paymentEvent: {
           create: jest.fn().mockResolvedValue({ id: 'pe-1' }),
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          findFirst: jest.fn(async () => ({
+            id: 'pe-1',
+            paymentAttemptId: currentAttempt.id,
+            payload: prisma.paymentEvent.create.mock.calls.at(-1)?.[0]?.data?.payload,
+            processingAttempts: 1,
+            correlationId: null,
+          })),
         },
         $transaction: jest.fn(async (cb: any) => cb(tx)),
       } as any;
@@ -2514,7 +2699,6 @@ describe('PaymentService', () => {
       );
       expect(brandBalance.raiseAdjustment).not.toHaveBeenCalled();
 
-      // Now simulate finalized chargeback lost (merchant-accepted)
       currentAttempt = {
         id: 'attempt-disp-1',
         buyerId: 'buyer-1',
@@ -2554,7 +2738,6 @@ describe('PaymentService', () => {
         remoteAddress: '127.0.0.1',
       });
 
-      // Only the 5400 released net is clawed back; the 3600 unreleased stays frozen
       expect(brandBalance.raiseAdjustment).toHaveBeenCalledWith(
         tx,
         expect.objectContaining({
@@ -2572,7 +2755,6 @@ describe('PaymentService', () => {
         }),
       );
 
-      // Out-of-order remind after LOST must not overwrite outcome
       currentAttempt = {
         id: 'attempt-disp-1',
         buyerId: 'buyer-1',
@@ -2631,7 +2813,10 @@ describe('PaymentService', () => {
           amount: 145,
           currency: 'NGN',
         }),
-      ).rejects.toThrow('Provider verification amount does not match the payment attempt');
+      ).resolves.toMatchObject({
+        status: 'PROCESSING',
+        evidence: { outcome: 'DISCREPANCY', reasons: expect.arrayContaining(['UNDERPAID']) },
+      });
 
       jest.spyOn(global, 'fetch').mockResolvedValueOnce({
         ok: true,
@@ -2652,7 +2837,10 @@ describe('PaymentService', () => {
           amount: 145,
           currency: 'NGN',
         }),
-      ).rejects.toThrow('Provider verification payload returned an invalid amount');
+      ).resolves.toMatchObject({
+        status: 'PROCESSING',
+        evidence: { outcome: 'INCOMPLETE', reasons: expect.arrayContaining(['INVALID_AMOUNT']) },
+      });
 
       jest.spyOn(global, 'fetch').mockResolvedValueOnce({
         ok: true,
@@ -2672,7 +2860,10 @@ describe('PaymentService', () => {
           amount: 145,
           currency: 'NGN',
         }),
-      ).rejects.toThrow('Provider verification currency does not match the payment attempt');
+      ).resolves.toMatchObject({
+        status: 'PROCESSING',
+        evidence: { outcome: 'INCOMPLETE', reasons: expect.arrayContaining(['MISSING_CURRENCY']) },
+      });
 
       jest.spyOn(global, 'fetch').mockResolvedValueOnce({
         ok: true,
@@ -2680,6 +2871,7 @@ describe('PaymentService', () => {
           status: true,
           data: {
             id: 334455,
+            domain: 'test',
             reference: 'TH-UC-jpy',
             amount: 1500,
             currency: 'JPY',
@@ -2992,7 +3184,6 @@ describe('PaymentService', () => {
         'corr-std-lost',
       );
 
-      // Unreleased 5000 absorbs first, remaining 3000 from 5000 released gross -> 2700 net, 300 commission
       expect(failedRefundHarness.brandBalance.raiseAdjustment).toHaveBeenCalledWith(
         failedRefundHarness.tx,
         expect.objectContaining({
@@ -3033,7 +3224,6 @@ describe('PaymentService', () => {
         ),
       ).toBe(false);
 
-      // Active SETTLED refund reduces chargeback exposure
       const settledRefundHarness = buildDisputeHarness({
         standardOrders: [
           {
@@ -3147,7 +3337,6 @@ describe('PaymentService', () => {
         _sum: { amount: true },
       });
 
-      // Exposure = min(20000, 20000 - 5000) = 15000; unreleased = 10000; releasedDebitTotal = 5000 (4500 net, 500 commission)
       expect(customHarness.brandBalance.raiseAdjustment).toHaveBeenCalledWith(
         customHarness.tx,
         expect.objectContaining({
@@ -3191,7 +3380,6 @@ describe('PaymentService', () => {
         }),
       );
 
-      // Replay must be ignored via priorOutcome === 'LOST'
       customHarness.brandBalance.raiseAdjustment.mockClear();
       customHarness.ledgerService.postTransaction.mockClear();
       await (customHarness.target as any).processPaystackDisputeWebhook(
@@ -3374,7 +3562,6 @@ describe('PaymentService', () => {
         'NGN',
       );
 
-      // Open custom dispute blocks restoration even if bank dispute was won
       const blockedByCustomDispute = buildDisputeHarness({
         customOrders: [
           {
@@ -3431,6 +3618,43 @@ describe('PaymentService', () => {
   });
 
   describe('Phase 2.1 Group 3 (CYCLE-B-REV-05): Terminal late capture & card validation mismatch', () => {
+    const pendingCustomOrder = {
+      id: 'co-late',
+      buyerId: 'buyer-late',
+      status: 'PENDING_PAYMENT',
+      paymentStatus: 'PENDING',
+      cancelledAt: null,
+      currency: 'NGN',
+      buyerPriceSummaryJson: { grandTotal: 1000 },
+    };
+    const lateCustomAttempt = {
+      subjectType: 'CUSTOM_ORDER',
+      customOrderId: 'co-late',
+      checkoutIntentId: null,
+      buyerId: 'buyer-late',
+      amount: 1000,
+      currency: 'NGN',
+      responseSnapshot: {},
+    };
+
+    it.each<[string, Record<string, unknown>, boolean]>([
+      ['still awaiting this amount', pendingCustomOrder, true],
+      ['rejected by the brand', { ...pendingCustomOrder, status: 'REJECTED_BY_BRAND' }, false],
+      ['already accepted', { ...pendingCustomOrder, status: 'ACCEPTED' }, false],
+      ['requoted', { ...pendingCustomOrder, buyerPriceSummaryJson: { grandTotal: 1200 } }, false],
+      ['in another currency', { ...pendingCustomOrder, currency: 'USD' }, false],
+      ['cancelled', { ...pendingCustomOrder, cancelledAt: new Date() }, false],
+    ])('admin late-capture reconcile treats a custom order %s correctly', async (_label, order, expected) => {
+      const db = { customOrder: { findUnique: jest.fn().mockResolvedValue(order) } };
+
+      await expect(
+        (service as any).canAttemptStillFulfillSafely(lateCustomAttempt, new Date(), {
+          tx: db,
+          requireUnexpiredTarget: true,
+        }),
+      ).resolves.toBe(expected);
+    });
+
     it('REV-05: verifyPayment inspects terminal Paystack attempts live, flags late capture without auto-fulfilling, and returns safe recovery copy', async () => {
       let storedAttempt: any = {
         id: 'attempt-term-verify',
@@ -3535,7 +3759,7 @@ describe('PaymentService', () => {
         subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
         expiresAt: new Date(Date.now() - 60000),
       };
-      const prisma = { paymentAttempt: { findMany: jest.fn().mockResolvedValueOnce([attempt]).mockResolvedValueOnce([]) } } as any;
+      const prisma = { $queryRaw: jest.fn().mockResolvedValue([{ id: attempt.id }]), paymentAttempt: { findMany: jest.fn().mockResolvedValueOnce([attempt]).mockResolvedValueOnce([]), updateMany: jest.fn().mockResolvedValue({ count: 1 }) } } as any;
       const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
       const verify = jest.spyOn(target as any, 'resolveAttemptVerification');
       if (providerState === 'unavailable') verify.mockRejectedValue(new Error('provider unavailable'));
@@ -3544,8 +3768,379 @@ describe('PaymentService', () => {
       const result = await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
       expect(applyStatus).not.toHaveBeenCalled();
       expect(result.updated).toBe(0);
+      expect(prisma.paymentAttempt.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: attempt.id }), data: expect.objectContaining({ nextProbeAt: expect.any(Date), probeCount: { increment: 1 }, probeLeaseExpiresAt: null }) }));
       if (providerState === 'unavailable') expect(result.failed).toEqual([expect.objectContaining({ reference: attempt.reference })]);
       else expect(result.skipped).toContain(`${attempt.reference}:awaiting-provider-confirmation`);
+    });
+
+    describe('PAY-P04-F001 authoritative quote', () => {
+      const standardLine = (brandId: string, unitPrice: number, quantity = 1) => ({
+        cartItemId: `cart-${brandId}-${unitPrice}`,
+        brandId,
+        productId: `product-${brandId}`,
+        productName: `Item ${brandId}`,
+        thumbnail: null,
+        quantity,
+        selectedSize: 'M',
+        selectedColor: null,
+        currency: 'NGN',
+        unitPrice,
+        lineTotal: unitPrice * quantity,
+        sizingMode: 'STANDARD',
+        requiredMeasurementKeys: [],
+        sizeFitData: null,
+        sizeRecommendationSnapshot: null,
+        sourceSection: null,
+        variantId: null,
+        reserveInventory: false,
+        sourceProduct: { id: `product-${brandId}`, trackInventory: false, allowBackorders: false, totalStock: 0, sizeStock: null, sizes: [], colors: [] },
+      });
+      const customLine = (lineTotal: number) => ({
+        sessionId: `custom-session-${lineTotal}`,
+        checkoutIntentId: `intent-${lineTotal}`,
+        sourceTitle: 'Commissioned gown',
+        sourceType: 'DESIGN',
+        sourceId: 'design-1',
+        sourcePrimaryMediaUrl: null,
+        sourceBrandName: 'Atelier',
+        currency: 'NGN',
+        lineTotal,
+        unitPrice: lineTotal,
+      });
+
+      function quoteService(standard: unknown[], custom: unknown[]) {
+        const prisma = {
+          checkoutSession: { findFirst: jest.fn().mockResolvedValue(null) },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any) as any;
+        jest.spyOn(target, 'loadUnifiedStandardLineDrafts').mockResolvedValue(standard);
+        jest.spyOn(target, 'loadUnifiedCustomLineDrafts').mockResolvedValue({ lines: custom, blocked: [] });
+        return target;
+      }
+
+      it('returns a non-payable zero quote for an empty bag', async () => {
+        const quote = await quoteService([], []).quoteUnifiedCheckout('buyer-1', 'Lagos');
+        expect(quote).toEqual(expect.objectContaining({ payable: false, items: [], grandTotal: 0, grandTotalMinor: 0, shippingCost: 0 }));
+      });
+
+      it.each<[string, unknown[], unknown[], number]>([
+        ['single brand', [standardLine('b1', 1000, 2)], [], 1],
+        ['multi brand', [standardLine('b1', 1000), standardLine('b2', 2500.5)], [], 2],
+        ['same brand twice', [standardLine('b1', 1000), standardLine('b1', 500)], [], 1],
+        ['mixed standard and custom', [standardLine('b1', 1000)], [customLine(40000)], 1],
+        ['custom only', [], [customLine(40000)], 0],
+      ])('charges shipping once per standard brand for a %s bag', async (_label, standard, custom, brandCount) => {
+        const target = quoteService(standard, custom);
+        const rate = target.resolveShippingCostForState('Lagos');
+        const quote = await target.quoteUnifiedCheckout('buyer-1', 'Lagos');
+        const linesTotal = [...standard, ...custom].reduce<number>(
+          (sum, line) => sum + Number((line as { lineTotal: number }).lineTotal),
+          0,
+        );
+
+        expect(quote.shippingBrandCount).toBe(brandCount);
+        expect(quote.shippingCost).toBe(rate * brandCount);
+        expect(quote.grandTotal).toBeCloseTo(linesTotal + rate * brandCount, 2);
+        expect(quote.grandTotalMinor).toBe(Math.round((linesTotal + rate * brandCount) * 100));
+        expect(quote.items).toHaveLength(standard.length + custom.length);
+        expect(quote.payable).toBe(true);
+      });
+
+      it('rejects initialization when the accepted total no longer matches', () => {
+        const target = quoteService([], []);
+        expect(() =>
+          target.assertAcceptedCheckoutTotal({ expectedTotalMinor: 100000, expectedCurrency: 'NGN' }, { currency: 'NGN', grandTotal: 1200 }),
+        ).toThrow(ConflictException);
+        expect(() =>
+          target.assertAcceptedCheckoutTotal({ expectedTotalMinor: 120000, expectedCurrency: 'USD' }, { currency: 'NGN', grandTotal: 1200 }),
+        ).toThrow(ConflictException);
+      });
+
+      it('accepts a matching total and stays compatible with clients that send none', () => {
+        const target = quoteService([], []);
+        expect(() =>
+          target.assertAcceptedCheckoutTotal({ expectedTotalMinor: 120050, expectedCurrency: 'ngn' }, { currency: 'NGN', grandTotal: 1200.5 }),
+        ).not.toThrow();
+        expect(() => target.assertAcceptedCheckoutTotal({}, { currency: 'NGN', grandTotal: 1200.5 })).not.toThrow();
+      });
+
+      it('tells the client where a custom-order reference must be verified', async () => {
+        const prisma = {
+          paymentAttempt: {
+            findUnique: jest.fn().mockResolvedValue({ reference: 'TH-CO-1', buyerId: 'buyer-1', subjectType: 'CUSTOM_ORDER', customOrderId: 'co-1' }),
+          },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+
+        await expect(target.verifyPayment({ reference: 'TH-CO-1', gateway: 'PAYSTACK' }, 'buyer-1')).rejects.toMatchObject({
+          response: expect.objectContaining({ code: 'PAYMENT_SUBJECT_CUSTOM_ORDER', customOrderId: 'co-1' }),
+        });
+      });
+    });
+
+    describe('PAY-P05-F004 capture registry', () => {
+      const paidAttempt = {
+        id: 'attempt-paid-extra',
+        reference: 'TH-UC-paid-extra',
+        ...origin,
+        buyerId: 'buyer-1',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        status: 'PAID',
+        amount: 145,
+        currency: 'NGN',
+        providerTransactionId: 'tx-first',
+        responseSnapshot: {},
+      };
+
+      function captureService(locked: Record<string, unknown>, createdCount = 1) {
+        const tx = {
+          $queryRaw: jest.fn().mockResolvedValue([locked]),
+          paymentCaptureEvidence: {
+            createMany: jest.fn().mockResolvedValue({ count: createdCount }),
+          },
+          paymentEvent: { create: jest.fn().mockResolvedValue({}) },
+          paymentAttempt: { update: jest.fn().mockResolvedValue(locked) },
+          operationalAlert: { upsert: jest.fn().mockResolvedValue({}) },
+        } as any;
+        const prisma = {
+          $transaction: jest.fn((callback: (inner: unknown) => unknown) => callback(tx)),
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        return { tx, target };
+      }
+
+      it('records a second verified capture on a paid attempt for review without fulfilment', async () => {
+        const { tx, target } = captureService(paidAttempt);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentCaptureEvidence.createMany).toHaveBeenCalledWith({
+          data: [expect.objectContaining({ providerTransactionId: 'tx-second', disposition: 'EXCESS_REVIEW', amountMinor: 14500n })],
+          skipDuplicates: true,
+        });
+        expect(tx.paymentEvent.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ type: 'ADDITIONAL_CAPTURE_DETECTED' }),
+        });
+        expect(tx.operationalAlert.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { dedupeKey: 'payment-additional-capture:tx-second' } }),
+        );
+        expect(tx.paymentAttempt.update).not.toHaveBeenCalled();
+      });
+
+      it('does not repeat the review when the same extra capture is replayed', async () => {
+        const { tx, target } = captureService(paidAttempt, 0);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentEvent.create).not.toHaveBeenCalled();
+        expect(tx.operationalAlert.upsert).not.toHaveBeenCalled();
+      });
+
+      it('treats a replay of the paid capture as already applied', async () => {
+        const { tx, target } = captureService(paidAttempt, 0);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-first', 'evt-1', 'corr-1', 'webhook-reconcile',
+        );
+
+        expect(tx.paymentCaptureEvidence.createMany).toHaveBeenCalledWith({
+          data: [expect.objectContaining({ disposition: 'APPLIED' })],
+          skipDuplicates: true,
+        });
+        expect(tx.paymentEvent.create).not.toHaveBeenCalled();
+      });
+
+      it('keeps a second late capture visible after the first was flagged', async () => {
+        const lateFlagged = {
+          ...paidAttempt,
+          status: 'EXPIRED',
+          responseSnapshot: { lateProviderCaptureDetectedAt: new Date().toISOString(), lateProviderTransactionId: 'tx-first' },
+        };
+        const { tx, target } = captureService(lateFlagged);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          lateFlagged, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentEvent.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ type: 'ADDITIONAL_CAPTURE_DETECTED' }),
+        });
+        expect(tx.paymentAttempt.update).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('PAY-P05-F002 bounded holds', () => {
+      const pastDeadline = () => new Date(Date.now() - 1000);
+      const heldAttempt = (overrides: Record<string, unknown> = {}) => ({
+        id: 'attempt-deadline',
+        reference: 'TH-UC-deadline',
+        ...origin,
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        status: 'PROCESSING',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000),
+        expiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+        holdDeadlineAt: pastDeadline(),
+        probeCount: 4,
+        responseSnapshot: { gatewayInitializationStatus: 'UNCERTAIN' },
+        ...overrides,
+      });
+
+      function deadlineService(attempt: Record<string, unknown>) {
+        const prisma = {
+          $queryRaw: jest.fn().mockResolvedValue([{ id: attempt.id }]),
+          paymentAttempt: {
+            findMany: jest.fn().mockResolvedValueOnce([attempt]).mockResolvedValueOnce([]),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          },
+          operationalAlert: { upsert: jest.fn().mockResolvedValue({}) },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        const applyStatus = jest
+          .spyOn(target as any, 'applyAttemptStatus')
+          .mockImplementation(async (...args: any[]) => ({ ...attempt, status: args[2] }));
+        return { prisma, target, applyStatus };
+      }
+
+      it.each(['unavailable', 'pending'])(
+        'releases stock once at the deadline when Paystack is %s',
+        async (providerState) => {
+          const attempt = heldAttempt();
+          const { prisma, target, applyStatus } = deadlineService(attempt);
+          const verify = jest.spyOn(target as any, 'resolveAttemptVerification');
+          if (providerState === 'unavailable') verify.mockRejectedValue(new Error('provider unavailable'));
+          else verify.mockResolvedValue({ nextStatus: 'PROCESSING', awaitingProviderConfirmation: true });
+
+          const result = await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
+
+          expect(applyStatus).toHaveBeenCalledWith(
+            attempt.reference,
+            '',
+            'EXPIRED',
+            'reconcile',
+            expect.objectContaining({
+              eventPayload: expect.objectContaining({ reason: 'HOLD_DEADLINE_REACHED' }),
+            }),
+          );
+          expect(prisma.paymentAttempt.updateMany).toHaveBeenCalledWith({
+            where: { id: attempt.id, holdReleasedAt: null },
+            data: expect.objectContaining({
+              holdReleasedAt: expect.any(Date),
+              nextProbeAt: null,
+              lateCaptureNextCheckAt: expect.any(Date),
+            }),
+          });
+          expect(prisma.operationalAlert.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: { dedupeKey: `payment-hold-released:${attempt.id}` },
+            }),
+          );
+          expect(result.failed).toEqual([]);
+          expect(result.reconciled).toContain(`${attempt.reference}:PROCESSING->EXPIRED`);
+        },
+      );
+
+      it('does not re-alert when a concurrent worker already released the hold', async () => {
+        const attempt = heldAttempt();
+        const { prisma, target } = deadlineService(attempt);
+        prisma.paymentAttempt.updateMany.mockResolvedValue({ count: 0 });
+        jest.spyOn(target as any, 'resolveAttemptVerification').mockRejectedValue(new Error('down'));
+
+        await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
+
+        expect(prisma.operationalAlert.upsert).not.toHaveBeenCalled();
+      });
+
+      it('does not release stock when the deadline has not passed', async () => {
+        const attempt = heldAttempt({
+          holdDeadlineAt: new Date(Date.now() + 60 * 60 * 1000),
+          probeCount: 1,
+        });
+        const { prisma, target, applyStatus } = deadlineService(attempt);
+        jest
+          .spyOn(target as any, 'resolveAttemptVerification')
+          .mockResolvedValue({ nextStatus: 'PROCESSING', awaitingProviderConfirmation: true });
+
+        await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
+
+        expect(applyStatus).not.toHaveBeenCalled();
+        const scheduled = prisma.paymentAttempt.updateMany.mock.calls[0][0];
+        expect(scheduled.data.nextProbeAt.getTime() - Date.now()).toBeGreaterThan(14 * 60 * 1000);
+        expect(scheduled.data.nextProbeAt.getTime() - Date.now()).toBeLessThanOrEqual(15 * 60 * 1000);
+      });
+
+      it.each([
+        ['passed', pastDeadline(), 'CLEAR'],
+        ['ahead', new Date(Date.now() + 60 * 60 * 1000), 'PENDING'],
+      ])('replacement treats an unresolved submission whose deadline is %s', async (_label, holdDeadlineAt, expected) => {
+        const attempt = heldAttempt({ holdDeadlineAt });
+        const { target, applyStatus } = deadlineService(attempt);
+        jest.spyOn(target as any, 'getProviderModeForAttempt').mockReturnValue('live');
+        jest.spyOn(target as any, 'verifyPaystackAttempt').mockRejectedValue(new Error('timeout'));
+
+        await expect(
+          (target as any).settleAttemptBeforeReplacement(attempt, 'buyer-1', 'corr-1'),
+        ).resolves.toBe(expected);
+        if (expected === 'CLEAR') {
+          expect(applyStatus).toHaveBeenCalledWith(attempt.reference, '', 'EXPIRED', 'reconcile', expect.anything());
+        } else {
+          expect(applyStatus).not.toHaveBeenCalled();
+        }
+      });
+
+      it('rejects a new checkout while two others still hold stock awaiting the provider', async () => {
+        const prisma = {
+          checkoutSession: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 's1', paymentAttempt: { reference: 'R1', status: 'PROCESSING' } },
+              { id: 's2', paymentAttempt: { reference: 'R2', status: 'PENDING' } },
+            ]),
+          },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        const release = jest.spyOn(target as any, 'releaseUnifiedCheckoutAttempt').mockResolvedValue(undefined);
+
+        await expect((target as any).assertBuyerReservationAllowance('buyer-1')).rejects.toMatchObject({
+          status: 429,
+        });
+        expect(release).not.toHaveBeenCalled();
+      });
+
+      it('reclaims stranded terminal holds before counting the allowance', async () => {
+        const prisma = {
+          checkoutSession: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 's1', paymentAttempt: { reference: 'R1', status: 'FAILED' } },
+              { id: 's2', paymentAttempt: { reference: 'R2', status: 'PROCESSING' } },
+              { id: 's3', paymentAttempt: { reference: 'R3', status: 'PAID' } },
+            ]),
+          },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        const release = jest.spyOn(target as any, 'releaseUnifiedCheckoutAttempt').mockResolvedValue(undefined);
+
+        await expect((target as any).assertBuyerReservationAllowance('buyer-1')).resolves.toBeUndefined();
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledWith('R1', 'buyer-1', { reason: 'ATTEMPT_FAILED' });
+      });
+
+      it('never treats a hold-released attempt as still fulfillable', async () => {
+        const prisma = {} as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        await expect(
+          (target as any).canAttemptStillFulfillSafely(
+            heldAttempt({ holdReleasedAt: new Date(), status: 'EXPIRED' }),
+            new Date(),
+            { requireUnexpiredTarget: false },
+          ),
+        ).resolves.toBe(false);
+      });
     });
 
     it('REV-05: reconcileStalePaymentAttempts recovers eligible expired PAID session, flags superseded expired PAID, and sweeps unchecked terminal attempts', async () => {
@@ -3598,7 +4193,9 @@ describe('PaymentService', () => {
       };
 
       const prisma = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'attempt-recov' }, { id: 'attempt-super' }]),
         paymentAttempt: {
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
           findMany: jest
             .fn()
             .mockResolvedValueOnce([expiredRecoverable, expiredSuperseded])
@@ -3905,7 +4502,6 @@ describe('PaymentService', () => {
       expect(attemptRow.status).toBe('PAID');
       expect(attemptRow.responseSnapshot.requiresRefundOrManualReconciliation).toBe(false);
 
-      // Consumed or expired custom intent must refuse fulfillment safety check
       tx.customOrderCheckoutIntent.findMany.mockResolvedValue([
         {
           id: 'intent-valid-1',
@@ -4071,7 +4667,6 @@ describe('PaymentService', () => {
         return tx;
       };
 
-      // 1) merchant-won without prior immediate release calls postCustomOrderImmediateRelease
       const txWon = makeTx({
         hasActivePaystackDispute: true,
         paystackDisputes: { 'dp-1': { disputeId: 'dp-1', outcome: 'OPEN', amount: '30000.00' } },
@@ -4121,7 +4716,6 @@ describe('PaymentService', () => {
         }),
       );
 
-      // 2) merchant-won when acceptance_release ledger tx already exists does NOT duplicate call
       ledgerMock.postCustomOrderImmediateRelease.mockClear();
       const txIdem = makeTx(
         {
@@ -4167,7 +4761,6 @@ describe('PaymentService', () => {
       );
       expect(ledgerMock.postCustomOrderImmediateRelease).not.toHaveBeenCalled();
 
-      // 3) Paystack customer-won classifies as LOST chargeback + ERROR alert on charge.dispute.create
       const txCustomerWon = makeTx({});
       const targetCustomerWon = new PaymentService(
         { $transaction: jest.fn(async (cb: any) => cb(txCustomerWon)) } as any,

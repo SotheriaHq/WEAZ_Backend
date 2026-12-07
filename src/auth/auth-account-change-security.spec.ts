@@ -12,16 +12,6 @@ import {
 import { createHash } from 'crypto';
 import { AuthService } from './auth.service';
 
-/**
- * Account-change and one-time-code boundaries:
- *  - an email-change link is bound to the account's authority revision, so a
- *    password reset (or any credential transition) retires a change that an
- *    earlier, possibly hostile, session requested;
- *  - an emailed code's attempt is reserved before the comparison, so a code
- *    is never compared once its budget is spent;
- *  - the admin first-login endpoint answers every failure the same way and
- *    evaluates a password only for an account in first-login state.
- */
 describe('AuthService account-change security', () => {
   let service: AuthService;
   let prisma: any;
@@ -106,12 +96,9 @@ describe('AuthService account-change security', () => {
           priority: 'P0_SECURITY',
         }),
       );
-      // Written through the transaction client, so it commits with the change.
       expect(tx).toBe(prisma);
-      // A requested change is not a completed one.
       expect(text).toContain('Your email has not changed');
       expect(text).toContain('new@example.com');
-      // No credential material: no confirmation token, code or token link.
       const confirmation = emailService.send.mock.calls.find(
         (call) => call[0] === 'new@example.com',
       )!;
@@ -273,7 +260,6 @@ describe('AuthService account-change security', () => {
           }),
         }),
       );
-      // Both the old and the new address are told.
       expect(emailService.send).toHaveBeenCalledTimes(2);
     });
 

@@ -10,7 +10,6 @@ export type DesignTaxonomyState = {
   originalSuggestionId?: string | null;
 };
 
-/** Resolve taxonomy inside the source write transaction; publication stays separate. */
 export async function resolveDesignTaxonomy(
   tx: Prisma.TransactionClient,
   input: DesignTaxonomyState,

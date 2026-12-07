@@ -932,7 +932,6 @@ export class StrongAuthenticationService {
       }
       if (!result.verified || !result.registrationInfo) return null;
       const { credential } = result.registrationInfo;
-      // A credential is bound to one account, including after revocation. Do not reveal its owner.
       if (await tx.securityFactor.findUnique({ where: { credentialId: credential.id }, select: { id: true } }))
         throw new ConflictException('This passkey is already registered. Reload your methods or create a different passkey.');
       const confirmed = await this.finishFactorConfirmation(tx, actor, factor, {

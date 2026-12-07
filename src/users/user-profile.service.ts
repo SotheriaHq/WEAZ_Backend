@@ -95,17 +95,6 @@ export class UserProfileService {
       country,
       state,
       city,
-      /*
-        `location` is the DISPLAY line, composed from the administrative parts
-        the shopper picked, in the same "city, state, country" order the brand
-        payloads have always used (see `getPatchedBrands` below).
-
-        It used to be the raw `address` echoed back, which was the only place a
-        location existed at all. The street address is deliberately NOT in it:
-        `location` is rendered under a name on profiles and cards, and a house
-        number does not belong there. It falls back to `address` so profiles
-        saved before this change still show what they hold.
-      */
       location: composeLocationLine({ city, state, country }) ?? address,
       profileVisibility: resolveProfileVisibility(user),
       showUsername: resolveShowUsername(user),
@@ -125,8 +114,6 @@ export class UserProfileService {
     const bannerImage = resolveBannerImage(user);
     const profilePhotoViewState =
       await this.profilePhotoViewService.getViewStateForOwner(user, viewerId);
-    // Privacy is enforced HERE, server-side: a hidden username never leaves the
-    // API for non-owner viewers, so no client can opt out of the setting.
     const isOwnerViewer = Boolean(viewerId && viewerId === user.id);
     const usernameVisible = isOwnerViewer || resolveShowUsername(user);
 
@@ -182,10 +169,6 @@ export class UserProfileService {
     return this.toUserProfileResponse(user, { includeThemePreference: true });
   }
 
-  /**
-   * Profile media IDs must belong to the actor. Prevents attaching another
-   * user's FileUpload (and thus making it publicly signable via identity join).
-   */
   private async assertOwnedProfileMediaId(
     userId: string,
     fileId: string | null,
@@ -298,9 +281,6 @@ export class UserProfileService {
     assignString('firstName');
     assignString('lastName');
     assignString('address');
-    // Sent as '' when the user clears them, which `assignString` writes through
-    // as an empty string rather than skipping — clearing a country has to be
-    // expressible or the field is write-once.
     assignString('country');
     assignString('state');
     assignString('city');
@@ -443,9 +423,6 @@ export class UserProfileService {
     userId: string,
     viewerId?: string | null,
   ): Promise<PublicUserProfileResponseDto> {
-    // Accept either owner user id OR Brand table id. Runway/market cards often
-    // emit brandId as Brand.id (owner.brand?.id), while /profile/:id historically
-    // assumed User.id — that mismatch mounts EndUserProfile and empty catalogs.
     let user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: userProfileResponseSelect,
@@ -489,9 +466,6 @@ export class UserProfileService {
       throw new NotFoundException('User not found');
     }
 
-    // A hidden username must not resolve to a profile for other viewers —
-    // otherwise the username→account association leaks even though the
-    // profile page no longer displays the handle.
     const isOwnerViewer = Boolean(viewerId && viewerId === user.id);
     if (!isOwnerViewer && !resolveShowUsername(user)) {
       throw new NotFoundException('User not found');
@@ -540,10 +514,6 @@ export class UserProfileService {
     return user;
   }
 
-  /**
-   * Self-scoped privacy toggles. userId always comes from the verified JWT, so
-   * one user can never flip another user's settings (no IDOR surface).
-   */
   async updateProfilePrivacy(
     userId: string,
     input: { showUsername?: boolean; showLocation?: boolean },
@@ -624,11 +594,6 @@ export class UserProfileService {
 
   private static readonly MAX_DELIVERY_ADDRESSES = 10;
 
-  /**
-   * Server-side delivery address book (JSON on UserProfile) so web and mobile
-   * checkout share the same saved addresses. Entries are whitelisted field by
-   * field; invalid rows are dropped rather than rejected wholesale.
-   */
   private sanitizeDeliveryAddresses(input: unknown): Array<Record<string, string>> {
     const items = Array.isArray(input) ? input : [];
     const clean = (value: unknown, max: number): string =>
@@ -703,7 +668,6 @@ export class UserProfileService {
   async getPatchedBrands(userId: string, viewerId?: string): Promise<any[]> {
     const isOwner = viewerId === userId;
 
-    // Only return patched brands if the viewer is the owner or if the profile is unlocked
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -717,12 +681,10 @@ export class UserProfileService {
       throw new NotFoundException('User not found');
     }
 
-    // If viewer is not owner and profile is locked, return empty array
     if (!isOwner && user.userProfile?.profileVisibility === 'LOCKED') {
       return [];
     }
 
-    // Get the brands that this user has patched
     const patchConnections = await this.prisma.patchConnection.findMany({
       where: {
         requesterId: userId,
@@ -761,7 +723,6 @@ export class UserProfileService {
       },
     });
 
-    // Format the response to match what the frontend expects
     return patchConnections.map((connection) => {
       const target = connection.target;
       const profileImage = resolveProfileImage(target);
@@ -773,9 +734,6 @@ export class UserProfileService {
           state: target.brand?.state,
           country: target.brand?.country,
         }) ||
-        // A patched target is a brand, so its own profile location only matters
-        // when the brand record carries none. Shopper parts first, then the
-        // legacy free-text address.
         composeLocationLine({
           city: resolveNullableProfileField(target, 'city'),
           state: resolveNullableProfileField(target, 'state'),

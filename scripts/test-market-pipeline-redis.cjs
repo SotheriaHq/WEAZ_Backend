@@ -1,5 +1,3 @@
-// Real Redis adapter proof. Only two keys in a random closed test namespace are
-// written/deleted. Never FLUSH, production cache keys or remote endpoints.
 const assert = require('node:assert/strict');
 const { randomUUID, createHash } = require('node:crypto');
 const Redis = require('ioredis');
@@ -183,8 +181,6 @@ async function main() {
     );
     check(calls, beforeInvalid, 'Invalid key performs no provider work');
 
-    // Real provider failures, confined to this disposable hash: Redis WRONGTYPE
-    // drives the production circuit; no daemon pause or DEBUG SLEEP is used.
     await redis.del(owned[0]);
     await redis.set(owned[0], 'wrong-type');
     for (let index = 0; index < 5; index++) {

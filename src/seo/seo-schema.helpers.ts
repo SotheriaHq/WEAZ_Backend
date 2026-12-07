@@ -76,14 +76,6 @@ export function humanizeMarketSectionKey(sectionKey: string): string {
     .join(' ');
 }
 
-/**
- * JSON-LD goes inside a `<script>` element of the bot HTML, and brands write
- * the names, descriptions and links in it. `JSON.stringify` leaves `<`, `>`
- * and `&` as they are, so a brand description containing `</script>` would
- * close the element and run whatever followed on the API origin. Encode those
- * characters (and the two JavaScript line separators) as JSON unicode
- * escapes: the parsed JSON is unchanged, the HTML parser never sees a tag.
- */
 export function serializeJsonLdForHtml(value: unknown): string {
   return JSON.stringify(value)
     .replace(/</g, '\\u003c')
@@ -93,11 +85,6 @@ export function serializeJsonLdForHtml(value: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
-/**
- * A brand social value as a public link, or null. Only absolute http(s) URLs
- * qualify: store setup also stores bare handles, and no other scheme belongs
- * in `sameAs`.
- */
 export function toPublicHttpUrl(
   value: string | null | undefined,
 ): string | null {

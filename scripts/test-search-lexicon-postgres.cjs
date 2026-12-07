@@ -1,6 +1,3 @@
-// Search quality proof (search spec section 7) on a disposable loopback
-// database built by the real migrations: the real lexicon rebuilder, reader,
-// parser and product search statement over a deterministic 10k catalogue.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -39,9 +36,6 @@ const {
 } = require('./lib/search-quality-fixture.cjs');
 
 const CATALOGUE = Number(process.env.SEARCH_FIXTURE_PRODUCTS || 10000);
-// Owner decision 26 Nov: p95 is measured and printed on every run; the 300 ms
-// budget is enforced only when SEARCH_P95_BUDGET_MS is set (WP17 owns the
-// remaining full-scan eligibility cost of attribute-only queries).
 const LATENCY_P95_MS = process.env.SEARCH_P95_BUDGET_MS
   ? Number(process.env.SEARCH_P95_BUDGET_MS)
   : null;
@@ -56,7 +50,6 @@ const fabric = (value) =>
     : dim('fabric', value);
 const agbada = either(category('agbada'), 'tag:agbada');
 
-/** [query, expected attributes]; an array entry accepts any of its labels. */
 const PARSE = [
   ['black evening dress', ['color:black', type('evening-gown')]],
   ['red maxi dress', ['color:red', type('maxi-dress')]],
@@ -92,7 +85,6 @@ const PARSE = [
   ['navy three piece suit', ['color:navy', type('three-piece-suit')]],
   ['burgundy corset', ['color:burgundy', 'tag:corset']],
   ['wine gown', ['color:burgundy', category('dresses-gowns')]],
-  // "Dashiki" alone is no lexicon term here (only "dashiki top/set"): text.
   ['purple dashiki', ['color:purple']],
   ["women's blazer", ['audience:WOMEN', type('blazer')]],
   ['unisex hoodie', ['audience:UNISEX', 'tag:hoodie']],
@@ -152,7 +144,6 @@ const PARSE = [
   ],
 ];
 
-/** [typo, the clean query it means]: one edit on a lexicon term. */
 const TYPOS = [
   ['agbda', 'agbada'],
   ['kafatn', 'kaftan'],
@@ -183,7 +174,6 @@ const TYPOS = [
   ['bodycn dress', 'bodycon dress'],
 ];
 
-/** Queries the catalogue cannot satisfy; gibberish must return nothing. */
 const UNSATISFIABLE = [
   ['qwertyuiop', true],
   ['zzzzqx', true],
@@ -313,7 +303,6 @@ async function main() {
     );
     assert(eligible.size > CATALOGUE * 0.5, 'Most of the catalogue is public');
 
-    // SEARCH_EXPLAIN="q1|q2" prints the plan hot spots of those relevance pages.
     for (const query of (process.env.SEARCH_EXPLAIN || '')
       .split('|')
       .filter(Boolean)) {
@@ -423,15 +412,12 @@ async function main() {
       timings.push([performance.now() - started, `${query} (${sort})`]);
       if (sort === 'relevance' && statements - before !== 1)
         failures.push(`${query}: ${statements - before} statements per page`);
-      // A product whose whole name is the query is the one documented
-      // exception to parsed filters (never to explicit filters or eligibility).
       const ids = page.items.map((item) => item.id);
       const checked = page.items
         .filter((item) => !item.exact)
         .map((item) => item.id);
       if (page.items.some((item) => item.exact && !eligible.has(item.id)))
         failures.push(`${query}: an ineligible exact-name product`);
-      // Every other returned item satisfies every applied filter.
       if (checked.length) {
         const [{ count }] = await prisma.$queryRaw(
           Prisma.sql`SELECT count(*)::int AS count FROM "Product" p
@@ -445,8 +431,6 @@ async function main() {
         if (checked.some((id) => !eligible.has(id)))
           failures.push(`${query}: an ineligible product was returned`);
       }
-      // Relevance precedence: no worse tier above a better one, and a
-      // non-relevance sort never shows ILIKE-only matches.
       const tiers = page.items
         .filter((item) => !item.exact)
         .map((item) => Number(item.tier));
@@ -460,7 +444,6 @@ async function main() {
       return { parsed, page, ids };
     };
 
-    // 1. Exact names: the named product ranks first.
     const byName = new Map();
     for (const row of await prisma.$queryRaw(
       Prisma.sql`SELECT p."_id"::text AS id, p.name FROM "Product" p
@@ -487,7 +470,6 @@ async function main() {
         );
     }
 
-    // 2. Attribute parsing: precision and recall over labelled queries.
     let parsedCorrect = 0,
       parsedTotal = 0,
       expectedFound = 0,
@@ -512,7 +494,6 @@ async function main() {
         failures.push(`parse "${query}": got [${labels.join(', ')}]`);
     }
 
-    // 3. Typos: a one-edit query still finds what the clean query finds.
     let typoHits = 0;
     for (const [typo, clean] of TYPOS) {
       const intended = new Set((await run(clean, 'relevance', 50)).ids);
@@ -523,14 +504,12 @@ async function main() {
       else failures.push(`typo "${typo}" missed "${clean}"`);
     }
 
-    // 4. Queries the catalogue cannot satisfy never error and never invent.
     for (const [query, mustBeEmpty] of UNSATISFIABLE) {
       const { ids } = await run(query);
       if (mustBeEmpty && ids.length)
         failures.push(`gibberish "${query}" returned ${ids.length} items`);
     }
 
-    // 5. Sorted pages keep the requested order.
     for (const [query, sort] of SORTED) {
       const { page } = await run(query, sort);
       const amounts = page.items.map((item) => Number(item.effectivePrice));

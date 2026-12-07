@@ -11,8 +11,6 @@ type Scope =
     }
   | { kind: 'ORPHAN_MESSAGE'; cutoff: Date; take: number };
 
-// Includes nullable/implicit relations whose ON DELETE behavior would otherwise
-// detach live content. All identifiers below are the persisted relation columns.
 const references = Prisma.sql`
   SELECT 1 FROM "MessageAttachment" WHERE "fileUploadId" = f."_id"
   UNION ALL SELECT 1 FROM "CollectionMedia" WHERE "fileUploadId" = f."_id"
@@ -44,7 +42,6 @@ function eligible(scope: Scope) {
       AND f."createdAt" < ${scope.cutoff} AND ${processingIdle}`;
 }
 
-/** File locks and fresh reference guards precede joined storage-key queueing. No storage I/O. */
 async function deleteFiles(tx: Db, scope: Scope) {
   const owned = scope.kind === 'OWNED';
   const serial = scope.kind !== 'ORPHAN_MESSAGE';
@@ -88,8 +85,6 @@ async function deleteFiles(tx: Db, scope: Scope) {
   const deletable = rows.filter((row) => !row.inUse && row.idle);
   if (!deletable.length) return 0;
   const ids = Prisma.join(deletable.map((row) => Prisma.sql`${row.id}::uuid`));
-  // Keep even a large variant history inside PostgreSQL rather than constructing
-  // one application array or making a storage request per file/version.
   await tx.$executeRaw(Prisma.sql`
     INSERT INTO "StorageObjectDeletion" ("s3Key")
       SELECT f."s3Key" FROM "FileUpload" f WHERE f."_id" IN (${ids})
@@ -114,7 +109,6 @@ export async function deleteOwnedFile(
   return deleteFiles(tx, { kind: 'OWNED', fileId, userId, required });
 }
 
-/** Internal callers first authorize and detach the source under its row lock. */
 export async function deleteDetachedContentFiles(
   tx: Db,
   files: ReadonlyArray<{ id: string; userId: string }>,

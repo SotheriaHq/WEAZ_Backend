@@ -13,12 +13,6 @@ interface LoadedLexicon {
   readonly sourceAsOf: number;
 }
 
-/**
- * Request-side view of the worker-built lexicon. One read per reload interval
- * is shared by every request; a failed or malformed read keeps the last good
- * lexicon, and a lexicon older than its age limit is not used at all, so
- * parsing degrades to plain text search instead of stale vocabulary.
- */
 @Injectable()
 export class SearchLexiconReader {
   private readonly logger = new Logger(SearchLexiconReader.name);
@@ -60,7 +54,6 @@ export class SearchLexiconReader {
           sourceAsOf: Date.parse(blob.sourceAsOf),
         };
     } catch {
-      // A database blip keeps the last good lexicon for another interval.
       this.logger.warn(JSON.stringify({ event: 'search_lexicon_load_failed' }));
     } finally {
       this.checkedAt = now;

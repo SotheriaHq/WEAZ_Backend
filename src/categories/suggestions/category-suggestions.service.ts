@@ -25,7 +25,6 @@ import {
   getBlockedTaxonomyGuidance,
   normalizeTaxonomySlug,
 } from '../taxonomy-governance';
-// Use local types to avoid build-time coupling to generated Prisma enums
 export type CategorySuggestionStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
 interface SuggestionResponse {
@@ -108,7 +107,6 @@ export class CategorySuggestionsService {
 
     const row = await this.prisma.$transaction(
       async (tx) => {
-        // Same-brand concurrent requests share the quota lock; same-slug requests share identity.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`category-request-user:${userId}`},0))`;
         const named = await tx.collectionCategory.findMany({
           where: {

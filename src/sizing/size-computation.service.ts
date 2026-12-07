@@ -50,11 +50,6 @@ type ChartSource =
 type WeightedSlot = {
   key: CanonicalMeasurementKey;
   weight: number;
-  /**
-   * ISO 8559-2's primary dimension — the body measurement that DESIGNATES the
-   * size. Declared since the engine was written and, until now, never read:
-   * every slot was averaged flat, so three secondaries could outvote it.
-   */
   primary?: boolean;
   direction?: FitDirection;
 };
@@ -83,41 +78,6 @@ const CONFIDENCE_BANDS: Array<{
   { min: 0, label: RecommendationConfidenceLabel.LOW },
 ];
 
-/**
- * Which body measurements designate each garment's size, and how.
- *
- * Follows ISO 8559-2 ("Size designation of clothes — primary and secondary
- * dimension indicators"), the standard the rest of the industry designates
- * against: ONE primary dimension names the size and the secondaries qualify it.
- * A men's jacket is designated by chest girth, with waist girth, height or back
- * shoulder width available as secondary. A bottom is designated by waist girth,
- * with hip girth and inside-leg secondary. A formal shirt is the one garment
- * designated by neck girth, which is why it has its own row here.
- *
- * Two rules that were wrong and are load-bearing:
- *
- * 1. HEIGHT IS NOT A GIRTH SLOT. It used to carry 5–15% in every category. In
- *    an alpha chart the height bands widen monotonically toward the big end —
- *    the seeded 4XL row accepts 165–200 cm — so a tall body scored on height
- *    against every large row at once and height became a pure upward bias with
- *    no discriminating power. ISO uses height as a secondary dimension to pick
- *    a LENGTH CLASS (short / regular / tall), never to pick the girth size, and
- *    that is what `heightLengthClass()` now does with it.
- *
- * 2. SECONDARY GIRTHS ARE `OVER_ONLY`. A waist below a top's range is not a
- *    misfit — it is a drop, the ordinary difference between chest and waist that
- *    menswear handles with a build letter (regular 6", athletic 8", portly 4")
- *    rather than a different size. Scored two-sided it punished the athletic
- *    build for being athletic: a real 114 cm chest / 80 cm waist body scored
- *    0.000 on the waist slot of the very XL row its chest sat mid-range in.
- *
- * 3. SLEEVE AND INSEAM ARE LENGTH CLASS, same as height. ISO 8559-2 lists arm
- *    length as a shirt secondary and inside-leg as a trouser secondary — both
- *    pick short/regular/long, neither names the girth size. Seeded alpha rows
- *    widen sleeve and inseam toward 4XL the same way height did, so a 71 cm
- *    sleeve (a long arm on a 182 cm body) voted 4XL while a 90 cm chest voted
- *    S, and the disagreement gate then hid the size entirely.
- */
 export const GARMENT_MEASUREMENT_WEIGHTS: Record<
   GarmentCategory,
   WeightedSlot[]
@@ -181,12 +141,6 @@ export class SizeComputationService {
     private readonly measurementNormalizer: MeasurementNormalizationService,
   ) {}
 
-  /**
-   * Profile measurements are stored in the user's preferred unit and scalar
-   * values carry no unit marker — an IN profile read as CM skews every
-   * recommendation by 2.54x. Convert scalars to CM before normalization;
-   * object-shaped values with explicit units are converted by the normalizer.
-   */
   private profileMeasurementsInCm(profile: any): Record<string, unknown> {
     const raw =
       profile?.measurements &&
@@ -256,8 +210,6 @@ export class SizeComputationService {
           fabricStretch: FabricStretch.UNKNOWN,
           staleMeasurementWarning,
           sizingBody: identity.body,
-          // Profile estimate: no product, and the category fan-out above is an
-          // implementation detail the shopper never chose.
           context: 'PROFILE',
         });
         return [this.categoryResponseKey(garmentCategory), result];
@@ -274,11 +226,6 @@ export class SizeComputationService {
       ) ??
       categoryBreakdown.tops;
 
-    /*
-      The audit is per-measurement, not per-category, so every category reports
-      the same problems. Report them once at the top level, where the profile
-      screen can put them next to the fields they belong to.
-    */
     const measurementProblems = auditMeasurements(
       normalized.canonicalMeasurements,
     ).problems;
@@ -542,16 +489,6 @@ export class SizeComputationService {
     staleMeasurementWarning?: boolean;
     availableSizes?: Set<string>;
     sizingBody?: SizingBody;
-    /**
-     * Which question is being answered.
-     *
-     * PRODUCT: "what size of THIS garment fits me" — there is a product and a
-     * category, and naming them in a failure message is useful.
-     * PROFILE: "what size am I", asked from the profile screen. There is no
-     * product and the shopper never chose a category — the service fans out over
-     * all five internally — so a message mentioning either is not just unhelpful,
-     * it sends people looking for a product setting that does not exist.
-     */
     context?: 'PRODUCT' | 'PROFILE';
   }): SizeRecommendationResponseDto {
     const version = input.chartSelection.version;
@@ -574,12 +511,6 @@ export class SizeComputationService {
       GARMENT_MEASUREMENT_WEIGHTS[input.garmentCategory] ??
       GARMENT_MEASUREMENT_WEIGHTS[GarmentCategory.OTHER];
 
-    /*
-      Integrity first. A value that cannot describe a body is withheld from the
-      scoring rather than scored badly — scored badly, it went silent (every row
-      equally wrong) and the remaining slots decided the size on their own,
-      which is exactly how a 45 cm chest produced a confident-looking 4XL.
-    */
     const audit = auditMeasurements(input.normalizedMeasurements);
     const measurements = audit.trusted;
     const measurementProblems = audit.problems;
@@ -618,16 +549,6 @@ export class SizeComputationService {
       };
     }
 
-    /*
-      No trusted primary dimension, no size.
-
-      This is the deliberate refusal. The measurement that DESIGNATES this
-      garment's size is either absent or was withheld by the audit above, and a
-      size assembled from the remaining trim measurements is not a weak answer —
-      it is a wrong one wearing the same typography as a right one. The shopper
-      is told which measurement is blocking and why, which is the only part of
-      this they can act on.
-    */
     const primarySlots = weights.filter((slot) => slot.primary);
     const untrustedPrimary = primarySlots.filter(
       (slot) => measurements[slot.key] == null,
@@ -676,27 +597,6 @@ export class SizeComputationService {
       }
     }
 
-    /*
-      Do the shopper's own measurements agree about what size they are?
-
-      Withholding an impossible value is not enough. A profile can hold nothing
-      but individually believable numbers that describe two different people —
-      the reported one ended up with a 90 cm chest (an S) beside a 59 cm shoulder
-      and a 71 cm sleeve (a 4XL) — and the primary-dimension rule, working
-      exactly as intended, then answered "S" with a straight face.
-
-      When each measurement points at a row several sizes from the others, the
-      honest answer is that we cannot tell, not the answer the primary happens to
-      give. The threshold is generous (`MAX_SIZE_DISAGREEMENT` steps) because
-      real bodies genuinely straddle sizes; this fires on contradiction, not on
-      the ordinary spread between a chest and a sleeve.
-    */
-    /*
-      Length measurements (sleeve, inseam, height) no longer vote. Only the
-      primary girth(s) that DESIGNATE this garment may flag disagreement, and
-      even then we still emit the primary-gated size — hiding it left shoppers
-      with a complete fittings profile and a dash where the selling point sits.
-    */
     const disagreement = this.measurementDisagreement(
       candidateRows,
       weights,
@@ -762,11 +662,6 @@ export class SizeComputationService {
         input.chartSelection.source === 'INTERNATIONAL' ? 0.15 : 0.1;
     if (input.staleMeasurementWarning) confidence -= 0.07;
     confidence -= Math.min(0.18, missingMeasurements.length * 0.03);
-    /*
-      A withheld measurement costs more confidence than a missing one. Missing
-      means we were never told; withheld means we were told something wrong, so
-      what we WERE told is less trustworthy too.
-    */
     confidence -= Math.min(0.25, measurementProblems.length * 0.08);
     confidence = this.clamp(confidence, 0, 1);
 
@@ -813,10 +708,6 @@ export class SizeComputationService {
               `Your ${labelFor(disagreement.low.key)} points at ${disagreement.low.sizeLabel} while ${labelFor(disagreement.high.key)} points at ${disagreement.high.sizeLabel}. The size shown follows ${labelFor(primarySlots[0]?.key ?? disagreement.low.key)}, which is what designates this garment. Worth re-taking the other with the measuring guide.`,
             ]
           : []),
-        /*
-          Height, sleeve and inseam no longer move the size. They say the only
-          thing they can honestly say: check the LENGTH of this garment.
-        */
         ...(lengthClass === 'TALL'
           ? ['You are taller than this chart is cut for — check the body and sleeve length before ordering.']
           : lengthClass === 'SHORT'
@@ -860,19 +751,6 @@ export class SizeComputationService {
     };
   }
 
-  /**
-   * How many size steps apart the shopper's own measurements are.
-   *
-   * Each measurement votes for the row it fits best, independently. If the
-   * spread between the lowest and highest PRIMARY vote exceeds
-   * `MAX_SIZE_DISAGREEMENT`, the girths that name this garment disagree.
-   * Secondaries (shoulder) and lengths (sleeve, inseam) do not vote: they
-   * qualify a size, they do not hide it.
-   *
-   * Rows are indexed by `sortOrder` (the chart's own ladder), not by array
-   * position, so a chart filtered to the sizes a product actually stocks still
-   * measures distance on the full ladder.
-   */
   private measurementDisagreement(
     rows: any[],
     weights: WeightedSlot[],
@@ -897,12 +775,6 @@ export class SizeComputationService {
       for (const row of rows) {
         const range = this.rangeFor(row, slot.key);
         if (!range) continue;
-        /*
-          Scored two-sided here regardless of the slot's `direction`. `OVER_ONLY`
-          exists so a small waist does not DRAG A ROW DOWN; it would make every
-          row below the body score identically well, which is useless for asking
-          "which row does this measurement actually describe".
-        */
         const { score } = scoreMeasurement(value, range.min, range.max);
         if (!best || score > best.score) {
           best = {
@@ -939,11 +811,6 @@ export class SizeComputationService {
   ): ScoreRow {
     const totalWeight = weights.reduce((sum, item) => sum + item.weight, 0);
     let weightedScore = 0;
-    /*
-      The primary dimension is tracked separately from the flat average so it
-      can gate the row afterwards. Weighted within itself, because a dress has
-      three primaries (bust, waist, hip) and a top has one.
-    */
     let primaryWeighted = 0;
     let primaryWeight = 0;
     const reasons: string[] = [];
@@ -991,13 +858,6 @@ export class SizeComputationService {
     }
 
     const baseScore = totalWeight > 0 ? weightedScore / totalWeight : 0;
-    /*
-      ISO designates a size by its primary dimension; the secondaries qualify
-      it. Applying that as a multiplier rather than a hard gate keeps a body
-      genuinely off the end of the chart rankable — it just ranks with the low
-      confidence it has earned — while stopping a shoulder and a sleeve from
-      electing a size the chest points nowhere near.
-    */
     const primaryScore = primaryWeight > 0 ? primaryWeighted / primaryWeight : null;
     const gatedScore = baseScore * primaryFactor(primaryScore);
     return {
@@ -1012,7 +872,6 @@ export class SizeComputationService {
 
   private async selectProfileChartVersions(region: SizingRegion, categories: GarmentCategory[]): Promise<Map<GarmentCategory, SelectedChartVersion>> {
     if (!categories.length) return new Map();
-    // One indexed lateral selection per category in one SQL request, then hydrate at most five versions.
     const choices = await this.prisma.$queryRaw<Array<{ garmentCategory: GarmentCategory; versionId: string; source: 'REGIONAL' | 'INTERNATIONAL' }>>(Prisma.sql`
       SELECT requested."garmentCategory", selected.id AS "versionId", selected.source
       FROM unnest(${categories}::"GarmentCategory"[]) AS requested("garmentCategory")
@@ -1259,10 +1118,6 @@ export class SizeComputationService {
     return null;
   }
 
-  /**
-   * Canonical shopper gender, from UserProfile — never inferred from a
-   * measurement-key prefix when the identity field exists.
-   */
   private async loadSizingBody(
     userId: string,
   ): Promise<{ gender: string | null; body: SizingBody }> {
@@ -1311,14 +1166,6 @@ export class SizeComputationService {
     };
   }
 
-  /**
-   * Height's real job, per ISO 8559-2: pick a LENGTH CLASS, not a girth size.
-   *
-   * Bands follow the industry's short / regular / tall split (roughly ±8 cm
-   * around a 175 cm regular for adults). This is advisory — it changes the
-   * warnings, never the size — because a chart row that carries no separate
-   * length grading has no shorter or longer version to offer.
-   */
   private heightLengthClass(heightCm: number | null | undefined): string | null {
     if (heightCm == null || !Number.isFinite(heightCm)) return null;
     if (heightCm < 167) return 'SHORT';

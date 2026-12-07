@@ -5,7 +5,6 @@ import { PipelineContext, PipelineSection } from './market-pipeline.types';
 const pipelineUuid =
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
-/** Ranking diagnostics stay server-side; they are not part of the public contract. */
 const INTERNAL_ITEM_FIELDS = [
   'explore',
   'samplingProbability',
@@ -22,7 +21,6 @@ function publicPipelineItem(item: PipelineItem): PublicPipelineItem {
   return copy as PublicPipelineItem;
 }
 
-/** Explicit serializer keeps trusted source objects out of client-controlled state. */
 export function serializePipelinePage(page: {
   generatedAt: string;
   epoch: string | null;
@@ -72,7 +70,6 @@ const exposureReceipts = new WeakMap<
   }
 >();
 
-/** Only the server page builder mints this receipt after final media membership. */
 export function createPipelineExposureReceipt(
   sections: readonly PipelineSection[],
   context: Pick<PipelineContext, 'epoch' | 'asOf'>,
@@ -108,10 +105,6 @@ export function createPipelineExposureReceipt(
   return receipt;
 }
 
-/** Separate server-only write after the read-only capture transaction has ended.
- * A JSON-shaped forged receipt cannot authorize a write. Retries stay idempotent. */
-/** Stable identities of the rows a receipt would write, plus when its epoch ends.
- * Lets a caller skip a transaction whose rows were all written already. */
 export function pipelineExposureKeys(receipt: PipelineExposureReceipt): {
   readonly keys: readonly string[];
   readonly expiresAt: number;
@@ -142,7 +135,6 @@ export async function writePipelineExposures(
     ON CONFLICT("sectionKey","productId",epoch) DO NOTHING`);
 }
 
-/** Validated rows of a server-minted receipt; a forged object is rejected. */
 function exposureRows(receipt: PipelineExposureReceipt) {
   const authorization = exposureReceipts.get(receipt);
   if (!authorization) throw new RangeError('Invalid exposure receipt');
@@ -204,7 +196,6 @@ redis.call('EXPIRE',key,120)
 redis.call('EXPIRE',expiry,120)
 return 1`;
 
-/** One bounded Redis hash, no per-filter key expansion under noeviction. */
 export class RedisPipelineCandidateCache {
   private failures = 0;
   private openUntil = 0;
@@ -222,8 +213,6 @@ export class RedisPipelineCandidateCache {
       throw new Error('Candidate cache unavailable');
     if (this.pending >= 4) throw new Error('Candidate cache busy');
     this.pending++;
-    // A timed-out command retains admission until the actual provider settles.
-    // Promise.race must not permit an unbounded offline command queue.
     const operation = Promise.resolve()
       .then(work)
       .finally(() => {
@@ -261,7 +250,6 @@ export class RedisPipelineCandidateCache {
     );
     return this.parse(raw);
   }
-  /** One HMGET for every page key: a single admission slot and round trip. */
   async getMany(
     keys: readonly string[],
   ): Promise<ReadonlyMap<string, readonly { id: string; score: number }[]>> {

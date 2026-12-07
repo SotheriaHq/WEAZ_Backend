@@ -21,7 +21,6 @@ export class ReviewAggregateQueueService {
       REVIEW_AGGREGATE_PRODUCT_JOB,
       { productId },
       {
-        // Deduplicate: if the same product aggregate is already queued, skip
         jobId: `product-aggregate-${productId}`,
         removeOnComplete: true,
         removeOnFail: 500,

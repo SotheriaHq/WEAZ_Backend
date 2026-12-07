@@ -200,7 +200,6 @@ export class InfraProbeService {
     );
   }
 
-  /** Recent failed jobs for one queue: names and a short, scrubbed reason only. */
   async recentFailures(
     name: string,
     limit = 3,
@@ -246,8 +245,6 @@ export class InfraProbeService {
             : null,
       };
     } catch {
-      // Non-Linux (local dev): os.freemem() excludes reclaimable cache, so it
-      // is reported but is pessimistic.
       return {
         totalMb: Math.round(os.totalmem() / 1_048_576),
         availableMb: Math.round(os.freemem() / 1_048_576),
@@ -292,8 +289,6 @@ function bounded<T>(promise: Promise<T>, label: string): Promise<T> {
 }
 
 function describeProbeError(error: unknown): string {
-  // Connection errors can embed URLs with credentials; keep only the name and
-  // a scrubbed first line.
   return scrubReason(describe(error));
 }
 

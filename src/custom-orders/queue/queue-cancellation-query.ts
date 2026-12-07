@@ -15,7 +15,6 @@ export type QueueCancellationOrder = Pick<
   | 'buyerPriceSummaryJson'
 >;
 
-/** Read after capture/brand locks; recipient identity stays in the same snapshot. */
 export async function loadQueueCancellationOrder(
   tx: Prisma.TransactionClient,
   id: string,

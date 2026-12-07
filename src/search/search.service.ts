@@ -63,7 +63,6 @@ interface SearchParams {
   limit?: number;
   brandId?: string;
   userId?: string;
-  /** Read only while SEARCH_LEXICON_V1 is on. */
   sort?: string;
   filters?: string;
   includeFacets?: string;
@@ -174,7 +173,6 @@ interface SearchPageResult {
 }
 
 const RECENT_LIMIT = 10;
-/** Server-side recent searches are kept 30 days (owner decision, 27 Nov 2026; disclosed in the privacy policy). */
 export const RECENT_SEARCH_TTL_SECONDS = 60 * 60 * 24 * 30;
 const TRENDING_LIMIT = 6;
 const PROFILE_SUGGEST_LIMIT = 3;
@@ -192,14 +190,7 @@ const SEARCH_SUGGEST_SCAN_BATCH = 24;
 const SEARCH_SUGGEST_SCAN_CAP = 240;
 const SEARCH_SUGGEST_DB_FALLBACK_MIN_LENGTH = 2;
 const SEARCH_SIMILARITY_THRESHOLD = 0.3;
-// Per-token coverage floor for fuzzy commerce/content matches. A multi-word query
-// (e.g. "avery cotour") may not match a product/brand/design/collection just because
-// it shares one common word ("cotour"); every significant query token must have a
-// word-level match. The 0.6 floor excludes unrelated near-neighbors like "avery"
-// versus "every" while still allowing close misspellings such as "averry".
 const SEARCH_TOKEN_COVERAGE_THRESHOLD = 0.6;
-// Identity-first ranking tiers (lower = ranked higher). Identity (profile/brand)
-// matches sit above commerce/content; tags last.
 const SEARCH_TIER_EXACT_IDENTITY = SEARCH_RANKING_TIERS.EXACT_IDENTITY;
 const SEARCH_TIER_IDENTITY_PREFIX = SEARCH_RANKING_TIERS.IDENTITY_PREFIX;
 const SEARCH_TIER_IDENTITY_CONTAINS = SEARCH_RANKING_TIERS.IDENTITY_CONTAINS;
@@ -436,7 +427,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     limit: number;
     brandId?: string;
     versionToken: string;
-    /** Every lexicon-path input; absent keeps the previous key exactly. */
     variant?: string;
   }) {
     return [
@@ -451,7 +441,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     ].join(':');
   }
 
-  /** Validates the v2 controls, then parses the query against the lexicon. */
   private async understandProductQuery(
     params: SearchParams,
   ): Promise<LexiconProductSearch> {
@@ -463,7 +452,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     return { request, parsed };
   }
 
-  /** Lexicon product page: one bounded statement (plus the epoch for "popular"). */
   private async searchProductsLexicon(
     lexicon: LexiconProductSearch,
     tokens: string[],
@@ -862,12 +850,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       : Prisma.sql`ARRAY[]::text[]`;
   }
 
-  /**
-   * Distinctive-token gate. Produces a SQL predicate requiring that EVERY significant
-   * query token has a word-level match in `combined`. Prevents a multi-word query from
-   * matching a row that only shares one common word with it. No-op when there are no
-   * significant tokens (single-char queries), preserving prior fuzzy behaviour.
-   */
   private tokenCoverageGate(
     tokens: string[],
     combined: Prisma.Sql,
@@ -894,12 +876,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     return this.searchCore.tierOf(item);
   }
 
-  /**
-   * Collapse duplicate identity clutter: when the same owner surfaces as both a
-   * profile and a brand, keep the richer profile identity and drop the brand row.
-   * An open-store brand whose owner profile is absent (e.g. private/locked) is kept,
-   * so private-profile owners are never hidden from commerce discovery.
-   */
   private dedupeIdentity(items: SearchItem[]): SearchItem[] {
     const profileOwnerIds = new Set(
       items
@@ -1534,8 +1510,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       if (item.type !== 'product') return [item];
       const current = productMap.get(item.id);
       if (!current || !current.imageUrl?.trim()) return [];
-      // A lexicon item carries a computed effective price and stock hint; a
-      // price change drops it so the caller rebuilds the page instead.
       const lexiconItem = item.effectivePrice !== undefined;
       if (
         lexiconItem &&
@@ -3081,7 +3055,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         take: SEARCH_REBUILD_BATCH_SIZE,
       });
       if (!rows.length) return;
-      // Hydrate once per page; cap Redis write pressure independently of catalog size.
       for (let offset = 0; offset < rows.length; offset += SEARCH_SYNC_WRITE_CONCURRENCY) {
         await Promise.all(rows.slice(offset, offset + SEARCH_SYNC_WRITE_CONCURRENCY)
           .map((row) => this.syncProductSuggestionRow(row.id, row)));
@@ -3398,8 +3371,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
             ),
       ]);
 
-    // Collapse a brand suggestion when its owner already appears as a profile
-    // identity row, so the dropdown does not show the same owner twice.
     const suggestProfileOwnerIds = new Set(
       profiles.items.map((item) => String(item.metadata?.ownerId ?? item.id)),
     );
@@ -3506,7 +3477,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     let cached = await this.getCachedSearchResult(cacheKey);
     if (cached) {
       const currentItems = await this.revalidateCommerceItems(cached.items);
-      // Rebuild counts and pagination as well when eligibility changed.
       cached =
         currentItems.length === cached.items.length
           ? { ...cached, items: currentItems }

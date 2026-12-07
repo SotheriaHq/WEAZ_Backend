@@ -59,7 +59,6 @@ export function reapExhaustedNotificationChannels(
   `;
 }
 
-/** Bounded indexed retention; active and retryable instructions are preserved. */
 export function cleanupNotificationChannels(
   tx: Prisma.TransactionClient,
   take = 1000,

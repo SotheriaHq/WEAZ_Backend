@@ -244,7 +244,6 @@ export class CommentsV2Service {
       return createdComment;
     });
 
-    // Emit realtime with enriched payload so clients can patch incrementally without refetch
     const room = `${targetType}:${targetId}`;
     try {
       await this.events.emitAuthorized(room, 'comment.created', {
@@ -275,7 +274,6 @@ export class CommentsV2Service {
       console.warn('Failed to emit comment.created', e);
     }
 
-    // Notify target owner
     let ownerId: string | null = null;
     let targetUrl: string | null = null;
     let targetDescriptor: string = 'content';
@@ -347,10 +345,6 @@ export class CommentsV2Service {
         } else if (targetType === 'PRODUCT') {
           targetUrl = `/products/${targetId}?commentId=${created.id}`;
         } else if (targetType === 'COLLECTION_MEDIA') {
-          // We fetched media earlier to check permissions, but let's ensure we have collectionId
-          // If we didn't fetch it in assertTargetExists (we did), we might need to fetch again or pass it down.
-          // assertTargetExists returns { ownerId } but not collectionId.
-          // Let's fetch it quickly or optimize.
           const media = await this.prisma.collectionMedia.findUnique({
             where: { id: targetId },
             select: { collectionId: true },
@@ -383,7 +377,6 @@ export class CommentsV2Service {
         });
       }
 
-      // Notify parent comment author for replies
       if (created.parentId) {
         const parent = await this.prisma.commentV2.findUnique({
           where: { id: created.parentId },
@@ -425,7 +418,6 @@ export class CommentsV2Service {
       }
     } catch {}
 
-    // Notify patchers about engagement on brand content
     if (
       ownerProfile &&
       ownerProfile.type === UserType.BRAND &&
@@ -543,7 +535,6 @@ export class CommentsV2Service {
     const hasNextPage = items.length > limit;
     const data = hasNextPage ? items.slice(0, -1) : items;
 
-    // isThreadedByMe for visible comments
     const ids = data.flatMap((c) => [c.id, ...c.children.map((r) => r.id)]);
     let threadedSet = new Set<string>();
     if (requesterId && ids.length) {
@@ -640,7 +631,6 @@ export class CommentsV2Service {
       where: { id: commentId },
     });
     if (!comment) throw new NotFoundException('Comment not found');
-    // Engaging with a comment needs the same right as reading it.
     await this.assertCanViewCommentTarget(
       comment.targetType,
       comment.targetId,
@@ -706,7 +696,6 @@ export class CommentsV2Service {
     }
 
     const deleted = await retryDatabaseTransaction(() => this.prisma.$transaction(async (tx) => {
-      // Only the request that changes a live comment may adjust its counters.
       const changed = await tx.commentV2.updateMany({
         where: { id: commentId, deletedAt: null },
         data: { deletedAt: new Date(), contentSanitized: '[deleted]' },
@@ -775,7 +764,6 @@ export class CommentsV2Service {
     return { threadCount: c.threadsCount, replyCount: c.replyCount };
   }
 
-  /** Comments on hidden content are as hidden as the content (404, not 403). */
   private async assertCanViewCommentTarget(
     targetType: CommentTarget | string,
     targetId: string,
@@ -799,8 +787,6 @@ export class CommentsV2Service {
     }
   }
 
-  // Unified comment list for a collection: includes comments made on the collection
-  // and comments made on any media belonging to that collection. Top-level only with last 2 replies.
   async listUnifiedForCollection(
     collectionId: string,
     requesterId: string | undefined,
@@ -809,7 +795,6 @@ export class CommentsV2Service {
     const ok = await this.canViewCollection(collectionId, requesterId);
     if (!ok) throw new NotFoundException('Collection not found');
 
-    // Gather media ids once
     const medias = await this.prisma.collectionMedia.findMany({
       where: { collectionId },
       select: { id: true },
@@ -855,7 +840,6 @@ export class CommentsV2Service {
     const hasNextPage = rows.length > limit;
     const data = hasNextPage ? rows.slice(0, -1) : rows;
 
-    // Thread state for visible comments
     const ids = data.flatMap((c) => [c.id, ...c.children.map((r) => r.id)]);
     let threadedSet = new Set<string>();
     if (requesterId && ids.length) {

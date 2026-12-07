@@ -6,8 +6,6 @@ import type { AddressInfo } from 'net';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { Server } from 'socket.io';
-// The backend compiles without esModuleInterop; `ws` is CommonJS (same
-// pattern as `import * as request from 'supertest'` in other specs).
 import * as WebSocket from 'ws';
 
 import { CreateUserDto } from 'src/auth/dto/create-auth.dto';
@@ -24,15 +22,6 @@ import {
   isRealtimeHandshakeAllowed,
 } from './origin-policy';
 
-/**
- * Cycle H (traditional cybersecurity) backend regressions.
- *
- * - CYCLE-H-H09-01: one origin policy for HTTP CORS and the realtime socket;
- *   the WebSocket upgrade itself refuses foreign origins.
- * - CYCLE-H-H15-02: email subjects are a single header line.
- * - REVIEW-G-G03-02: signup brand names share the 120-character profile cap.
- * - REVIEW-G-G02-01: the unbound legacy verification writer is gone.
- */
 describe('Cycle H traditional cybersecurity', () => {
   const SITE = 'https://weaz.me';
 
@@ -100,7 +89,6 @@ describe('Cycle H traditional cybersecurity', () => {
             production,
           ),
         ).toBe(true);
-        // Behind the proxy the upstream Host may differ; X-Forwarded-Host holds it.
         expect(
           isRealtimeHandshakeAllowed(
             {
@@ -111,7 +99,6 @@ describe('Cycle H traditional cybersecurity', () => {
             production,
           ),
         ).toBe(true);
-        // Expo on a LAN: Origin and Host are the same development address.
         expect(
           isRealtimeHandshakeAllowed(
             {
@@ -137,11 +124,6 @@ describe('Cycle H traditional cybersecurity', () => {
     });
   });
 
-  /**
-   * A real Socket.IO server with the gateway's `allowRequest`, on loopback.
-   * Raw WebSocket upgrades prove the upgrade itself is refused: the old
-   * configuration answered `101 Switching Protocols` to any Origin.
-   */
   describe('CYCLE-H-H09-01 real Socket.IO handshake', () => {
     let httpServer: HttpServer;
     let io: Server;

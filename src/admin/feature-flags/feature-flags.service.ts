@@ -87,9 +87,6 @@ export class FeatureFlagsService {
     return flag;
   }
 
-  /**
-   * Check if a feature flag is enabled (for runtime checks).
-   */
   async isEnabled(key: string): Promise<boolean> {
     const flag = await this.prisma.featureFlag.findUnique({
       where: { key },

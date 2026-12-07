@@ -1,8 +1,3 @@
-// Unicode CLDR 48 country/currency reference, retrieved 2026-10-23.
-// Source: https://raw.githubusercontent.com/unicode-org/cldr-json/main/cldr-json/cldr-core/supplemental/currencyData.json
-// SHA256: e50315091b1f34428480f82970be64159ad207af0bdcebe7faa6260d3e34c8a6
-// Copyright 1991-2026 Unicode, Inc. See docs/licenses/UNICODE-LICENSE.txt.
-// Multiple legal currencies remain explicit; selection never guesses between them.
 export const COUNTRY_CURRENCIES: Record<string, { name: string; currencies: string[] }> = {
   "AC": {
     "name": "Ascension Island",

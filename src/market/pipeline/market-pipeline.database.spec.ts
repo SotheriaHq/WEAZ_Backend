@@ -104,8 +104,6 @@ describe('Market pipeline database source shapes', () => {
     expect(sql.text).not.toMatch(
       /"email"|"firstName"|"lastName"|"phone"|"pendingCategoryName"/,
     );
-    // WP17: product sources read the stored flag; design sources keep their
-    // own publication rule.
     expect(sql.text).toMatch(/"marketEligibleBase" = true|PUBLISHED/);
   });
   it('uses parameter binding for placements and context IDs', () => {

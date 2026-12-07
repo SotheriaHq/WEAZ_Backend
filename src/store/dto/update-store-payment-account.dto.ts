@@ -33,7 +33,6 @@ export class UpdateStorePaymentAccountDto {
   @MaxLength(PHONE_E164_MAX_LENGTH)
   primaryContactPhone?: string;
 
-  /** Token from the account lookup the brand confirmed; binds brand, bank, account and holder name. */
   @IsOptional()
   @IsString()
   @MaxLength(2048)

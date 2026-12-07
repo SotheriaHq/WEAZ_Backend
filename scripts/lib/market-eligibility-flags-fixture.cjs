@@ -1,9 +1,3 @@
-// Applies the real WP17 stored-eligibility migration to a hand-built fixture
-// database, so fixture products carry marketEligibleBase/marketCoverReady
-// exactly as production does. Triggers attach only to tables the fixture has.
-// A fixture that lacks the tables or columns a rule reads can never have run
-// that rule before; there the rule is a constant false so Product writes still
-// succeed.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -26,7 +20,6 @@ const PRODUCT_COLUMNS = [
   'customOrderEnabled', 'thumbnail', 'images', 'brandId',
 ];
 
-/** Top-level statements; dollar-quoted bodies may contain semicolons. */
 function statements(sql) {
   const out = [];
   let current = '';
@@ -44,10 +37,6 @@ function statements(sql) {
   return out;
 }
 
-/**
- * @param {(sql: string) => Promise<Array<Record<string, unknown>>>} query
- *   runs one statement and resolves to its rows
- */
 async function installMarketEligibilityFlags(query) {
   const tables = new Set(
     (await query(`SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema()`))
@@ -62,8 +51,6 @@ async function installMarketEligibilityFlags(query) {
   const media = productReady && MEDIA_TABLES.every((table) => tables.has(table));
   const constant = (name) =>
     `CREATE FUNCTION ${name}(p "Product") RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT false $$`;
-  // OD-E1 reads the owner's suspension reason; older hand-built fixtures
-  // predate the column (production has always had it).
   const userColumns = new Set(
     (await query(`SELECT column_name AS name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = 'User'`)).map((row) => row.name),
@@ -74,9 +61,7 @@ async function installMarketEligibilityFlags(query) {
   await query('SET check_function_bodies = off');
   try {
     for (const statement of statements(fs.readFileSync(MIGRATION, 'utf8'))) {
-      // ANALYZE names tables a fixture may not have; fixtures are freshly built.
       if (/^(BEGIN|COMMIT|SET LOCAL|ANALYZE)\b/i.test(statement)) continue;
-      // Fixtures generated from schema.prisma already have the columns.
       if (/^ALTER TABLE "Product"/i.test(statement) && columns.has('marketEligibleBase')) continue;
       const trigger = statement.match(/^CREATE TRIGGER[\s\S]*?\bON\s+"([A-Za-z]+)"/i);
       if (trigger && !tables.has(trigger[1])) continue;
@@ -105,18 +90,13 @@ async function installMarketEligibilityFlags(query) {
       try {
         await query(statement);
       } catch (error) {
-        // A trigger on a fixture table without the watched column cannot fire.
         if (!(trigger && error && error.code === '42703')) throw error;
       }
     }
-    // WP01/WP17 withdrawal holds: the table readers anti-join and the refresh
-    // and repair functions that maintain it, exactly as production runs them.
     for (const statement of statements(fs.readFileSync(HOLDS_MIGRATION, 'utf8'))) {
       if (/^(BEGIN|COMMIT|SET LOCAL)\b/i.test(statement)) continue;
       await query(statement);
     }
-    // OD-E1 owner standing: the real rule, its user trigger and the backfill.
-    // A fixture without the base tables keeps its constant-false rule.
     if (base && userColumns.has('status')) {
       for (const statement of statements(fs.readFileSync(OWNER_STANDING_MIGRATION, 'utf8'))) {
         if (/^(BEGIN|COMMIT|SET LOCAL)\b/i.test(statement)) continue;
@@ -128,13 +108,6 @@ async function installMarketEligibilityFlags(query) {
   }
 }
 
-/**
- * Bulk fixture seeding in one statement grows never-analyzed tables while the
- * flag rules run with plans made when those tables were empty, so every call
- * scans them in full. Production writes arrive row by row against analyzed
- * tables. Seed with the flag triggers paused, then analyze and repair until no
- * row differs, which leaves exactly the flags the triggers would have written.
- */
 async function seedWithoutMarketFlagTriggers(query, seed) {
   const triggers = await query(`SELECT tgrelid::regclass::text AS rel, tgname AS name FROM pg_trigger
     WHERE NOT tgisinternal AND tgname LIKE 'trg\\_%market\\_flags%'`);
@@ -146,7 +119,6 @@ async function seedWithoutMarketFlagTriggers(query, seed) {
   }
   await query('ANALYZE');
   while (Number((await query('SELECT aru_market_repair_product_flags(5000) AS n'))[0].n) > 0);
-  // As in the migration: plan statistics must see the repaired flags.
   await query('ANALYZE "Product"');
 }
 

@@ -38,7 +38,6 @@ export async function requireApprovedMfaRecovery(tx: Prisma.TransactionClient, a
   return recovery;
 }
 
-/** Called only after a replacement code has been verified, in the same account-locked transaction. */
 export async function completeMfaRecovery(tx: Prisma.TransactionClient, actor: SecurityActor, recoveryId: string,
   factorId: string, parentSessionId: string | null) {
   await requireApprovedMfaRecovery(tx, actor, recoveryId);
@@ -49,8 +48,6 @@ export async function completeMfaRecovery(tx: Prisma.TransactionClient, actor: S
   await tx.securityFactor.updateMany({ where: { userId: actor.id, id: { not: factorId }, revokedAt: null, verifiedAt: { not: null } },
     data: { revokedAt: new Date(), secretCiphertext: null } });
   await tx.securityRecoveryCode.deleteMany({ where: { userId: actor.id } });
-  // Preserve the confirming session and its native parent so backup codes can be saved.
-  // All other access tokens become invalid through the live sid lookup.
   await tx.refreshToken.updateMany({ where: { userId: actor.id,
     id: { notIn: [actor.sid, ...(parentSessionId ? [parentSessionId] : [])] } },
     data: { riskState: 'REVOKED', expiresAt: new Date(), strongAuthenticatedAt: null, strongAuthVersion: null } });

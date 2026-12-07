@@ -1,12 +1,8 @@
-// Register runtime module aliases only in production (compiled JS)
-// to support absolute imports such as 'src/...'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 declare const __non_webpack_require__: any;
 try {
-  // Detect if running compiled JS (no ts-node) and dynamically register aliases
   const isTsNode = !!(process as any).env.TS_NODE;
   if (!isTsNode) {
-    // Use non-webpack require if available, fallback to require
     const req =
       typeof __non_webpack_require__ === 'function'
         ? __non_webpack_require__
@@ -51,8 +47,6 @@ const rawBodySaver = (
     (path.includes('/payment/webhook/') ||
       path.includes('/webhooks/paystack') ||
       path.includes('/webhooks/flutterwave') ||
-      // Sentry signs the exact bytes of Python's json.dumps (", " / ": "
-      // separators); a JSON.stringify re-serialisation can never match it.
       path.includes('/webhooks/sentry') ||
       path.includes('/admin/payouts/webhook/'))
   ) {
@@ -186,10 +180,8 @@ async function bootstrap() {
     logger = app.get(Logger);
     const configService = app.get(ConfigService);
     applyTrustProxy(app, configService.get<string>('TRUST_PROXY', 'false'));
-    // Express announces itself on every response (`X-Powered-By: Express`).
     disablePoweredByHeader(app);
 
-    // The same set reaches Socket.IO's transport through EventsGateway.
     app.use((req: express.Request, res: express.Response, next: () => void) => {
       for (const [name, value] of Object.entries(securityHeadersFor(req))) {
         res.setHeader(name, value);
@@ -221,8 +213,6 @@ async function bootstrap() {
     );
     app.useGlobalInterceptors(new TransformInterceptor());
 
-    // One origin policy for HTTP CORS and the realtime socket (EventsGateway).
-    // Local dev origins are added only outside production.
     const originPolicy = createOriginPolicy({
       configuredOrigins: configService.get<string>('CORS_ALLOWED_ORIGINS', ''),
       nodeEnv: configService.get<string>('NODE_ENV', ''),
@@ -246,21 +236,6 @@ async function bootstrap() {
         .map((h) => h.trim())
         .filter((h) => h.length > 0),
     );
-    // Always allow headers used by the frontend in authenticated and cache-bypass requests.
-    /*
-      Every custom header the web client sends MUST be listed here.
-
-      A browser will not send a cross-origin request carrying a header the
-      preflight did not approve — it fails the whole request before it leaves
-      the tab. So omitting one does not degrade a feature, it takes the entire
-      web app off the API: `weaz.me` talks to `api.weaz.me`, which is
-      cross-origin, and `httpClient` attaches these to every call.
-
-      `x-wiez-device-id` is the durable client id used to dedupe view counts.
-      It is read only by the view counter, is never trusted for authorisation,
-      and is checked against `test-client-headers-allowed.js`, which fails the
-      build if the web client starts sending a header this list does not cover.
-    */
     [
       'x-client-event-id',
       'x-request-id',
@@ -284,8 +259,6 @@ async function bootstrap() {
 
     app.enableCors({
       origin: (origin, callback) => {
-        // No Origin: native and server clients. Private/loopback origins pass
-        // only with CORS_ALLOW_PRIVATE_NETWORK, for local preview builds.
         if (!origin || originPolicy.isAllowed(origin)) {
           callback(null, true);
           return;
@@ -326,7 +299,6 @@ async function bootstrap() {
     await app.listen(port, host);
     logger.log(`Application is running on: ${protocol}://${host}:${port}`);
 
-    // Seed system config defaults (idempotent) without holding server startup.
     void (async () => {
       try {
         const { SystemConfigService } = await import(

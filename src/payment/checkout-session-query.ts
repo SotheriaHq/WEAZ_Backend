@@ -1,6 +1,5 @@
 import { CheckoutSession, Prisma } from '@prisma/client';
 
-/** Lock and return the current session before reading its dependent lines. */
 export async function lockCheckoutSession(
   tx: Prisma.TransactionClient,
   id: string,

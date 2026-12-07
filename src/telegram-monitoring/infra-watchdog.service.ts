@@ -29,17 +29,9 @@ export type WatchdogResult = {
   conditions: Condition[];
 };
 
-/**
- * Edge-triggered infrastructure alerts.
- *
- * A condition pages once when it goes bad and once when it recovers; while it
- * stays bad the chat stays quiet (the reports keep showing it). State lives in
- * Redis so a worker restart does not re-announce an ongoing problem.
- */
 @Injectable()
 export class InfraWatchdogService {
   private readonly logger = new Logger(InfraWatchdogService.name);
-  /** Fallback when Redis itself is the thing that is down. */
   private readonly localState = new Map<string, boolean>();
 
   constructor(
@@ -49,7 +41,6 @@ export class InfraWatchdogService {
     private readonly events: TelegramEventsService,
   ) {}
 
-  /** Worker-side sweep (BullMQ job scheduler, every 5 minutes). */
   async runWorkerSweep(
     options: { dryRun?: boolean } = {},
   ): Promise<WatchdogResult> {
@@ -66,10 +57,6 @@ export class InfraWatchdogService {
     return { transitions, queueFailureAlerts, conditions };
   }
 
-  /**
-   * API-side check that the worker is alive. Runs only where ScheduleModule is
-   * registered (the API); the worker cannot usefully report its own death.
-   */
   @Interval('telegram-worker-heartbeat-watch', WORKER_CHECK_INTERVAL_MS)
   async checkWorkerHeartbeat(): Promise<void> {
     if (!this.config.isActive()) return;
@@ -193,7 +180,6 @@ export class InfraWatchdogService {
         { includeIdentity: false, timeZone: this.config.reportTimeZone },
       );
       this.events.count('infra.alert');
-      // Direct send, not the queue: the queue may be the thing that is broken.
       await this.delivery
         .deliverOnce(
           stableId('watch', condition.id, to, Math.floor(Date.now() / 60_000)),
@@ -226,8 +212,6 @@ export class InfraWatchdogService {
         await redis
           .hset(baselineKey, queue.name, String(queue.failed))
           .catch(() => undefined);
-      // First observation only establishes the baseline; failed sets are
-      // capped by removeOnFail, so a DROP just resets it.
       if (previousRaw === null) continue;
       const delta = queue.failed - Number(previousRaw);
       if (delta <= 0) continue;

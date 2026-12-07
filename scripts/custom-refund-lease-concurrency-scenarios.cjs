@@ -157,8 +157,6 @@ module.exports = async function scenarios({ prisma, ledger, balance, provider, s
     cases.push(`${family} admin reconciliation freezes a due FAILED refund before real provider GET; 32 sweepers and a second admin cannot resubmit or replace the active owner`);
   }
 
-  // A mixed capture has enough funds for two 90.00 refunds, but each refund
-  // still requires a different provider identity, even when the amounts match.
   const mixed=await paid({brandId,amount:90});
   await prisma.paymentAttempt.update({where:{id:mixed.capture.id},data:{amount:200,settlementAmount:200}});
   simulator.state.transactions.get(mixed.reference).amount=20000;

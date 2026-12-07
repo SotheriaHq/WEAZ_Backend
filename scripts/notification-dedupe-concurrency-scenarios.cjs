@@ -24,8 +24,6 @@ module.exports = async function verifyNotificationDedupe({ prisma, queries }) {
   };
   const options = () => ({ suppressEmail: true, suppressPush: true, payload: { target: { type: 'POST', id: randomUUID() }, message: 'Same semantic event' } });
   const count = recipientId => prisma.notification.count({ where: { recipientId } });
-  // Hold commands immediately before their creation transaction, so every
-  // producer has completed its optimistic preflight against the same old state.
   const synchronize = total => {
     let entered = 0; const ready = deferred();
     return new Proxy(prisma, { get(target, key) {

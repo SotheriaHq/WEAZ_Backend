@@ -1,7 +1,6 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
--- CreateTable
 CREATE TABLE "market_section_exposure" (
     "sectionKey" VARCHAR(80) NOT NULL,
     "productId" UUID NOT NULL,
@@ -12,16 +11,12 @@ CREATE TABLE "market_section_exposure" (
     CONSTRAINT "market_section_exposure_pkey" PRIMARY KEY ("sectionKey","productId","epoch")
 );
 
--- CreateIndex
 CREATE INDEX "market_section_exposure_sectionKey_epoch_idx" ON "market_section_exposure"("sectionKey", "epoch");
 
--- CreateIndex
 CREATE INDEX "market_section_exposure_epoch_sectionKey_productId_idx" ON "market_section_exposure"("epoch", "sectionKey", "productId");
 
--- AddForeignKey
 ALTER TABLE "market_section_exposure" ADD CONSTRAINT "market_section_exposure_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "market_section_exposure" ADD CONSTRAINT "market_section_exposure_epochId_fkey" FOREIGN KEY ("epochId") REFERENCES "market_feature_epochs"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 

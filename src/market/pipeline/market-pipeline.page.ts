@@ -31,7 +31,6 @@ import { servingPipelineSpecs } from './market-published-specs';
 import { PipelineMediaResolver } from './market-pipeline.media';
 import { readPipelinePersonalState } from './market-pipeline.personal';
 
-/** Bounded best-effort shared-pool writes; never fails or delays a page beyond the wait. */
 export async function writePipelineCandidateCache(
   cache: PipelineCandidateCache | undefined,
   writes: readonly PipelineCacheWrite[],
@@ -63,13 +62,11 @@ export interface PipelineReadRunner {
   ): Promise<T>;
 }
 
-/** Complete public page builder; module/controllers keep surface selection default-off. */
 export async function buildMarketPipelinePage(input: {
   readonly read: PipelineReadRunner;
   readonly media: PipelineMediaResolver;
   readonly specs: readonly unknown[];
   readonly useDefaultSpecs?: boolean;
-  /** Published overrides for the default set; ignored for the small-catalogue page. */
   readonly published?: readonly PipelineSpec[];
   readonly viewer: MarketCatalogViewer;
   readonly surface: PipelineSurface;
@@ -87,7 +84,6 @@ export async function buildMarketPipelinePage(input: {
   )
     throw new RangeError('Invalid section limit');
   const deadline = performance.now() + PIPELINE_PAGE_TIMEOUT_MS;
-  // Reuse the trusted scope boundary to validate identity; no body-supplied actor.
   createMarketCatalogScope({
     key: 'pipeline',
     version: '1',
@@ -95,7 +91,6 @@ export async function buildMarketPipelinePage(input: {
   });
   const capture = await input.read.run(
     async (tx) => {
-      // The deadline-aware runner already established the stricter budget.
       if (!Number.isFinite(deadline))
         await tx.$executeRaw`SET LOCAL statement_timeout='250ms'`;
       const epoch = await readPipelineEpochContext(
@@ -124,7 +119,6 @@ export async function buildMarketPipelinePage(input: {
       const specs = input.useDefaultSpecs
         ? servingPipelineSpecs(
             defaultPipelineSpecs(epoch.eligibleProductCount),
-            // Under 8 products the page is one "Explore the Market" rail only.
             (epoch.eligibleProductCount ?? 8) < 8
               ? []
               : (input.published ?? []),
@@ -143,8 +137,6 @@ export async function buildMarketPipelinePage(input: {
   assertMarketReadDeadline({ deadline, signal: input.signal });
   let capturedPorts: PipelinePorts;
   let mediaUnavailable = false;
-  // Cache writes run beside media authorization, after the read transaction
-  // has released its connection. Each write is bounded; failures are misses.
   const [media] = await Promise.allSettled([
     input.media.resolve(capture),
     writePipelineCandidateCache(input.cache, capture.cacheWrites),

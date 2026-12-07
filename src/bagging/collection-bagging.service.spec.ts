@@ -10,10 +10,6 @@ describe('CollectionBaggingService', () => {
     product: { findMany: jest.fn() },
     cartItem: { findFirst: jest.fn(), findMany: jest.fn() },
     userSizeFitProfile: { findUnique: jest.fn() },
-    // `assertBuyerAccount` reads this on every bag path. Without it the mock
-    // threw "Cannot read properties of undefined (reading 'findUnique')" before
-    // any assertion ran, so all five tests failed for a fixture gap rather than
-    // for anything they were written to check.
     user: { findUnique: jest.fn() },
     $transaction: jest.fn(),
   } as any;
@@ -141,8 +137,6 @@ describe('CollectionBaggingService', () => {
     prisma.userSizeFitProfile.findUnique.mockResolvedValue(null);
     prisma.cartItem.findFirst.mockResolvedValue(null);
     prisma.cartItem.findMany.mockResolvedValue([]);
-    // A buyer, so `assertBuyerAccount` lets the bag paths through. Brand
-    // accounts are rejected — covered separately below.
     prisma.user.findUnique.mockResolvedValue({ type: 'REGULAR' });
     countPresenter.getCount.mockResolvedValue({
       standardQuantity: 2,
@@ -303,9 +297,6 @@ describe('CollectionBaggingService', () => {
   });
 
   it('refuses to bag for a brand account', async () => {
-    // The guard the missing `prisma.user` mock was silently hiding: every test
-    // above blew up inside `assertBuyerAccount` before reaching its assertion,
-    // so nothing actually exercised it in either direction.
     prisma.user.findUnique.mockResolvedValue({ type: 'BRAND' });
 
     await expect(service.bagAll('collection_1', 'brand_1')).rejects.toThrow(

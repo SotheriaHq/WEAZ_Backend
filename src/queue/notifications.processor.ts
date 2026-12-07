@@ -73,7 +73,6 @@ export class NotificationsProcessor extends WorkerHost {
         );
     for (const result of results) {
       if (result.status !== 'rejected') continue;
-      // Durable outbox jobs must let BullMQ retry a failed write.
       if (notificationId || notificationNamespace) throw result.reason;
       this.logger.warn(`Failed notification fanout: ${String(result.reason)}`);
     }

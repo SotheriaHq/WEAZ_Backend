@@ -1,4 +1,3 @@
--- Rename custom-order domain objects from offer -> configuration.
 ALTER TABLE IF EXISTS "CustomOrderOffer" RENAME TO "CustomOrderConfiguration";
 ALTER TABLE IF EXISTS "CustomOrderOfferVersion" RENAME TO "CustomOrderConfigurationVersion";
 
@@ -20,7 +19,6 @@ ALTER TABLE IF EXISTS "CustomOrderCheckoutIntent"
 ALTER TABLE IF EXISTS "CustomFabricRule"
   RENAME COLUMN "offerId" TO "configurationId";
 
--- Rename indexes.
 ALTER INDEX IF EXISTS "CustomOrderOffer_brandId_isActive_idx"
   RENAME TO "CustomOrderConfiguration_brandId_isActive_idx";
 ALTER INDEX IF EXISTS "CustomOrderOffer_sourceType_sourceId_idx"
@@ -39,7 +37,6 @@ ALTER INDEX IF EXISTS "CustomOrderCheckoutIntent_offerId_offerVersionId_idx"
 ALTER INDEX IF EXISTS "CustomFabricRule_offerId_priority_idx"
   RENAME TO "CustomFabricRule_configurationId_priority_idx";
 
--- Rename enum value to keep timeline events consistent with schema.
 DO $$
 BEGIN
   IF EXISTS (
@@ -55,7 +52,6 @@ BEGIN
 END
 $$;
 
--- Rename constraints (best effort, conditional for safety).
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'CustomOrderOffer_pkey') THEN

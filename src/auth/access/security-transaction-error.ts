@@ -1,4 +1,3 @@
-/** Prisma adapters can wrap PostgreSQL SQLSTATE below meta.driverAdapterError.cause. */
 export function isSecurityTransactionConflict(error: unknown): boolean {
   const seen = new Set<object>();
   const visit = (value: unknown, depth: number): boolean => {

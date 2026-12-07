@@ -1,4 +1,3 @@
-// Verify configuration before draining the working runtime. Never log key values.
 require('ts-node/register/transpile-only');
 require('tsconfig-paths/register');
 const { ConfigService } = require('@nestjs/config');

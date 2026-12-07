@@ -1,4 +1,3 @@
-// Read-only SIT/local seed and storage-cutover inventory. Never resets or seeds.
 const fs = require('node:fs');
 const path = require('node:path');
 const { Client } = require('pg');

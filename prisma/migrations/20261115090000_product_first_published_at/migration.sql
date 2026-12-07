@@ -16,14 +16,9 @@ ALTER TABLE "Product"
   ADD CONSTRAINT "Product_publication_source_dates_finite_check" CHECK (
     isfinite("createdAt") AND ("publishAt" IS NULL OR isfinite("publishAt"))) NOT VALID;
 
--- A future active publication follows its schedule until that date becomes
--- effective. Once effective, its first date survives edits and relisting.
 CREATE FUNCTION wiez_product_publication_dates() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-  -- A writer can wait on the row lock across the scheduled publication time.
-  -- Reads still see the old due row while it waits; statement/transaction start
-  -- would incorrectly let that writer erase an already-effective first date.
   captured_at TIMESTAMPTZ := date_trunc('milliseconds', clock_timestamp());
   new_schedule TIMESTAMPTZ := NEW."publishAt" AT TIME ZONE 'UTC';
   new_due BOOLEAN;
@@ -53,7 +48,6 @@ BEGIN
     IF old_final THEN
       NEW."firstPublishedAt" := OLD."firstPublishedAt";
       NEW."firstPublicationSource" := OLD."firstPublicationSource";
-      -- Account for a later scheduled relist that became due without a write.
       IF old_due AND old_schedule > OLD."firstPublishedAt"
         AND (NEW."lastRelistedAt" IS NULL OR NEW."lastRelistedAt" < old_schedule) THEN
         NEW."lastRelistedAt" := old_schedule;
@@ -64,8 +58,6 @@ BEGIN
       RETURN NEW;
     END IF;
 
-    -- The separately audited backfill can record an explicitly inferred date.
-    -- Normal create/update DTOs do not expose either provenance field.
     IF OLD."firstPublishedAt" IS NULL
       AND NEW."firstPublicationSource" = 'INFERRED'
       AND NEW."firstPublishedAt" IS NOT NULL
@@ -75,8 +67,6 @@ BEGIN
       RETURN NEW;
     END IF;
 
-    -- A pre-existing public row can be edited between schema expansion and
-    -- its bounded backfill. Do not mislabel that edit as a new publication.
     IF OLD."firstPublishedAt" IS NULL AND old_due THEN
       inferred_first := CASE WHEN OLD."publishNotifiedAt" IS NOT NULL THEN
         LEAST(COALESCE(old_schedule, OLD."publishNotifiedAt" AT TIME ZONE 'UTC'),

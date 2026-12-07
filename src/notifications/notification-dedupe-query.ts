@@ -1,6 +1,5 @@
 import { Notification, NotificationType, Prisma } from '@prisma/client';
 
-/** The caller must run both statements in one READ COMMITTED transaction. */
 export async function loadCurrentNotificationDuplicates(
   tx: Prisma.TransactionClient,
   args: {
@@ -11,14 +10,10 @@ export async function loadCurrentNotificationDuplicates(
     explicitTargetId?: string;
   },
 ) {
-  // A null actor matches every actor in the existing policy, so actor-specific
-  // locks would not serialize all competing commands in the same dedupe scope.
   await tx.$executeRaw(Prisma.sql`
     /* notification-semantic-lock */
     SELECT pg_advisory_xact_lock(hashtextextended(${`notification-dedupe:${args.recipientId.toLowerCase()}:${args.type}`}, 0))
   `);
-  // A separate statement is essential: a snapshot taken before a lock wait
-  // cannot see the notification committed by the previous lock owner.
   const rows = await tx.$queryRaw<
     Array<
       Notification & { observedAt: Date; kind: 'SEMANTIC' | 'TARGET' | null }

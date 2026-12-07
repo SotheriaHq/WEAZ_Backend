@@ -1,10 +1,5 @@
 import { NotificationType } from '@prisma/client';
 
-/**
- * Canonical Android notification channel ids. MUST stay in lock-step with the
- * mobile client's `src/notifications/pushChannels.ts PUSH_CHANNEL_IDS`, or
- * Android will silently drop messages onto the default channel.
- */
 export const PUSH_CHANNEL_IDS = {
   default: 'default',
   messages: 'messages',
@@ -19,14 +14,7 @@ export type PushChannelId = (typeof PUSH_CHANNEL_IDS)[keyof typeof PUSH_CHANNEL_
 export type PushPresentation = {
   channelId: PushChannelId;
   title: string;
-  /**
-   * The body when the user has turned message previews off. It says what KIND
-   * of thing happened — never the content — so a lock screen stays private and
-   * the push is still worth reading. There is no single generic line any more:
-   * "Something new for you on ARU" told nobody anything (SIT, Nov 2026).
-   */
   hiddenBody: string;
-  /** True only for the last-resort branch; a spec keeps every type off it. */
   isFallback?: boolean;
 };
 
@@ -36,11 +24,6 @@ const SECURITY_TYPES = new Set<string>([
   'LOGOUT_ALL',
 ]);
 
-/**
- * SIGNUP carries three different moments in `payload.action`. Each gets its own
- * title and preview-off line (Rule 40) instead of the old shared
- * "Security alert 🔐", which made a welcome look like a sign-in warning.
- */
 const SIGNUP_PRESENTATION: Record<string, { title: string; hiddenBody: string }> = {
   SIGNUP: {
     title: 'Welcome to ARU 👋',
@@ -94,17 +77,6 @@ const CONTENT_REVIEW_PRESENTATION: Record<
   },
 };
 
-/*
- * Brand verification, one line per step — and each says what comes NEXT.
- *
- * Every VERIFICATION_* type used to share "There's news on your brand
- * verification". The owner approved a brand's documents on SIT and the brand
- * got exactly that: no word that the documents passed, nor that a physical
- * visit is the next phase (owner, Nov 2026: "educate users on the next
- * verification step"). Good news opens with "Aru 🎉"; the rest with the
- * usual wave. Agent- and admin-facing steps say which brand-side event
- * happened. None of these names a brand or a document.
- */
 const VERIFICATION_PRESENTATION: Record<
   string,
   { title: string; hiddenBody: string }
@@ -137,7 +109,6 @@ const VERIFICATION_PRESENTATION: Record<
     title: 'Verification approved 🎉',
     hiddenBody: 'Aru 🎉 Your brand verification is approved.',
   },
-  // Visit or video call: one line that fits both.
   VERIFICATION_VISIT_PROPOSED: {
     title: 'Pick a time 📅',
     hiddenBody:
@@ -235,11 +206,6 @@ const VERIFICATION_PRESENTATION: Record<
   },
 };
 
-/**
- * Resolve the OS channel, the bold title and the preview-off body for a
- * notification type. With previews on, the descriptive body comes from the
- * registry formatter (or its `pushFormatter`).
- */
 export function getPushPresentation(
   type: NotificationType,
   payload?: Record<string, unknown> | null,
@@ -279,7 +245,6 @@ export function getPushPresentation(
   if (verification) {
     return { channelId: PUSH_CHANNEL_IDS.system, ...verification };
   }
-  // A verification step added later without its own line above.
   if (value.startsWith('VERIFICATION_')) {
     return {
       channelId: PUSH_CHANNEL_IDS.system,
@@ -420,8 +385,6 @@ export function getPushPresentation(
     };
   }
 
-  // Last resort for a type added without copy. push-presentation.spec fails
-  // when any existing type lands here, so this is never what users see.
   return {
     channelId: PUSH_CHANNEL_IDS.default,
     title: 'ARU',
@@ -436,10 +399,6 @@ function readString(value: unknown): string | null {
     : null;
 }
 
-/**
- * Stable per-entity grouping key so repeated notifications about the same
- * thread / order / entity collapse instead of stacking on the device.
- */
 export function getPushCollapseId(
   type: NotificationType,
   payload: Record<string, any> | null,

@@ -14,12 +14,6 @@ import {
   renewalFailedNotice,
 } from './subscription-notices';
 
-/*
- * A plan ending must never surprise a brand (owner, Nov 2026: "ensure the
- * user is notified as much as possible … at least be aware on all fronts").
- * Every notice names the plan, the date in Lagos time, what the free plan
- * means, and where to act.
- */
 describe('subscription plan notices', () => {
   const now = new Date('2026-11-10T09:00:00Z');
   const inDays = (days: number) => new Date(now.getTime() + days * 86_400_000);
@@ -37,7 +31,6 @@ describe('subscription plan notices', () => {
   });
 
   it('writes dates in Lagos time', () => {
-    // 23:30 UTC on 30 Nov is already 1 Dec in Lagos (UTC+1).
     expect(lagosDate(new Date('2026-11-30T23:30:00Z'))).toBe('1 Dec 2026');
   });
 
@@ -80,8 +73,6 @@ describe('subscription plan notices', () => {
     const ending = planEndingReminder('THREAD', inDays(3), now);
     expect(ending.heading).toBe('Your Thread plan ends in 3 days');
     expect(ending.message).toContain('13 Nov 2026');
-    // A cancelled renewal can't be undone while the plan runs, so the notice
-    // never says "renew to keep" — it offers what works.
     expect(ending.message).toContain(
       'To get 2 active custom orders at a time back, subscribe again in Billing & subscriptions when it ends, or move to a bigger plan now',
     );

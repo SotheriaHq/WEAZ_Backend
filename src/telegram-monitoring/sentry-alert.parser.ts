@@ -1,11 +1,6 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { cleanText, safeUrl } from './telegram-message.format';
 
-/**
- * What survives from a Sentry webhook. Everything else in the payload —
- * exception frames, request headers/cookies, user objects, breadcrumbs,
- * tags, contexts — is dropped here and never queued, logged or sent.
- */
 export type NormalizedSentryAlert = {
   resource: 'event_alert' | 'metric_alert' | 'issue';
   action: string;
@@ -20,17 +15,9 @@ export type NormalizedSentryAlert = {
   description: string | null;
   occurredAt: string | null;
   release: string | null;
-  /** Triage details for event alerts (owner request 2026-10-22). */
   details: SentryEventDetails | null;
 };
 
-/**
- * Enough to locate and reproduce the failure without the stack trace:
- * WHAT failed (type/message/frame), WHERE (method + endpoint + transaction),
- * HOW it answered (status), and WHICH request (event/request ids).
- * Headers, cookies, request bodies, query strings and breadcrumbs are never
- * copied; message text is scrubbed of emails and long tokens.
- */
 export type SentryEventDetails = {
   eventId: string | null;
   errorType: string | null;
@@ -54,14 +41,6 @@ export type SentryEventDetails = {
 
 const SIGNATURE_PATTERN = /^[a-f0-9]{64}$/i;
 
-/**
- * Sentry integration-platform webhooks carry `Sentry-Hook-Signature`: the hex
- * HMAC-SHA256 of the request body keyed with the integration's CLIENT SECRET
- * (docs.sentry.io → Integration Platform → Webhooks → Verifying the
- * signature). Sentry's own examples hash `JSON.stringify(body)`, so the parsed
- * re-serialisation is accepted as well as the raw bytes; both are keyed with
- * the secret, so neither weakens the check. Comparison is constant-time.
- */
 export function verifySentrySignature(params: {
   secret: string;
   signature: string | undefined;
@@ -103,7 +82,6 @@ function tagValue(tags: unknown, name: string): string | null {
   return null;
 }
 
-/** Remove emails, credentialed URLs and long opaque tokens from free text. */
 export function scrubSentryText(value: unknown, max = 300): string | null {
   const text = str(value, 2_000);
   if (!text) return null;
@@ -120,7 +98,6 @@ export function scrubSentryText(value: unknown, max = 300): string | null {
   );
 }
 
-/** Path only: query strings and fragments routinely carry tokens. */
 export function endpointPath(raw: unknown): string | null {
   const text = str(raw, 500);
   if (!text) return null;
@@ -141,7 +118,6 @@ function contextLabel(context: any): string | null {
 function firstInAppFrame(exception: any): string | null {
   const frames = exception?.stacktrace?.frames;
   if (!Array.isArray(frames)) return null;
-  // Sentry orders frames oldest → newest; the crash site is the LAST in-app one.
   for (let index = frames.length - 1; index >= 0; index -= 1) {
     const frame = frames[index];
     if (frame?.in_app) {
@@ -158,7 +134,6 @@ export function extractEventDetails(event: any): SentryEventDetails {
   const exceptionValues = Array.isArray(event?.exception?.values)
     ? event.exception.values
     : [];
-  // The last exception value is the outermost/primary error in Sentry payloads.
   const primary = exceptionValues[exceptionValues.length - 1] ?? null;
   const request = event?.request ?? {};
   const contexts = event?.contexts ?? {};
@@ -252,7 +227,6 @@ export function parseSentryWebhook(
     return {
       resource,
       action,
-      // action is critical | warning | resolved for metric alerts.
       level:
         action === 'critical'
           ? 'fatal'
@@ -283,8 +257,6 @@ export function parseSentryWebhook(
       level: (str(issue.level, 16) ?? 'error').toLowerCase(),
       title: str(issue.title, 200) ?? 'Sentry issue',
       culprit: str(issue.culprit, 160),
-      // Issue webhooks carry no environment; the processor treats null as
-      // "cannot prove this belongs here" and does not forward it.
       environment: null,
       project: str(issue.project?.slug ?? issue.project?.name, 64),
       issueId: str(issue.id, 32),

@@ -7,8 +7,6 @@ describe('SubscriptionsService boundary and payment invariants', () => {
   let prisma: any;
   let access: any;
   let paystack: any;
-  // Synthetic sandbox merchant. Origin-bound invoices are processed only for the
-  // merchant whose webhook signature was verified (Phase 1/2 merchant isolation).
   const merchant = 'fixture';
   const origin = { paystackMerchantId: merchant, paystackEnvironment: 'test' };
   const initialEnvironment = process.env;
@@ -108,7 +106,6 @@ describe('SubscriptionsService boundary and payment invariants', () => {
       operationalAlert: { upsert: jest.fn(), updateMany: jest.fn() },
       notification: { createMany: jest.fn() },
       emailOutbox: { createMany: jest.fn() },
-      // Billing notices also queue a push (owner, Nov 2026: on all fronts).
       pushOutbox: { createMany: jest.fn() },
     };
     access = {
@@ -214,6 +211,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
     paystack.verify.mockResolvedValue({
       reference: invoice.reference,
       status: 'success',
+      domain: 'test',
       amount: 1,
       currency: 'NGN',
       customer: { email: 'brand@example.com' },
@@ -221,6 +219,66 @@ describe('SubscriptionsService boundary and payment invariants', () => {
     await expect(
       service.verifyForOwner('owner', 'brand-one', invoice.reference),
     ).rejects.toThrow('billing review');
+    expect(prisma.brandSubscription.update).not.toHaveBeenCalled();
+  });
+
+  it.each<[Record<string, unknown>, string]>([
+    [{ id: undefined }, 'missing transaction id'],
+    [{ domain: 'live' }, 'foreign environment'],
+    [{ domain: undefined }, 'missing environment'],
+    [{ customer: {} }, 'unbound customer'],
+  ])('sends an otherwise exact provider success with %s to billing review (%s)', async (override) => {
+    const invoice = {
+      id: 'invoice-one',
+      subscriptionId: 'sub-current',
+      reference: 'wzsub-abc',
+      amount: 10000,
+      currency: 'NGN',
+      status: 'PENDING',
+      subscription: current(),
+      ...origin,
+    };
+    prisma.brandSubscriptionInvoice.findFirst.mockResolvedValue(invoice);
+    paystack.verify.mockResolvedValue({
+      reference: invoice.reference,
+      status: 'success',
+      domain: 'test',
+      id: 123,
+      amount: 1_000_000,
+      currency: 'NGN',
+      customer: { email: 'brand@example.com' },
+      ...override,
+    });
+    await expect(
+      service.verifyForOwner('owner', 'brand-one', invoice.reference),
+    ).rejects.toThrow('billing review');
+    expect(prisma.brandSubscription.update).not.toHaveBeenCalled();
+  });
+
+  it('treats an abandoned hosted payment with a provider-reported amount as unpaid, not as review', async () => {
+    const invoice = {
+      id: 'invoice-one',
+      subscriptionId: 'sub-current',
+      reference: 'wzsub-abc',
+      amount: 10000,
+      currency: 'NGN',
+      status: 'PENDING',
+      subscription: current(),
+      ...origin,
+    };
+    prisma.brandSubscriptionInvoice.findFirst.mockResolvedValue(invoice);
+    paystack.verify.mockResolvedValue({
+      reference: invoice.reference,
+      status: 'abandoned',
+      domain: 'test',
+      amount: 10_000,
+      currency: 'NGN',
+      customer: { email: 'brand@example.com' },
+    });
+    await service.verifyForOwner('owner', 'brand-one', invoice.reference).catch(() => undefined);
+    expect(prisma.brandSubscriptionInvoice.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'PAYMENT_REVIEW' }) }),
+    );
     expect(prisma.brandSubscription.update).not.toHaveBeenCalled();
   });
 
@@ -386,6 +444,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
     paystack.verify.mockResolvedValue({
       reference: 'wzsub-abc-a2',
       status: 'success',
+      domain: 'test',
       amount: 1_000_000,
       currency: 'NGN',
       id: 123,
@@ -435,6 +494,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
     paystack.verify.mockResolvedValue({
       reference: invoice.reference,
       status: 'success',
+      domain: 'test',
       amount: 1_000_000,
       currency: 'NGN',
       id: 123,
@@ -488,6 +548,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
     paystack.verify.mockResolvedValue({
       reference: invoice.reference,
       status: 'success',
+      domain: 'test',
       amount: 1_000_000,
       currency: 'NGN',
       id: 123,
@@ -668,6 +729,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
         ? {
             reference,
             status: 'failed',
+            domain: 'test',
             amount: 1_000_000,
             currency: 'NGN',
             customer: { email: 'brand@example.com' },
@@ -761,6 +823,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
     paystack.verify.mockResolvedValue({
       reference: invoice.reference,
       status: 'success',
+      domain: 'test',
       amount: 1_000_000,
       currency: 'NGN',
       id: 123,

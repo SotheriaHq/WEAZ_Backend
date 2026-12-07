@@ -1,11 +1,3 @@
-// Security Checkpoint 01: combined Cycle B + C + D + E behaviour on the
-// integrated tree, against real PostgreSQL (and real Redis for checkout
-// initialization). Production services throughout; only the outside world is
-// replaced: the refund gateway (an in-process provider that answers like
-// Paystack test mode), notifications and post-commit escrow sync.
-// Loopback only; the disposable database and the Redis keys it wrote are
-// removed afterwards. Usage:
-//   node scripts/verify-checkpoint-01-combined.cjs [--out <file>]
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -52,7 +44,6 @@ const settle = (promise) =>
   );
 const past = () => new Date(Date.now() - 60 * 60 * 1000);
 
-/** Answers like Paystack test mode; no network. */
 function fakeRefundProvider(log) {
   const provider = Object.create(RefundProviderClient.prototype);
   provider.verifyCapture = async () => undefined;
@@ -175,8 +166,6 @@ async function main() {
     const reservations = async (sessionId) => (await a.inventoryReservation.findMany({ where: { checkoutSessionId: sessionId }, select: { status: true } })).map((r) => r.status).sort();
     const attemptOf = (reference) => a.paymentAttempt.findUniqueOrThrow({ where: { reference } });
 
-    // CB-1 (Cycle B B02-01 + Cycle C 16.2 + Cycle E): a retried or repeated
-    // initialization reuses the live checkout; a changed cart supersedes it.
     {
       const productId = await product(5);
       const buyer = await shopper(productId, 2);
@@ -199,15 +188,11 @@ async function main() {
       evidence.cases.push({ id: 'CB1-SNAPSHOT-CHANGE-AND-RETRY', invariant: 'retries and repeat initializations reuse the live checkout; a changed cart supersedes it and returns its stock once', result: 'same key -> same attempt; new key + same cart -> same attempt (stock 3); cart 2 -> 1 + new key -> new attempt, old CANCELLED + RELEASED, stock 4, 1 active session' });
     }
 
-    // CB-2 (combined tests 2, 3, 7): a provider success arriving after Cycle E
-    // returned the stock is recorded by Cycle B, cannot be fulfilled from
-    // released stock, and is refunded without touching inventory.
     {
       const productId = await product(5);
       const buyer = await shopper(productId, 1);
       const init = await A.payment.initializeUnifiedCheckout(dto('k-late'), buyer);
       const pending = await attemptOf(init.reference);
-      // Stand-in for an abandoned Paystack test-mode checkout.
       await a.paymentAttempt.update({ where: { id: pending.id }, data: { ...origin, provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', providerMode: 'test', providerTransactionId: '4099260516', status: 'PROCESSING', expiresAt: past(), updatedAt: past() } });
       await a.checkoutSession.update({ where: { id: pending.checkoutSessionId }, data: { expiresAt: past() } });
       await a.paymentAttempt.updateMany({ where: { id: { not: pending.id } }, data: { providerMode: 'mock' } });
@@ -263,8 +248,6 @@ async function main() {
       evidence.cases.push({ id: 'CB2-LATE-CAPTURE-AFTER-RELEASE', invariant: 'late success after Cycle E released the stock: one durable record, no fulfilment from released stock, one refund, ledger balanced, stock untouched', result: `E11 expired + released (stock 5); 2 late deliveries -> 1 LateCaptureRecovery DETECTED + 1 unapplied ledger tx; reconcile refused (${reconcile.message.slice(0, 60)}); wrong expectedReference refused; 2 concurrent refunds -> 1 claim, provider submit 1, REFUNDED, refund_issued ledger 1; stock 5 throughout` });
     }
 
-    // CB-3 (combined test 6 + refund vs chargeback): one capture, concurrent
-    // refunds on two connections, ceiling shared across flows and disputes.
     {
       const buyer = await user();
       const attempt = await a.paymentAttempt.create({ data: { reference: `TH-CEIL-${randomUUID().slice(0, 8)}`, buyerId: buyer, subjectType: 'UNIFIED_CHECKOUT', provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', ...origin, providerMode: 'test', status: 'PAID', amount: new Prisma.Decimal('10000.00'), currency: 'NGN', idempotencyKey: randomUUID() } });
@@ -289,7 +272,6 @@ async function main() {
       const t4 = await orderAndHold();
       const over = await settle(refundTx(a, t4, '0.01'));
       assert.equal(over.ok, false, 'nothing beyond the capture');
-      // Chargeback accounting.
       const dispAttempt = await a.paymentAttempt.create({ data: { reference: `TH-DSP-${randomUUID().slice(0, 8)}`, buyerId: buyer, subjectType: 'UNIFIED_CHECKOUT', provider: 'PAYSTACK', paymentMethod: 'PAYSTACK', ...origin, providerMode: 'test', status: 'PAID', amount: new Prisma.Decimal('10000.00'), currency: 'NGN', idempotencyKey: randomUUID(), responseSnapshot: { hasActivePaystackDispute: true } } });
       const active = await settle(a.$transaction((tx) => assertSharedCaptureRefundCeiling(tx, { paymentAttemptId: dispAttempt.id, captureAmount: dispAttempt.amount, captureCurrency: 'NGN', captureSnapshot: dispAttempt.responseSnapshot, newRefundAmount: '1.00', newRefundCurrency: 'NGN' })));
       assert.equal(active.ok, false);
@@ -302,8 +284,6 @@ async function main() {
       evidence.cases.push({ id: 'CB3-SHARED-CEILING-AND-CHARGEBACK', invariant: 'refunds across flows never exceed the capture; an active dispute blocks refunds; a lost chargeback consumes ceiling', result: '2 concurrent 6,000 refunds on a 10,000 capture (2 connections): 1 committed, 1 EXCEEDS_CAPTURE; remaining 4,000 fits, 0.01 more refused; active dispute refused; lost 5,000 chargeback: 6,000 refused, 5,000 allowed' });
     }
 
-    // CB-4 (combined test 4): webhook, reconcile and verify confirm one
-    // attempt at once; one finalize, one set of orders, one commit of stock.
     {
       const productId = await product(5);
       const buyer = await shopper(productId, 2);
@@ -326,7 +306,6 @@ async function main() {
       evidence.cases.push({ id: 'CB4-DUPLICATE-CONFIRMATION', invariant: 'concurrent confirmations from three sources finalize once', result: `webhook + reconcile + verify at once (2 connections): PAID, 1 order, reservation COMMITTED, stock 5 -> 3; replayed webhook no change; recovery scanned ${recovery.scanned}, stock 3` });
     }
 
-    // CB-5 (combined test 5): two SLA cancellations of one paid order.
     {
       const buyer = await user();
       const orderId = randomUUID();
@@ -342,7 +321,6 @@ async function main() {
       evidence.cases.push({ id: 'CB5-DOUBLE-CANCEL', invariant: 'concurrent cancellations refund once', result: '2 SLA cancels on 2 connections: 1 applied, 1 refund initiated, the other answered cancelled=false or 400' });
     }
 
-    // CB-6: payout cancellation versus late provider success (REV-01).
     {
       const noop = async () => undefined;
       const payoutService = (client) => new PayoutService(client, {}, { syncPaidOrdersByReferences: noop }, { ensureSettlementForCustomOrderIds: noop }, {}, { send: noop }, {}, undefined, new LedgerService(client));
@@ -353,13 +331,11 @@ async function main() {
         return id;
       };
       const rows = [];
-      // Submitted to the provider but unverifiable (no key): cancellation must refuse.
       const submitted = await payout({ providerTransferReference: `wiez-payout-${randomUUID()}`, providerTransferInitiatedAt: new Date() });
       const refused = await settle(payoutService(a).cancelFailedPayout(brandId, submitted, ownerId));
       assert.equal(refused.ok, false, 'an unverifiable transfer is never released');
       assert.equal((await a.payout.findUniqueOrThrow({ where: { id: submitted } })).status, 'FAILED');
       rows.push(`unverifiable transfer: cancel ${refused.status}, stays FAILED`);
-      // Never submitted: cancellation releases; a late success cannot reopen it.
       const never = await payout();
       const cancel = await settle(payoutService(a).cancelFailedPayout(brandId, never, ownerId));
       assert.equal(cancel.ok, true, cancel.message);
@@ -370,7 +346,6 @@ async function main() {
       assert.notEqual(afterLate.status, 'PAID', 'a released payout never becomes PAID again');
       const lateEvents = await a.payoutEvent.count({ where: { payoutId: never, type: { contains: 'LATE_SUCCESS' } } });
       rows.push(`never submitted: cancel -> REJECTED; late success -> ${afterLate.status} (sync ${late.ok ? 'ok' : late.message.slice(0, 50)}), late-success events ${lateEvents}`);
-      // Racing on two connections, five rounds.
       let neverBoth = 0;
       for (let round = 0; round < 5; round += 1) {
         const id = await payout();
@@ -388,9 +363,6 @@ async function main() {
       evidence.cases.push({ id: 'CB6-PAYOUT-CANCEL-VS-LATE-SUCCESS', invariant: 'a payout is released only when the provider says it was never sent; a late success after release is escalated, not re-paid', result: rows.join('; ') });
     }
 
-    // CB-7: an admin freeze (dispute) racing the final escrow release. The hold
-    // lock serializes them: the brand is paid and the hold is not frozen, or
-    // the hold is frozen and nothing is paid. Never both.
     {
       const escrow = (client) => new StandardOrderEscrowService(client, {}, new LedgerService(client), {}, {}, new BrandBalanceService(client));
       const finalReleases = (orderId) => a.ledgerTransaction.count({ where: { idempotencyKey: `ledger:order:${orderId}:final_release` } });
@@ -421,8 +393,6 @@ async function main() {
           outcomes.released += 1;
         }
       }
-      // A frozen hold stays frozen: a later manual release or the scheduled
-      // sweep pays nothing.
       const frozenOrder = await heldOrder();
       await a.$transaction((tx) => escrow(a).freezeHold(tx, frozenOrder, adminId, 'Dispute opened'));
       await a.escrowHold.update({ where: { orderId: frozenOrder }, data: { secondReleaseEligibleAt: past() } });

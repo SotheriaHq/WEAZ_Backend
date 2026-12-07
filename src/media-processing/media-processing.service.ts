@@ -6,8 +6,6 @@ import {
   SECURE_IMAGE_OPTIONS,
   assertSafeImageMetadata,
 } from './image-content-security';
-// Sharp 0.35 exposes separate ESM types and a callable CommonJS runtime.
-// Keep the runtime require explicit so SWC and ts-jest use the same export.
 const sharp = createRequire(__filename)('sharp') as typeof sharpTypes;
 import {
   IMAGE_VARIANT_PROFILES,
@@ -57,15 +55,10 @@ const HEIC_FTYP_BRANDS = new Set([
 ]);
 const AVIF_ENCODER_EFFORT = 4;
 const WEBP_ENCODER_EFFORT = 4;
-// Best first, and the last entry is the floor for reaching the target. The largest
-// view served is 2048 pixels wide, so a photo with far more pixels than that hides
-// heavier compression when it is scaled down. Below the floor, quality is only
-// spent to get under the ceiling, since uploads are never resized.
 const UPLOAD_JPEG_QUALITIES = [95, 90, 85, 80];
 const LARGE_PHOTO_PIXELS = 8_000_000;
 const LARGE_UPLOAD_JPEG_QUALITIES = [...UPLOAD_JPEG_QUALITIES, 70, 60];
 const LAST_RESORT_JPEG_QUALITIES = [70, 60, 50, 40];
-// Each one holds a full-resolution image in memory on a small host.
 const MAX_CONCURRENT_UPLOAD_ENCODES = 2;
 
 @Injectable()
@@ -89,14 +82,11 @@ export class MediaProcessingService {
     );
   }
 
-  /** ISO-BMFF container with an HEVC-coded image brand (phone camera HEIC/HEIF). */
   isHeicLikeBuffer(buffer: Buffer): boolean {
     if (!buffer || buffer.length < 12) return false;
     if (buffer.toString('ascii', 4, 8) !== 'ftyp') return false;
     if (this.hasHeicFtypBrand(buffer, 8, 12)) return true;
 
-    // Major brand can be a generic ISO-BMFF marker (e.g. mif1) with heic/hevc
-    // listed as compatible brands — scan the ftyp box and the first 64 bytes.
     const declaredBoxSize = buffer.readUInt32BE(0);
     const scanLimit = Math.min(
       buffer.length,
@@ -134,16 +124,7 @@ export class MediaProcessingService {
     }
   }
 
-  /**
-   * Prebuilt sharp/libvips cannot decode HEIC/HEIF (HEVC patent licensing),
-   * but phone cameras produce them constantly — gallery apps often hand them
-   * over renamed to `.jpg`. Convert to JPEG via libheif (WASM) so the rest of
-   * the pipeline never sees an undecodable buffer.
-   */
   async toDecodableImageBuffer(buffer: Buffer): Promise<Buffer> {
-    // Phone galleries hand over HEIC bytes renamed to .jpg. Prebuilt sharp can
-    // read HEIF container metadata without a decode plugin, so metadata() alone
-    // is not a reliable signal — sniff the ftyp brand and convert up front.
     if (this.isHeicLikeBuffer(buffer)) {
       try {
         assertSafeImageMetadata(
@@ -175,16 +156,12 @@ export class MediaProcessingService {
       quality?: number;
     }) => Promise<ArrayBuffer>;
 
-    // heic-convert is CJS; dynamic import resolves to the function itself
-    // under ts-jest/plain CJS but to `{ default: fn }` under the SWC build's
-    // interop helper. Accept both shapes.
     const heicModule = (await import('heic-convert')) as unknown;
     const convert: HeicConvert =
       typeof heicModule === 'function'
         ? (heicModule as HeicConvert)
         : (heicModule as { default: HeicConvert }).default;
 
-    // Avoid an irreversible JPEG generation before the actual output encoder.
     return convert({ buffer, format: 'PNG' });
   }
 
@@ -288,8 +265,6 @@ export class MediaProcessingService {
           ext: 'avif',
           mimeType: 'image/avif',
         };
-        // Legacy clients select WebP. Near-lossless avoids the chroma loss
-        // that a higher lossy quality number cannot fix on fine fabric prints.
         const webp = await resized
           .webp({
             quality,
@@ -318,8 +293,6 @@ export class MediaProcessingService {
           .png({
             compressionLevel: 9,
             adaptiveFiltering: true,
-            // Sharp's PNG effort option enables palette quantisation. Keep
-            // full-colour pixels and alpha; zlib compression is lossless.
             palette: false,
           })
           .toBuffer({ resolveWithObject: true });
@@ -410,8 +383,6 @@ export class MediaProcessingService {
     try {
       return await this.encodePreviewJpeg(buffer, options);
     } catch (error) {
-      // Last-resort: sharp read container metadata but still cannot transcode
-      // HEIF on this host — convert the original bytes and retry once.
       if (
         buffer === sourceBuffer &&
         (this.isHeicLikeBuffer(sourceBuffer) ||
@@ -456,10 +427,6 @@ export class MediaProcessingService {
     let quality = Math.max(minQuality, Math.min(options.quality ?? 99, 99));
     let width = Math.min(maxWidth, probe.width);
 
-    // Reduce pixel dimensions before quality. For photographs, this retains
-    // detail better than heavily quantizing a full-resolution JPEG, and keeps
-    // the requested 99% quality unless the smallest useful rendition still
-    // cannot satisfy the byte target.
     for (let attempt = 0; attempt < 14; attempt += 1) {
       const resized = await sharp(buffer, {
         ...SECURE_IMAGE_OPTIONS,
@@ -515,12 +482,6 @@ export class MediaProcessingService {
     else this.activeUploadEncodes -= 1;
   }
 
-  /*
-    `targetBytes` marks this JPEG as the file that will BE the upload, not a
-    throwaway preview, so it keeps every pixel of the source and only quality
-    moves. Chroma is 4:2:0 here: a master at full resolution still holds more
-    colour detail than the largest view served from it.
-  */
   private async encodeUploadJpeg(
     buffer: Buffer,
     pixels: number,
@@ -547,7 +508,6 @@ export class MediaProcessingService {
 
     await this.acquireUploadEncode();
     try {
-      // The highest quality that fits, by bisection: three encodes at most.
       const qualities =
         pixels >= LARGE_PHOTO_PIXELS
           ? LARGE_UPLOAD_JPEG_QUALITIES
@@ -572,7 +532,6 @@ export class MediaProcessingService {
         }
       }
       if (fit) return toPreview(fit);
-      // The target is only an aim. Anything the API accepts goes up.
       if (atFloor && atFloor.data.length <= ceiling) return toPreview(atFloor);
       for (const quality of LAST_RESORT_JPEG_QUALITIES) {
         if (quality >= qualities[floorRung]) continue;

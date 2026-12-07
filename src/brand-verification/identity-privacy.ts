@@ -43,7 +43,6 @@ export function policyNumber(key:string) {
 }
 
 export async function reserveIdentityBudget(tx:Prisma.TransactionClient,subject:string,brand:string,merchant:string) {
-  // Lock in a stable order before counting committed admissions. Every writer must reserve inside its insert transaction.
   for(const lock of ['kyc:merchant:'+merchant,'kyc:brand:'+brand,'kyc:subject:'+subject]) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock},0))`;
   }

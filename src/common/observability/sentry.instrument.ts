@@ -14,7 +14,6 @@ const normalizeSentryDsn = (raw: string): string => {
     return '';
   }
 
-  // Defensive: env files sometimes duplicate the scheme (https://https://...).
   return trimmed.replace(/^(https?:\/\/)+/i, 'https://');
 };
 
@@ -48,7 +47,6 @@ export function initSentry(): void {
   const integrations: Parameters<typeof Sentry.init>[0]['integrations'] = [];
   if (enableProfiling) {
     try {
-      // Optional: install @sentry/profiling-node when profiling is enabled in env.
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { nodeProfilingIntegration } = require('@sentry/profiling-node');
       integrations.push(nodeProfilingIntegration());
@@ -67,8 +65,6 @@ export function initSentry(): void {
     profileSessionSampleRate: enableProfiling ? profileSessionSampleRate : 0,
     profileLifecycle: enableProfiling ? 'trace' : undefined,
     sendDefaultPii: false,
-    // Tokens, keys, signed URLs and emails are removed before anything leaves
-    // this server; see sentry-scrub.ts.
     ...sentryScrubHooks,
   });
 

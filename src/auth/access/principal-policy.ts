@@ -10,7 +10,6 @@ export type PrincipalDecision =
   | { outcome: 'allow'; reason: 'CURRENT_AUTHORITY' }
   | { outcome: 'deny'; reason: 'INACTIVE_ACCOUNT' | 'REVOKED_AUTHORITY' | 'PASSWORD_RESET_REQUIRED' };
 
-/** Deterministic policy over verified claims and current database authority. */
 export function evaluatePrincipalPolicy(
   actor: PrincipalState | null,
   claims: { sub: string; authVersion: number; role?: string; type?: string },

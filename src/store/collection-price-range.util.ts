@@ -3,7 +3,6 @@ import { Prisma } from '@prisma/client';
 const PRICE_RANGE_BATCH_SIZE = 500;
 type PriceRangeTransaction = Pick<Prisma.TransactionClient, '$queryRaw' | '$executeRaw'>;
 
-/** Refresh after the product mutation; the caller owns the surrounding transaction. */
 export async function refreshCollectionPriceRanges(
   tx: PriceRangeTransaction,
   collectionIds: readonly string[],
@@ -11,7 +10,6 @@ export async function refreshCollectionPriceRanges(
   const ids = [...new Set(collectionIds)].sort();
   for (let offset = 0; offset < ids.length; offset += PRICE_RANGE_BATCH_SIZE) {
     const batch = ids.slice(offset, offset + PRICE_RANGE_BATCH_SIZE);
-    // Order every collection lock consistently, then read prices in a fresh statement.
     await tx.$queryRaw(Prisma.sql`
       SELECT "_id" FROM "StoreCollection"
       WHERE "_id" = ANY(${batch}::uuid[]) ORDER BY "_id" FOR UPDATE

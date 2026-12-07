@@ -53,11 +53,6 @@ import { OptionalReasonDto } from '../collections/dto/collection-request-input.d
 import { OrderNoteDto } from './dto/order-note.dto';
 import { queryLimit, queryPage } from '../common/utils/query-pagination';
 
-/**
- * Product ids are UUIDs. Any other path segment (for example the retired
- * /products/market) names no product: answer 404 instead of letting the
- * database reject the cast as a server error.
- */
 function assertProductId(productId: string) {
   if (!isUUID(productId)) throw new NotFoundException('Product not found');
 }
@@ -88,17 +83,11 @@ export class StoreController {
     return undefined;
   }
 
-  // ==================== PRODUCTS ====================
 
-  // IMPORTANT: Static routes must come before `products/:id` to avoid capturing
-  // `/products/categories` as `:id = categories`.
 
-  // Public taxonomy read — the category picker renders before sign-in.
   @IsPublic()
   @Get('products/categories')
   async getProductCategories() {
-    // Product creation reuses shared catalog category tables. This is taxonomy
-    // reuse only, not collection ownership of product creation.
     return this.storeService.getProductCategories();
   }
 
@@ -220,9 +209,6 @@ export class StoreController {
     return this.storeService.duplicateProduct(req.user.id, productId);
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════════
-  // ARCHIVE & DELETE ENDPOINTS
-  // ═══════════════════════════════════════════════════════════════════════════════
 
   @UseGuards(JwtAuthGuard)
   @Get('products/:id/delete-impact')
@@ -256,7 +242,6 @@ export class StoreController {
     );
   }
 
-  // toggleFeatured removed — featuring is now admin-only via /admin/featured
 
   @UseGuards(JwtAuthGuard)
   @Post('products/bulk/delete')
@@ -314,9 +299,6 @@ export class StoreController {
     return this.storeService.restoreProduct(req.user.id, productId);
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════════
-  // PRICE CHANGE PREVIEW
-  // ═══════════════════════════════════════════════════════════════════════════════
 
   @UseGuards(JwtAuthGuard)
   @Post('products/:id/price-preview')
@@ -431,7 +413,6 @@ export class StoreController {
     @Query('publicationStatus') publicationStatus?: string,
   ) {
     const resolvedSortBy = sortBy ?? sort;
-    // Allow-listed: an unknown value is ignored rather than passed to Prisma.
     const requestedPublicationStatus =
       typeof publicationStatus === 'string'
         ? publicationStatus.trim().toUpperCase()
@@ -471,7 +452,6 @@ export class StoreController {
     });
   }
 
-  // ==================== CART ====================
 
   @UseGuards(JwtAuthGuard)
   @Post(['cart', 'store/cart'])
@@ -507,7 +487,6 @@ export class StoreController {
     return this.storeService.clearCart(req.user.id);
   }
 
-  // ==================== WISHLIST ====================
 
   @UseGuards(JwtAuthGuard)
   @Post(['wishlist', 'store/wishlist'])
@@ -552,7 +531,6 @@ export class StoreController {
     return this.storeService.isInWishlist(req.user.id, productId);
   }
 
-  // ==================== BUYER ORDERS ====================
 
   @UseGuards(JwtAuthGuard)
   @Get(['orders', 'store/orders'])
@@ -613,7 +591,6 @@ export class StoreController {
     return this.storeService.cancelMyOrder(req.user.id, orderId, body?.reason);
   }
 
-  // ==================== STORE SETUP & STATUS ====================
 
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Get('store/wizard/prefill')
@@ -733,7 +710,6 @@ export class StoreController {
   )
   @UseInterceptors(IdempotencyInterceptor)
   @Patch('store/payment-account')
-  // Provider writes and bank resolution: cap each authenticated caller's attempts.
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   async updateStorePaymentAccount(
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
@@ -749,9 +725,6 @@ export class StoreController {
     EmailVerifiedGuard,
   )
   @Post('store/payment-account/verify')
-  // Paid: resolves a bank account via Paystack. This per-account per-minute
-  // throttle stops bursts; StoreService also enforces per-brand and per-user
-  // daily allowances in the shared Redis store (Rule 32).
   @Throttle({ default: { limit: 6, ttl: 60000 } })
   async verifyStorePaymentAccount(
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))

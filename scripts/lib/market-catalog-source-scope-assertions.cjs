@@ -76,8 +76,6 @@ async function runMarketCatalogSourceScopeAssertions({ db, prisma, now, queryCou
   const otherCategory = await prisma.collectionCategory.create({
     data: { id: randomUUID(), slug: 'scope-b', name: 'Scope B' },
   });
-  // Published products carry an approved, ready cover, as real catalogue rows
-  // must to render. The catalogue only lists products whose cover can render.
   const sharedCover = await prisma.fileUpload.create({
     data: {
       id: randomUUID(),
@@ -626,8 +624,6 @@ async function runMarketCatalogSourceScopeAssertions({ db, prisma, now, queryCou
     RangeError,
   );
   checks++;
-  // Exercise the actual public capture + current-parent media resolver, rather
-  // than testing only a mapper with fabricated gallery/option values.
   const firstFile = await prisma.fileUpload.create({
     data: {
       id: randomUUID(),
@@ -666,7 +662,6 @@ async function runMarketCatalogSourceScopeAssertions({ db, prisma, now, queryCou
     where: { id: chosen.id },
     data: { images: [firstFile.s3Url, backFile.s3Url] },
   });
-  // The media-association stage owns this product's gallery from here on.
   await prisma.productMedia.deleteMany({ where: { productId: chosen.id } });
   await prisma.productMedia.createMany({
     data: [

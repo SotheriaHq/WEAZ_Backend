@@ -1,11 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { CustomOrderConfigurationsService } from './custom-order-configurations.service';
 
-/**
- * Phase 2B focused contract tests for delivery/rush guardrails.
- * validateConfigurationGuardrails is pure (reads only its args), so we exercise
- * it directly off the prototype without constructing the full service graph.
- */
 describe('CustomOrderConfigurationsService delivery/rush guardrails (Phase 2B)', () => {
   const svc = Object.create(
     CustomOrderConfigurationsService.prototype,

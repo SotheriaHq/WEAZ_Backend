@@ -14,12 +14,10 @@ import { OptionalJwtAuthGuard } from 'src/auth/guard/optional-jwt-auth.guard';
 import { CommentsV2Service } from './commentsv2.service';
 import { CreateCommentV2Dto, ListQueryDto } from './dto';
 
-// Versioned routes under /api/v1
 @Controller('api/v1')
 export class CommentsV2Controller {
   constructor(private readonly service: CommentsV2Service) {}
 
-  // Create comment for POST
   @UseGuards(JwtAuthGuard)
   @Post('posts/:postId/comments')
   createForPost(
@@ -30,7 +28,6 @@ export class CommentsV2Controller {
     return this.service.createForTarget('POST', postId, req.user.id, dto);
   }
 
-  // Create comment for COLLECTION
   @UseGuards(JwtAuthGuard)
   @Post('collections/:collectionId/comments')
   createForCollection(
@@ -66,7 +63,6 @@ export class CommentsV2Controller {
     return this.service.createForTarget('PRODUCT', productId, req.user.id, dto);
   }
 
-  // Create comment for COLLECTION_MEDIA
   @UseGuards(JwtAuthGuard)
   @Post('collections/media/:mediaId/comments')
   createForMedia(
@@ -82,9 +78,6 @@ export class CommentsV2Controller {
     );
   }
 
-  // List comments for a target (top-level only; preload latest 2 replies).
-  // Optional auth: anonymous visitors read threads; a signed-in viewer also gets
-  // their own like/ownership state through the `req.user?.id` passed below.
   @UseGuards(OptionalJwtAuthGuard)
   @Get('posts/:postId/comments')
   listForPost(
@@ -135,7 +128,6 @@ export class CommentsV2Controller {
     return this.service.listForTarget('COLLECTION_MEDIA', id, req.user?.id, q);
   }
 
-  // Replies
   @UseGuards(OptionalJwtAuthGuard)
   @Get('comments/:id/replies')
   getReplies(
@@ -146,7 +138,6 @@ export class CommentsV2Controller {
     return this.service.getReplies(id, req.user?.id, q);
   }
 
-  // Unified comments for a collection: includes COLLECTION and all COLLECTION_MEDIA under it
   @UseGuards(OptionalJwtAuthGuard)
   @Get('collections/:collectionId/comments-unified')
   listUnifiedForCollection(
@@ -157,7 +148,6 @@ export class CommentsV2Controller {
     return this.service.listUnifiedForCollection(collectionId, req.user?.id, q);
   }
 
-  // Thread toggle
   @UseGuards(JwtAuthGuard)
   @Post('comments/:id/thread')
   toggleThread(@Param('id') id: string, @Req() req: any) {
@@ -174,14 +164,12 @@ export class CommentsV2Controller {
     return this.service.isThreaded(id, req.user.id);
   }
 
-  // Delete (soft)
   @UseGuards(JwtAuthGuard)
   @Delete('comments/:id')
   remove(@Param('id') id: string, @Req() req: any) {
     return this.service.softDelete(id, req.user.id);
   }
 
-  // Stats — aggregate counts only; hidden when the commented content is hidden.
   @UseGuards(OptionalJwtAuthGuard)
   @Get('comments/:id/stats')
   stats(@Param('id') id: string, @Req() req: any) {

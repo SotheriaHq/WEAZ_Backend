@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-/** Bounded, resumable audit. Writes require --apply; never changes reaction/comment rows. */
 const { Pool } = require('pg');
 
 const liveComments = (types) => `(SELECT COUNT(*)::int FROM "CommentV2" c WHERE c."targetId"=t."_id" AND c."targetType" IN (${types.map((type) => `'${type}'`).join(',')}) AND c."deletedAt" IS NULL)`;
@@ -59,7 +58,6 @@ async function auditBatch(client, scope, ids, apply) {
       if (apply) {
         await client.query('BEGIN');
         await client.query("SET LOCAL lock_timeout='3s'");
-        // Count in the following statement, after these locks: a pre-lock snapshot can be stale.
         await client.query(`SELECT "_id" FROM "${definition.table}" WHERE "_id"=ANY($1::uuid[]) ORDER BY "_id" FOR UPDATE`, [ids]);
       }
       const { rows } = await client.query(auditSql(scope), [ids]);
@@ -105,7 +103,6 @@ async function main(args = process.argv.slice(2)) {
           if (!found.rows.length) { complete = true; break; }
           const ids = found.rows.map((row) => row.id);
           const batch = await auditBatch(client, scope, ids, options.apply);
-          // Advance the scan budget even if a row was concurrently removed.
           report.scanned += ids.length;
           scanned += batch.scanned;
           mismatches += batch.drift.length;
@@ -125,7 +122,6 @@ async function main(args = process.argv.slice(2)) {
 
 module.exports = { parseArgs, auditSql, auditBatch };
 if (require.main === module) main().catch((error) => {
-  // Database errors can contain connection details; expose only the stable code.
   process.stderr.write(`Reaction-counter audit failed: ${error.code ?? error.name ?? 'Error'}\n`);
   process.exitCode = 1;
 });

@@ -93,15 +93,9 @@ export interface FileUploadResult {
   updatedAt: string;
 }
 
-/**
- * Server-controlled validation overrides for an endpoint whose media policy is
- * more specific than the storage FileType. These are intentionally accepted
- * only from internal services, never from an HTTP request.
- */
 export type UploadValidationOptions = {
   maxSizeConfigKey?: string;
   hardMaxSizeBytes?: number;
-  /** Server-read, operation-local metadata; ownership and lease checks still apply. */
   presignSnapshot?: PresignedUpload;
 };
 
@@ -119,13 +113,6 @@ export class UploadService {
   private readonly bucketName: string;
   private readonly storageSettings: StorageProviderSettings;
 
-  /**
-   * TTL for signed URLs that back PUBLIC display media (feeds, collections,
-   * profiles). Must outlive every client-side cache of API responses (the web
-   * app persists queries to localStorage for up to 30 minutes and tabs stay
-   * open far longer) or images 403 mid-session. 7 days is the SigV4 maximum.
-   * Private, ownership-checked URLs (documents, verification) keep short TTLs.
-   */
   private static readonly PUBLIC_DISPLAY_SIGNED_URL_TTL_SECONDS =
     7 * 24 * 60 * 60;
 
@@ -177,27 +164,6 @@ export class UploadService {
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
       credentials: this.storageSettings.credentials,
-      /*
-        Two defaults are wrong for this workload, and both were measured rather
-        than assumed.
-
-        1. NO SOCKET TIMEOUT. A stalled R2 call blocks forever. That matters far
-           more than it looks: the image-processing worker runs jobs one at a
-           time, so a single wedged request stops image processing for every
-           user until the process is restarted. `socketTimeout` is an INACTIVITY
-           timeout, not a total one (verified in @smithy/node-http-handler:
-           `setSocketTimeout` calls `socket.setTimeout`), so a slow-but-moving
-           50MB video upload is unaffected — only a dead connection is cut.
-           Deliberately NOT `requestTimeout`, which IS total wall-clock and
-           would cap legitimate large uploads.
-
-        2. CONNECTION REUSE LEFT TO THE SDK. Whether keep-alive is on by default
-           has changed between SDK versions, and on SIT the bucket
-           (af-south-1) is a different continent from the box (us-east-1) —
-           measured at 228ms just to connect. A fresh TLS handshake per request
-           costs several of those round trips, on the hot path of every upload
-           and every variant written back.
-      */
       requestHandler: new NodeHttpHandler({
         connectionTimeout: 5_000,
         socketTimeout: 30_000,
@@ -279,7 +245,6 @@ export class UploadService {
     s3Key?: string | null;
     isPublic?: boolean | null;
   }): string | null {
-    // A supplied URL/public flag cannot replace current parent authorization.
     void _file;
     return null;
   }
@@ -309,11 +274,6 @@ export class UploadService {
     );
   }
 
-  /**
-   * Displayable on market/admin when the object exists in S3 even if the async
-   * image pipeline never flipped processingStatus to READY (common for older
-   * product/design uploads that still have a valid s3Key).
-   */
   private readAccessPolicy() {
     return new UploadReadAccess(this.prisma,
       String(this.configService.get('FEATURE_PRIVATE_COLLECTIONS') ?? 'true') !== 'false', this.brandPermissions);
@@ -330,36 +290,8 @@ export class UploadService {
 
   private isDisplayableStoredFile(file: any): boolean { return this.readAccessPolicy().isDisplayableStoredFile(file); }
 
-  /**
-   * Shared Prisma include for public URL authorization checks.
-   *
-   * Every key here MUST be a real relation on `FileUpload` (schema.prisma
-   * ~L197). Prisma validates includes at call time, not compile time, so a name
-   * that does not exist throws `PrismaClientValidationError` and turns every
-   * consumer into a 500 — and because `findMany`/`findUnique` are mocked in the
-   * spec, the unit tests cannot catch it. This exact mistake took the owner
-   * catalog, the drafts tab and all media display URLs down for two days
-   * (2026-07-28 17:52 → 2026-07-30) via a stale `designMedias` key.
-   *
-   * There is no `designMedias` key, and that is a STORAGE fact, not a statement
-   * that designs and store collections are the same domain — they are not, and
-   * the authorization rules below keep them apart deliberately.
-   *
-   * The 2026-07-24 decoupling pivot separated designs from store collections at
-   * the API/service boundary but DEFERRED the physical table move, so a design is
-   * still persisted as `Collection(domain = DESIGN)` with `designId ===
-   * collectionId`, and its media are `CollectionMedia` rows. The standalone
-   * `DesignMedia` table is inert and `FileUpload` has no relation to it, so any
-   * design-scoped read has to come through `collectionMedias` filtered on
-   * `domain` — hence `domain` is selected here.
-   *
-   * When the physical DesignMedia table does land, the only change needed is to
-   * point `isPublicDesignFile` at the new relation; the design/store split in the
-   * predicates already reflects the intended end state.
-   */
   private publicFileAccessInclude() { return this.readAccessPolicy().publicFileAccessInclude(); }
 
-  /** Admission and response completion share the same domain predicates. */
   private canReturnPublicFileUrl(file: any): boolean { return this.readAccessPolicy().canReturnPublicFileUrl(file); }
 
   async uploadFile(
@@ -521,7 +453,6 @@ export class UploadService {
     };
   }
 
-  // Generate presigned POST data for client direct-to-S3 uploads
   async createPresignedUpload(
     userId: string,
     originalName: string,
@@ -545,15 +476,10 @@ export class UploadService {
       trustedContentType,
       options,
     );
-    // The intent is durable before any external storage write; expired staging is recoverable.
     await this.prisma.presignedUpload.create({ data: intent as any });
     return this.signUploadIntent(intent);
   }
 
-  /**
-   * One write for a whole set of files. Issuing these one at a time cost a
-   * design a query per photo and could leave part of a set behind on failure.
-   */
   async createPresignedUploads(
     userId: string,
     requests: Array<{
@@ -612,7 +538,6 @@ export class UploadService {
           profilePhotoUpdatedAt,
         },
       });
-      // Strict sync: store logo mirrors brand profile image.
       await tx.brand.updateMany({
         where: { ownerId: userId },
         data: { logo: file.url },
@@ -645,7 +570,6 @@ export class UploadService {
           profilePhotoUpdatedAt,
         },
       });
-      // Strict sync: store logo mirrors brand profile image.
       await tx.brand.updateMany({
         where: { ownerId: userId },
         data: { logo: null },
@@ -675,7 +599,6 @@ export class UploadService {
         },
         update: { bannerImageId: file.id, bannerImage: file.url },
       });
-      // Strict sync: store banner mirrors brand banner image.
       await tx.brand.updateMany({
         where: { ownerId: userId },
         data: { banner: file.url },
@@ -687,7 +610,6 @@ export class UploadService {
     userId: string,
     { cursor, limit = 20, type: fileType }: GetFilesDto,
   ): Promise<PaginatedResult<FileUpload>> {
-    // Fetch one extra item to determine if there are more items
     const items = await this.prisma.fileUpload.findMany({
       where: {
         userId,
@@ -719,8 +641,6 @@ export class UploadService {
     userId: string,
     role?: string | null,
   ): Promise<string> {
-    // Do NOT require ownership in the WHERE clause — admins and public market
-    // viewers need to resolve other brands' product/design media. Authorize after load.
     const file = await this.prisma.fileUpload.findUnique({
       where: { id: fileId },
       include: this.publicFileAccessInclude() as any,
@@ -759,10 +679,6 @@ export class UploadService {
     return await getSignedUrl(this.s3, command, { expiresIn: 3600 }); // 1 hour
   }
 
-  /**
-   * Get signed URL for public access (no ownership check)
-   * Used for published collection media and public profile images
-   */
   async getPublicSignedUrl(fileId: string): Promise<string | null> {
     const file = await this.prisma.fileUpload.findUnique({
       where: { id: fileId },
@@ -790,12 +706,6 @@ export class UploadService {
     });
   }
 
-  /**
-   * Get signed URL by stored object key.
-   * Used when the frontend has a stored R2 URL / storage key and needs a
-   * signed version (market rails, content-review previews, catalog cards).
-   */
-  /** Resolve only stored aliases or configured media origins. Never fetch caller URLs. */
   async resolveMediaSourceKey(source: string): Promise<string | null> {
     return (await this.resolveMediaSourceKeys([source])).get(source) ?? null;
   }
@@ -978,7 +888,6 @@ export class UploadService {
       return null;
     }
 
-    // A URL for a superseded variant must not bypass the active asset version.
     if (
       variant &&
       Number(variant.assetVersion) !== Number(sourceFile.assetVersion ?? 1)
@@ -995,7 +904,6 @@ export class UploadService {
       return stablePublicUrl;
     }
 
-    // Authorize against the parent, but retain the requested variant's size.
     const signKey = variant?.s3Key || directFile?.s3Key || normalizedKey;
 
     const command = new GetObjectCommand({
@@ -1008,24 +916,6 @@ export class UploadService {
     });
   }
 
-  /**
-   * Sign a brand-verification evidence file for an admin reviewer.
-   *
-   * Verification evidence (NIN slips, ID scans, CAC certificates, the signed
-   * letter) is deliberately private: `isPublic` is false and the file has no
-   * profile/design/product relation, so `canReturnPublicFileUrl` denies it and
-   * `getPublicSignedUrlByKey` returns null. The admin review page was signing
-   * through that public path, which meant EVERY document came back with
-   * `signedUrl: null` — the reviewer saw "No reviewer preview is available"
-   * for all evidence including the signed verification letter, and had no way
-   * to approve or reject on anything but the typed form fields.
-   *
-   * Callers must already be authorized reviewers (the only route in is
-   * `GET /admin/brands/:id/verification`, behind `BRANDS_VERIFY`). The
-   * `fileType` check below is the hard stop that keeps this from becoming a
-   * general private-media signer: it can only ever sign BRAND_VERIFICATION
-   * objects, never drafts, DMs or anyone's private uploads.
-   */
   async getVerificationReviewSignedUrlByKey(
     s3Key: string,
   ): Promise<string | null> {
@@ -1101,8 +991,6 @@ export class UploadService {
       return null;
     }
 
-    // The review route already supplies its required permissions to the
-    // adaptive boundary; retain its actual actor for the final file check.
     this.rememberFileRead(file, false, getLiveSecurityContext()?.operation.actor, undefined, FileType.BRAND_VERIFICATION);
     const command = new GetObjectCommand({
       Bucket: this.bucketName,
@@ -1111,10 +999,6 @@ export class UploadService {
     return await getSignedUrl(this.s3, command, { expiresIn: 900 });
   }
 
-  /**
-   * Authenticated key-based signing for owners/admins. Used when public
-   * signing is denied (drafts, private, ownership-gated previews).
-   */
   async getSignedUrlByKeyForUser(
     s3Key: string,
     user: { id?: string; role?: string } | null | undefined,
@@ -1166,29 +1050,6 @@ export class UploadService {
     return await getSignedUrl(this.s3, command, { expiresIn: 3600 });
   }
 
-  /**
-   * Batch generate display URLs for multiple files (optimized for feeds).
-   *
-   * `trustCallerAuthorization` picks between the two very different situations
-   * this batch serves, and getting it wrong is either a leak or a broken image:
-   *
-   *  - `false` (default) — the file IDs came from somewhere unvouched (a client
-   *    payload, a raw key, a cross-brand feed join). Every file must pass the
-   *    anonymous gate in `canReturnPublicFileUrl`: published + public rows only.
-   *
-   *  - `true` — the SERVER picked these IDs out of rows it had already
-   *    authorized for this requester (owner catalog, drafts, approved-private
-   *    collections). Re-deriving the anonymous rule here is simply wrong: a
-   *    draft is by definition neither PUBLISHED nor PUBLIC, so the gate rejected
-   *    every one of the owner's own draft covers and the batch returned an empty
-   *    map. That is why draft cards had a broken image 100% of the time — and
-   *    the same silent drop hit the owner's Private and In-review tabs, plus
-   *    private collections shared with an approved viewer.
-   *
-   * Non-public files are always given a SIGNED url even where a public CDN base
-   * is configured, so trusting the caller's row-level authorization never turns
-   * unpublished media into an anonymously fetchable object URL.
-   */
   private async resolveBatchDisplayUrls(
     fileIds: string[],
     trustCallerAuthorization: boolean,
@@ -1218,8 +1079,6 @@ export class UploadService {
         chunk.map(async (file) => {
           const isAnonymouslyPublic = this.canReturnPublicFileUrl(file);
           if (!isAnonymouslyPublic) {
-            // The caller's vouch covers authorization, never availability: a
-            // quarantined, key-less or FAILED upload stays unrenderable.
             if (
               !trustCallerAuthorization ||
               !this.isDisplayableStoredFile(file)
@@ -1265,25 +1124,12 @@ export class UploadService {
     return urlMap;
   }
 
-  /**
-   * Batch generate signed URLs for multiple files (optimized for feeds).
-   * Anonymous rules apply — see `resolveBatchDisplayUrls`.
-   */
   async getBatchPublicSignedUrls(
     fileIds: string[],
   ): Promise<Map<string, string>> {
     return this.resolveBatchDisplayUrls(fileIds, false);
   }
 
-  /**
-   * Batch display URLs for file IDs the SERVER selected from rows it has
-   * already authorized for the current requester.
-   *
-   * ONLY call this with IDs read off rows returned by a query that applied the
-   * requester's visibility rules (ownership, `status`, `accesses.some(...)`).
-   * Never pass IDs that originated in the request body or a URL param — those
-   * belong to `getBatchPublicSignedUrls`.
-   */
   async getBatchAuthorizedDisplayUrls(
     fileIds: string[],
     authorizations: readonly AuthorizedDisplayFile[] = [],
@@ -1291,16 +1137,6 @@ export class UploadService {
     return this.resolveBatchDisplayUrls(fileIds, true, authorizations);
   }
 
-  /**
-   * Batch-resolve a processed variant (e.g. AVATAR for brand logos on feed
-   * cards) so public surfaces stop serving multi-hundred-KB originals. WEBP
-   * outranks AVIF: these are single-URL payloads rendered as plain <img>, and
-   * AVIF breaks on iOS Safari < 16.4. Returns URLs only for files that already
-   * have the variant — callers keep the original display URL as fallback, so
-   * Private catalogue constraints are inherited from the original-file batch.
-   * Standalone callers must satisfy current public/owner/shared or guarded
-   * administrator-review access; a variant is never its own authorization.
-   */
   async getBatchVariantDisplayUrls(
     fileIds: string[],
     variantKind: string,
@@ -1403,7 +1239,6 @@ export class UploadService {
     );
   }
 
-  /** Removing one content link must retain a file still used by another item. */
   async deleteFileIfUnused(fileId: string, userId: string): Promise<boolean> {
     const deleted = await this.prisma.$transaction(
       (tx) => deleteOwnedFile(tx, fileId, userId, false),
@@ -1412,9 +1247,6 @@ export class UploadService {
     return deleted > 0;
   }
 
-  /**
-   * Delete a single S3 object by key (does not touch DB)
-   */
   async deleteS3ObjectByKey(key: string): Promise<void> {
     try {
       const command = new DeleteObjectCommand({
@@ -1431,14 +1263,10 @@ export class UploadService {
     }
   }
 
-  /**
-   * Delete multiple S3 objects by keys in a single request.
-   */
   async deleteS3ObjectsByKeys(keys: string[]): Promise<void> {
     if (!keys || keys.length === 0) return;
     const objects = keys.map((k) => ({ Key: k }));
     try {
-      // AWS SDK deleteObjects returns details about deleted vs errors
       const command = new DeleteObjectsCommand({
         Bucket: this.bucketName,
         Delete: { Objects: objects },
@@ -1507,12 +1335,10 @@ export class UploadService {
     }
   }
 
-  // Verify S3 object exists by key
   async verifyObjectExists(key: string): Promise<boolean> {
     return (await this.headObjectMetadata(key)).exists;
   }
 
-  // Create a FileUpload DB record after presigned upload
   async createFileRecordFromPresign(
     id: string,
     userId: string,
@@ -1522,7 +1348,6 @@ export class UploadService {
     originalId?: string,
     validationOptions: UploadValidationOptions = {},
   ) {
-    // Look up presign record to get originalName and fileType
     if (
       validationOptions.presignSnapshot &&
       validationOptions.presignSnapshot.id !== id
@@ -1569,7 +1394,6 @@ export class UploadService {
       throw new BadRequestException('Presign already used');
     }
 
-    // An expired upload capability does not invalidate an already committed file.
     const now = new Date();
     if (presign.expiresAt && presign.expiresAt < now) {
       throw new BadRequestException('Presign has expired');
@@ -1733,8 +1557,6 @@ export class UploadService {
         message: 'Upload completion is in progress. Please retry shortly.',
       });
     }
-    // Register cleanup before external I/O: a crash after COPY cannot strand the object.
-    // The dispatcher also excludes actively leased targets before deleting anything.
     try {
       await this.prisma.storageObjectDeletion.createMany({
         data: [
@@ -1783,7 +1605,6 @@ export class UploadService {
           SELECT "_id" FROM "PresignedUpload"
           WHERE "_id" = ${presign.id}::uuid AND "userId" = ${userId}::uuid FOR UPDATE
         `;
-        // A lock wait can outlive the lease. Check the DB clock in a new statement.
         const owned = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT "_id" AS id FROM "PresignedUpload"
           WHERE "_id" = ${presign.id}::uuid AND "userId" = ${userId}::uuid
@@ -1878,8 +1699,6 @@ export class UploadService {
     expectedMime: string,
     size: number,
   ): Promise<void> {
-    // Image headers alone do not prove a decodable image. Image bytes have already
-    // passed the endpoint's hard byte cap; video inspection remains prefix-bound.
     const isImage = expectedMime.startsWith('image/');
     const length =
       isImage || expectedMime.includes('wordprocessingml')
@@ -1897,7 +1716,6 @@ export class UploadService {
     if (!body)
       throw new BadRequestException('Uploaded object has no readable content');
     try {
-      // Node 22 loads this ESM package through require; keep it off non-upload paths.
       const { fileTypeFromStream, fileTypeFromBuffer } = createRequire(
         __filename,
       )('file-type') as typeof import('file-type');
@@ -1973,7 +1791,6 @@ export class UploadService {
       .slice(0, 16);
   }
 
-  // Helper for server-side tests: upload a buffer directly to S3 and create FileUpload record
   async uploadBufferDirect(
     userId: string,
     originalName: string,
@@ -2066,7 +1883,6 @@ export class UploadService {
       throw new BadRequestException('File not found');
     }
 
-    // Keep a published version readable while the replacement is encoded.
     if (!(await this.enqueueImageProcessing(fileId, true))) {
       throw new ServiceUnavailableException(
         'Image processing is temporarily unavailable. Please retry.',
@@ -2174,7 +1990,6 @@ export class UploadService {
     return ['1', 'true', 'yes', 'on'].includes(String(raw).toLowerCase());
   }
 
-  /** Map FileType enum → SystemConfig key */
   private static readonly FILE_TYPE_CONFIG_KEYS: Record<string, string> = {
     [FileType.PROFILE_IMAGE]: 'upload.maxSize.profileImage',
     [FileType.BANNER_IMAGE]: 'upload.maxSize.bannerImage',

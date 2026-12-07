@@ -1,4 +1,3 @@
-// Validates the complete migration history in its own disposable local database.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -50,7 +49,6 @@ async function main() {
       JSON.stringify(evidence.subscriptionTierValues) === JSON.stringify(['THREAD', 'ASO_OKE', 'ARU', 'IGWE']);
     evidence.errorCodes = [...new Set(outcome.output.match(/\bP\d{4}\b/g) || [])];
     if (evidence.passed && process.argv.includes('--seed')) {
-      // Disposable credentials stay in the child environment and disappear with this database.
       const seedEnv = { ...process.env, DATABASE_URL: testUrl.toString(),
         TS_NODE_TRANSPILE_ONLY: 'true',
         SYSTEM_ADMIN_EMAIL: 'schema-regression-admin@example.invalid', SYSTEM_ADMIN_PASSWORD: randomBytes(32).toString('base64url') };
@@ -70,8 +68,6 @@ async function main() {
           evidence.openingSubscriptionCatalog = (await reference.query(`SELECT "key"::text AS key,
             "monthlyPriceNgn", "maxActive", "maxInDelivery", "maxUpNext", "queueJumpAllowed"
             FROM "SubscriptionTier" ORDER BY "key"`)).rows;
-          // Reseeding must preserve a deliberate admin catalog edit. This
-          // change exists only inside this process's disposable database.
           await reference.query(`UPDATE "SubscriptionTier" SET "monthlyPriceNgn"=12345 WHERE "key"='THREAD'`);
         }
       }

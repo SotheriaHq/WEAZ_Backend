@@ -26,7 +26,6 @@ import { canonicalUserProfileSelect } from 'src/common/user-profile-source.helpe
 export class OrderService {
   private readonly logger = new Logger(OrderService.name);
 
-  /** Brand-side transitions: brands stop at SHIPPED. DELIVERED is buyer-initiated. */
   private readonly validTransitions: Record<
     OrderStatus,
     ReadonlyArray<OrderStatus>
@@ -243,7 +242,6 @@ export class OrderService {
         brandId: realBrandId,
       },
       include: {
-        // Discovery attribution is buyer analytics, not order content.
         orderItems: { omit: { sourceSection: true } },
         brand: {
           select: {
@@ -273,7 +271,6 @@ export class OrderService {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: {
-        // Discovery attribution is buyer analytics, not order content.
         orderItems: { omit: { sourceSection: true } },
         brand: {
           select: {
@@ -513,8 +510,8 @@ export class OrderService {
         realBrandId,
         BRAND_PERMISSIONS.ORDERS_UPDATE,
       );
-      // Conditional on the status and PAID payment state this command validated:
-      // a concurrent transition or refund makes this fail instead of overwriting it.
+
+
       const moved = await tx.order.updateMany({
         where: {
           id: orderId,
@@ -551,7 +548,6 @@ export class OrderService {
       return tx.order.findUniqueOrThrow({ where: { id: orderId } });
     });
 
-    // Notify buyer about status change
     if (order.buyerId) {
       const firstItem = Array.isArray(order.items)
         ? order.items.find((item) =>
@@ -576,7 +572,6 @@ export class OrderService {
             status,
             previousStatus,
             brandName: order.brand?.name ?? null,
-            // Pending until the payment provider confirms; never "refunded" here.
             ...(refundRequested ? { refundStatus: 'PENDING' } : {}),
             targetUrl: `/orders/${order.id}`,
           },
@@ -584,9 +579,6 @@ export class OrderService {
       );
     }
 
-    // Immediate, cheap realtime sync (no DB row / email) so the buyer's Orders
-    // tab and the brand's order views re-fetch on status change without waiting
-    // on the notification pipeline. Best-effort.
     await this.notifications.emitOrderUpdated(
       [order.buyerId, order.brand?.ownerId],
       { kind: 'STANDARD', orderId: order.id, status },
@@ -595,13 +587,6 @@ export class OrderService {
     return updated;
   }
 
-  /**
-   * Admin approval action for an SLA-overdue standard order (Phase 3): cancel it
-   * and initiate the buyer refund. Guardrails: only unshipped + paid orders;
-   * idempotent (status-guarded `updateMany` — a concurrent/duplicate approval is
-   * a no-op); refund via the existing OrderRefundService. Notifies buyer + brand
-   * and pushes the realtime order update.
-   */
   async cancelOverdueOrderByAdmin(orderId: string, actorUserId: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
@@ -715,7 +700,6 @@ export class OrderService {
     }
     const financeSnapshot = await this.buildStandardOrderFinanceSnapshot(order);
 
-    // Normalize contact fields for frontend consumption.
     const contactInfo = (order.contactInfo as Record<string, any>) || {};
     const shippingAddr = (order.shippingAddress as Record<string, any>) || null;
 

@@ -1,21 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { MARKET_EVAL_GAINS, MARKET_EVAL_SIGNALS } from './market-eval';
 
-/**
- * WP13 offline replay reads (Testing §4.1). Read-only, aggregate rows keyed by
- * product id only; no user or session identifier leaves these queries.
- *
- * - Served lists: what each section actually showed, in slot order, credited
- *   only with outcomes attributed to that section (a signal carrying its
- *   sectionKey, or a cart line / order item whose sourceSection names it).
- * - Candidate lists: what a snapshot policy would have ranked at that epoch.
- *   Counterfactual lists were never shown, so their outcomes are product-level.
- * - Outcomes start at the snapshot's sourceAsOf, never earlier: signals between
- *   the epoch start and sourceAsOf already fed the features that ranked the
- *   list, and counting them would score a ranking on its own inputs.
- */
 
-/** Snapshot policies a candidate ranking can be built from (closed set). */
 export const MARKET_EVAL_POLICIES = {
   popular: Prisma.sql`s."decayedPopularity" DESC NULLS LAST`,
   trending: Prisma.sql`s."trendEligible" DESC, s."trendScore" DESC NULLS LAST, s."decayedPopularity" DESC NULLS LAST`,
@@ -41,10 +27,8 @@ function assertWindow(start: Date, end: Date, horizonHours: number): void {
     throw new RangeError('Horizon must be 1 to 336 hours');
 }
 
-/** Exposure epochs are 6-hour buckets; a snapshot's sourceAsOf lies inside one. */
 const EPOCH_HOURS = 6;
 
-/** One row per served product: the list it was in, its slot and its gain. */
 export function marketEvalServedSql(
   start: Date,
   end: Date,
@@ -52,7 +36,6 @@ export function marketEvalServedSql(
 ): Prisma.Sql {
   assertWindow(start, end, horizonHours);
   const horizon = Prisma.sql`make_interval(hours => ${horizonHours}::int)`;
-  // Every outcome that can land in any list's horizon, read once.
   const until = Prisma.sql`${ts(end)} + make_interval(hours => ${EPOCH_HOURS + horizonHours}::int)`;
   const outcomeStart = Prisma.sql`GREATEST(e.epoch, COALESCE(fe."sourceAsOf", e.epoch))`;
   return Prisma.sql`WITH attributed AS MATERIALIZED (
@@ -80,27 +63,18 @@ export function marketEvalServedSql(
     ORDER BY e."sectionKey", e.epoch, e.slot, e."productId"`;
 }
 
-/**
- * READY feature epochs whose window starts inside the replay window, with the
- * instant their features were read up to (where candidate outcomes begin).
- */
 export function marketEvalEpochsSql(start: Date, end: Date): Prisma.Sql {
   return Prisma.sql`SELECT id, "epochStart", "sourceAsOf" FROM market_feature_epochs
     WHERE status='READY' AND "epochStart">=${ts(start)} AND "epochStart"<${ts(end)}
     ORDER BY "epochStart", id`;
 }
 
-/**
- * The exposure population for the window: every product a READY snapshot in
- * the window marked purchasable, so unshown eligible products count as zero.
- */
 export function marketEvalCohortSql(start: Date, end: Date): Prisma.Sql {
   return Prisma.sql`SELECT DISTINCT s."productId"::text AS "productId"
     FROM market_item_feature_snapshots s JOIN market_feature_epochs e ON e.id=s."epochId"
     WHERE e.status='READY' AND e."epochStart">=${ts(start)} AND e."epochStart"<${ts(end)} AND s.purchasable`;
 }
 
-/** The candidate top-n for one epoch under one policy. */
 export function marketEvalCandidateSql(
   epochId: string,
   policy: MarketEvalPolicy,
@@ -115,10 +89,6 @@ export function marketEvalCandidateSql(
     ORDER BY ${MARKET_EVAL_POLICIES[policy]}, s."productId" LIMIT ${limit}`;
 }
 
-/**
- * Best gain per product inside the horizon from `from`, which callers set to
- * the epoch's sourceAsOf (not its epochStart) so no outcome fed the ranking.
- */
 export function marketEvalOutcomesSql(
   from: Date,
   horizonHours: number,

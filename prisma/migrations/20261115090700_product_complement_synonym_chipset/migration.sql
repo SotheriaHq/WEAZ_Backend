@@ -1,19 +1,14 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
--- CreateEnum
 CREATE TYPE "ProductComplementStatus" AS ENUM ('PENDING', 'APPROVED', 'REJECTED');
 
--- CreateEnum
 CREATE TYPE "SearchSynonymKind" AS ENUM ('TERM', 'COLOR', 'BRAND_ALIAS');
 
--- AlterTable
 ALTER TABLE "CollectionCategory" ADD COLUMN     "aliases" TEXT[] DEFAULT ARRAY[]::TEXT[];
 
--- AlterTable
 ALTER TABLE "CollectionCategoryType" ADD COLUMN     "aliases" TEXT[] DEFAULT ARRAY[]::TEXT[];
 
--- CreateTable
 CREATE TABLE "ProductComplement" (
     "productId" UUID NOT NULL,
     "complementId" UUID NOT NULL,
@@ -27,7 +22,6 @@ CREATE TABLE "ProductComplement" (
     CONSTRAINT "ProductComplement_pkey" PRIMARY KEY ("productId","complementId")
 );
 
--- CreateTable
 CREATE TABLE "SearchSynonym" (
     "id" UUID NOT NULL,
     "kind" "SearchSynonymKind" NOT NULL,
@@ -40,7 +34,6 @@ CREATE TABLE "SearchSynonym" (
     CONSTRAINT "SearchSynonym_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "MarketChipSet" (
     "id" UUID NOT NULL,
     "key" VARCHAR(80) NOT NULL,
@@ -56,46 +49,32 @@ CREATE TABLE "MarketChipSet" (
     CONSTRAINT "MarketChipSet_pkey" PRIMARY KEY ("id")
 );
 
--- CreateIndex
 CREATE INDEX "ProductComplement_complementId_idx" ON "ProductComplement"("complementId");
 
--- CreateIndex
 CREATE INDEX "ProductComplement_status_productId_idx" ON "ProductComplement"("status", "productId");
 
--- CreateIndex
 CREATE INDEX "ProductComplement_createdById_idx" ON "ProductComplement"("createdById");
 
--- CreateIndex
 CREATE INDEX "ProductComplement_reviewedById_idx" ON "ProductComplement"("reviewedById");
 
--- CreateIndex
 CREATE INDEX "SearchSynonym_kind_canonical_idx" ON "SearchSynonym"("kind", "canonical");
 
--- CreateIndex
 CREATE INDEX "SearchSynonym_createdById_idx" ON "SearchSynonym"("createdById");
 
--- CreateIndex
 CREATE UNIQUE INDEX "SearchSynonym_kind_term_key" ON "SearchSynonym"("kind", "term");
 
--- CreateIndex
 CREATE UNIQUE INDEX "MarketChipSet_key_key" ON "MarketChipSet"("key");
 
--- CreateIndex
 CREATE INDEX "MarketChipSet_surface_status_startsAt_idx" ON "MarketChipSet"("surface", "status", "startsAt");
 
--- AddForeignKey
 ALTER TABLE "ProductComplement" ADD CONSTRAINT "ProductComplement_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "ProductComplement" ADD CONSTRAINT "ProductComplement_complementId_fkey" FOREIGN KEY ("complementId") REFERENCES "Product"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "ProductComplement" ADD CONSTRAINT "ProductComplement_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("_id") ON DELETE SET NULL ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "ProductComplement" ADD CONSTRAINT "ProductComplement_reviewedById_fkey" FOREIGN KEY ("reviewedById") REFERENCES "User"("_id") ON DELETE SET NULL ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "SearchSynonym" ADD CONSTRAINT "SearchSynonym_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("_id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 ALTER TABLE "ProductComplement" ADD CONSTRAINT product_complement_shape_check CHECK (
@@ -109,9 +88,6 @@ ALTER TABLE "SearchSynonym" ADD CONSTRAINT search_synonym_shape_check CHECK (
   AND term=lower(trim(normalize(term,NFKC)))
   AND canonical=lower(trim(normalize(canonical,NFKC))));
 
--- A graph mutation uses SERIALIZABLE isolation and retry-on-40001 in the
--- vocabulary service. Merely taking a Redis/advisory lease would not prevent
--- two old database snapshots from concurrently inserting a cycle.
 CREATE FUNCTION wiez_search_synonym_normalize_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF current_setting('transaction_isolation')<>'serializable' THEN
@@ -167,9 +143,6 @@ ALTER TABLE "MarketChipSet" ADD CONSTRAINT market_chipset_shape_check CHECK (
   AND ("endsAt" IS NULL OR isfinite("endsAt"))
   AND ("startsAt" IS NULL OR "endsAt" IS NULL OR "endsAt">"startsAt"));
 
--- Built-in range GiST operators avoid requiring an extra PostgreSQL extension.
--- Windows are [start,end); adjacent scheduled sets are allowed. The exclusion
--- constraint arbitrates concurrent writers in PostgreSQL, including snapshots.
 ALTER TABLE "MarketChipSet" ADD CONSTRAINT market_chipset_active_window_excl
   EXCLUDE USING gist (
     (int4range(CASE surface WHEN 'DESIGN_FEED' THEN 0 ELSE 1 END,
@@ -189,6 +162,4 @@ ALTER TABLE "CollectionCategory" ADD CONSTRAINT category_aliases_shape_check
 ALTER TABLE "CollectionCategoryType" ADD CONSTRAINT category_type_aliases_shape_check
   CHECK (wiez_taxonomy_aliases_valid(aliases)) NOT VALID;
 
--- Aliases never approve taxonomy. Public readers must retain the canonical
--- active/approved taxonomy gate, independent of design/product approval.
 COMMIT;

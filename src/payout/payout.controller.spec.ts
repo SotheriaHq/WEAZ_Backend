@@ -23,8 +23,6 @@ describe('PayoutController', () => {
     brandPermissionService = {
       assertPermission: jest.fn(),
     };
-    // The brand's debt statement is served from this controller, so the
-    // balance service is now one of its dependencies.
     brandBalanceService = {
       getStatement: jest.fn(),
       getDebtSnapshot: jest.fn(),

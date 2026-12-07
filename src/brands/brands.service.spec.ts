@@ -427,7 +427,6 @@ describe('BrandsService', () => {
       expect(response.publicProfileUrl).toBe('https://wiez.test/u/maison');
       expect(response.qrTargetUrl).toBe('https://wiez.test/u/maison');
       expect(response.shareUrl).toBe('https://wiez.test/u/maison');
-      // Public/QR viewers must never receive account PII.
       expect(response.contactInfo.email).toBeNull();
       expect(response.cacNumber).toBeNull();
       expect(response.tin).toBeNull();

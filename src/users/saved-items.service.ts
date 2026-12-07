@@ -41,7 +41,6 @@ export class SavedItemsService {
   }
 
   async saveItem(userId: string, createSavedItemDto: CreateSavedItemDto) {
-    // Check if item already exists in saved items
     const existingSavedItem = await this.prisma.savedItem.findUnique({
       where: {
         userId_targetType_targetId: {
@@ -53,11 +52,9 @@ export class SavedItemsService {
     });
 
     if (existingSavedItem) {
-      // Item already saved, return as is (idempotent operation)
       return existingSavedItem;
     }
 
-    // Verify the target exists and is accessible
     let targetExists = false;
     if (createSavedItemDto.targetType === SavedItemTypeDto.COLLECTION) {
       const collection = await this.prisma.collection.findUnique({
@@ -108,7 +105,6 @@ export class SavedItemsService {
       throw new NotFoundException(`${createSavedItemDto.targetType} not found`);
     }
 
-    // A double tap reaches here twice. The second insert is a no-op, not a 500.
     const key = {
       userId,
       targetType: createSavedItemDto.targetType,
@@ -229,7 +225,6 @@ export class SavedItemsService {
       })),
     ]);
 
-    // Enhance the saved items with additional data from collections or collection media
     const enhancedSavedItems = savedItems.map((item) => {
         let additionalData: any = {};
 
@@ -245,20 +240,6 @@ export class SavedItemsService {
               maxPrice: collection.maxPrice,
               price: collection.minPrice,
               brand: this.mapSavedBrand(collection.owner),
-              /*
-                A clipped DESIGN is stored as a COLLECTION row — see
-                `mapCatalogTargetForLegacyApi` on both clients. So `targetType`
-                alone cannot say whether opening this clip should land on the
-                design content view or a store collection, and the client was
-                guessing: it sent every COLLECTION clip to `/collections/:id`,
-                which probes the API twice and then redirects design clips into
-                `/market?openDesign=` — a different screen from the one the
-                shopper clipped from.
-
-                These two fields are the distinction the client is missing.
-                `domain` is the collection's own kind; `isAvailableInStore`
-                matches the predicate `CollectionRouter` already uses.
-              */
               domain: collection.domain,
               isAvailableInStore: collection.isAvailableInStore,
             };
@@ -268,24 +249,9 @@ export class SavedItemsService {
 
           if (media) {
             additionalData = {
-              /*
-                The PIECE, not the upload.
-
-                This returned `media.file.originalName`, so a shopper's tags
-                read "IMG_0480.pre.jpg" where the design is called "Grace yel".
-                The design's own title is one hop away on the parent collection
-                and is what every other surface shows for the same content; the
-                filename survives only as a last resort for a row whose parent
-                was never titled.
-              */
               title: media.collection.title ?? media.file.originalName,
               thumbnail: media.file.s3Url,
               collectionId: media.collectionId,
-              /*
-                The exact frame that was tagged. Without it a client can only
-                open the design's cover, which is the wrong photograph whenever
-                a shopper tagged anything but the first one.
-              */
               mediaId: media.id,
               designId: media.collectionId,
               entityType: 'DESIGN',
@@ -306,9 +272,6 @@ export class SavedItemsService {
               legacyCollectionId: null,
               collectionId: design.id,
               entityType: 'DESIGN',
-              // Price bands so a tagged design reads like the same design does
-              // on every other card. `price` is the flat field clients already
-              // consume; the band is there for surfaces that show a range.
               minPrice: design.minPrice,
               maxPrice: design.maxPrice,
               price: design.minPrice,
@@ -324,7 +287,6 @@ export class SavedItemsService {
               thumbnail: product.thumbnail ?? product.images[0] ?? null,
               productId: product.id,
               entityType: 'PRODUCT',
-              // Decimal over the wire is a string; clients expect a number here.
               price: Number(product.salePrice ?? product.price),
               brand: this.mapSavedBrand(product.brand?.owner),
             };
@@ -345,9 +307,6 @@ export class SavedItemsService {
     targetType: SavedItemTypeDto,
     targetId: string,
   ) {
-    // The controller reads these straight from the query string, so nothing has
-    // validated them. Prisma throws on an unknown enum or a malformed UUID, and
-    // a bad client request must not read as a server fault.
     if (!Object.values(SavedItemTypeDto).includes(targetType)) {
       throw new BadRequestException('targetType cannot be saved');
     }

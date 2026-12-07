@@ -70,7 +70,6 @@ function date(value: unknown): string | null {
   return value;
 }
 
-/** The same strict parser is used by serving, draft preview and eventual publish. */
 export function parsePipelineSpec(input: unknown): PipelineSpec {
   const value = object(input, [
     'key',

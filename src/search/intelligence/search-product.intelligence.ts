@@ -18,14 +18,12 @@ import {
   searchProductSql,
 } from './search-product.sql';
 
-/** Rollback switch: anything but exactly "true" keeps the previous search path. */
 export const searchLexiconEnabled = () =>
   process.env.SEARCH_LEXICON_V1 === 'true';
 
 export interface SearchProductRequest {
   readonly sort: SearchProductSort;
   readonly filters: CanonicalMarketFilters;
-  /** Canonical hash of the filters; part of every cache key. */
   readonly filterKey: string;
   readonly includeFacets: boolean;
 }
@@ -56,11 +54,6 @@ export interface SearchProductPage {
   readonly facets: unknown;
 }
 
-/**
- * Validates the v2 controls once at the boundary. `filters` carries the
- * canonical catalogue encoding (the same keys `/market/catalog` takes), so
- * every filter rule and limit is the catalogue's own.
- */
 export function parseSearchProductRequest(input: {
   sort?: string;
   filters?: string;
@@ -97,7 +90,6 @@ export class SearchProductIntelligence {
     private readonly lexicon: SearchLexiconReader,
   ) {}
 
-  /** Query understanding; explicit request filters win over parsed ones. */
   async understand(
     rawQuery: string,
     request: SearchProductRequest,
@@ -110,10 +102,6 @@ export class SearchProductIntelligence {
     });
   }
 
-  /**
-   * One statement for the page, its exact total and optional facets; the
-   * popular order adds one indexed read of the current READY epoch.
-   */
   async page(
     parsed: SearchParsedQuery,
     request: SearchProductRequest,

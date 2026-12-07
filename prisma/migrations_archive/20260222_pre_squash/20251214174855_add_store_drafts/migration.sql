@@ -1,7 +1,5 @@
--- CreateEnum
 CREATE TYPE "StoreDraftStatus" AS ENUM ('DRAFT', 'SUBMITTED', 'COMPLETED');
 
--- CreateTable
 CREATE TABLE "StoreDraft" (
     "_id" UUID NOT NULL,
     "ownerId" UUID NOT NULL,
@@ -14,8 +12,6 @@ CREATE TABLE "StoreDraft" (
     CONSTRAINT "StoreDraft_pkey" PRIMARY KEY ("_id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "StoreDraft_ownerId_key" ON "StoreDraft"("ownerId");
 
--- AddForeignKey
 ALTER TABLE "StoreDraft" ADD CONSTRAINT "StoreDraft_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;

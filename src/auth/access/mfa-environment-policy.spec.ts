@@ -31,7 +31,6 @@ describe('SuperAdmin deployment-tier MFA policy', () => {
   ])(
     'does not waive production or unknown-tier requirements: %s',
     (environment) => {
-      // Explicitly clear the process fallback when testing undefined configuration.
       const original = process.env.APP_ENV;
       try {
         delete process.env.APP_ENV;

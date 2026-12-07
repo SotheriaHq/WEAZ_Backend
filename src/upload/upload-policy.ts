@@ -107,7 +107,6 @@ export function getUploadFileExtension(fileName: string): string {
     .toLowerCase();
 }
 
-/** Display names are retained as metadata only, never as storage paths. */
 export function assertSafeUploadName(fileName: string): void {
   if (
     typeof fileName !== 'string' ||

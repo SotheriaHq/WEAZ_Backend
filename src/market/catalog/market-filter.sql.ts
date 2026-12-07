@@ -14,7 +14,6 @@ import {
 const aliases = { p: Prisma.sql`p`, mp: Prisma.sql`mp` } as const;
 type Alias = keyof typeof aliases;
 
-/** Shared by results and disjunctive facets. Alias identifiers are a closed set. */
 function marketProductFilterLayerConditions(
   filters: CanonicalMarketFilters,
   now: Date,
@@ -69,8 +68,6 @@ function marketProductFilterLayerConditions(
     );
   }
   if (filters.tags?.length) {
-    // Resolve only the selected approved aliases. Bound bindings are maintained
-    // on canonical tag IDs; do not trust the asynchronous Product.tags projection.
     conditions.push(Prisma.sql`EXISTS (
       WITH RECURSIVE selected_tags AS (
         SELECT tag."_id", tag."aliasOfTagId", ARRAY[tag."_id"] AS path, 0 AS depth
@@ -111,7 +108,6 @@ function marketProductFilterLayerConditions(
   return conditions;
 }
 
-/** Canonical eligibility is always enforced, once for all fixed/user layers. */
 export function marketProductFiltersSql(
   layers: readonly CanonicalMarketFilters[],
   now: Date,
@@ -122,11 +118,6 @@ export function marketProductFiltersSql(
   return filterSql(layers, now, alias, scope, excludedUserDimension, true);
 }
 
-/**
- * Only the scope, filter layers and stock selection, for rows already drawn
- * from the canonical public catalogue set (`marketCatalogProductFiltersSql([{}])`).
- * Never use it on raw "Product" rows: it omits eligibility and the cover rule.
- */
 export function marketCatalogLayerFiltersSql(
   layers: readonly CanonicalMarketFilters[],
   now: Date,
@@ -151,14 +142,11 @@ function filterSql(
     throw new RangeError('Invalid catalogue clock');
   if (!Array.isArray(layers) || layers.length < 1 || layers.length > 4)
     throw new RangeError('Invalid catalogue filter scope');
-  // Keep the user layer first: disjunctive facets may remove only its own
-  // selection. Fixed fallback layers continue to constrain the same SKU.
   const combinedLayers = [
     ...layers.slice(0, 1),
     ...layers.slice(1).filter((layer) => Object.keys(layer).length > 0),
     ...(scope?.filterLayers ?? []),
   ];
-  // A facet candidate adds one internal layer to user + three fixed layers.
   if (combinedLayers.length > 5)
     throw new RangeError('Invalid catalogue filter scope');
   const p = aliases[alias];
@@ -190,22 +178,13 @@ function filterSql(
   )})`;
 }
 
-/**
- * SQL counterpart of the catalogue card capture: a card renders only when its
- * first usable product image is an approved, ready product image file, or a
- * current-version variant of that file. Results, totals and facets share it so
- * counts never include products that hydration must drop.
- */
 export function marketRenderableCoverSql(alias: Alias = 'p'): Prisma.Sql {
   if (!Object.prototype.hasOwnProperty.call(aliases, alias))
     throw new RangeError('Unsupported catalogue product alias');
   const p = aliases[alias];
-  // Maintained by trg_product_market_flags (aru_market_product_cover_ready):
-  // product, media, file and variant writes refresh it.
   return Prisma.sql`${p}."marketCoverReady" = true`;
 }
 
-/** Catalogue results, totals and facets: canonical filters plus a renderable cover. */
 export function marketCatalogProductFiltersSql(
   layers: readonly CanonicalMarketFilters[],
   now: Date,

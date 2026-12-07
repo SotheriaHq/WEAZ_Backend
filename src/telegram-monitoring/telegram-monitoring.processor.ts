@@ -20,11 +20,6 @@ import type {
 import { TelegramDeliveryError } from './telegram.client';
 import { TelegramMonitoringConfig } from './telegram-monitoring.config';
 
-/**
- * Concurrency 1 + limiter 1/s matches Telegram's per-chat limit (~1 msg/s)
- * and makes check→send→mark in TelegramDeliveryService race-free.
- * Cost: one extra blocking Redis connection in the worker process.
- */
 @Processor(TELEGRAM_MONITORING_QUEUE, {
   concurrency: 1,
   limiter: { max: 1, duration: 1_000 },
@@ -44,7 +39,6 @@ export class TelegramMonitoringProcessor extends WorkerHost {
 
   async process(job: Job): Promise<unknown> {
     if (!this.config.isActive()) {
-      // Disabled after enqueue: drop quietly rather than retrying for hours.
       return { skipped: 'monitoring inactive' };
     }
     try {
@@ -77,8 +71,6 @@ export class TelegramMonitoringProcessor extends WorkerHost {
     } catch (error) {
       if (error instanceof TelegramDeliveryError) {
         if (error.kind === 'rate_limited') {
-          // Pause the whole queue for Telegram's retry_after, then retry this
-          // job without consuming an attempt.
           await this.worker.rateLimit((error.retryAfterSeconds ?? 5) * 1_000);
           throw new RateLimitError();
         }

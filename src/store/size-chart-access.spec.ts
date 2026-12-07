@@ -25,4 +25,11 @@ describe('size chart asset authority', () => {
     expect(await service.resolveSizeChartUrl('brand', fileId)).toBe('https://example.invalid/signed');
     expect(signer).toHaveBeenCalledTimes(1);
   });
+  it('does not promote an arbitrary historical policy file pointer into an asset grant', async () => {
+    const { service } = harness(null);
+    service.prisma.storePolicy = { findUnique: jest.fn().mockResolvedValue({ sizeChart: { fileUploadId: fileId, url: 'https://example.invalid/private.pdf' } }) };
+    const result = await service.normalizeSizeChart('owner', 'brand', { url: 'https://example.invalid/private.pdf' });
+    expect(result.fileUploadId).toBeUndefined();
+  });
+
 });
