@@ -2,6 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.service';
+import { ReconciliationService } from 'src/finance/reconciliation.service';
 import { PaymentService } from './payment.service';
 import { PaymentRuntimeHealthService } from './payment-runtime-health.service';
 
@@ -16,11 +17,13 @@ export class PaymentOpsCronService {
     private readonly lateCaptureRecovery?: LateCaptureRecoveryService,
     @Optional()
     private readonly excessCaptureRefunds?: ExcessCaptureRefundsService,
+    @Optional()
+    private readonly reconciliation?: ReconciliationService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
   async reconcileStalePaymentAttempts(): Promise<void> {
-    try {
+    await this.runStage('stale-payment-reconcile', async () => {
       const result = await this.paymentService.reconcileStalePaymentAttempts(
         {
           olderThanMinutes: 30,
@@ -28,50 +31,79 @@ export class PaymentOpsCronService {
         },
         'system-cron',
       );
-      const refundPollResult = this.lateCaptureRecovery
-        ? await this.lateCaptureRecovery.processPendingRefunds()
-        : null;
-      const additionalRefundResult = this.excessCaptureRefunds
-        ? await this.excessCaptureRefunds.processPending()
-        : null;
-
-      if (
-        result.scanned > 0 ||
-        result.failed.length > 0 ||
-        (refundPollResult?.scanned ?? 0) > 0
-      ) {
+      if (result.scanned > 0 || result.failed.length > 0) {
         this.logger.log(
-          `Stale payment reconcile scanned=${result.scanned} updated=${result.updated} failed=${result.failed.length} lateRefundPolled=${refundPollResult?.scanned ?? 0} lateRefundSettled=${refundPollResult?.settled ?? 0}`,
+          `Stale payment reconcile scanned=${result.scanned} updated=${result.updated} failed=${result.failed.length}`,
         );
       }
+      return {
+        scanned: result.scanned,
+        updated: result.updated,
+        failed: result.failed.length,
+      };
+    });
+  }
 
-      await this.paymentRuntimeHealthService.recordCronHeartbeat(
-        'stale-payment-reconcile',
-        'ok',
-        {
-          scanned: result.scanned,
-          updated: result.updated,
-          failed: result.failed.length,
-          lateRefundPolled: refundPollResult?.scanned ?? 0,
-          lateRefundSettled: refundPollResult?.settled ?? 0,
-          additionalRefundPolled: additionalRefundResult?.scanned ?? 0,
-          additionalRefundSettled: additionalRefundResult?.settled ?? 0,
-        },
-      );
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async pollLateCaptureRefunds(): Promise<void> {
+    if (!this.lateCaptureRecovery) return;
+    const service = this.lateCaptureRecovery;
+    await this.runStage('late-capture-refund-poll', async () => {
+      const result = await service.processPendingRefunds();
+      if (result.scanned > 0) {
+        this.logger.log(
+          `Late capture refund poll scanned=${result.scanned} settled=${result.settled} failed=${result.failed} ambiguous=${result.ambiguous}`,
+        );
+      }
+      return { ...result };
+    });
+  }
+
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async pollAdditionalCaptureRefunds(): Promise<void> {
+    if (!this.excessCaptureRefunds) return;
+    const service = this.excessCaptureRefunds;
+    await this.runStage('additional-capture-refund-poll', async () => {
+      const result = await service.processPending();
+      const backlog = await service.backlog();
+      if (result.scanned > 0 || backlog.due > 0) {
+        this.logger.log(
+          `Additional capture refund poll scanned=${result.scanned} settled=${result.settled} attention=${result.attention} due=${backlog.due} oldestDueSeconds=${backlog.oldestDueSeconds ?? 0} parked=${backlog.parked}`,
+        );
+      }
+      return { ...result, ...backlog };
+    });
+  }
+
+  @Cron(CronExpression.EVERY_MINUTE)
+  async resumeReconciliationRuns(): Promise<void> {
+    if (!this.reconciliation) return;
+    const service = this.reconciliation;
+    await this.runStage('reconciliation-run-resume', async () => {
+      const result = await service.processDueRuns();
+      return { ...result };
+    });
+  }
+
+  private async runStage(
+    name: string,
+    work: () => Promise<Record<string, unknown>>,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    try {
+      const details = await work();
+      await this.paymentRuntimeHealthService.recordCronHeartbeat(name, 'ok', {
+        ...details,
+        durationMs: Date.now() - startedAt,
+      });
     } catch (error) {
       this.logger.warn(
-        `Stale payment reconcile cron failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `${name} cron failed: ${error instanceof Error ? error.message : String(error)}`,
       );
-
-      await this.paymentRuntimeHealthService.recordCronHeartbeat(
-        'stale-payment-reconcile',
-        'error',
-        {
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
+      await this.paymentRuntimeHealthService.recordCronHeartbeat(name, 'error', {
+        error: error instanceof Error ? error.message : String(error),
+        durationMs: Date.now() - startedAt,
+      });
     }
   }
 

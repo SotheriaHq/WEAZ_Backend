@@ -3769,6 +3769,7 @@ model PaymentCaptureRefund {
   providerRefundId     String?                  @db.VarChar(64)
   providerRefundStatus String?                  @db.VarChar(32)
   attempts             Int                      @default(0)
+  submissionGeneration Int                      @default(0)
   leaseToken           String?                  @db.Uuid
   lockedAt             DateTime?
   submittedAt          DateTime?
@@ -5331,12 +5332,17 @@ model ReconciliationRun {
   startedAt    DateTime                @default(now())
   completedAt  DateTime?
   failedAt     DateTime?
+  cutoffAt     DateTime?
+  progressJson Json?
+  heartbeatAt  DateTime?
+  leaseToken   String?                 @db.Uuid
   createdAt    DateTime                @default(now())
   updatedAt    DateTime                @updatedAt
   items        ReconciliationItem[]
 
   @@index([scope, startedAt])
   @@index([status, startedAt])
+  @@index([status, heartbeatAt])
 }
 
 model ReconciliationItem {
@@ -5357,9 +5363,11 @@ model ReconciliationItem {
   resolvedById    String?                  @db.Uuid
   resolvedAt      DateTime?
   resolutionNote  String?
+  itemKey         String?                  @db.VarChar(200)
   createdAt       DateTime                 @default(now())
   updatedAt       DateTime                 @updatedAt
 
+  @@unique([runId, itemKey])
   @@index([runId, status])
   @@index([referenceType, referenceId])
   @@index([assignedAdminId, status])
@@ -5961,6 +5969,7 @@ enum AdminAuditAction {
   ADMIN_FINANCE_LATE_PAYMENT_RECONCILE
   ADMIN_FINANCE_ADDITIONAL_CAPTURE_REFUND
   ADMIN_FINANCE_ADDITIONAL_CAPTURE_RECONCILE
+  ADMIN_FINANCE_ADDITIONAL_CAPTURE_RESUBMIT
   ADMIN_ORDER_REFUND_RESUBMIT
   ADMIN_SLA_CREATE
   ADMIN_SLA_UPDATE

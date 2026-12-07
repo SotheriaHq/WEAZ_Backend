@@ -194,6 +194,12 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
   const tx: any = {
     $queryRaw: jest.fn(async (query: any, ...values: any[]) => {
       const sql = sqlText(query);
+      if (sql.includes('"EscrowHold" WHERE "orderId" = ANY('))
+        return holds
+          .filter((hold) => (values[0] as string[]).includes(hold.orderId))
+          .sort((left, right) => (left.orderId < right.orderId ? -1 : 1));
+      if (sql.includes('FROM "Brand" WHERE "_id" = ANY('))
+        return [...(values[0] as string[])].sort().map((id) => ({ id }));
       if (sql.includes('"EscrowHold" WHERE "orderId"'))
         return holds.filter((hold) => hold.orderId === values[0]);
       if (sql.includes('"EscrowHold" WHERE id'))
@@ -203,9 +209,11 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
     }),
     escrowHold: {
       createMany: jest.fn(async ({ data }: any) => {
-        const create = Array.isArray(data) ? data[0] : data;
+        const rows = Array.isArray(data) ? data : [data];
+        let count = 0;
+        for (const create of rows) {
         if (holds.some((hold) => hold.orderId === create.orderId))
-          return { count: 0 };
+          continue;
         const created: HoldRow = {
           id: `hold_${holds.length + 1}`,
           orderId: create.orderId,
@@ -234,7 +242,9 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
           refundReason: null,
         };
         holds.push(created);
-        return { count: 1 };
+        count += 1;
+        }
+        return { count };
       }),
       findUnique: jest.fn(async ({ where }: any) => {
         if (where.orderId !== undefined) {
@@ -537,21 +547,22 @@ describe('StandardOrderEscrowService', () => {
     expect(await service.autoConfirmDeliveredOrders()).toBe(0);
     expect(systemConfigService.getNumber).toHaveBeenCalledTimes(2);
   });
-  it('locks every hold by order id before any brand row when creating holds', async () => {
-    const { service, tx, brandBalanceService } = buildHarness('SPLIT');
+  it('inserts every hold in one statement, then locks holds before brands, each in key order', async () => {
+    const { service, tx } = buildHarness('SPLIT');
     const events: string[] = [];
     const queryRaw = tx.$queryRaw.getMockImplementation();
     tx.$queryRaw.mockImplementation(async (query: any, ...values: any[]) => {
       const sql = Array.isArray(query) ? query.join('?') : String(query);
-      if (sql.includes('"EscrowHold" WHERE "orderId"'))
-        events.push(`hold:${values[0]}`);
+      if (sql.includes('"EscrowHold" WHERE "orderId" = ANY(')) {
+        expect(sql).toContain('ORDER BY "orderId" FOR UPDATE');
+        events.push(`holds:${(values[0] as string[]).join(',')}`);
+      }
+      if (sql.includes('FROM "Brand" WHERE "_id" = ANY(')) {
+        expect(sql).toContain('ORDER BY "_id" FOR NO KEY UPDATE');
+        events.push(`brands:${[...(values[0] as string[])].sort().join(',')}`);
+      }
       return queryRaw(query, ...values);
     });
-    (brandBalanceService.lockBrand as jest.Mock).mockImplementation(
-      async (_tx: unknown, brandId: string) => {
-        events.push(`brand:${brandId}`);
-      },
-    );
     await service.ensureHoldsForPaidOrders(
       tx,
       [
@@ -561,15 +572,18 @@ describe('StandardOrderEscrowService', () => {
       2000,
       'NGN',
     );
-    const firstBrand = events.findIndex((event) => event.startsWith('brand:'));
-    expect(events.slice(0, firstBrand)).toEqual([
-      'hold:order_a',
-      'hold:order_b',
-    ]);
-    expect(events.slice(firstBrand, firstBrand + 2)).toEqual([
-      'brand:brand_1',
-      'brand:brand_2',
-    ]);
+    expect(tx.escrowHold.createMany).toHaveBeenCalledTimes(1);
+    expect(tx.escrowHold.createMany.mock.calls[0][0].data.map((row: any) => row.orderId)).toEqual(['order_a', 'order_b']);
+    expect(events).toEqual(['holds:order_a,order_b', 'brands:brand_1,brand_2']);
+  });
+
+  it('refuses to post when a hold cannot be locked for every order', async () => {
+    const { service, tx, ledgerService } = buildHarness('SPLIT');
+    tx.escrowHold.createMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      service.ensureHoldsForPaidOrders(tx, [makeOrder({ id: 'order_a' })], 1000, 'NGN'),
+    ).rejects.toMatchObject({ response: { code: 'ESCROW_HOLD_CARDINALITY_MISMATCH' } });
+    expect(ledgerService.postStandardOrderPaymentReceived).not.toHaveBeenCalled();
   });
   it('shares snapshot creation and reuses written split holds without per-order reloads', async () => {
     const { service, tx, holds, ledgerService, snapshotService } =

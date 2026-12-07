@@ -1,5 +1,5 @@
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import {
   BrandBalanceAdjustmentType,
   EscrowHoldStatus,
@@ -124,11 +124,12 @@ export class StandardOrderEscrowService {
         calculations,
         tx,
       );
-    for (const [index, order] of orders.entries()) {
-      const snapshot = snapshots[index];
-      await tx.escrowHold.createMany({
-        skipDuplicates: true,
-        data: {
+    const ordered = orders
+      .map((order, index) => ({ order, snapshot: snapshots[index] }))
+      .sort((left, right) => (left.order.id < right.order.id ? -1 : left.order.id > right.order.id ? 1 : 0));
+    await tx.escrowHold.createMany({
+      skipDuplicates: true,
+      data: ordered.map(({ order, snapshot }) => ({
           orderId: order.id,
           brandId: order.brandId,
           buyerId: order.buyerId,
@@ -144,25 +145,30 @@ export class StandardOrderEscrowService {
           secondReleaseCommissionAmount: snapshot.finalReleaseCommissionAmount,
           secondReleaseNetAmount: snapshot.finalReleaseNetBrandAmount,
           status: EscrowHoldStatus.HELD,
-        },
-      });
-    }
-    const ordered = orders
-      .map((order, index) => ({ order, snapshot: snapshots[index] }))
-      .sort((left, right) => left.order.id.localeCompare(right.order.id));
+      })),
+    });
+    const orderIds = ordered.map(({ order }) => order.id);
+    const locked = await tx.$queryRaw<EscrowHold[]>`
+      SELECT * FROM "EscrowHold" WHERE "orderId" = ANY(${orderIds}::uuid[])
+      ORDER BY "orderId" FOR UPDATE`;
     const holds = new Map<string, EscrowHold>();
-    for (const { order } of ordered) {
-      const hold = await this.lockHoldByOrderId(tx, order.id);
-      if (hold) holds.set(order.id, hold);
-    }
-    for (const brandId of [
-      ...new Set(orders.map((order) => order.brandId)),
-    ].sort()) {
-      await this.brandBalance.lockBrand(tx, brandId);
-    }
+    for (const hold of locked) if (hold.orderId) holds.set(hold.orderId, hold);
+    if (holds.size !== orderIds.length)
+      throw new ConflictException({
+        code: 'ESCROW_HOLD_CARDINALITY_MISMATCH',
+        message: 'Payment settlement could not reserve every order. Retry shortly.',
+      });
+    const brandIds = [...new Set(orders.map((order) => order.brandId))];
+    const lockedBrands = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "_id" AS id FROM "Brand" WHERE "_id" = ANY(${brandIds}::uuid[])
+      ORDER BY "_id" FOR NO KEY UPDATE`;
+    if (lockedBrands.length !== brandIds.length)
+      throw new ConflictException({
+        code: 'ESCROW_BRAND_LOCK_MISMATCH',
+        message: 'Payment settlement could not find every brand. Retry shortly.',
+      });
     for (const { order, snapshot } of ordered) {
-      const hold = holds.get(order.id);
-      if (!hold) continue;
+      const hold = holds.get(order.id)!;
 
       await this.ledgerService.postStandardOrderPaymentReceived(tx, hold);
       if (this.shouldReleaseUpfront(snapshot, hold)) {

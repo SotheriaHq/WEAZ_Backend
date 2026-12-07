@@ -36,6 +36,18 @@ const RUNTIME_CRON_CHECKS: RuntimeCronCheckDefinition[] = [
     maxAgeSeconds: 25 * 60,
   },
   {
+    name: 'late-capture-refund-poll',
+    maxAgeSeconds: 25 * 60,
+  },
+  {
+    name: 'additional-capture-refund-poll',
+    maxAgeSeconds: 25 * 60,
+  },
+  {
+    name: 'reconciliation-run-resume',
+    maxAgeSeconds: 5 * 60,
+  },
+  {
     name: 'custom-order-payment-reconcile',
     maxAgeSeconds: 25 * 60,
   },

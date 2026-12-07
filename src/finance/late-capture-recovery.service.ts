@@ -477,6 +477,7 @@ export class LateCaptureRecoveryService {
             paystackMerchantId: attempt.paystackMerchantId,
             paystackEnvironment: attempt.paystackEnvironment,
             providerMode: ensured.providerMode,
+            sandboxSubjectId: attempt.buyerId ?? null,
             providerTransactionId:
               ensured.providerTransactionId ?? attempt.providerTransactionId,
             amount: captureAmount,
@@ -565,6 +566,7 @@ export class LateCaptureRecoveryService {
             paystackMerchantId: attempt.paystackMerchantId,
             paystackEnvironment: attempt.paystackEnvironment,
             providerMode: recovery.providerMode,
+            sandboxSubjectId: attempt.buyerId ?? null,
             providerTransactionId:
               recovery.providerTransactionId ?? attempt.providerTransactionId,
             amount: captureAmount,

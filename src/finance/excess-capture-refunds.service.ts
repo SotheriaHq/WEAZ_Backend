@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
@@ -9,7 +10,10 @@ import { AdminAuditAction, Prisma } from '@prisma/client';
 import { Request } from 'express';
 import { randomUUID } from 'node:crypto';
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
-import { providerMinorToMajorDecimal } from 'src/common/utils/money.util';
+import {
+  getCurrencyDecimals,
+  providerMinorToMajorDecimal,
+} from 'src/common/utils/money.util';
 import { requirePaystackExecution } from 'src/common/utils/paystack-secret';
 import { lockPaymentAttempt } from 'src/payment/payment-attempt-query';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -35,6 +39,182 @@ export const CAPTURE_REFUND_STATUS = {
   NEEDS_ATTENTION: 'NEEDS_ATTENTION',
 } as const;
 
+const LIST_MAX = 100;
+const LIST_DEFAULT = 50;
+
+const SUMMARY_SELECT = {
+  id: true,
+  paymentAttemptId: true,
+  provider: true,
+  environment: true,
+  paystackMerchantId: true,
+  providerTransactionId: true,
+  reference: true,
+  currency: true,
+  amountMinor: true,
+  disposition: true,
+  discoverySource: true,
+  createdAt: true,
+  refund: {
+    select: {
+      id: true,
+      amount: true,
+      currency: true,
+      status: true,
+      providerRefundId: true,
+      providerRefundStatus: true,
+      attempts: true,
+      submissionGeneration: true,
+      submittedAt: true,
+      settledAt: true,
+      lastError: true,
+      reason: true,
+      requestedById: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  },
+  paymentAttempt: {
+    select: {
+      id: true,
+      reference: true,
+      status: true,
+      provider: true,
+      providerMode: true,
+      amount: true,
+      currency: true,
+      subjectType: true,
+      buyerId: true,
+    },
+  },
+} satisfies Prisma.PaymentCaptureEvidenceSelect;
+
+type EvidenceSummaryRow = Prisma.PaymentCaptureEvidenceGetPayload<{
+  select: typeof SUMMARY_SELECT;
+}>;
+
+export type AdditionalCaptureRefundView = {
+  id: string;
+  status: string;
+  amount: string;
+  currency: string;
+  providerRefundId: string | null;
+  providerRefundStatus: string | null;
+  attempts: number;
+  submissionGeneration: number;
+  submittedAt: string | null;
+  settledAt: string | null;
+  lastError: string | null;
+  reason: string | null;
+  requestedById: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+};
+
+export type AdditionalCaptureView = {
+  id: string;
+  paymentAttemptId: string;
+  paymentReference: string | null;
+  attemptStatus: string | null;
+  attemptSubjectType: string | null;
+  provider: string;
+  providerMode: string | null;
+  environment: string | null;
+  paystackMerchantId: string | null;
+  providerTransactionId: string;
+  captureReference: string;
+  currency: string;
+  amountMinor: string;
+  amount: string;
+  disposition: string;
+  discoverySource: string | null;
+  createdAt: string | null;
+  refund: AdditionalCaptureRefundView | null;
+};
+
+const isoOrNull = (value: Date | string | null | undefined) =>
+  value ? new Date(value).toISOString() : null;
+
+export function toAdditionalCaptureView(
+  row: Partial<EvidenceSummaryRow> & { id: string },
+): AdditionalCaptureView {
+  const currency = String(row.currency ?? 'NGN').toUpperCase();
+  const minor =
+    row.amountMinor === null || row.amountMinor === undefined
+      ? null
+      : BigInt(row.amountMinor as bigint | number | string);
+  const refund = row.refund ?? null;
+  const attempt = row.paymentAttempt ?? null;
+  return {
+    id: row.id,
+    paymentAttemptId: String(row.paymentAttemptId ?? attempt?.id ?? ''),
+    paymentReference: attempt?.reference ?? null,
+    attemptStatus: attempt?.status ?? null,
+    attemptSubjectType: attempt?.subjectType ? String(attempt.subjectType) : null,
+    provider: String(row.provider ?? 'PAYSTACK'),
+    providerMode: attempt?.providerMode ?? null,
+    environment: row.environment ?? null,
+    paystackMerchantId: row.paystackMerchantId ?? null,
+    providerTransactionId: String(row.providerTransactionId ?? ''),
+    captureReference: String(row.reference ?? ''),
+    currency,
+    amountMinor: minor === null ? '0' : minor.toString(),
+    amount:
+      minor === null
+        ? '0.00'
+        : providerMinorToMajorDecimal(minor.toString(), currency).toFixed(
+            getCurrencyDecimals(currency),
+          ),
+    disposition: String(row.disposition ?? ''),
+    discoverySource: row.discoverySource ?? null,
+    createdAt: isoOrNull(row.createdAt),
+    refund: refund
+      ? {
+          id: refund.id,
+          status: refund.status,
+          amount: new Prisma.Decimal(refund.amount ?? 0).toFixed(
+            getCurrencyDecimals(refund.currency ?? currency),
+          ),
+          currency: String(refund.currency ?? currency).toUpperCase(),
+          providerRefundId: refund.providerRefundId ?? null,
+          providerRefundStatus: refund.providerRefundStatus ?? null,
+          attempts: Number(refund.attempts ?? 0),
+          submissionGeneration: Number(refund.submissionGeneration ?? 0),
+          submittedAt: isoOrNull(refund.submittedAt),
+          settledAt: isoOrNull(refund.settledAt),
+          lastError: refund.lastError ?? null,
+          reason: refund.reason ?? null,
+          requestedById: refund.requestedById ?? null,
+          createdAt: isoOrNull(refund.createdAt),
+          updatedAt: isoOrNull(refund.updatedAt),
+        }
+      : null,
+  };
+}
+
+function encodeListCursor(row: { createdAt: Date; id: string }) {
+  return Buffer.from(
+    JSON.stringify({ t: row.createdAt.toISOString(), i: row.id }),
+    'utf8',
+  ).toString('base64url');
+}
+
+function decodeListCursor(cursor: string | undefined | null) {
+  const raw = String(cursor ?? '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    const createdAt = new Date(String(parsed?.t));
+    const id = String(parsed?.i ?? '');
+    if (Number.isNaN(createdAt.getTime()) || !UUID_PATTERN.test(id)) {
+      throw new Error('invalid');
+    }
+    return { createdAt, id };
+  } catch {
+    throw new BadRequestException('ADDITIONAL_CAPTURE_CURSOR_INVALID');
+  }
+}
+
 type CaptureRefundRow = {
   id: string;
   captureEvidenceId: string;
@@ -50,6 +230,7 @@ type CaptureRefundRow = {
   submittedAt: Date | null;
   reason: string;
   requestedById: string | null;
+  submissionGeneration: number;
 };
 
 type EvidenceRow = {
@@ -68,6 +249,7 @@ type EvidenceRow = {
 type AttemptOrigin = {
   id: string;
   reference: string;
+  buyerId?: string | null;
   providerMode: string | null;
   paystackMerchantId: string | null;
   paystackEnvironment: string | null;
@@ -85,10 +267,14 @@ type Claim = {
   target: RefundTarget;
   submittedAt: Date | null;
   existingProviderRefundId: string | null;
+  generation: number;
 };
 
-export function captureRefundNote(refundId: string) {
-  return `ARU additional capture refund ${refundId}`;
+
+export function captureRefundNote(refundId: string, generation = 0) {
+  return generation > 0
+    ? `ARU additional capture refund ${refundId} #${generation}`
+    : `ARU additional capture refund ${refundId}`;
 }
 
 @Injectable()
@@ -102,10 +288,23 @@ export class ExcessCaptureRefundsService {
     private readonly provider: RefundProviderClient = new RefundProviderClient(),
   ) {}
 
-  async list(params?: { status?: string; take?: number }) {
-    const take = Math.min(Math.max(Number(params?.take ?? 50) || 50, 1), 100);
+  async list(params?: { status?: string; take?: number; cursor?: string }) {
+    const take = Math.min(
+      Math.max(Number(params?.take ?? LIST_DEFAULT) || LIST_DEFAULT, 1),
+      LIST_MAX,
+    );
     const status = String(params?.status ?? '').trim().toUpperCase();
-    const refundFilter =
+    const knownStatuses = Object.values(CAPTURE_REFUND_STATUS) as string[];
+    if (
+      status &&
+      status !== 'ALL' &&
+      status !== 'OPEN' &&
+      status !== 'NOT_REQUESTED' &&
+      !knownStatuses.includes(status)
+    ) {
+      throw new BadRequestException('ADDITIONAL_CAPTURE_STATUS_INVALID');
+    }
+    const refundFilter: Prisma.PaymentCaptureEvidenceWhereInput =
       status === 'OPEN'
         ? {
             OR: [
@@ -117,40 +316,87 @@ export class ExcessCaptureRefundsService {
               },
             ],
           }
-        : status && status !== 'ALL'
-          ? { refund: { is: { status } } }
-          : {};
-    return this.prisma.paymentCaptureEvidence.findMany({
-      where: { disposition: 'EXCESS_REVIEW', ...refundFilter },
-      orderBy: [{ createdAt: 'desc' }],
-      take,
-      include: {
-        refund: true,
-        paymentAttempt: {
-          select: {
-            id: true,
-            reference: true,
-            status: true,
-            provider: true,
-            providerMode: true,
-            amount: true,
-            currency: true,
-          },
-        },
+        : status === 'NOT_REQUESTED'
+          ? { refund: { is: null } }
+          : status && status !== 'ALL'
+            ? { refund: { is: { status } } }
+            : {};
+    const cursor = decodeListCursor(params?.cursor);
+    const cursorFilter: Prisma.PaymentCaptureEvidenceWhereInput = cursor
+      ? {
+          OR: [
+            { createdAt: { lt: cursor.createdAt } },
+            { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+          ],
+        }
+      : {};
+    const rows = await this.prisma.paymentCaptureEvidence.findMany({
+      where: {
+        AND: [{ disposition: 'EXCESS_REVIEW' }, refundFilter, cursorFilter],
       },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: take + 1,
+      select: SUMMARY_SELECT,
     });
+    const hasMore = rows.length > take;
+    const page = hasMore ? rows.slice(0, take) : rows;
+    return {
+      items: page.map((row) => toAdditionalCaptureView(row)),
+      nextCursor: hasMore ? encodeListCursor(page[page.length - 1]) : null,
+    };
   }
 
-  async detail(evidenceId: string) {
+  async detail(evidenceId: string): Promise<AdditionalCaptureView> {
     const id = this.assertUuid(evidenceId);
     const evidence = await this.prisma.paymentCaptureEvidence.findUnique({
       where: { id },
-      include: { refund: true, paymentAttempt: true },
+      select: SUMMARY_SELECT,
     });
     if (!evidence || evidence.disposition !== 'EXCESS_REVIEW') {
       throw new NotFoundException('Additional capture not found');
     }
-    return evidence;
+    return toAdditionalCaptureView(evidence);
+  }
+
+  async backlog() {
+    const stale = new Date(Date.now() - LEASE_TTL_MS);
+    const [due, oldest, parked] = await Promise.all([
+      this.prisma.paymentCaptureRefund.count({
+        where: {
+          status: {
+            in: [CAPTURE_REFUND_STATUS.PENDING, CAPTURE_REFUND_STATUS.PROCESSING],
+          },
+          OR: [{ lockedAt: null }, { lockedAt: { lte: stale } }],
+        },
+      }),
+      this.prisma.paymentCaptureRefund.findFirst({
+        where: {
+          status: {
+            in: [CAPTURE_REFUND_STATUS.PENDING, CAPTURE_REFUND_STATUS.PROCESSING],
+          },
+        },
+        orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+        select: { updatedAt: true },
+      }),
+      this.prisma.paymentCaptureRefund.count({
+        where: { status: CAPTURE_REFUND_STATUS.NEEDS_ATTENTION },
+      }),
+    ]);
+    return {
+      due,
+      parked,
+      oldestDueSeconds: oldest
+        ? Math.max(0, Math.round((Date.now() - oldest.updatedAt.getTime()) / 1000))
+        : null,
+    };
+  }
+
+  private async refundStatus(evidenceId: string): Promise<string | null> {
+    const row = await this.prisma.paymentCaptureRefund.findUnique({
+      where: { captureEvidenceId: evidenceId },
+      select: { status: true },
+    });
+    return row?.status ?? null;
   }
 
   async requestRefund(
@@ -252,6 +498,11 @@ export class ExcessCaptureRefundsService {
   }
 
   async pollRefund(evidenceId: string, actorId?: string | null) {
+    const id = await this.pollInternal(evidenceId, actorId ?? null);
+    return this.detail(id);
+  }
+
+  private async pollInternal(evidenceId: string, actorId: string | null) {
     const id = this.assertUuid(evidenceId);
     const work = await withSecurityTransaction(this.prisma, async (tx) => {
       const { evidence, attempt, refund } = await this.lockTarget(tx, id);
@@ -299,7 +550,141 @@ export class ExcessCaptureRefundsService {
     else if (work.mode === 'fetch') await this.fetchAndApply(work.claim);
     else
       await this.resolveUnknown(work.claim, 'REFUND_GATEWAY_OUTCOME_UNKNOWN');
+    return id;
+  }
+
+  async resubmit(evidenceId: string, actorId: string, req?: Request) {
+    const id = this.assertUuid(evidenceId);
+    const current = await this.prisma.paymentCaptureRefund.findUnique({
+      where: { captureEvidenceId: id },
+      select: {
+        id: true,
+        status: true,
+        providerRefundId: true,
+        leaseToken: true,
+        lockedAt: true,
+      },
+    });
+    if (
+      !current ||
+      current.status !== CAPTURE_REFUND_STATUS.NEEDS_ATTENTION ||
+      !current.providerRefundId ||
+      this.leaseActive(current)
+    ) {
+      throw new ConflictException('ADDITIONAL_CAPTURE_REFUND_NOT_RESUBMITTABLE');
+    }
+    const failedProviderRefundId = current.providerRefundId;
+    const probe = await withSecurityTransaction(this.prisma, async (tx) => {
+      const { evidence, attempt, refund } = await this.lockTarget(tx, id);
+      if (!refund || refund.id !== current.id) {
+        throw new ConflictException('ADDITIONAL_CAPTURE_REFUND_STATE_CHANGED');
+      }
+      return this.buildClaim(refund, evidence, attempt, '', actorId);
+    });
+    let providerRefund: ProviderRefund;
+    try {
+      providerRefund = await this.provider.fetch(
+        probe.capture,
+        failedProviderRefundId,
+      );
+    } catch {
+      throw new ConflictException('REFUND_PROVIDER_STATUS_UNAVAILABLE');
+    }
+    if (
+      providerRefund.id !== failedProviderRefundId ||
+      !this.provider.matches(probe.capture, probe.target, providerRefund)
+    ) {
+      throw new ConflictException('REFUND_PROVIDER_RECONCILIATION_MISMATCH');
+    }
+    if (providerRefund.state !== 'FAILED') {
+      throw new ConflictException(
+        `REFUND_PROVIDER_NOT_FAILED_${providerRefund.state}`,
+      );
+    }
+    const claim = await withSecurityTransaction(this.prisma, async (tx) => {
+      const { evidence, attempt, refund } = await this.lockTarget(tx, id);
+      if (
+        !refund ||
+        refund.id !== current.id ||
+        refund.status !== CAPTURE_REFUND_STATUS.NEEDS_ATTENTION ||
+        refund.providerRefundId !== failedProviderRefundId ||
+        this.leaseActive(refund)
+      ) {
+        throw new ConflictException('ADDITIONAL_CAPTURE_REFUND_STATE_CHANGED');
+      }
+      const snapshot = this.asObject(attempt.responseSnapshot);
+      if (snapshot.hasActivePaystackDispute === true) {
+        throw new ConflictException('CAPTURE_HAS_ACTIVE_PROVIDER_DISPUTE');
+      }
+      if (snapshot.hasLostPaystackChargeback === true) {
+        throw new ConflictException('CAPTURE_HAS_LOST_CHARGEBACK');
+      }
+      const generation = Number(refund.submissionGeneration ?? 0) + 1;
+      const leaseToken = randomUUID();
+      const row = await tx.paymentCaptureRefund.update({
+        where: { id: refund.id },
+        data: {
+          status: CAPTURE_REFUND_STATUS.PENDING,
+          providerRefundId: null,
+          providerRefundStatus: null,
+          submissionGeneration: generation,
+          submittedAt: null,
+          leaseToken,
+          lockedAt: new Date(),
+          attempts: { increment: 1 },
+          lastError: null,
+          requestedById: actorId,
+        },
+      });
+      await tx.paymentEvent.create({
+        data: {
+          paymentAttemptId: attempt.id,
+          type: 'ADDITIONAL_CAPTURE_REFUND_RESUBMITTED',
+          source: 'admin-finance',
+          correlationId: `capture-refund-${row.id}`,
+          payload: {
+            captureEvidenceId: evidence.id,
+            captureRefundId: row.id,
+            failedProviderRefundId,
+            providerStatus: providerRefund.rawStatus,
+            submissionGeneration: generation,
+            actorId,
+          } as Prisma.InputJsonValue,
+        },
+      });
+      await this.audit(tx, {
+        actorId,
+        action: 'ADMIN_FINANCE_ADDITIONAL_CAPTURE_RESUBMIT',
+        targetId: row.id,
+        previousState: {
+          status: refund.status,
+          providerRefundId: failedProviderRefundId,
+          submissionGeneration: generation - 1,
+        },
+        newState: {
+          status: CAPTURE_REFUND_STATUS.PENDING,
+          submissionGeneration: generation,
+        },
+        req,
+      });
+      return this.buildClaim(
+        { ...row, submissionGeneration: generation },
+        evidence,
+        attempt,
+        leaseToken,
+        actorId,
+      );
+    });
+    await this.execute(claim);
     return this.detail(id);
+  }
+
+  private leaseActive(row: { leaseToken: string | null; lockedAt: Date | null }) {
+    return Boolean(
+      row.leaseToken &&
+        row.lockedAt &&
+        Date.now() - new Date(row.lockedAt).getTime() < LEASE_TTL_MS,
+    );
   }
 
   async reconcile(
@@ -374,12 +759,13 @@ export class ExcessCaptureRefundsService {
       select: { captureEvidenceId: true },
     });
     let settled = 0;
+    let attention = 0;
     for (const row of rows) {
       try {
-        const updated = await this.pollRefund(row.captureEvidenceId, null);
-        if (updated.refund?.status === CAPTURE_REFUND_STATUS.SETTLED) {
-          settled += 1;
-        }
+        const id = await this.pollInternal(row.captureEvidenceId, null);
+        const status = await this.refundStatus(id);
+        if (status === CAPTURE_REFUND_STATUS.SETTLED) settled += 1;
+        if (status === CAPTURE_REFUND_STATUS.NEEDS_ATTENTION) attention += 1;
       } catch (error) {
         this.logger.warn(
           `Additional capture refund poll skipped for ${row.captureEvidenceId}: ${
@@ -388,7 +774,7 @@ export class ExcessCaptureRefundsService {
         );
       }
     }
-    return { scanned: rows.length, settled };
+    return { scanned: rows.length, settled, attention };
   }
 
   private async execute(claim: Claim) {
@@ -417,7 +803,7 @@ export class ExcessCaptureRefundsService {
       refund = await this.provider.submit(
         claim.capture,
         claim.target,
-        captureRefundNote(claim.refundId),
+        captureRefundNote(claim.refundId, claim.generation),
       );
       if (!this.provider.matches(claim.capture, claim.target, refund)) {
         throw new RefundProviderError('REFUND_GATEWAY_RESPONSE_MISMATCH', false);
@@ -469,7 +855,7 @@ export class ExcessCaptureRefundsService {
     try {
       matches = await this.provider.findByNote(
         claim.capture,
-        captureRefundNote(claim.refundId),
+        captureRefundNote(claim.refundId, claim.generation),
         claim.submittedAt ?? undefined,
       );
     } catch (error) {
@@ -710,7 +1096,7 @@ export class ExcessCaptureRefundsService {
     const rows = await tx.$queryRaw<CaptureRefundRow[]>`
       SELECT id, "captureEvidenceId", "paymentAttemptId", provider, amount, currency,
         status, "providerRefundId", attempts, "leaseToken", "lockedAt", "submittedAt",
-        reason, "requestedById"
+        reason, "requestedById", "submissionGeneration"
       FROM "PaymentCaptureRefund" WHERE "captureEvidenceId" = ${evidenceId}::uuid FOR UPDATE
     `;
     return rows[0] ?? null;
@@ -762,6 +1148,7 @@ export class ExcessCaptureRefundsService {
       currency: string;
       submittedAt: Date | null;
       providerRefundId: string | null;
+      submissionGeneration?: number | null;
     },
     evidence: EvidenceRow,
     attempt: AttemptOrigin,
@@ -780,6 +1167,7 @@ export class ExcessCaptureRefundsService {
       actorId,
       submittedAt: row.submittedAt ?? null,
       existingProviderRefundId: row.providerRefundId ?? null,
+      generation: Number(row.submissionGeneration ?? 0),
       target: { amount, currency },
       capture: {
         reference: evidence.reference,
@@ -794,6 +1182,7 @@ export class ExcessCaptureRefundsService {
         settlementAmount: null,
         settlementCurrency: null,
         refundByTransactionId: true,
+        sandboxSubjectId: attempt.buyerId ?? null,
       },
     };
   }
