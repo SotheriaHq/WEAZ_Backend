@@ -394,6 +394,13 @@ export class AdminFinanceController {
     return this.financeService.getWebhookReceiptHealth();
   }
 
+  @Get('checkout-stock-balance')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  getCheckoutStockBalance() {
+    return this.financeService.getCheckoutStockBalance();
+  }
+
   @Post('webhook-receipts/:id/redrive')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
   @Throttle({ default: { limit: 10, ttl: 60000 } })

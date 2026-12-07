@@ -35,6 +35,7 @@ import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.se
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { PaymentService } from 'src/payment/payment.service';
+import { readCheckoutStockBalance } from 'src/payment/checkout-stock-balance-query';
 import { assertNoPaystackDisputeForReference } from 'src/finance/brand-financial-safety';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -2409,6 +2410,14 @@ export class AdminFinanceService {
       throw new ConflictException('Payment service unavailable');
     }
     return this.paymentService.getWebhookReceiptHealth();
+  }
+
+  async getCheckoutStockBalance() {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+      await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`;
+      return readCheckoutStockBalance(tx);
+    });
   }
 
   async redriveWebhookReceipt(receiptId: string, actorId: string, req: Request) {

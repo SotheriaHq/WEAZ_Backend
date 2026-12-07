@@ -3898,6 +3898,7 @@ describe('PaymentService', () => {
           $queryRaw: jest.fn().mockResolvedValue([locked]),
           paymentCaptureEvidence: {
             createMany: jest.fn().mockResolvedValue({ count: createdCount }),
+            findUnique: jest.fn().mockResolvedValue({ id: 'evidence-2', amountMinor: 14500n, currency: 'NGN' }),
           },
           paymentEvent: { create: jest.fn().mockResolvedValue({}) },
           paymentAttempt: { update: jest.fn().mockResolvedValue(locked) },
@@ -3907,8 +3908,70 @@ describe('PaymentService', () => {
           $transaction: jest.fn((callback: (inner: unknown) => unknown) => callback(tx)),
         } as any;
         const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
-        return { tx, target };
+        const ledgerService = {
+          postExcessCaptureUnappliedReceived: jest.fn().mockResolvedValue({ id: 'ledger-tx-2' }),
+        };
+        (target as any).ledgerService = ledgerService;
+        return { tx, target, ledgerService };
       }
+
+      it('books a second capture on a paid attempt as unapplied funds owed to the buyer, once', async () => {
+        const { tx, target, ledgerService } = captureService(paidAttempt);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentCaptureEvidence.findUnique).toHaveBeenCalledWith({
+          where: {
+            provider_environment_providerTransactionId: {
+              provider: 'PAYSTACK',
+              environment: 'test',
+              providerTransactionId: 'tx-second',
+            },
+          },
+          select: { id: true, amountMinor: true, currency: true },
+        });
+        expect(ledgerService.postExcessCaptureUnappliedReceived).toHaveBeenCalledTimes(1);
+        const [, posting] = ledgerService.postExcessCaptureUnappliedReceived.mock.calls[0];
+        expect(posting).toMatchObject({
+          captureEvidenceId: 'evidence-2',
+          paymentAttemptId: 'attempt-paid-extra',
+          paymentReference: 'TH-UC-paid-extra',
+          providerTransactionId: 'tx-second',
+          currency: 'NGN',
+        });
+        expect(String(posting.totalAmount)).toBe('145');
+        expect(tx.paymentEvent.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            payload: expect.objectContaining({ liabilityLedgerTxId: 'ledger-tx-2' }),
+          }),
+        });
+        expect(tx.operationalAlert.upsert.mock.calls[0][0].create.message).toContain('owed to the buyer');
+      });
+
+      it('does not book the ledger again when the extra capture is replayed', async () => {
+        const { target, ledgerService } = captureService(paidAttempt, 0);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(ledgerService.postExcessCaptureUnappliedReceived).not.toHaveBeenCalled();
+      });
+
+      it('does not book an unresolved capture whose settled transaction is unknown', async () => {
+        const unknownSettled = { ...paidAttempt, providerTransactionId: null };
+        const { tx, target, ledgerService } = captureService(unknownSettled);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          unknownSettled, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentEvent.create).toHaveBeenCalled();
+        expect(ledgerService.postExcessCaptureUnappliedReceived).not.toHaveBeenCalled();
+        expect(tx.operationalAlert.upsert.mock.calls[0][0].create.message).toContain('not booked');
+      });
 
       it('records a second verified capture on a paid attempt for review without fulfilment', async () => {
         const { tx, target } = captureService(paidAttempt);
