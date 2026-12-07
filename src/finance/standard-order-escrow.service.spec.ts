@@ -537,6 +537,40 @@ describe('StandardOrderEscrowService', () => {
     expect(await service.autoConfirmDeliveredOrders()).toBe(0);
     expect(systemConfigService.getNumber).toHaveBeenCalledTimes(2);
   });
+  it('locks every hold by order id before any brand row when creating holds', async () => {
+    const { service, tx, brandBalanceService } = buildHarness('SPLIT');
+    const events: string[] = [];
+    const queryRaw = tx.$queryRaw.getMockImplementation();
+    tx.$queryRaw.mockImplementation(async (query: any, ...values: any[]) => {
+      const sql = Array.isArray(query) ? query.join('?') : String(query);
+      if (sql.includes('"EscrowHold" WHERE "orderId"'))
+        events.push(`hold:${values[0]}`);
+      return queryRaw(query, ...values);
+    });
+    (brandBalanceService.lockBrand as jest.Mock).mockImplementation(
+      async (_tx: unknown, brandId: string) => {
+        events.push(`brand:${brandId}`);
+      },
+    );
+    await service.ensureHoldsForPaidOrders(
+      tx,
+      [
+        makeOrder({ id: 'order_b', brandId: 'brand_2' }),
+        makeOrder({ id: 'order_a', brandId: 'brand_1' }),
+      ],
+      2000,
+      'NGN',
+    );
+    const firstBrand = events.findIndex((event) => event.startsWith('brand:'));
+    expect(events.slice(0, firstBrand)).toEqual([
+      'hold:order_a',
+      'hold:order_b',
+    ]);
+    expect(events.slice(firstBrand, firstBrand + 2)).toEqual([
+      'brand:brand_1',
+      'brand:brand_2',
+    ]);
+  });
   it('shares snapshot creation and reuses written split holds without per-order reloads', async () => {
     const { service, tx, holds, ledgerService, snapshotService } =
       buildHarness('SPLIT');

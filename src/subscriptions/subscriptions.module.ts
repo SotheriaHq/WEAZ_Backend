@@ -8,6 +8,7 @@ import { SubscriptionPaystackService } from './subscription-paystack.service';
 import { SubscriptionsController } from './subscriptions.controller';
 import { SubscriptionsService } from './subscriptions.service';
 import { AdminSubscriptionsController } from './admin-subscriptions.controller';
+import { LedgerService } from '../finance/ledger.service';
 
 @Module({
   imports: [PrismaModule, LegalModule, forwardRef(() => PaymentModule)],
@@ -17,6 +18,7 @@ import { AdminSubscriptionsController } from './admin-subscriptions.controller';
     BrandPermissionService,
     SubscriptionPaystackService,
     SubscriptionsService,
+    LedgerService,
   ],
   exports: [SubscriptionsService],
 })

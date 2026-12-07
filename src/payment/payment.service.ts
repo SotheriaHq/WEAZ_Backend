@@ -130,7 +130,7 @@ import {
 import {
   describePaystackSecretEnvKeys, hasLivePaystackSecret,
   resolvePaystackSecret as resolvePaystackSecretFromEnv,
-  assertActivePaystackOrigin, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
+  assertActivePaystackOrigin, assertSandboxActor, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
 } from 'src/common/utils/paystack-secret';
 import { resolveWebAppBaseUrl } from 'src/common/utils/web-app-url';
 import {
@@ -155,6 +155,8 @@ import {
   CaptureDisposition,
   captureEvidenceIdentity,
   classifyAdditionalCapture,
+  paystackFeesMinor,
+  providerFeeToPost,
   registerCaptureEvidence,
 } from './payment-capture-evidence';
 import {
@@ -916,6 +918,7 @@ export class PaymentService implements OnModuleInit {
         if (requestedGateway === 'PAYSTACK') {
           requirePaystackExecution('INITIALIZE');
           if (gatewayPaymentData.useSavedCard) requirePaystackExecution('SAVED_CHARGE');
+          assertSandboxActor(userId);
         }
 
         const created = await this.prisma.$transaction(async (tx) => {
@@ -3433,6 +3436,7 @@ export class PaymentService implements OnModuleInit {
           providerVerificationChannel: verification.channel,
           providerVerificationPaidAt: verification.paidAt,
           providerVerificationMessage: verification.message,
+          providerVerificationFeesMinor: verification.feesMinor,
           providerVerificationVerifiedAt: new Date().toISOString(),
           awaitingProviderConfirmation,
           providerEvidenceReview: underReview
@@ -4340,6 +4344,10 @@ export class PaymentService implements OnModuleInit {
             providerWebhookReceivedAt: new Date().toISOString(),
             providerWebhookAmount: payloadAmount,
             providerWebhookCurrency: payloadCurrency,
+            providerWebhookFeesMinor:
+              normalizedGateway === 'PAYSTACK' && nextStatus === 'PAID'
+                ? paystackFeesMinor(this.asObject(payload?.data))
+                : null,
             providerWebhookEvent: this.extractWebhookEvent(
               normalizedGateway,
               payload,
@@ -4723,6 +4731,17 @@ export class PaymentService implements OnModuleInit {
         'Paystack is only enabled for NGN payments in this phase',
       );
     }
+
+    const sandboxActor =
+      context?.buyerId ??
+      (
+        await this.prisma.paymentAttempt.findUnique({
+          where: { reference },
+          select: { buyerId: true },
+        })
+      )?.buyerId ??
+      null;
+    assertSandboxActor(sandboxActor);
 
     if (
       channel === 'CARD' &&
@@ -6007,6 +6026,31 @@ export class PaymentService implements OnModuleInit {
           disposition: 'APPLIED',
           source,
         });
+        const fee = providerFeeToPost({
+          provider: updated.provider,
+          feesMinor:
+            responseSnapshotPatch?.providerVerificationFeesMinor ??
+            responseSnapshotPatch?.providerWebhookFeesMinor,
+          captureAmount:
+            responseSnapshotPatch?.providerVerificationAmount ??
+            responseSnapshotPatch?.providerWebhookAmount ??
+            updated.amount,
+          captureCurrency:
+            responseSnapshotPatch?.providerVerificationCurrency ??
+            responseSnapshotPatch?.providerWebhookCurrency ??
+            updated.currency,
+        });
+        if (fee && this.ledgerService?.postPaymentProviderFee) {
+          await this.ledgerService.postPaymentProviderFee(tx, {
+            paymentAttemptId: updated.id,
+            paymentReference: updated.reference,
+            feeAmount: providerMinorToMajorDecimal(
+              fee.feeMinor.toString(),
+              fee.currency,
+            ),
+            currency: fee.currency,
+          });
+        }
       }
 
       await tx.order.updateMany({
@@ -9090,6 +9134,7 @@ export class PaymentService implements OnModuleInit {
     paidAt: string | null;
     message: string | null;
     authorization: PaystackAuthorizationSnapshot | null;
+    feesMinor: number | null;
   }> {
     const secret = originatingPaystackSecret(attempt.paystackMerchantId, attempt.paystackEnvironment);
     const response = await fetch(
@@ -9158,6 +9203,8 @@ export class PaymentService implements OnModuleInit {
               ? String(payload.message)
               : null,
       authorization,
+      feesMinor:
+        evidence.outcome === 'CONFIRMED' ? paystackFeesMinor(payload.data) : null,
     };
   }
 

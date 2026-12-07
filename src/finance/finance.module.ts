@@ -16,6 +16,7 @@ import { BrandBalanceService } from './brand-balance.service';
 import { RefundProviderClient } from './refund-provider.client';
 import { StandardOrderRefundsService } from './standard-order-refunds.service';
 import { LateCaptureRecoveryService } from './late-capture-recovery.service';
+import { ExcessCaptureRefundsService } from './excess-capture-refunds.service';
 import { NotificationsModule } from 'src/notifications/notifications.module';
 
 @Module({
@@ -24,6 +25,7 @@ import { NotificationsModule } from 'src/notifications/notifications.module';
     RefundProviderClient,
     StandardOrderRefundsService,
     LateCaptureRecoveryService,
+    ExcessCaptureRefundsService,
     StandardOrderEscrowService,
     BrandBalanceService,
     LedgerService,
@@ -41,6 +43,7 @@ import { NotificationsModule } from 'src/notifications/notifications.module';
     RefundProviderClient,
     StandardOrderRefundsService,
     LateCaptureRecoveryService,
+    ExcessCaptureRefundsService,
     StandardOrderEscrowService,
     BrandBalanceService,
     LedgerService,

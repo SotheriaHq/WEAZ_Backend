@@ -1,6 +1,6 @@
 import { createHmac } from 'crypto';
 import { authenticatedPaystackMerchant } from './paystack-webhook';
-import { originatingPaystackSecret, paystackExecutionEnabled, paystackMerchant, resolvePaystackSecret } from './paystack-secret';
+import { assertSandboxActor, originatingPaystackSecret, paystackExecutionEnabled, paystackMerchant, resolvePaystackSecret, sandboxActorAllowed } from './paystack-secret';
 import type { PaystackOperation } from './paystack-secret';
 
 const key = (marker: string) => ['sk', 'test', marker.repeat(40)].join('_');
@@ -60,5 +60,32 @@ describe('Paystack migration policy', () => {
     expect(authenticatedPaystackMerchant(headers,body,overlap,now)).toBe('personal');
     expect(authenticatedPaystackMerchant({...headers,'paystack-signature':'invalid'},body,overlap,now)).toBeNull();
     expect(authenticatedPaystackMerchant(headers,body,overlap,now+3600000)).toBeNull();
+  });
+});
+
+describe('Paystack sandbox actor allowlist (PAY-P07-F002)', () => {
+  const admitted = { ...sandbox, PAYSTACK_INITIALIZE_ENABLED: 'true', PAYSTACK_SAVED_CHARGE_ENABLED: 'true', PAYSTACK_SANDBOX_ACTOR_IDS: ' Actor-A , actor-b ' };
+  it('admits a listed actor on SIT regardless of case and spacing', () => {
+    expect(sandboxActorAllowed('actor-a', admitted)).toBe(true);
+    expect(sandboxActorAllowed('ACTOR-B', admitted)).toBe(true);
+    expect(() => assertSandboxActor('actor-a', admitted)).not.toThrow();
+  });
+  it('refuses any other actor on SIT with the suspension message', () => {
+    expect(sandboxActorAllowed('actor-c', admitted)).toBe(false);
+    expect(() => assertSandboxActor('actor-c', admitted)).toThrow('Paystack operation is suspended.');
+    for (const actor of [null, undefined, '', '   ']) expect(() => assertSandboxActor(actor, admitted)).toThrow('Paystack operation is suspended.');
+  });
+  it('refuses every actor on SIT when the list is empty or missing', () => {
+    expect(() => assertSandboxActor('actor-a', { ...admitted, PAYSTACK_SANDBOX_ACTOR_IDS: '' })).toThrow('Paystack operation is suspended.');
+    expect(() => assertSandboxActor('actor-a', { ...admitted, PAYSTACK_SANDBOX_ACTOR_IDS: ' , ' })).toThrow('Paystack operation is suspended.');
+    const { PAYSTACK_SANDBOX_ACTOR_IDS: _unused, ...withoutList } = admitted;
+    expect(() => assertSandboxActor('actor-a', withoutList)).toThrow('Paystack operation is suspended.');
+  });
+  it('does not restrict actors outside the SIT deployment', () => {
+    for (const deployment of ['production', '', undefined]) {
+      const env = { ...admitted, PAYSTACK_DEPLOYMENT: deployment, PAYSTACK_SANDBOX_ACTOR_IDS: '' };
+      expect(sandboxActorAllowed('anyone', env)).toBe(true);
+      expect(() => assertSandboxActor('anyone', env)).not.toThrow();
+    }
   });
 });

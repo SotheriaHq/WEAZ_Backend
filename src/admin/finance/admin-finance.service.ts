@@ -34,6 +34,7 @@ import {
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
+import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.service';
 import { PaymentService } from 'src/payment/payment.service';
 import { readCheckoutStockBalance } from 'src/payment/checkout-stock-balance-query';
 import { assertNoPaystackDisputeForReference } from 'src/finance/brand-financial-safety';
@@ -98,7 +99,51 @@ export class AdminFinanceService {
     @Optional()
     private readonly lateCaptureRecovery?: LateCaptureRecoveryService,
     @Optional() private readonly paymentService?: PaymentService,
+    @Optional()
+    private readonly excessCaptureRefunds?: ExcessCaptureRefundsService,
   ) {}
+
+  private requireExcessCaptureRefunds() {
+    if (!this.excessCaptureRefunds) {
+      throw new ConflictException('Additional capture refund service unavailable');
+    }
+    return this.excessCaptureRefunds;
+  }
+
+  listAdditionalCaptures(params?: { status?: string; take?: number }) {
+    return this.requireExcessCaptureRefunds().list(params);
+  }
+
+  getAdditionalCapture(id: string) {
+    return this.requireExcessCaptureRefunds().detail(id);
+  }
+
+  refundAdditionalCapture(
+    id: string,
+    actorId: string,
+    req: Request,
+    dto?: { reason?: string; expectedReference?: string },
+  ) {
+    return this.requireExcessCaptureRefunds().requestRefund(id, actorId, req, dto);
+  }
+
+  pollAdditionalCaptureRefund(id: string, actorId: string) {
+    return this.requireExcessCaptureRefunds().pollRefund(id, actorId);
+  }
+
+  reconcileAdditionalCaptureRefund(
+    id: string,
+    providerRefundId: string,
+    actorId: string,
+    req: Request,
+  ) {
+    return this.requireExcessCaptureRefunds().reconcile(
+      id,
+      providerRefundId,
+      actorId,
+      req,
+    );
+  }
 
   async repairCustomOrderSettlements(
     actorId: string,

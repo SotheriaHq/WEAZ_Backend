@@ -124,11 +124,6 @@ export class StandardOrderEscrowService {
         calculations,
         tx,
       );
-    for (const brandId of [
-      ...new Set(orders.map((order) => order.brandId)),
-    ].sort()) {
-      await this.brandBalance.lockBrand(tx, brandId);
-    }
     for (const [index, order] of orders.entries()) {
       const snapshot = snapshots[index];
       await tx.escrowHold.createMany({
@@ -151,7 +146,22 @@ export class StandardOrderEscrowService {
           status: EscrowHoldStatus.HELD,
         },
       });
+    }
+    const ordered = orders
+      .map((order, index) => ({ order, snapshot: snapshots[index] }))
+      .sort((left, right) => left.order.id.localeCompare(right.order.id));
+    const holds = new Map<string, EscrowHold>();
+    for (const { order } of ordered) {
       const hold = await this.lockHoldByOrderId(tx, order.id);
+      if (hold) holds.set(order.id, hold);
+    }
+    for (const brandId of [
+      ...new Set(orders.map((order) => order.brandId)),
+    ].sort()) {
+      await this.brandBalance.lockBrand(tx, brandId);
+    }
+    for (const { order, snapshot } of ordered) {
+      const hold = holds.get(order.id);
       if (!hold) continue;
 
       await this.ledgerService.postStandardOrderPaymentReceived(tx, hold);

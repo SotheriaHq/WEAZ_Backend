@@ -62,6 +62,20 @@ export function requirePaystackExecution(operation: PaystackOperation): void {
   paystackMerchant();
 }
 
+export function sandboxActorAllowed(actorId: string | null | undefined, env: Environment = process.env): boolean {
+  if (env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() !== 'sit') return true;
+  const allowed = String(env.PAYSTACK_SANDBOX_ACTOR_IDS ?? '')
+    .split(',')
+    .map(id => id.trim().toLowerCase())
+    .filter(Boolean);
+  const actor = String(actorId ?? '').trim().toLowerCase();
+  return actor.length > 0 && allowed.includes(actor);
+}
+
+export function assertSandboxActor(actorId: string | null | undefined, env: Environment = process.env): void {
+  if (!sandboxActorAllowed(actorId, env)) throw new Error('Paystack operation is suspended.');
+}
+
 export type PaystackOrigin = { paystackMerchantId?: string | null; paystackEnvironment?: string | null };
 
 export function assertActivePaystackOrigin(origin: PaystackOrigin): void {

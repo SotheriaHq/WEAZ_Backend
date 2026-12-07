@@ -170,3 +170,217 @@ describe('LedgerService posting invariants', () => {
     expect(tx.$executeRaw).not.toHaveBeenCalled();
   });
 });
+
+describe('LedgerService payout cycles', () => {
+  const payout = {
+    id: 'payout_1',
+    brandId: 'brand_1',
+    amount: new Prisma.Decimal('5000.00'),
+    currency: 'NGN',
+  };
+  let posted: Array<{ type: string; idempotencyKey: string; lines: any[] }>;
+  let tx: any;
+  let service: LedgerService;
+
+  beforeEach(() => {
+    posted = [];
+    tx = {
+      ledgerTransaction: {
+        findMany: jest.fn().mockImplementation(async () =>
+          posted.map((row, index) => ({
+            id: `tx_${index}`,
+            type: row.type,
+            idempotencyKey: row.idempotencyKey,
+          })),
+        ),
+      },
+    };
+    service = new LedgerService({} as any);
+    jest
+      .spyOn(service, 'postTransaction')
+      .mockImplementation(async (_tx: any, params: any) => {
+        const existing = posted.find(
+          (row) => row.idempotencyKey === params.idempotencyKey,
+        );
+        if (existing) return existing as any;
+        const row = {
+          type: params.type,
+          idempotencyKey: params.idempotencyKey,
+          lines: params.lines,
+        };
+        posted.push(row);
+        return row as any;
+      });
+  });
+
+  it('restores the brand wallet exactly once per reversed disbursement', async () => {
+    await service.postPayoutDisbursed(tx, payout);
+    await service.postPayoutDisbursed(tx, payout);
+    await service.postPayoutReversed(tx, payout);
+    await service.postPayoutReversed(tx, payout);
+
+    expect(posted.map((row) => row.idempotencyKey)).toEqual([
+      'ledger:payout:payout_1:paid',
+      'ledger:payout:payout_1:reversed:1',
+    ]);
+    const reversal = posted[1];
+    expect(reversal.type).toBe('REVERSAL');
+    expect(reversal.lines).toEqual([
+      expect.objectContaining({
+        code: 'SYSTEM:BANK_SETTLEMENT',
+        direction: 'DEBIT',
+        amount: payout.amount,
+      }),
+      expect.objectContaining({
+        code: 'BRAND_WALLET:brand_1',
+        direction: 'CREDIT',
+        amount: payout.amount,
+      }),
+    ]);
+  });
+
+  it('does not post a reversal when nothing was disbursed', async () => {
+    await expect(service.postPayoutReversed(tx, payout)).resolves.toBeNull();
+    expect(posted).toHaveLength(0);
+  });
+
+  it('opens a new disbursement cycle after a reversal is re-paid', async () => {
+    await service.postPayoutDisbursed(tx, payout);
+    await service.postPayoutReversed(tx, payout);
+    await service.postPayoutDisbursed(tx, payout);
+    await service.postPayoutDisbursed(tx, payout);
+    await service.postPayoutReversed(tx, payout);
+
+    expect(posted.map((row) => row.idempotencyKey)).toEqual([
+      'ledger:payout:payout_1:paid',
+      'ledger:payout:payout_1:reversed:1',
+      'ledger:payout:payout_1:paid:2',
+      'ledger:payout:payout_1:reversed:2',
+    ]);
+  });
+});
+
+describe('LedgerService subscription and provider fee recognition', () => {
+  let posted: any[];
+  let tx: any;
+  let service: LedgerService;
+  const capture = {
+    captureId: 'capture_1',
+    subscriptionId: 'sub_1',
+    paymentReference: 'SUB-REF-1',
+    totalAmount: new Prisma.Decimal('15000.00'),
+    currency: 'NGN',
+  };
+
+  beforeEach(() => {
+    posted = [];
+    tx = {
+      ledgerTransaction: {
+        findUnique: jest.fn().mockImplementation(async ({ where }: any) => {
+          const row = posted.find(
+            (item) => item.idempotencyKey === where.idempotencyKey,
+          );
+          return row ? { metadata: row.metadata } : null;
+        }),
+      },
+    };
+    service = new LedgerService({} as any);
+    jest
+      .spyOn(service, 'postTransaction')
+      .mockImplementation(async (_tx: any, params: any) => {
+        const existing = posted.find(
+          (row) => row.idempotencyKey === params.idempotencyKey,
+        );
+        if (existing) return existing;
+        posted.push(params);
+        return params;
+      });
+  });
+
+  const balanced = (row: any) => {
+    const debit = row.lines
+      .filter((line: any) => line.direction === 'DEBIT')
+      .reduce((sum: Prisma.Decimal, line: any) => sum.plus(line.amount), new Prisma.Decimal(0));
+    const credit = row.lines
+      .filter((line: any) => line.direction === 'CREDIT')
+      .reduce((sum: Prisma.Decimal, line: any) => sum.plus(line.amount), new Prisma.Decimal(0));
+    return debit.equals(credit) && debit.equals(row.totalAmount);
+  };
+
+  it('recognises an applied subscription capture as revenue once', async () => {
+    await service.postSubscriptionCaptureReceived(tx, { ...capture, bucket: 'REVENUE' });
+    await service.postSubscriptionCaptureReceived(tx, { ...capture, bucket: 'REVENUE' });
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0].idempotencyKey).toBe('ledger:subscription-capture:capture_1:received');
+    expect(posted[0].lines).toEqual([
+      expect.objectContaining({ code: 'SYSTEM:GATEWAY_RECEIVABLES', direction: 'DEBIT' }),
+      expect.objectContaining({ code: 'SYSTEM:SUBSCRIPTION_REVENUE', type: 'REVENUE', direction: 'CREDIT' }),
+    ]);
+    expect(balanced(posted[0])).toBe(true);
+  });
+
+  it('holds a capture that needs compensation as unapplied customer funds', async () => {
+    await service.postSubscriptionCaptureReceived(tx, { ...capture, bucket: 'UNAPPLIED' });
+
+    expect(posted[0].lines[1]).toEqual(
+      expect.objectContaining({ code: 'SYSTEM:UNAPPLIED_CUSTOMER_FUNDS', direction: 'CREDIT' }),
+    );
+    expect(posted[0].metadata.accountingBucket).toBe('UNAPPLIED_CUSTOMER_FUNDS');
+  });
+
+  it('reverses the bucket the capture was booked to when it is refunded, once', async () => {
+    await service.postSubscriptionCaptureReceived(tx, { ...capture, bucket: 'UNAPPLIED' });
+    await service.postSubscriptionCaptureRefunded(tx, capture);
+    await service.postSubscriptionCaptureRefunded(tx, capture);
+
+    expect(posted.map((row) => row.idempotencyKey)).toEqual([
+      'ledger:subscription-capture:capture_1:received',
+      'ledger:subscription-capture:capture_1:refunded',
+    ]);
+    expect(posted[1].lines).toEqual([
+      expect.objectContaining({ code: 'SYSTEM:UNAPPLIED_CUSTOMER_FUNDS', direction: 'DEBIT' }),
+      expect.objectContaining({ code: 'SYSTEM:GATEWAY_RECEIVABLES', direction: 'CREDIT' }),
+    ]);
+    expect(balanced(posted[1])).toBe(true);
+  });
+
+  it('reverses revenue for a refunded applied capture', async () => {
+    await service.postSubscriptionCaptureReceived(tx, { ...capture, bucket: 'REVENUE' });
+    await service.postSubscriptionCaptureRefunded(tx, capture);
+
+    expect(posted[1].lines[0]).toEqual(
+      expect.objectContaining({ code: 'SYSTEM:SUBSCRIPTION_REVENUE', direction: 'DEBIT' }),
+    );
+  });
+
+  it('posts no refund for a capture that was never recognised', async () => {
+    await expect(service.postSubscriptionCaptureRefunded(tx, capture)).resolves.toBeNull();
+    expect(posted).toHaveLength(0);
+  });
+
+  it('books a provider fee as an expense against gateway receivables once per attempt', async () => {
+    const fee = {
+      paymentAttemptId: 'attempt_1',
+      paymentReference: 'TH-1',
+      feeAmount: new Prisma.Decimal('150.50'),
+      currency: 'NGN',
+    };
+    await service.postPaymentProviderFee(tx, fee);
+    await service.postPaymentProviderFee(tx, fee);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toEqual(
+      expect.objectContaining({
+        idempotencyKey: 'ledger:payment-fee:attempt_1',
+        type: 'PROVIDER_FEE',
+        referenceType: 'PaymentAttempt',
+      }),
+    );
+    expect(posted[0].lines).toEqual([
+      expect.objectContaining({ code: 'SYSTEM:PAYMENT_PROCESSING_FEES', type: 'EXPENSE', direction: 'DEBIT' }),
+      expect.objectContaining({ code: 'SYSTEM:GATEWAY_RECEIVABLES', direction: 'CREDIT' }),
+    ]);
+    expect(balanced(posted[0])).toBe(true);
+  });
+});

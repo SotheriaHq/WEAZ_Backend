@@ -39,6 +39,7 @@ export type RefundCapture = {
   currency: string;
   settlementAmount: Prisma.Decimal | null;
   settlementCurrency: string | null;
+  refundByTransactionId?: boolean;
 };
 
 export type RefundTarget = { amount: Prisma.Decimal; currency: string };
@@ -126,6 +127,8 @@ export class RefundProviderClient {
   }
 
   async verifyCapture(capture: RefundCapture): Promise<void> {
+    if (capture.refundByTransactionId)
+      return this.verifyTransactionById(capture);
     const gateway = this.gateway(capture.provider);
     const secret = this.secret(gateway, capture.providerMode, capture);
     const url =
@@ -162,6 +165,44 @@ export class RefundProviderClient {
       );
   }
 
+  async verifyTransactionById(capture: RefundCapture): Promise<void> {
+    const gateway = this.gateway(capture.provider);
+    if (gateway !== 'PAYSTACK')
+      throw new RefundProviderError('REFUND_UNSUPPORTED_PROVIDER', true);
+    const transactionId = this.paystackTransactionId(capture);
+    const secret = this.secret(gateway, capture.providerMode, capture);
+    const { ok, payload } = await this.request(
+      `${this.baseUrls.PAYSTACK}/transaction/${encodeURIComponent(transactionId)}`,
+      secret,
+    ).catch(() => {
+      throw new RefundProviderError(
+        'REFUND_CAPTURE_VERIFICATION_UNAVAILABLE',
+        true,
+      );
+    });
+    if (!ok)
+      throw new RefundProviderError(
+        'REFUND_CAPTURE_VERIFICATION_UNAVAILABLE',
+        true,
+      );
+    const data = object(payload.data);
+    const charged = this.chargedAmount(capture);
+    const amount = this.money(data.amount, true);
+    if (
+      payload.status !== true ||
+      text(data.status).toLowerCase() !== 'success' ||
+      text(data.id) !== transactionId ||
+      text(data.reference) !== capture.reference ||
+      text(data.currency).toUpperCase() !== charged.currency ||
+      !amount ||
+      !amount.equals(charged.amount)
+    )
+      throw new RefundProviderError(
+        'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH',
+        true,
+      );
+  }
+
   async submit(
     capture: RefundCapture,
     target: RefundTarget,
@@ -180,7 +221,9 @@ export class RefundProviderClient {
     const body =
       gateway === 'PAYSTACK'
         ? {
-            transaction: capture.reference,
+            transaction: capture.refundByTransactionId
+              ? this.paystackTransactionId(capture)
+              : capture.reference,
             amount: target.amount.times(100).toNumber(),
             currency: target.currency,
             merchant_note: note,
@@ -293,6 +336,16 @@ export class RefundProviderClient {
     target: RefundTarget,
     refund: ProviderRefund,
   ): boolean {
+    if (capture.refundByTransactionId) {
+      return (
+        Boolean(capture.providerTransactionId) &&
+        refund.transactionId === capture.providerTransactionId &&
+        (!refund.transactionReference ||
+          refund.transactionReference === capture.reference) &&
+        refund.currency === target.currency &&
+        refund.amount.equals(target.amount)
+      );
+    }
     const sameTransaction =
       (!refund.transactionReference ||
         refund.transactionReference === capture.reference) &&
@@ -410,6 +463,16 @@ export class RefundProviderClient {
       transactionId,
       note: text(data.merchant_note ?? data.comments ?? data.comment),
     };
+  }
+
+  private paystackTransactionId(capture: RefundCapture): string {
+    const id = capture.providerTransactionId;
+    if (!id || !/^\d+$/.test(id))
+      throw new RefundProviderError(
+        'REFUND_PROVIDER_TRANSACTION_ID_MISSING',
+        true,
+      );
+    return id;
   }
 
   private flutterwaveTransaction(capture: RefundCapture): string {

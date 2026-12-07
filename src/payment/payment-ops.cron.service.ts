@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
+import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.service';
 import { PaymentService } from './payment.service';
 import { PaymentRuntimeHealthService } from './payment-runtime-health.service';
 
@@ -13,6 +14,8 @@ export class PaymentOpsCronService {
     private readonly paymentRuntimeHealthService: PaymentRuntimeHealthService,
     @Optional()
     private readonly lateCaptureRecovery?: LateCaptureRecoveryService,
+    @Optional()
+    private readonly excessCaptureRefunds?: ExcessCaptureRefundsService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
@@ -27,6 +30,9 @@ export class PaymentOpsCronService {
       );
       const refundPollResult = this.lateCaptureRecovery
         ? await this.lateCaptureRecovery.processPendingRefunds()
+        : null;
+      const additionalRefundResult = this.excessCaptureRefunds
+        ? await this.excessCaptureRefunds.processPending()
         : null;
 
       if (
@@ -48,6 +54,8 @@ export class PaymentOpsCronService {
           failed: result.failed.length,
           lateRefundPolled: refundPollResult?.scanned ?? 0,
           lateRefundSettled: refundPollResult?.settled ?? 0,
+          additionalRefundPolled: additionalRefundResult?.scanned ?? 0,
+          additionalRefundSettled: additionalRefundResult?.settled ?? 0,
         },
       );
     } catch (error) {

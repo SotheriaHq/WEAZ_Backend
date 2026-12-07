@@ -8,11 +8,13 @@ import {
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
+  AdminAuditAction,
   NotificationType,
   PaymentStatus,
   Prisma,
   StandardOrderRefund,
 } from '@prisma/client';
+import type { Request } from 'express';
 import { randomUUID } from 'node:crypto';
 import { v5 as uuidv5 } from 'uuid';
 import {
@@ -338,7 +340,7 @@ export class StandardOrderRefundsService {
     try {
       found = await this.provider.findByNote(
         row.capture,
-        [this.note(row), this.legacyNote(row)],
+        this.notes(row),
         row.createdAt,
       );
     } catch {
@@ -898,8 +900,115 @@ export class StandardOrderRefundsService {
     return { amount: row.amount, currency: row.currency };
   }
 
-  private note(row: { id: string }) {
-    return `ARU standard refund ${row.id}`;
+  private note(row: { id: string; submissionGeneration?: number | null }) {
+    const generation = Number(row.submissionGeneration ?? 0);
+    return generation > 0
+      ? `ARU standard refund ${row.id} #${generation}`
+      : `ARU standard refund ${row.id}`;
+  }
+
+  private notes(row: { id: string; submissionGeneration?: number | null }) {
+    return Number(row.submissionGeneration ?? 0) > 0
+      ? [this.note(row)]
+      : [this.note(row), this.legacyNote(row)];
+  }
+
+  async resubmit(refundId: string, actorId: string, req?: Request) {
+    const row = await this.load(refundId);
+    if (row.status !== 'NEEDS_ATTENTION' || !row.providerRefundId || row.leaseToken)
+      throw new ConflictException('REFUND_NOT_RESUBMITTABLE');
+    const failedProviderRefundId = row.providerRefundId;
+    let refund: ProviderRefund;
+    try {
+      refund = await this.provider.fetch(row.capture, failedProviderRefundId);
+    } catch {
+      throw new ConflictException('REFUND_PROVIDER_STATUS_UNAVAILABLE');
+    }
+    if (!this.provider.matches(row.capture, this.target(row), refund))
+      throw new ConflictException('REFUND_PROVIDER_RECONCILIATION_MISMATCH');
+    if (refund.state !== 'FAILED')
+      throw new ConflictException(`REFUND_PROVIDER_NOT_FAILED_${refund.state}`);
+    return withSecurityTransaction(
+      this.prisma,
+      async (tx) => {
+        await this.lockParents(tx, refundId);
+        const [current] = await tx.$queryRaw<
+          Array<{
+            status: string;
+            providerRefundId: string | null;
+            leaseToken: string | null;
+            submissionGeneration: number;
+          }>
+        >`SELECT status, "providerRefundId", "leaseToken", "submissionGeneration" FROM "StandardOrderRefund" WHERE id=${refundId}::uuid FOR UPDATE`;
+        if (
+          !current ||
+          current.status !== 'NEEDS_ATTENTION' ||
+          current.providerRefundId !== failedProviderRefundId ||
+          current.leaseToken
+        )
+          throw new ConflictException('REFUND_RECONCILIATION_STATE_CHANGED');
+        const generation = Number(current.submissionGeneration) + 1;
+        const updated = await tx.standardOrderRefund.update({
+          where: { id: refundId },
+          data: {
+            status: 'REQUESTED',
+            providerRefundId: null,
+            submissionGeneration: generation,
+            attempts: 0,
+            lastError: null,
+            lockedAt: null,
+            nextAttemptAt: new Date(),
+          },
+          select: {
+            id: true,
+            status: true,
+            providerRefundId: true,
+            submissionGeneration: true,
+          },
+        });
+        await tx.paymentEvent.create({
+          data: {
+            paymentAttemptId: row.paymentAttemptId,
+            type: 'STANDARD_ORDER_REFUND_RESUBMITTED',
+            source: 'standard-order-refunds',
+            payload: {
+              refundId,
+              orderId: row.orderId,
+              failedProviderRefundId,
+              providerStatus: refund.rawStatus,
+              submissionGeneration: generation,
+              actorId,
+            },
+          },
+        });
+        await tx.adminAuditLog.create({
+          data: {
+            id: randomUUID(),
+            actorUserId: actorId,
+            action: 'ADMIN_ORDER_REFUND_RESUBMIT' as AdminAuditAction,
+            targetType: 'StandardOrderRefund',
+            targetId: refundId,
+            previousState: {
+              status: 'NEEDS_ATTENTION',
+              providerRefundId: failedProviderRefundId,
+              submissionGeneration: generation - 1,
+            },
+            newState: {
+              status: 'REQUESTED',
+              submissionGeneration: generation,
+            },
+            ipAddress: req?.socket?.remoteAddress ?? null,
+            userAgent: (req?.headers?.['user-agent'] as string) ?? null,
+          },
+        });
+        await tx.operationalAlert.updateMany({
+          where: { dedupeKey: `standard-refund:${refundId}:attention` },
+          data: { status: 'RESOLVED', resolvedAt: new Date(), resolvedBy: actorId },
+        });
+        return updated;
+      },
+      { timeout: 15000 },
+    );
   }
 
   private legacyNote(row: { id: string }) {

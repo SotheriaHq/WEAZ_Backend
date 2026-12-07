@@ -57,6 +57,12 @@ export class LateCaptureRefundDto {
   expectedReference?: string;
 }
 
+export class AdditionalCaptureReconcileDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{1,64}$/)
+  providerRefundId!: string;
+}
+
 export class LateCaptureReconcileDto {
   @IsOptional()
   @IsString()

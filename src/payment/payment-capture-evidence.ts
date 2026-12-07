@@ -30,6 +30,30 @@ export function captureMinorUnits(
   }
 }
 
+export function paystackFeesMinor(data: unknown): number | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const raw = (data as Record<string, unknown>).fees;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const fees = Number(raw);
+  return Number.isSafeInteger(fees) && fees >= 0 ? fees : null;
+}
+
+export function providerFeeToPost(input: {
+  provider: string | null | undefined;
+  feesMinor: unknown;
+  captureAmount: Prisma.Decimal | number | string | null | undefined;
+  captureCurrency: string | null | undefined;
+}): { feeMinor: bigint; currency: string } | null {
+  if (String(input.provider ?? '').toUpperCase() !== 'PAYSTACK') return null;
+  const fee = Number(input.feesMinor);
+  if (!Number.isSafeInteger(fee) || fee <= 0) return null;
+  const currency = String(input.captureCurrency ?? '').trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) return null;
+  const captureMinor = captureMinorUnits(input.captureAmount, currency);
+  if (captureMinor === null || BigInt(fee) >= captureMinor) return null;
+  return { feeMinor: BigInt(fee), currency };
+}
+
 export function classifyAdditionalCapture(input: {
   attemptStatus: string;
   alreadyLateCaptured: boolean;
