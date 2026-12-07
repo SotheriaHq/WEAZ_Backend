@@ -92,10 +92,6 @@ export class MessagingSideEffectsService {
     }
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (!(await this.access.canReadThread(row.recipientId, row.threadId))) {
-        await this.prisma.messageNotificationOutbox.updateMany({ where: ownership, data: { status: MessageOutboxStatus.COMPLETED, processedAt: new Date(), lastError: 'ACCESS_REVOKED', processingLeaseToken: null, processingLeaseUntil: null } });
-        return;
-      }
       const payload = this.asRecord(row.payloadJson);
       await Promise.race([
         this.notificationsQueue.enqueueFanout({
