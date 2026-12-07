@@ -153,6 +153,7 @@ import { CHECKOUT_OFFER_SELECT, isOfferedForCheckout } from './checkout-offer-ru
 import { findStrandedCheckoutReservations, planStrandedReservationRecovery } from './checkout-reservation-recovery';
 import {
   CaptureDisposition,
+  captureEvidenceIdentity,
   classifyAdditionalCapture,
   registerCaptureEvidence,
 } from './payment-capture-evidence';
@@ -12028,6 +12029,10 @@ export class PaymentService implements OnModuleInit {
       correlationId: string;
     },
   ): Promise<void> {
+    const liabilityLedgerTxId =
+      capture.disposition === 'EXCESS_REVIEW'
+        ? await this.postExcessCaptureLiability(tx, attempt, capture.providerTransactionId)
+        : null;
     await tx.paymentEvent.create({
       data: {
         paymentAttemptId: attempt.id,
@@ -12045,9 +12050,13 @@ export class PaymentService implements OnModuleInit {
           providerTransactionId: capture.providerTransactionId,
           amount: capture.amount,
           currency: capture.currency,
+          liabilityLedgerTxId,
         } as Prisma.InputJsonValue,
       },
     });
+    const bookedCopy = liabilityLedgerTxId
+      ? 'It is booked as unapplied customer funds owed to the buyer; refund or reconcile it.'
+      : 'It was not booked to the ledger; reconcile it manually.';
     const dedupeKey = `payment-additional-capture:${capture.providerTransactionId ?? attempt.id}`;
     await (tx as any).operationalAlert?.upsert?.({
       where: { dedupeKey },
@@ -12056,7 +12065,7 @@ export class PaymentService implements OnModuleInit {
         severity: 'CRITICAL',
         event: 'PAYMENT_ADDITIONAL_CAPTURE',
         title: 'Additional provider capture needs finance review',
-        message: `${attempt.provider} confirmed another capture (${capture.currency ?? attempt.currency} ${capture.amount ?? 'unknown'}) for ${attempt.reference}, which is already ${attempt.status === 'PAID' ? 'paid' : 'flagged as a late capture'}. It was recorded without fulfilment; refund or reconcile it manually.`,
+        message: `${attempt.provider} confirmed another capture (${capture.currency ?? attempt.currency} ${capture.amount ?? 'unknown'}) for ${attempt.reference}, which is already ${attempt.status === 'PAID' ? 'paid' : 'flagged as a late capture'}. It was recorded without fulfilment. ${bookedCopy}`,
         userId: attempt.buyerId,
         entityType: 'PaymentAttempt',
         entityId: attempt.id,
@@ -12068,6 +12077,7 @@ export class PaymentService implements OnModuleInit {
           settledTransactionId: capture.settledTransactionId,
           providerTransactionId: capture.providerTransactionId,
           discoverySource: capture.discoverySource,
+          liabilityLedgerTxId,
         } as Prisma.InputJsonValue,
       },
       update: {
@@ -12075,6 +12085,36 @@ export class PaymentService implements OnModuleInit {
         occurrenceCount: { increment: 1 },
       },
     });
+  }
+
+  private async postExcessCaptureLiability(
+    tx: Prisma.TransactionClient,
+    attempt: NonNullable<PaymentAttemptRecord>,
+    providerTransactionId: string | null,
+  ): Promise<string | null> {
+    if (!this.ledgerService) return null;
+    const identity = captureEvidenceIdentity(attempt, providerTransactionId);
+    if (!identity) return null;
+    const evidence = await tx.paymentCaptureEvidence.findUnique({
+      where: { provider_environment_providerTransactionId: identity },
+      select: { id: true, amountMinor: true, currency: true },
+    });
+    if (
+      !evidence ||
+      evidence.amountMinor <= 0n ||
+      evidence.amountMinor > BigInt(Number.MAX_SAFE_INTEGER)
+    ) {
+      return null;
+    }
+    const ledgerTx = await this.ledgerService.postExcessCaptureUnappliedReceived(tx, {
+      captureEvidenceId: evidence.id,
+      paymentAttemptId: attempt.id,
+      paymentReference: attempt.reference,
+      providerTransactionId: identity.providerTransactionId,
+      totalAmount: providerMinorToMajorDecimal(evidence.amountMinor.toString(), evidence.currency),
+      currency: evidence.currency,
+    });
+    return ledgerTx?.id ?? null;
   }
 
   private async recordLatePaymentOnTerminalAttempt(

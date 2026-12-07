@@ -154,6 +154,7 @@ export class CustomOrdersPaymentsService {
       nextStatus === 'PAID' ? { ownerId: order.brandOwnerId } : null;
 
     const transitionResult = await this.prisma.$transaction(async (tx) => {
+      const lockedAttempt = await lockPaymentAttempt(tx, dto.reference);
       const [currentOrder] = await tx.$queryRaw<
         Array<{
           status: CustomOrderStatus;
@@ -166,7 +167,6 @@ export class CustomOrdersPaymentsService {
       if (!currentOrder) {
         throw new NotFoundException('Custom order not found');
       }
-      const lockedAttempt = await lockPaymentAttempt(tx, dto.reference);
 
       if (
         !lockedAttempt ||
@@ -775,15 +775,8 @@ export class CustomOrdersPaymentsService {
   }
 
   private async ensurePaidCustomOrderSettlement(reference: string) {
-    const preview = await this.prisma.paymentAttempt.findUnique({
-      where: { reference },
-      select: { customOrderId: true },
-    });
     let unclaimedCapture: PaymentAttempt | null = null;
     const reconciliation = await this.prisma.$transaction(async (tx) => {
-      if (preview?.customOrderId) {
-        await tx.$queryRaw`SELECT id FROM "CustomOrder" WHERE id = ${preview.customOrderId}::uuid FOR UPDATE`;
-      }
       const attempt = await lockPaymentAttempt(tx, reference);
 
       if (!attempt || attempt.status !== 'PAID') {
@@ -880,6 +873,12 @@ export class CustomOrdersPaymentsService {
         return null;
       }
 
+      const queueBrand = await tx.customOrder.findUnique({
+        where: { id: resolvedCustomOrderId },
+        select: { brandId: true },
+      });
+      if (queueBrand) await this.queue.lockBrand(tx, queueBrand.brandId);
+
       const claim = await this.claimCustomOrderCapture(
         tx,
         attempt,
@@ -924,12 +923,6 @@ export class CustomOrdersPaymentsService {
         where: { id: resolvedCustomOrderId, paymentReference: null },
         data: { paymentReference: attempt.reference },
       });
-
-      const queueBrand = await tx.customOrder.findUnique({
-        where: { id: resolvedCustomOrderId },
-        select: { brandId: true },
-      });
-      if (queueBrand) await this.queue.lockBrand(tx, queueBrand.brandId);
 
       const order = await loadCustomPaymentOrder(
         tx,

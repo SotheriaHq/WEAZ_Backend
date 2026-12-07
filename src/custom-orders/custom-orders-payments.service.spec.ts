@@ -392,7 +392,10 @@ describe('CustomOrdersPaymentsService', () => {
         CustomOrderFinanceSyncService,
         {
           provide: CustomOrderQueueService,
-          useValue: { admitPaid: jest.fn().mockResolvedValue(undefined) },
+          useValue: {
+            admitPaid: jest.fn().mockResolvedValue(undefined),
+            lockBrand: jest.fn().mockResolvedValue(new Date('2026-12-07T09:00:00.000Z')),
+          },
         },
         { provide: PrismaService, useValue: prisma },
         { provide: PaymentService, useValue: paymentService },
@@ -665,6 +668,29 @@ describe('CustomOrdersPaymentsService', () => {
         expect.objectContaining({ providerTransactionId: 'ptx-claim' }),
         'custom-order-settlement',
       );
+    });
+
+    it('locks the payment attempt, then the brand, then the custom order during settlement', async () => {
+      const tx = claimTx({
+        claimRow: { ...pendingRow, status: 'CANCELLED_BY_BUYER_PRE_ACCEPTANCE', cancelledAt: new Date() },
+      });
+      const sequence: string[] = [];
+      const lockQuery = tx.$queryRaw;
+      tx.$queryRaw = jest.fn(async (query: any, ...values: unknown[]) => {
+        const text = Array.isArray(query) ? query.join('?') : String(query?.sql ?? query);
+        if (text.includes('FROM "PaymentAttempt" WHERE reference')) sequence.push('PaymentAttempt');
+        if (text.includes('FROM "CustomOrder" WHERE id')) sequence.push('CustomOrder');
+        return lockQuery(query, ...values);
+      });
+      const queue = (service as any).queue;
+      queue.lockBrand.mockImplementation(async () => {
+        sequence.push('Brand');
+        return new Date();
+      });
+
+      await service.reconcilePaidAttemptByReference('TH-CO-claim');
+
+      expect(sequence.slice(0, 3)).toEqual(['PaymentAttempt', 'Brand', 'CustomOrder']);
     });
 
     it('leaves a paid order that was later cancelled untouched on replay', async () => {

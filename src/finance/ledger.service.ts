@@ -770,6 +770,55 @@ export class LedgerService {
     });
   }
 
+  async postExcessCaptureUnappliedReceived(
+    tx: Prisma.TransactionClient,
+    params: {
+      captureEvidenceId: string;
+      paymentAttemptId: string;
+      paymentReference: string;
+      providerTransactionId: string;
+      totalAmount: LedgerAmount;
+      currency: string;
+    },
+  ) {
+    return this.postTransaction(tx, {
+      idempotencyKey: `ledger:excess-capture:${params.captureEvidenceId}:unapplied_received`,
+      type: LedgerTransactionType.PAYMENT_RECEIVED,
+      description: `Unapplied additional provider capture for ${params.paymentReference}`,
+      referenceType: 'PaymentCaptureEvidence',
+      referenceId: params.captureEvidenceId,
+      totalAmount: params.totalAmount,
+      currency: params.currency,
+      metadata: {
+        paymentAttemptId: params.paymentAttemptId,
+        paymentReference: params.paymentReference,
+        providerTransactionId: params.providerTransactionId,
+        accountingBucket: 'UNAPPLIED_CUSTOMER_FUNDS',
+        disposition: 'EXCESS_REVIEW',
+      } as Prisma.InputJsonValue,
+      lines: [
+        {
+          code: 'SYSTEM:GATEWAY_RECEIVABLES',
+          name: 'Gateway Receivables',
+          type: LedgerAccountType.ASSET,
+          subType: 'GATEWAY_RECEIVABLES',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.DEBIT,
+          amount: params.totalAmount,
+        },
+        {
+          code: 'SYSTEM:UNAPPLIED_CUSTOMER_FUNDS',
+          name: 'Unapplied Customer Funds Liability',
+          type: LedgerAccountType.LIABILITY,
+          subType: 'UNAPPLIED_CUSTOMER_FUNDS',
+          isSystemAccount: true,
+          direction: LedgerEntryDirection.CREDIT,
+          amount: params.totalAmount,
+        },
+      ],
+    });
+  }
+
   async postLateCaptureRefundSettled(
     tx: Prisma.TransactionClient,
     params: {

@@ -49,6 +49,21 @@ export function classifyAdditionalCapture(input: {
   return 'EXCESS_REVIEW';
 }
 
+export function captureEvidenceIdentity(
+  attempt: Pick<CaptureEvidenceAttempt, 'provider' | 'providerMode' | 'paystackEnvironment'>,
+  providerTransactionId: string | null | undefined,
+): { provider: string; environment: string; providerTransactionId: string } | null {
+  const transactionId = String(providerTransactionId ?? '').trim();
+  if (!transactionId) return null;
+  return {
+    provider: String(attempt.provider || 'UNKNOWN').trim().toUpperCase().slice(0, 20),
+    environment: String(
+      attempt.paystackEnvironment || attempt.providerMode || 'unknown',
+    ).slice(0, 10),
+    providerTransactionId: transactionId.slice(0, 64),
+  };
+}
+
 export async function registerCaptureEvidence(
   tx: Pick<Prisma.TransactionClient, 'paymentCaptureEvidence'>,
   input: {
@@ -60,8 +75,8 @@ export async function registerCaptureEvidence(
     source: string;
   },
 ): Promise<boolean> {
-  const transactionId = String(input.providerTransactionId ?? '').trim();
-  if (!transactionId || !tx.paymentCaptureEvidence?.createMany) return false;
+  const identity = captureEvidenceIdentity(input.attempt, input.providerTransactionId);
+  if (!identity || !tx.paymentCaptureEvidence?.createMany) return false;
   const currency = String(input.currency || input.attempt.currency || '')
     .trim()
     .toUpperCase();
@@ -73,17 +88,12 @@ export async function registerCaptureEvidence(
     data: [
       {
         paymentAttemptId: input.attempt.id,
-        provider: String(input.attempt.provider || 'UNKNOWN')
-          .trim()
-          .toUpperCase()
-          .slice(0, 20),
-        environment: String(
-          input.attempt.paystackEnvironment || input.attempt.providerMode || 'unknown',
-        ).slice(0, 10),
+        provider: identity.provider,
+        environment: identity.environment,
         paystackMerchantId: input.attempt.paystackMerchantId
           ? String(input.attempt.paystackMerchantId).slice(0, 64)
           : null,
-        providerTransactionId: transactionId.slice(0, 64),
+        providerTransactionId: identity.providerTransactionId,
         reference: String(input.attempt.reference).slice(0, 120),
         currency: currency.slice(0, 3),
         amountMinor,
