@@ -7361,4 +7361,5 @@ model StoreSizeChartAsset {
   file FileUpload @relation(fields: [fileUploadId], references: [id], onDelete: Restrict)
   createdAt DateTime @default(now())
   @@id([brandId, fileUploadId])
+  @@index([fileUploadId])
 }

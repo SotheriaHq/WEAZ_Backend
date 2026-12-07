@@ -6,3 +6,4 @@ CREATE TABLE "StoreSizeChartAsset" (
   CONSTRAINT "StoreSizeChartAsset_brandId_fkey" FOREIGN KEY ("brandId") REFERENCES "Brand"("_id") ON DELETE CASCADE ON UPDATE CASCADE,
   CONSTRAINT "StoreSizeChartAsset_fileUploadId_fkey" FOREIGN KEY ("fileUploadId") REFERENCES "FileUpload"("_id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
+CREATE INDEX "StoreSizeChartAsset_fileUploadId_idx" ON "StoreSizeChartAsset"("fileUploadId");

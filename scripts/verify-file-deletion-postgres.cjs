@@ -150,9 +150,10 @@ async function main() {
     );
     await variants(orphanFiles);
     const protectedFiles = await Promise.all(
-      Array.from({ length: 7 }, () => file()),
+      Array.from({ length: 8 }, (_, index) => file(index === 7 ? { fileType: 'POST_IMAGE' } : {})),
     );
     await variants(protectedFiles);
+    await prisma.storeSizeChartAsset.create({ data: { brandId, fileUploadId: protectedFiles[7].id } });
     const thread = await prisma.messageThread.create({
       data: { contextType: 'DIRECT' },
     });
@@ -265,9 +266,9 @@ async function main() {
         .sort(),
     );
     assert.equal(queued.length, 78);
-    assert.equal(await prisma.fileUpload.count(), 11);
+    assert.equal(await prisma.fileUpload.count(), 12);
     evidence.cases.push(
-      '26 unused message files use two SELECTs and one key INSERT/JOIN; all78 original/version keys queue atomically while seven reference paths, processing leases, recent files and other types are retained',
+      '26 unused message files use two SELECTs and one key INSERT/JOIN; all78 original/version keys queue atomically while eight reference paths, processing leases, recent files and other types are retained',
     );
     const foreign = await file({ fileType: 'POST_IMAGE' });
     await variants([foreign]);
@@ -312,7 +313,7 @@ async function main() {
       false,
     );
     evidence.cases.push(
-      'all seven live reference paths refuse explicit file deletion before any object is queued; internal unlink cleanup retains shared files without failure',
+      'all eight live reference paths refuse explicit file deletion before any object is queued; internal unlink cleanup retains shared files without failure',
     );
     const secondProduct = await prisma.product.create({
       data: {
@@ -613,13 +614,14 @@ async function main() {
         'MessageAttachment',
         'Post',
         'ProductMedia',
+        'StoreSizeChartAsset',
         'UserProfile',
         '_PostImages',
       ].sort(),
     );
     const indexes =
-      await prisma.$queryRaw`SELECT indexname FROM pg_indexes WHERE schemaname='public' AND indexname IN ('FileUpload_type_createdAt_id_idx','UserProfile_profileImageId_idx','UserProfile_bannerImageId_idx','Post_videoId_idx','CollectionMedia_fileUploadId_idx')`;
-    assert.equal(indexes.length, 5);
+      await prisma.$queryRaw`SELECT indexname FROM pg_indexes WHERE schemaname='public' AND indexname IN ('FileUpload_type_createdAt_id_idx','UserProfile_profileImageId_idx','UserProfile_bannerImageId_idx','Post_videoId_idx','CollectionMedia_fileUploadId_idx','StoreSizeChartAsset_fileUploadId_idx')`;
+    assert.equal(indexes.length, 6);
     assert.equal(storageCalls, 0);
     evidence.storageRequestsDuringMetadataDeletion = storageCalls;
     evidence.cases.push(
