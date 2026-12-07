@@ -3833,7 +3833,10 @@ describe('PaymentService', () => {
         const target = quoteService(standard, custom);
         const rate = target.resolveShippingCostForState('Lagos');
         const quote = await target.quoteUnifiedCheckout('buyer-1', 'Lagos');
-        const linesTotal = [...standard, ...custom].reduce((sum: number, line: any) => sum + line.lineTotal, 0);
+        const linesTotal = [...standard, ...custom].reduce<number>(
+          (sum, line) => sum + Number((line as { lineTotal: number }).lineTotal),
+          0,
+        );
 
         expect(quote.shippingBrandCount).toBe(brandCount);
         expect(quote.shippingCost).toBe(rate * brandCount);
