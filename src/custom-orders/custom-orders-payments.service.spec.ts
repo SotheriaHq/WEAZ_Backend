@@ -434,7 +434,7 @@ describe('CustomOrdersPaymentsService', () => {
     );
   });
 
-  it.each([
+  it.each<[Record<string, unknown>, string]>([
     [{ status: 'CANCELLED', paymentStatus: 'PENDING', cancelledAt: new Date() }, 'cancelled'],
     [{ status: 'ACCEPTED', paymentStatus: 'PAID', cancelledAt: null }, 'paid by another attempt'],
     [{ status: 'PENDING_PAYMENT', paymentStatus: 'PENDING', cancelledAt: null, buyerPriceSummaryJson: { grandTotal: 1500 } }, 'requoted'],
@@ -620,7 +620,7 @@ describe('CustomOrdersPaymentsService', () => {
       cancelledAt: null,
     };
 
-    it.each([
+    it.each<[string, Record<string, unknown>]>([
       [
         'cancelled before settlement',
         { claimRow: { ...pendingRow, status: 'CANCELLED_BY_BUYER_PRE_ACCEPTANCE', cancelledAt: new Date() } },
@@ -686,7 +686,7 @@ describe('CustomOrdersPaymentsService', () => {
       expect(paymentService.recordCaptureWithoutObligation).not.toHaveBeenCalled();
     });
 
-    it.each([
+    it.each<[string, Record<string, unknown>, string | undefined]>([
       ['an order still awaiting this exact amount', pendingRow, undefined],
       ['a replay of the winning capture', { ...pendingRow, status: 'ACCEPTED', paymentStatus: 'PAID' }, 'TH-CO-claim'],
     ])('settles %s', async (_label, claimRow, winnerReference) => {

@@ -3635,7 +3635,7 @@ describe('PaymentService', () => {
       responseSnapshot: {},
     };
 
-    it.each([
+    it.each<[string, Record<string, unknown>, boolean]>([
       ['still awaiting this amount', pendingCustomOrder, true],
       ['rejected by the brand', { ...pendingCustomOrder, status: 'REJECTED_BY_BRAND' }, false],
       ['already accepted', { ...pendingCustomOrder, status: 'ACCEPTED' }, false],

@@ -222,7 +222,7 @@ describe('SubscriptionsService boundary and payment invariants', () => {
     expect(prisma.brandSubscription.update).not.toHaveBeenCalled();
   });
 
-  it.each([
+  it.each<[Record<string, unknown>, string]>([
     [{ id: undefined }, 'missing transaction id'],
     [{ domain: 'live' }, 'foreign environment'],
     [{ domain: undefined }, 'missing environment'],
