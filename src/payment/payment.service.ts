@@ -19,6 +19,8 @@ import { savedPaymentMethodVersion } from './saved-payment-method-version';
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   InternalServerErrorException,
   Injectable,
   Logger,
@@ -148,6 +150,15 @@ import { LegalService } from 'src/legal/legal.service';
 import { isSellableAfterLock, lockCheckoutProducts, lockCheckoutVariants, LockedCheckoutProduct, releaseCheckoutReservations } from './checkout-inventory-query';
 import { CHECKOUT_OFFER_SELECT, isOfferedForCheckout } from './checkout-offer-rule';
 import { findStrandedCheckoutReservations, planStrandedReservationRecovery } from './checkout-reservation-recovery';
+import {
+  AWAITING_PROVIDER_STATUSES,
+  MAX_OPEN_RESERVED_CHECKOUTS_PER_BUYER,
+  checkoutHoldDeadline,
+  claimDueProviderProbes,
+  effectiveHoldDeadline,
+  isHoldDeadlineReached,
+  nextUncertainProbeAt,
+} from './payment-hold-deadline';
 import { OWNER_STANDING_SELECT, ownerRestrictsDelegates } from 'src/brands/permissions/owner-standing';
 import {
   classifyPaystackTransaction,
@@ -870,6 +881,8 @@ export class PaymentService implements OnModuleInit {
           );
         }
 
+        await this.assertBuyerReservationAllowance(userId);
+
         const validatedCardSession =
           await this.resolveCardValidationSessionForInitialize({
             paymentMethod: dto.paymentMethod,
@@ -885,7 +898,10 @@ export class PaymentService implements OnModuleInit {
           actorId: userId,
         });
         const reference = `TH-UC-${Date.now()}-${uuidv4().slice(0, 8)}`;
-        const initialAttemptExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
+        const admittedAt = new Date();
+        const initialAttemptExpiresAt = new Date(
+          admittedAt.getTime() + 30 * 60 * 1000,
+        );
         const requestedGateway = String(dto.paymentMethod);
         if (requestedGateway === 'PAYSTACK') {
           requirePaystackExecution('INITIALIZE');
@@ -1088,6 +1104,10 @@ export class PaymentService implements OnModuleInit {
               nextAction: null,
               bankAccount: null,
               expiresAt: initialAttemptExpiresAt,
+              holdDeadlineAt: checkoutHoldDeadline(
+                admittedAt,
+                initialAttemptExpiresAt,
+              ),
             },
           });
 
@@ -1258,6 +1278,11 @@ export class PaymentService implements OnModuleInit {
                 bankAccount: (gatewayResult.bankAccount ??
                   null) as unknown as Prisma.InputJsonValue,
                 expiresAt: gatewayAttemptExpiresAt,
+                holdDeadlineAt: checkoutHoldDeadline(
+                  admittedAt,
+                  initialAttemptExpiresAt,
+                  gatewayResult.expiresAt ?? null,
+                ),
               },
             });
 
@@ -1339,6 +1364,15 @@ export class PaymentService implements OnModuleInit {
       return 'CLEAR';
     }
 
+    const pendingUnlessDeadline = async (): Promise<'CLEAR' | 'PENDING'> => {
+      const now = new Date();
+      if (!isHoldDeadlineReached(now, attempt)) {
+        return 'PENDING';
+      }
+      await this.releaseHoldAtDeadline(attempt, now, 'replacement-check');
+      return 'CLEAR';
+    };
+
     let verification: Awaited<ReturnType<PaymentService['verifyPaystackAttempt']>>;
     try {
       verification = await this.verifyPaystackAttempt(attempt);
@@ -1349,7 +1383,7 @@ export class PaymentService implements OnModuleInit {
         Date.now() - createdAt > UNCERTAIN_SUBMISSION_NOT_FOUND_GRACE_MS;
       return error instanceof PaystackTransactionNotFoundError && settledLongEnough
         ? 'CLEAR'
-        : 'PENDING';
+        : pendingUnlessDeadline();
     }
     if (evidenceNeedsReview(verification.evidence?.outcome)) {
       await this.recordProviderEvidenceDiscrepancy(
@@ -1359,7 +1393,7 @@ export class PaymentService implements OnModuleInit {
         null,
         correlationId,
       );
-      return 'PENDING';
+      return pendingUnlessDeadline();
     }
     if (verification.status === 'PAID') {
       await this.applyAttemptStatus(attempt.reference, userId, 'PAID', 'verify', {
@@ -1378,7 +1412,7 @@ export class PaymentService implements OnModuleInit {
       });
       return 'PAID';
     }
-    return verification.status === 'PROCESSING' ? 'PENDING' : 'CLEAR';
+    return verification.status === 'PROCESSING' ? pendingUnlessDeadline() : 'CLEAR';
   }
 
   private replacementBlockedError(disposition: 'PAID' | 'PENDING', reference: string) {
@@ -2045,23 +2079,28 @@ export class PaymentService implements OnModuleInit {
     void _actorUserId;
     const olderThanMinutes = dto.olderThanMinutes ?? 30;
     const limit = dto.limit ?? 60;
-    const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000);
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - olderThanMinutes * 60 * 1000);
 
-    const staleAttempts = await this.prisma.paymentAttempt.findMany({
-      where: {
-        subjectType: {
-          in: [
-            PaymentSubjectType.STANDARD_ORDER,
-            PaymentSubjectType.UNIFIED_CHECKOUT,
-          ],
-        },
-        providerMode: { in: ['test', 'live'] },
-        status: { in: ['PENDING', 'REQUIRES_ACTION', 'PROCESSING'] },
-        updatedAt: { lt: cutoff },
-      },
-      orderBy: { updatedAt: 'asc' },
-      take: limit,
-    });
+    const claimedIds = await claimDueProviderProbes(
+      this.prisma,
+      now,
+      cutoff,
+      limit,
+    );
+    const claimedOrder = new Map(
+      claimedIds.map((id, index) => [id, index] as const),
+    );
+    const staleAttempts = claimedIds.length
+      ? (
+          await this.prisma.paymentAttempt.findMany({
+            where: { id: { in: claimedIds } },
+          })
+        ).sort(
+          (left, right) =>
+            (claimedOrder.get(left.id) ?? 0) - (claimedOrder.get(right.id) ?? 0),
+        )
+      : [];
 
     const result: ReconcileStalePaymentsResult = {
       scanned: staleAttempts.length,
@@ -2071,25 +2110,45 @@ export class PaymentService implements OnModuleInit {
       failed: [],
     };
 
-    const now = new Date();
-
     for (const attempt of staleAttempts) {
       const gateway = String(attempt.provider || '')
         .trim()
         .toUpperCase();
       if (gateway !== 'PAYSTACK') {
         result.skipped.push(`${attempt.reference}:unsupported-gateway`);
+        await this.scheduleProviderProbe(attempt, now);
         continue;
       }
 
+      const deadlineReached = isHoldDeadlineReached(now, attempt);
       try {
-        if (attempt.expiresAt && attempt.expiresAt <= now) {
-          const paidAtProvider = await this.resolveAttemptVerification(attempt, {
-            reference: attempt.reference,
-            gateway,
-          });
-          if (paidAtProvider.awaitingProviderConfirmation) {
-            result.skipped.push(`${attempt.reference}:awaiting-provider-confirmation`);
+        if (deadlineReached || (attempt.expiresAt && attempt.expiresAt <= now)) {
+          let paidAtProvider: Awaited<
+            ReturnType<PaymentService['resolveAttemptVerification']>
+          > | null = null;
+          try {
+            paidAtProvider = await this.resolveAttemptVerification(attempt, {
+              reference: attempt.reference,
+              gateway,
+            });
+          } catch (error) {
+            if (!deadlineReached) throw error;
+          }
+          if (!paidAtProvider || paidAtProvider.awaitingProviderConfirmation) {
+            if (!deadlineReached) {
+              await this.scheduleProviderProbe(attempt, now);
+              result.skipped.push(`${attempt.reference}:awaiting-provider-confirmation`);
+              continue;
+            }
+            const released = await this.releaseHoldAtDeadline(
+              attempt,
+              now,
+              'cron-reconcile',
+            );
+            result.updated += 1;
+            result.reconciled.push(
+              `${attempt.reference}:${attempt.status}->${released.status}`,
+            );
             continue;
           }
 
@@ -2193,6 +2252,7 @@ export class PaymentService implements OnModuleInit {
             (attempt.status as PaymentAttemptStatus) &&
           verification.awaitingProviderConfirmation
         ) {
+          await this.scheduleProviderProbe(attempt, now);
           result.skipped.push(
             `${attempt.reference}:awaiting-provider-confirmation`,
           );
@@ -2218,6 +2278,13 @@ export class PaymentService implements OnModuleInit {
           },
         );
 
+        if (
+          (AWAITING_PROVIDER_STATUSES as readonly string[]).includes(
+            reconciled.status,
+          )
+        ) {
+          await this.scheduleProviderProbe(attempt, now);
+        }
         result.updated += 1;
         result.reconciled.push(
           `${reconciled.reference}:${attempt.status}->${reconciled.status}`,
@@ -2227,6 +2294,7 @@ export class PaymentService implements OnModuleInit {
           reference: attempt.reference,
           reason: this.extractErrorMessage(error),
         });
+        await this.scheduleProviderProbe(attempt, now).catch(() => undefined);
       }
     }
 
@@ -2236,6 +2304,148 @@ export class PaymentService implements OnModuleInit {
     result.reconciled.push(...terminalSweep.reconciled);
 
     return result;
+  }
+
+  private async assertBuyerReservationAllowance(userId: string): Promise<void> {
+    const openStatuses = [
+      CheckoutSessionStatus.PENDING_PAYMENT,
+      CheckoutSessionStatus.PAYMENT_PROCESSING,
+    ];
+    const holding = await this.prisma.checkoutSession.findMany({
+      where: {
+        buyerId: userId,
+        status: { in: openStatuses },
+        inventoryReservations: {
+          some: { status: InventoryReservationStatus.RESERVED },
+        },
+      },
+      select: {
+        id: true,
+        paymentAttempt: { select: { reference: true, status: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: MAX_OPEN_RESERVED_CHECKOUTS_PER_BUYER + 5,
+    });
+    let stillHolding = 0;
+    for (const session of holding) {
+      const attempt = session.paymentAttempt;
+      if (attempt && ['FAILED', 'CANCELLED', 'EXPIRED'].includes(attempt.status)) {
+        await this.releaseUnifiedCheckoutAttempt(attempt.reference, userId, {
+          reason: `ATTEMPT_${attempt.status}`,
+        });
+        continue;
+      }
+      if (!attempt || attempt.status !== 'PAID') {
+        stillHolding += 1;
+      }
+    }
+    if (stillHolding >= MAX_OPEN_RESERVED_CHECKOUTS_PER_BUYER) {
+      throw new HttpException(
+        {
+          code: 'TOO_MANY_OPEN_CHECKOUTS',
+          message:
+            'Another checkout is still holding items while its payment is confirmed. Finish it or wait for it to expire before starting a new one.',
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private async scheduleProviderProbe(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    now: Date,
+  ): Promise<void> {
+    const deadline = effectiveHoldDeadline(attempt);
+    await this.prisma.paymentAttempt.updateMany({
+      where: {
+        id: attempt.id,
+        status: { in: [...AWAITING_PROVIDER_STATUSES] },
+      },
+      data: {
+        nextProbeAt: nextUncertainProbeAt(
+          now,
+          Number(attempt.probeCount ?? 0),
+          deadline,
+        ),
+        probeCount: { increment: 1 },
+        probeLeaseExpiresAt: null,
+        holdDeadlineAt: attempt.holdDeadlineAt ?? deadline,
+      },
+    });
+  }
+
+  private async releaseHoldAtDeadline(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    now: Date,
+    source: string,
+  ): Promise<NonNullable<PaymentAttemptRecord>> {
+    const deadline = effectiveHoldDeadline(attempt);
+    const expired = await this.applyAttemptStatus(
+      attempt.reference,
+      '',
+      'EXPIRED',
+      'reconcile',
+      {
+        correlationId: attempt.correlationId ?? undefined,
+        eventPayload: { reason: 'HOLD_DEADLINE_REACHED', source },
+        responseSnapshotPatch: {
+          holdDeadlineAt: deadline.toISOString(),
+          holdDeadlineReachedAt: now.toISOString(),
+          staleReconciledAt: now.toISOString(),
+          staleReconcileReason: 'HOLD_DEADLINE_REACHED',
+          awaitingProviderConfirmation: false,
+          recoveryAction: 'HOLD_RELEASED',
+          recoveryMessage:
+            'We released the items held for this checkout because the payment provider has not confirmed this payment. If you were charged, we will refund you or contact you.',
+        },
+      },
+    );
+    if (expired.status !== 'EXPIRED') {
+      return expired;
+    }
+    const marked = await this.prisma.paymentAttempt.updateMany({
+      where: { id: expired.id, holdReleasedAt: null },
+      data: {
+        holdReleasedAt: now,
+        holdDeadlineAt: attempt.holdDeadlineAt ?? deadline,
+        nextProbeAt: null,
+        probeLeaseExpiresAt: null,
+        lateCaptureNextCheckAt: new Date(now.getTime() + 15 * 60 * 1000),
+      },
+    });
+    if (marked.count > 0) {
+      const dedupeKey = `payment-hold-released:${expired.id}`;
+      await (this.prisma as any).operationalAlert
+        ?.upsert?.({
+          where: { dedupeKey },
+          create: {
+            category: 'PAYMENT',
+            severity: 'WARNING',
+            event: 'PAYMENT_HOLD_DEADLINE_RELEASED',
+            title: 'Checkout hold released before provider confirmation',
+            message: `Payment ${expired.reference} reached its hold deadline without provider confirmation. Stock was released; late-capture checks continue until finance resolves it.`,
+            entityType: 'PaymentAttempt',
+            entityId: expired.id,
+            correlationId: expired.correlationId ?? null,
+            dedupeKey,
+            metadata: {
+              reference: expired.reference,
+              holdDeadlineAt: deadline.toISOString(),
+              source,
+            },
+          },
+          update: {
+            lastSeenAt: now,
+            occurrenceCount: { increment: 1 },
+          },
+        })
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Hold release alert failed for ${expired.reference}: ${this.extractErrorMessage(error)}`,
+          ),
+        );
+    }
+    return expired;
   }
 
   private async canExpiredAttemptStillFulfillSafely(
@@ -2258,6 +2468,8 @@ export class PaymentService implements OnModuleInit {
     const db = (options?.tx ?? this.prisma) as any;
     const snap = this.asObject(attempt.responseSnapshot);
     if (
+      attempt.holdReleasedAt ||
+      snap.holdDeadlineReachedAt ||
       snap.supersededAt ||
       snap.hasActivePaystackDispute === true ||
       snap.hasLostPaystackChargeback === true
@@ -2629,6 +2841,14 @@ export class PaymentService implements OnModuleInit {
     try {
       verification = await this.verifyPaystackAttempt(attempt);
     } catch {
+      if (markCheckedWhenNotPaid) {
+        await this.prisma.paymentAttempt
+          .updateMany({
+            where: { id: attempt.id },
+            data: { lateCaptureNextCheckAt: new Date(Date.now() + 15 * 60 * 1000) },
+          })
+          .catch(() => undefined);
+      }
       return attempt;
     }
 
@@ -2697,6 +2917,31 @@ export class PaymentService implements OnModuleInit {
           },
         })
         .catch(() => undefined);
+      if (!nextCheckAt && (attempt.holdReleasedAt || existingSnap.holdDeadlineReachedAt)) {
+        const dedupeKey = `payment-hold-unresolved:${attempt.id}`;
+        await (this.prisma as any).operationalAlert
+          ?.upsert?.({
+            where: { dedupeKey },
+            create: {
+              category: 'PAYMENT',
+              severity: 'ERROR',
+              event: 'PAYMENT_HOLD_RELEASE_UNRESOLVED',
+              title: 'Released checkout still unconfirmed after all provider checks',
+              message: `Payment ${attempt.reference} was released at its hold deadline and the provider never confirmed an outcome. Finance must confirm with Paystack and close it.`,
+              entityType: 'PaymentAttempt',
+              entityId: attempt.id,
+              correlationId: attempt.correlationId ?? null,
+              dedupeKey,
+              metadata: { reference: attempt.reference, checks: nextCount },
+            },
+            update: { lastSeenAt: new Date(), occurrenceCount: { increment: 1 } },
+          })
+          .catch((error: unknown) =>
+            this.logger.warn(
+              `Unresolved hold alert failed for ${attempt.reference}: ${this.extractErrorMessage(error)}`,
+            ),
+          );
+      }
     }
 
     return attempt;

@@ -46,6 +46,7 @@ const {
 const { PaymentService } = require('../src/payment/payment.service');
 const { FxRateService } = require('../src/payment/fx-rate.service');
 const { lockPaymentAttempt } = require('../src/payment/payment-attempt-query');
+const { claimDueProviderProbes } = require('../src/payment/payment-hold-deadline');
 const deferred = () => {
   let resolve;
   const promise = new Promise((done) => {
@@ -913,6 +914,45 @@ async function main() {
       await prisma.paymentEvent.deleteMany({ where: { providerEventKey: { in: [foreignKey, leaseKey, poisonKey] } } });
       assert.equal(await prisma.paymentEvent.count({ where: { paymentAttemptId: { in: staleAttempts.map(row => row.id) }, type: 'STATUS_EXPIRED' } }), 26);
       evidence.cases.push('real stored-webhook replay shares its receipt/attempt identity scans, checks each current terminal payment before marking its own receipt processed, handles26 then zero on replay, and makes no duplicate lifecycle transitions; incoming signature/provider delivery remain separate');
+
+      {
+        const probeNow = new Date();
+        const past = new Date(probeNow.getTime() - 60000);
+        const future = new Date(probeNow.getTime() + 3600000);
+        const probeRow = (label, data) => ({ buyerId, subjectType: 'STANDARD_ORDER', provider: 'PAYSTACK', providerMode: 'test', paystackMerchantId: 'fixture', paystackEnvironment: 'test', paymentMethod: 'PAYSTACK', reference: `probe-${label}-${randomUUID()}`, status: 'PROCESSING', amount: 100, currency: 'NGN', orderIds: [], expiresAt: future, holdDeadlineAt: future, ...data });
+        const dueRows = Array.from({ length: 10 }, (_, index) => probeRow(`due${index}`, { nextProbeAt: new Date(past.getTime() - index * 1000) }));
+        const deadlineRow = probeRow('deadline', { holdDeadlineAt: past, nextProbeAt: future });
+        const leasedRow = probeRow('leased', { nextProbeAt: past, probeLeaseExpiresAt: future });
+        const futureRow = probeRow('future', { nextProbeAt: future, updatedAt: new Date(probeNow.getTime() - 7200000) });
+        await prisma.paymentAttempt.createMany({ data: [...dueRows, deadlineRow, leasedRow, futureRow] });
+        const probeAttempts = await prisma.paymentAttempt.findMany({ where: { reference: { in: [...dueRows, deadlineRow, leasedRow, futureRow].map(row => row.reference) } }, select: { id: true, reference: true } });
+        const idOf = reference => probeAttempts.find(row => row.reference === reference).id;
+        const cutoff = new Date(probeNow.getTime() - 1800000);
+        const [firstClaim, secondClaim] = await Promise.all([1, 2].map(() => claimDueProviderProbes(prisma, probeNow, cutoff, 6)));
+        const claimed = [...firstClaim, ...secondClaim];
+        assert.equal(new Set(claimed).size, claimed.length);
+        assert(claimed.includes(idOf(deadlineRow.reference)));
+        assert(!claimed.includes(idOf(leasedRow.reference)));
+        assert(!claimed.includes(idOf(futureRow.reference)));
+        assert.equal(claimed.length, 11);
+        assert.deepEqual(await claimDueProviderProbes(prisma, probeNow, cutoff, 20), []);
+        await prisma.paymentAttempt.updateMany({ where: { id: { in: claimed } }, data: { probeLeaseExpiresAt: null } });
+        let deadlineProbes = 0;
+        payments.resolveAttemptVerification = async () => { deadlineProbes++; throw new Error('provider unavailable'); };
+        const deadlineResult = await payments.reconcileStalePaymentAttempts({ olderThanMinutes: 30, limit: 20 }, ownerId);
+        assert.equal(deadlineProbes, 11);
+        assert.equal(deadlineResult.failed.length, 10);
+        const released = await prisma.paymentAttempt.findUniqueOrThrow({ where: { reference: deadlineRow.reference } });
+        assert.equal(released.status, 'EXPIRED');
+        assert.ok(released.holdReleasedAt);
+        assert.equal(released.nextProbeAt, null);
+        assert.equal(await prisma.operationalAlert.count({ where: { dedupeKey: `payment-hold-released:${released.id}` } }), 1);
+        const rescheduled = await prisma.paymentAttempt.findMany({ where: { reference: { in: dueRows.map(row => row.reference) } } });
+        assert(rescheduled.every(row => row.status === 'PROCESSING' && row.probeCount === 1 && row.probeLeaseExpiresAt === null && row.nextProbeAt > probeNow && row.nextProbeAt <= new Date(Date.now() + 5 * 60000)));
+        assert.equal((await payments.reconcileStalePaymentAttempts({ olderThanMinutes: 30, limit: 20 }, ownerId)).scanned, 0);
+        await prisma.paymentAttempt.updateMany({ where: { id: { in: probeAttempts.map(row => row.id) } }, data: { status: 'FAILED', lateCaptureCheckCount: 6, nextProbeAt: null, probeLeaseExpiresAt: null } });
+        evidence.cases.push('real Postgres probe claim splits11 due rows across two concurrent workers with SKIP LOCKED and no overlap, honours an active lease and a future probe, picks a freshly-updated row once its hold deadline passes, releases it during a provider outage with one durable alert, and reschedules the other10 with bounded backoff');
+      }
 
       const paymentLockReady = deferred(), paymentLockRelease = deferred();
       const lockWinner = prisma.$transaction(async tx => {

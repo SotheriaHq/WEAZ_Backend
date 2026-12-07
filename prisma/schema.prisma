@@ -4653,6 +4653,11 @@ model PaymentAttempt {
   finalizationCompensationStatus String?
   lateCaptureCheckCount          Int                                @default(0)
   lateCaptureNextCheckAt         DateTime?
+  holdDeadlineAt                 DateTime?
+  nextProbeAt                    DateTime?
+  probeLeaseExpiresAt            DateTime?
+  probeCount                     Int                                @default(0)
+  holdReleasedAt                 DateTime?
   expiresAt                      DateTime?
   confirmedAt                    DateTime?
   finalizedAt                    DateTime?
@@ -4681,6 +4686,8 @@ model PaymentAttempt {
   @@index([webhookRetryCount, updatedAt])
   @@index([finalizationFailureCount, updatedAt])
   @@index([finalizationCompensationStatus, updatedAt])
+  @@index([status, nextProbeAt])
+  @@index([status, holdDeadlineAt])
 }
 
 model PaymentAttemptRetryHistory {
