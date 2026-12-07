@@ -5072,11 +5072,17 @@ model PaymentEvent {
   providerEventReceivedAt DateTime?
   processedAt             DateTime?
   payload                 Json?
+  processingAttempts      Int       @default(0)
+  nextAttemptAt           DateTime?
+  leaseExpiresAt          DateTime?
+  reviewRequiredAt        DateTime?
+  lastProcessingError     String?   @db.VarChar(500)
   createdAt               DateTime  @default(now())
 
   @@index([paymentAttemptId, createdAt])
   @@index([providerEventType, createdAt])
   @@index([correlationId, createdAt])
+  @@index([type, processedAt, reviewRequiredAt, nextAttemptAt])
 }
 
 model WebhookIngressAudit {

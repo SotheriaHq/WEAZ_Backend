@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -384,6 +385,24 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   getDocument(@Param('id') id: string) {
     return this.financeService.getDocument(id);
+  }
+
+  @Get('webhook-receipts/health')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  getWebhookReceiptHealth() {
+    return this.financeService.getWebhookReceiptHealth();
+  }
+
+  @Post('webhook-receipts/:id/redrive')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  redriveWebhookReceipt(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: Request,
+  ) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.redriveWebhookReceipt(id, actorId, req);
   }
 
   @Get('late-captures')

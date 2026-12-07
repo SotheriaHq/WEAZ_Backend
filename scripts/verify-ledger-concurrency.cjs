@@ -897,8 +897,30 @@ async function main() {
       const foreignKey = `test:other-merchant:fixture-webhook-${randomUUID()}`;
       await prisma.paymentEvent.create({ data: { paymentAttemptId: staleAttempts[0].id, type: 'WEBHOOK_RECEIVED', source: 'query-fixture', providerEventKey: foreignKey, providerEventReceivedAt: new Date(), payload: { event: 'charge.failed', data: { reference: staleAttempts[0].reference } } } });
       assert.equal((await payments.reprocessPendingWebhookReceipts(26)).processed, 0);
-      assert.equal((await prisma.paymentEvent.findFirstOrThrow({ where: { providerEventKey: foreignKey } })).processedAt, null);
-      await prisma.paymentEvent.deleteMany({ where: { providerEventKey: foreignKey } });
+      const foreignReceipt = await prisma.paymentEvent.findFirstOrThrow({ where: { providerEventKey: foreignKey } });
+      assert.equal(foreignReceipt.processedAt, null);
+      assert.ok(foreignReceipt.reviewRequiredAt);
+      assert.equal(foreignReceipt.leaseExpiresAt, null);
+      const leaseKey = `test:fixture:fixture-webhook-${randomUUID()}`;
+      const poisonKey = `test:fixture:fixture-webhook-${randomUUID()}`;
+      await prisma.paymentEvent.createMany({ data: [
+        { paymentAttemptId: staleAttempts[1].id, type: 'WEBHOOK_RECEIVED', source: 'query-fixture', providerEventKey: leaseKey, providerEventReceivedAt: new Date(), payload: { event: 'charge.failed', data: { reference: staleAttempts[1].reference } } },
+        { paymentAttemptId: staleAttempts[2].id, type: 'WEBHOOK_RECEIVED', source: 'query-fixture', providerEventKey: poisonKey, providerEventReceivedAt: new Date(), payload: {} },
+      ] });
+      const claims = await Promise.all([1, 2].map(() => payments.processWebhookReceipt(leaseKey, { source: 'CRON_REPROCESS', correlationId: null })));
+      assert.deepEqual(claims.sort(), ['NOT_CLAIMED', 'PROCESSED']);
+      assert.equal((await prisma.paymentEvent.findFirstOrThrow({ where: { providerEventKey: leaseKey } })).processingAttempts, 1);
+      assert.equal(await payments.processWebhookReceipt(poisonKey, { source: 'CRON_REPROCESS', correlationId: null }), 'UNRESOLVABLE');
+      const poison = await prisma.paymentEvent.findFirstOrThrow({ where: { providerEventKey: poisonKey } });
+      assert.ok(poison.reviewRequiredAt);
+      assert.ok(poison.lastProcessingError);
+      assert.equal((await payments.reprocessPendingWebhookReceipts(26)).scanned, 0);
+      const receiptHealth = await payments.getWebhookReceiptHealth();
+      assert.ok(receiptHealth.reviewRequired >= 2);
+      assert.deepEqual(await payments.redriveWebhookReceipt(poison.id, ownerId), { redriven: true });
+      assert.deepEqual(await payments.redriveWebhookReceipt(poison.id, ownerId), { redriven: false });
+      assert.equal((await prisma.paymentEvent.findFirstOrThrow({ where: { providerEventKey: poisonKey } })).processingAttempts, 0);
+      await prisma.paymentEvent.deleteMany({ where: { providerEventKey: { in: [foreignKey, leaseKey, poisonKey] } } });
       assert.equal(await prisma.paymentEvent.count({ where: { paymentAttemptId: { in: staleAttempts.map(row => row.id) }, type: 'STATUS_EXPIRED' } }), 26);
       evidence.cases.push('real stored-webhook replay shares its receipt/attempt identity scans, checks each current terminal payment before marking its own receipt processed, handles26 then zero on replay, and makes no duplicate lifecycle transitions; incoming signature/provider delivery remain separate');
 

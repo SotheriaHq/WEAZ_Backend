@@ -70,9 +70,18 @@ describe('Paystack account migration boundaries', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
   it('quarantines a queued event that resolves to another merchant before financial processing', async () => {
-    payments.prisma = {paymentAttempt:{findUnique:jest.fn().mockResolvedValue({id:'p',...origin})}};
-    await expect(payments.processQueuedWebhook({gateway:'PAYSTACK',payload:{event:'charge.success'},reference:'shared',
+    const receiptUpdates = jest.fn().mockResolvedValue({count:1});
+    payments.prisma = {
+      paymentAttempt:{findUnique:jest.fn().mockResolvedValue({id:'p',provider:'PAYSTACK',reference:'shared',...origin})},
+      paymentEvent:{updateMany:receiptUpdates,findFirst:jest.fn().mockResolvedValue({id:'r',paymentAttemptId:'p',
+        payload:{receiptVersion:2,event:'charge.success',data:{reference:'shared'}},processingAttempts:1,correlationId:null})},
+    };
+    payments.logger = {log:jest.fn(),warn:jest.fn(),error:jest.fn()};
+    jest.spyOn(payments,'emitReliabilityAlert').mockImplementation(() => undefined);
+    await expect(payments.processQueuedWebhook({version:2,receiptId:'r',gateway:'PAYSTACK',reference:'shared',
       providerEventKey:'test:business:fixture'})).rejects.toThrow('merchant reconciliation');
+    expect(receiptUpdates).toHaveBeenLastCalledWith(expect.objectContaining({
+      data:expect.objectContaining({reviewRequiredAt:expect.any(Date),nextAttemptAt:null}) }));
     expect(global.fetch).not.toHaveBeenCalled();
   });
   it('requires fresh authorization for a saved card from the previous merchant', async () => {

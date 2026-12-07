@@ -26,6 +26,7 @@ import {
   OnModuleInit,
   Optional,
   Inject,
+  ServiceUnavailableException,
   forwardRef,
 } from '@nestjs/common';
 import {
@@ -148,6 +149,29 @@ import { isSellableAfterLock, lockCheckoutProducts, lockCheckoutVariants, Locked
 import { CHECKOUT_OFFER_SELECT, isOfferedForCheckout } from './checkout-offer-rule';
 import { findStrandedCheckoutReservations, planStrandedReservationRecovery } from './checkout-reservation-recovery';
 import { OWNER_STANDING_SELECT, ownerRestrictsDelegates } from 'src/brands/permissions/owner-standing';
+import {
+  classifyPaystackTransaction,
+  evidenceAttemptStatus,
+  evidenceNeedsReview,
+  type PaystackEvidenceVerdict,
+} from './paystack-evidence';
+import { minimalPaystackReceipt, paystackEventFamily } from './paystack-event-policy';
+import {
+  PAYSTACK_SUBMIT_TIMEOUT_MS,
+  PAYSTACK_VERIFY_TIMEOUT_MS,
+  PaystackTransactionNotFoundError,
+  ProviderSubmissionUncertainError,
+  UNCERTAIN_SUBMISSION_NOT_FOUND_GRACE_MS,
+  approvedPaystackHostedUrl,
+  isDefinitiveProviderRejection,
+  isPaystackTransactionNotFound,
+} from './paystack-transport';
+import {
+  WEBHOOK_RECEIPT_LEASE_MS,
+  WEBHOOK_RECEIPT_MAX_ATTEMPTS,
+  safeProcessingError,
+  webhookReceiptRetryPlan,
+} from './webhook-receipt-retry';
 
 type PaymentAttemptRecord = Awaited<
   ReturnType<PrismaService['paymentAttempt']['findUnique']>
@@ -557,20 +581,30 @@ export class PaymentService implements OnModuleInit {
             existingAttempt.expiresAt &&
             existingAttempt.expiresAt <= now
           ) {
-            existingAttempt = await this.applyAttemptStatus(
-              existingAttempt.reference,
+            const disposition = await this.settleAttemptBeforeReplacement(
+              existingAttempt,
               userId,
-              'EXPIRED',
-              'verify',
-              {
-                eventPayload: {
-                  reason: 'UNIFIED_ATTEMPT_REUSED_AFTER_EXPIRY',
-                },
-                responseSnapshotPatch: {
-                  expiredAt: new Date().toISOString(),
-                },
-              },
+              correlationId,
             );
+            existingAttempt =
+              disposition === 'CLEAR'
+                ? await this.applyAttemptStatus(
+                    existingAttempt.reference,
+                    userId,
+                    'EXPIRED',
+                    'verify',
+                    {
+                      eventPayload: {
+                        reason: 'UNIFIED_ATTEMPT_REUSED_AFTER_EXPIRY',
+                      },
+                      responseSnapshotPatch: {
+                        expiredAt: new Date().toISOString(),
+                      },
+                    },
+                  )
+                : await this.prisma.paymentAttempt.findUniqueOrThrow({
+                    where: { reference: existingAttempt.reference },
+                  });
           } else if (
             ACTIVE_UNIFIED_ATTEMPT_STATUSES.includes(
               existingAttempt.status as PaymentAttemptStatus,
@@ -681,6 +715,14 @@ export class PaymentService implements OnModuleInit {
             activeAttempt.expiresAt &&
             activeAttempt.expiresAt <= now
           ) {
+            const disposition = await this.settleAttemptBeforeReplacement(
+              activeAttempt,
+              userId,
+              correlationId,
+            );
+            if (disposition !== 'CLEAR') {
+              throw this.replacementBlockedError(disposition, activeAttempt.reference);
+            }
             await this.applyAttemptStatus(
               activeAttempt.reference,
               userId,
@@ -800,6 +842,15 @@ export class PaymentService implements OnModuleInit {
                 (this.asObject(activeSession.blockedLinesJson)
                   .items as PaymentInitResult['blockedLines']) ?? [],
             };
+          }
+
+          const disposition = await this.settleAttemptBeforeReplacement(
+            activeAttempt,
+            userId,
+            correlationId,
+          );
+          if (disposition !== 'CLEAR') {
+            throw this.replacementBlockedError(disposition, activeAttempt.reference);
           }
 
           await this.applyAttemptStatus(
@@ -1142,6 +1193,21 @@ export class PaymentService implements OnModuleInit {
             { buyerId: userId },
           );
         } catch (error) {
+          if (error instanceof ProviderSubmissionUncertainError) {
+            const uncertainAttempt = await this.markAttemptSubmissionUncertain(
+              created.attempt.id,
+              reference,
+              correlationId,
+            );
+            return {
+              ...this.buildInitResultFromAttempt(uncertainAttempt),
+              checkoutSessionId: created.checkoutSession.id,
+              summary: this.asObject(
+                created.checkoutSession.summaryJson,
+              ) as PaymentInitResult['summary'],
+              blockedLines: blockedCustomLines,
+            };
+          }
           this.emitReliabilityAlert('PAYMENT_PROVIDER_INITIALIZATION_FAILED', {
             gateway: requestedGateway,
             reference,
@@ -1179,6 +1245,10 @@ export class PaymentService implements OnModuleInit {
 
         const initializedAttempt = await this.prisma.$transaction(
           async (tx) => {
+            const current = await lockPaymentAttempt(tx, reference);
+            if (!current || current.status !== 'PROCESSING') {
+              return current ?? created.attempt;
+            }
             const updatedAttempt = await tx.paymentAttempt.update({
               where: { id: created.attempt.id },
               data: {
@@ -1259,6 +1329,134 @@ export class PaymentService implements OnModuleInit {
         };
       },
     );
+  }
+
+  private async settleAttemptBeforeReplacement(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    userId: string,
+    correlationId: string,
+  ): Promise<'CLEAR' | 'PAID' | 'PENDING'> {
+    const gateway = String(attempt.provider || '').trim().toUpperCase();
+    if (gateway !== 'PAYSTACK' || this.getProviderModeForAttempt(attempt) !== 'live') {
+      return 'CLEAR';
+    }
+    const snapshot = this.asObject(attempt.responseSnapshot);
+    const submitted =
+      Boolean(attempt.providerReference || attempt.providerAccessCode) ||
+      snapshot.gatewayInitializationStatus === 'UNCERTAIN' ||
+      attempt.status === 'REQUIRES_ACTION' ||
+      attempt.status === 'PENDING';
+    if (!submitted) {
+      return 'CLEAR';
+    }
+
+    let verification: Awaited<ReturnType<PaymentService['verifyPaystackAttempt']>>;
+    try {
+      verification = await this.verifyPaystackAttempt(attempt);
+    } catch (error) {
+      const createdAt = attempt.createdAt ? new Date(attempt.createdAt).getTime() : Date.now();
+      const settledLongEnough =
+        snapshot.gatewayInitializationStatus !== 'UNCERTAIN' ||
+        Date.now() - createdAt > UNCERTAIN_SUBMISSION_NOT_FOUND_GRACE_MS;
+      return error instanceof PaystackTransactionNotFoundError && settledLongEnough
+        ? 'CLEAR'
+        : 'PENDING';
+    }
+    if (evidenceNeedsReview(verification.evidence?.outcome)) {
+      await this.recordProviderEvidenceDiscrepancy(
+        attempt,
+        verification.evidence,
+        'replacement-check',
+        null,
+        correlationId,
+      );
+      return 'PENDING';
+    }
+    if (verification.status === 'PAID') {
+      await this.applyAttemptStatus(attempt.reference, userId, 'PAID', 'verify', {
+        correlationId,
+        eventPayload: { reason: 'VERIFIED_BEFORE_REPLACEMENT' },
+        responseSnapshotPatch: {
+          ...snapshot,
+          providerVerificationStatus: 'PAID',
+          providerVerificationTransactionId: verification.transactionId,
+          providerVerificationVerifiedAt: new Date().toISOString(),
+        },
+        providerAuthorization: verification.authorization,
+        providerReference: verification.reference,
+        providerTransactionId: verification.transactionId,
+        providerChannel: verification.channel,
+      });
+      return 'PAID';
+    }
+    return verification.status === 'PROCESSING' ? 'PENDING' : 'CLEAR';
+  }
+
+  private replacementBlockedError(disposition: 'PAID' | 'PENDING', reference: string) {
+    return new ConflictException(
+      disposition === 'PAID'
+        ? {
+            code: 'PREVIOUS_CHECKOUT_PAID',
+            reference,
+            message: 'Your previous payment went through. Check your orders before paying again.',
+          }
+        : {
+            code: 'PREVIOUS_PAYMENT_PENDING',
+            reference,
+            message:
+              'Your previous payment is still being confirmed. Finish it or wait for it to expire before starting a new one.',
+          },
+    );
+  }
+
+  private async markAttemptSubmissionUncertain(
+    attemptId: string,
+    reference: string,
+    correlationId: string,
+  ): Promise<NonNullable<PaymentAttemptRecord>> {
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      const current = await lockPaymentAttempt(tx, reference);
+      if (!current || current.id !== attemptId || current.status !== 'PROCESSING') return;
+      await tx.paymentAttempt.updateMany({
+        where: { id: attemptId, status: 'PROCESSING' },
+        data: {
+          nextAction: {
+            type: 'PENDING_CONFIRMATION',
+            title: 'Confirming payment',
+            description:
+              'We could not get an answer from the payment provider. Do not pay again while we confirm this payment.',
+            instructions: [
+              'Keep this page open or come back to your orders shortly.',
+            ],
+          } as Prisma.InputJsonValue,
+          responseSnapshot: {
+            ...this.asObject(current.responseSnapshot),
+            gatewayInitializationStatus: 'UNCERTAIN',
+            gatewayInitializationUncertainAt: now.toISOString(),
+            awaitingProviderConfirmation: true,
+            recoveryAction: 'WAIT_FOR_PROVIDER_CONFIRMATION',
+            recoveryMessage:
+              'We could not confirm this payment yet. Do not pay again; we will update this order once the provider confirms.',
+          } as Prisma.InputJsonValue,
+        },
+      });
+      await tx.paymentEvent.create({
+        data: {
+          paymentAttemptId: attemptId,
+          type: 'SUBMISSION_UNCERTAIN',
+          source: 'initialize',
+          correlationId,
+          processedAt: now,
+          payload: { recordedAt: now.toISOString() } as Prisma.InputJsonValue,
+        },
+      });
+    });
+    this.emitReliabilityAlert('PAYMENT_PROVIDER_SUBMISSION_UNCERTAIN', {
+      paymentAttemptId: attemptId,
+      correlationId,
+    });
+    return this.prisma.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId } });
   }
 
   async getPaymentAttemptByReference(
@@ -2485,6 +2683,17 @@ export class PaymentService implements OnModuleInit {
       return attempt;
     }
 
+    if (evidenceNeedsReview(verification.evidence?.outcome)) {
+      await this.recordProviderEvidenceDiscrepancy(
+        attempt,
+        verification.evidence,
+        source,
+        null,
+        attempt.correlationId ?? `${source}-${attempt.reference}`,
+      );
+      return attempt;
+    }
+
     if (verification.status === 'PAID') {
       await this.recordLatePaymentOnTerminalAttempt(
         attempt,
@@ -2991,6 +3200,16 @@ export class PaymentService implements OnModuleInit {
       const nextStatus = verification.status;
       const awaitingProviderConfirmation =
         this.isPendingVerificationStatus(nextStatus);
+      const underReview = evidenceNeedsReview(verification.evidence?.outcome);
+      if (underReview) {
+        await this.recordProviderEvidenceDiscrepancy(
+          attempt,
+          verification.evidence,
+          'verify',
+          null,
+          attempt.correlationId ?? `verify-${attempt.reference}`,
+        );
+      }
 
       return {
         nextStatus,
@@ -3015,12 +3234,22 @@ export class PaymentService implements OnModuleInit {
           providerVerificationMessage: verification.message,
           providerVerificationVerifiedAt: new Date().toISOString(),
           awaitingProviderConfirmation,
-          recoveryAction: awaitingProviderConfirmation
-            ? 'WAIT_FOR_PROVIDER_CONFIRMATION'
+          providerEvidenceReview: underReview
+            ? {
+                outcome: verification.evidence.outcome,
+                reasons: verification.evidence.reasons,
+              }
             : null,
-          recoveryMessage: awaitingProviderConfirmation
-            ? 'Payment is still awaiting provider callback or settlement confirmation.'
-            : null,
+          recoveryAction: underReview
+            ? 'PAYMENT_UNDER_REVIEW'
+            : awaitingProviderConfirmation
+              ? 'WAIT_FOR_PROVIDER_CONFIRMATION'
+              : null,
+          recoveryMessage: underReview
+            ? 'We are confirming this payment with the provider. Do not pay again; we will update this order once the review is complete.'
+            : awaitingProviderConfirmation
+              ? 'Payment is still awaiting provider callback or settlement confirmation.'
+              : null,
           providerVerificationCard: this.toStoredCardSummary(
             verification.authorization,
           ),
@@ -3078,8 +3307,9 @@ export class PaymentService implements OnModuleInit {
 
     try {
       await this.webhookEventsQueue.enqueuePaymentWebhook({
+        version: 2,
+        receiptId: receipt.receiptId ?? undefined,
         gateway: receipt.gateway,
-        payload,
         providerEventKey: receipt.providerEventKey,
         reference: receipt.reference,
         correlationId: receipt.correlationId,
@@ -3090,19 +3320,13 @@ export class PaymentService implements OnModuleInit {
         (queueError as Error | undefined)?.stack,
       );
       try {
-        await this.processWebhookPayload(
-          receipt.gateway,
-          payload,
-          receipt.reference,
-          receipt.providerEventKey,
-          {
-            source: 'INLINE_FALLBACK',
-            correlationId: receipt.correlationId,
-          },
-        );
+        await this.processWebhookReceipt(receipt.providerEventKey, {
+          source: 'INLINE_FALLBACK',
+          correlationId: receipt.correlationId,
+        });
       } catch (fallbackError) {
         this.logger.error(
-          `Inline webhook fallback failed for ${receipt.gateway} (${receipt.reference}) [corr=${receipt.correlationId ?? 'n/a'}]`,
+          `Inline webhook fallback failed for ${receipt.gateway} (${receipt.reference}) [corr=${receipt.correlationId ?? 'n/a'}]; durable receipt awaits scheduled retry`,
           (fallbackError as Error | undefined)?.stack,
         );
         this.emitReliabilityAlert('PAYMENT_WEBHOOK_PIPELINE_FAILURE', {
@@ -3110,18 +3334,9 @@ export class PaymentService implements OnModuleInit {
           reference: receipt.reference,
           providerEventKey: receipt.providerEventKey,
           correlationId: receipt.correlationId ?? null,
-          queueError:
-            queueError instanceof Error
-              ? queueError.message
-              : String(queueError),
-          fallbackError:
-            fallbackError instanceof Error
-              ? fallbackError.message
-              : String(fallbackError),
+          queueError: safeProcessingError(queueError),
+          fallbackError: safeProcessingError(fallbackError),
         });
-        throw new InternalServerErrorException(
-          'Unable to durably process payment webhook event.',
-        );
       }
     }
   }
@@ -3136,34 +3351,27 @@ export class PaymentService implements OnModuleInit {
       return;
     }
 
-    await this.processWebhookPayload(
-      receipt.gateway,
-      payload,
-      receipt.reference,
-      receipt.providerEventKey,
-      {
-        source: 'INLINE_DIRECT',
-        correlationId: receipt.correlationId,
-      },
-    );
+    await this.processWebhookReceipt(receipt.providerEventKey, {
+      source: 'INLINE_DIRECT',
+      correlationId: receipt.correlationId,
+    });
   }
 
   async processQueuedWebhook(
     job: PaymentWebhookProcessJob,
     context?: { queueAttempt?: number; queueJobId?: string | null },
   ): Promise<void> {
-    await this.processWebhookPayload(
-      job.gateway,
-      job.payload,
-      job.reference,
-      job.providerEventKey,
-      {
-        source: 'QUEUE',
-        correlationId: job.correlationId,
-        queueAttempt: context?.queueAttempt ?? null,
-        queueJobId: context?.queueJobId ?? null,
-      },
-    );
+    const providerEventKey = String(job?.providerEventKey ?? '').trim();
+    if (!providerEventKey) {
+      this.logger.warn('Ignoring queued payment webhook without a receipt key');
+      return;
+    }
+    await this.processWebhookReceipt(providerEventKey, {
+      source: 'QUEUE',
+      correlationId: job.correlationId,
+      queueAttempt: context?.queueAttempt ?? null,
+      queueJobId: context?.queueJobId ?? null,
+    });
   }
 
   async reprocessPendingWebhookReceipts(limit = 50): Promise<{
@@ -3175,48 +3383,29 @@ export class PaymentService implements OnModuleInit {
     const safeLimit = Number.isFinite(limit)
       ? Math.max(1, Math.min(200, Math.trunc(limit)))
       : 50;
+    const now = new Date();
     const pendingEvents = await this.prisma.paymentEvent.findMany({
       where: {
         type: 'WEBHOOK_RECEIVED',
         processedAt: null,
+        reviewRequiredAt: null,
         providerEventKey: { not: null },
+        AND: [
+          { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
+          { OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lt: now } }] },
+        ],
       },
-      orderBy: [{ providerEventReceivedAt: 'asc' }, { createdAt: 'asc' }],
+      orderBy: [
+        { nextAttemptAt: { sort: 'asc', nulls: 'first' } },
+        { providerEventReceivedAt: 'asc' },
+        { id: 'asc' },
+      ],
       take: safeLimit,
       select: {
-        paymentAttemptId: true,
         providerEventKey: true,
         correlationId: true,
-        payload: true,
       },
     });
-
-    const attemptIds = Array.from(
-      new Set(
-        pendingEvents
-          .map((event) => String(event.paymentAttemptId ?? '').trim())
-          .filter(Boolean),
-      ),
-    );
-    const attempts =
-      attemptIds.length > 0
-        ? await this.prisma.paymentAttempt.findMany({
-            where: {
-              id: {
-                in: attemptIds,
-              },
-            },
-            select: {
-              id: true,
-              provider: true,
-              reference: true,
-              correlationId: true,
-            },
-          })
-        : [];
-    const attemptById = new Map(
-      attempts.map((attempt) => [attempt.id, attempt]),
-    );
 
     let processed = 0;
     let skipped = 0;
@@ -3224,39 +3413,22 @@ export class PaymentService implements OnModuleInit {
 
     for (const event of pendingEvents) {
       const providerEventKey = String(event.providerEventKey ?? '').trim();
-      const attempt = attemptById.get(
-        String(event.paymentAttemptId ?? '').trim(),
-      );
-      const gateway = String(attempt?.provider ?? '')
-        .trim()
-        .toUpperCase();
-      const reference = String(attempt?.reference ?? '').trim();
-      const payload = this.asObject(event.payload);
-
-      if (!providerEventKey || !gateway || !reference || !payload) {
+      if (!providerEventKey) {
         skipped += 1;
         continue;
       }
 
       try {
-        await this.processWebhookPayload(
-          gateway,
-          payload,
-          reference,
-          providerEventKey,
-          {
-            source: 'CRON_REPROCESS',
-            correlationId:
-              String(event.correlationId ?? '').trim() ||
-              String(attempt?.correlationId ?? '').trim() ||
-              null,
-          },
-        );
-        processed += 1;
+        const outcome = await this.processWebhookReceipt(providerEventKey, {
+          source: 'CRON_REPROCESS',
+          correlationId: String(event.correlationId ?? '').trim() || null,
+        });
+        if (outcome === 'PROCESSED') processed += 1;
+        else skipped += 1;
       } catch (error) {
         failed += 1;
         this.logger.warn(
-          `Webhook reprocess failed for ${providerEventKey}: ${this.extractErrorMessage(error)}`,
+          `Webhook reprocess failed for ${providerEventKey}: ${safeProcessingError(error)}`,
         );
       }
     }
@@ -3267,6 +3439,175 @@ export class PaymentService implements OnModuleInit {
       skipped,
       failed,
     };
+  }
+
+  async getWebhookReceiptHealth(): Promise<{
+    due: number;
+    leased: number;
+    reviewRequired: number;
+    oldestPendingAgeSeconds: number | null;
+  }> {
+    const now = new Date();
+    const base = { type: 'WEBHOOK_RECEIVED', processedAt: null };
+    const [due, leased, reviewRequired, oldest] = await Promise.all([
+      this.prisma.paymentEvent.count({
+        where: {
+          ...base,
+          reviewRequiredAt: null,
+          OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
+        },
+      }),
+      this.prisma.paymentEvent.count({
+        where: { ...base, leaseExpiresAt: { gt: now } },
+      }),
+      this.prisma.paymentEvent.count({
+        where: { ...base, reviewRequiredAt: { not: null } },
+      }),
+      this.prisma.paymentEvent.findFirst({
+        where: { ...base, reviewRequiredAt: null },
+        orderBy: [{ providerEventReceivedAt: 'asc' }, { id: 'asc' }],
+        select: { providerEventReceivedAt: true, createdAt: true },
+      }),
+    ]);
+    const receivedAt = oldest?.providerEventReceivedAt ?? oldest?.createdAt ?? null;
+    return {
+      due,
+      leased,
+      reviewRequired,
+      oldestPendingAgeSeconds: receivedAt
+        ? Math.max(0, Math.round((now.getTime() - receivedAt.getTime()) / 1000))
+        : null,
+    };
+  }
+
+  async redriveWebhookReceipt(
+    receiptId: string,
+    actorId: string,
+  ): Promise<{ redriven: boolean }> {
+    const result = await this.prisma.paymentEvent.updateMany({
+      where: {
+        id: receiptId,
+        type: 'WEBHOOK_RECEIVED',
+        processedAt: null,
+        reviewRequiredAt: { not: null },
+      },
+      data: {
+        reviewRequiredAt: null,
+        nextAttemptAt: new Date(),
+        leaseExpiresAt: null,
+        processingAttempts: 0,
+      },
+    });
+    if (result.count > 0) {
+      this.logger.log(`Webhook receipt ${receiptId} redriven by ${actorId}`);
+    }
+    return { redriven: result.count > 0 };
+  }
+
+  private async processWebhookReceipt(
+    providerEventKey: string,
+    context: WebhookProcessContext,
+  ): Promise<'PROCESSED' | 'NOT_CLAIMED' | 'UNRESOLVABLE'> {
+    const now = new Date();
+    const claim = await this.prisma.paymentEvent.updateMany({
+      where: {
+        providerEventKey,
+        type: 'WEBHOOK_RECEIVED',
+        processedAt: null,
+        reviewRequiredAt: null,
+        OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lt: now } }],
+      },
+      data: {
+        leaseExpiresAt: new Date(now.getTime() + WEBHOOK_RECEIPT_LEASE_MS),
+        processingAttempts: { increment: 1 },
+      },
+    });
+    if (claim.count === 0) {
+      return 'NOT_CLAIMED';
+    }
+
+    const receipt = await this.prisma.paymentEvent.findFirst({
+      where: { providerEventKey, type: 'WEBHOOK_RECEIVED' },
+      select: {
+        id: true,
+        paymentAttemptId: true,
+        payload: true,
+        processingAttempts: true,
+        correlationId: true,
+      },
+    });
+    const attempt = receipt
+      ? await this.prisma.paymentAttempt.findUnique({
+          where: { id: receipt.paymentAttemptId },
+          select: { provider: true, reference: true, correlationId: true },
+        })
+      : null;
+    const gateway = String(attempt?.provider ?? '').trim().toUpperCase();
+    const reference = String(attempt?.reference ?? '').trim();
+    const payload = this.asObject(receipt?.payload);
+    if (!receipt || !gateway || !reference || Object.keys(payload).length === 0) {
+      await this.scheduleWebhookReceiptRetry(
+        providerEventKey,
+        receipt?.processingAttempts ?? WEBHOOK_RECEIPT_MAX_ATTEMPTS,
+        new Error('Stored webhook receipt cannot be resolved'),
+        true,
+      );
+      return 'UNRESOLVABLE';
+    }
+
+    try {
+      await this.processWebhookPayload(gateway, payload, reference, providerEventKey, {
+        ...context,
+        correlationId:
+          context.correlationId ??
+          (String(receipt.correlationId ?? '').trim() ||
+            String(attempt?.correlationId ?? '').trim() ||
+            null),
+      });
+      return 'PROCESSED';
+    } catch (error) {
+      await this.scheduleWebhookReceiptRetry(
+        providerEventKey,
+        receipt.processingAttempts,
+        error,
+        error instanceof UnauthorizedException,
+      );
+      throw error;
+    }
+  }
+
+  private async scheduleWebhookReceiptRetry(
+    providerEventKey: string,
+    attempts: number,
+    error: unknown,
+    permanent: boolean,
+  ): Promise<void> {
+    const now = new Date();
+    const plan = permanent
+      ? { nextAttemptAt: null, reviewRequiredAt: now }
+      : webhookReceiptRetryPlan(attempts, now);
+    try {
+      await this.prisma.paymentEvent.updateMany({
+        where: { providerEventKey, type: 'WEBHOOK_RECEIVED', processedAt: null },
+        data: {
+          leaseExpiresAt: null,
+          nextAttemptAt: plan.nextAttemptAt,
+          reviewRequiredAt: plan.reviewRequiredAt,
+          lastProcessingError: safeProcessingError(error),
+        },
+      });
+    } catch (scheduleError) {
+      this.logger.error(
+        `Unable to schedule webhook receipt retry for ${providerEventKey}: ${safeProcessingError(scheduleError)}`,
+      );
+    }
+    if (plan.reviewRequiredAt) {
+      this.emitReliabilityAlert('PAYMENT_WEBHOOK_RECEIPT_REVIEW_REQUIRED', {
+        providerEventKey,
+        attempts,
+        error: safeProcessingError(error),
+      });
+    }
   }
 
   private async recordWebhookReceipt(
@@ -3322,15 +3663,25 @@ export class PaymentService implements OnModuleInit {
       throw new UnauthorizedException('Invalid provider webhook.');
     }
 
-    // These handlers run only after signature verification. Their references
-    // belong to separate durable records, never a whole checkout refund. A
-    // unified capture can carry both kinds, so both stores are consulted; each
-    // re-reads its own refunds from the provider before acting.
     const eventType = this.extractWebhookEvent(normalizedGateway, payload);
+    const eventFamily =
+      normalizedGateway === 'PAYSTACK' ? paystackEventFamily(payload.event) : null;
     if (
-      normalizedGateway === 'PAYSTACK' ||
-      normalizedGateway === 'FLUTTERWAVE'
+      eventFamily === 'UNSUPPORTED' ||
+      eventFamily === 'TRANSFER' ||
+      eventFamily === 'IDENTITY'
     ) {
+      await this.recordWebhookIngressRejection({
+        provider: normalizedGateway,
+        rejectionReason: 'UNSUPPORTED_EVENT',
+        payloadSnapshot: minimalPaystackReceipt(payload),
+        context,
+        correlationId,
+        providerEventType: eventType,
+      });
+      return null;
+    }
+    if (eventFamily === 'REFUND' || normalizedGateway === 'FLUTTERWAVE') {
       const [custom, standard] = await Promise.all([
         this.queueRefunds?.handleWebhook(normalizedGateway, payload, merchant) ?? false,
         this.standardRefunds?.handleWebhook(normalizedGateway, payload, merchant) ?? false,
@@ -3499,8 +3850,9 @@ export class PaymentService implements OnModuleInit {
       });
     }
 
+    let receiptId: string | null = null;
     try {
-      await this.prisma.paymentEvent.create({
+      const created = await this.prisma.paymentEvent.create({
         data: {
           paymentAttemptId: attempt.id,
           type: 'WEBHOOK_RECEIVED',
@@ -3509,11 +3861,13 @@ export class PaymentService implements OnModuleInit {
           providerEventKey,
           providerEventType,
           providerEventReceivedAt: new Date(),
-          payload: this.sanitizeWebhookPayloadSnapshot(
-            payload,
-          ) as Prisma.InputJsonValue,
+          payload: (normalizedGateway === 'PAYSTACK'
+            ? minimalPaystackReceipt(payload)
+            : this.sanitizeWebhookPayloadSnapshot(payload)) as Prisma.InputJsonValue,
         },
+        select: { id: true },
       });
+      receiptId = created?.id ?? null;
     } catch (error: any) {
       const message = String(error?.message || '');
       if (
@@ -3522,9 +3876,10 @@ export class PaymentService implements OnModuleInit {
       ) {
         const existing = await this.prisma.paymentEvent.findFirst({
           where: { providerEventKey },
-          select: { processedAt: true, correlationId: true },
+          select: { id: true, processedAt: true, correlationId: true },
         });
         return {
+          receiptId: existing?.id ?? null,
           gateway: normalizedGateway,
           reference,
           providerEventKey,
@@ -3542,6 +3897,7 @@ export class PaymentService implements OnModuleInit {
     );
 
     return {
+      receiptId,
       gateway: normalizedGateway,
       reference,
       providerEventKey,
@@ -3611,6 +3967,24 @@ export class PaymentService implements OnModuleInit {
           providerEventKey,
           correlationId,
         );
+        await this.markProviderEventProcessed(providerEventKey);
+        return;
+      }
+
+      if (normalizedGateway === 'PAYSTACK') {
+        if (paystackEventFamily(eventType) === 'CHARGE_SUCCESS') {
+          await this.processPaystackChargeSuccess(
+            attempt,
+            storedPayload,
+            providerEventKey,
+            correlationId,
+            context,
+          );
+        } else {
+          this.logger.warn(
+            `Webhook ${String(eventType ?? 'unknown')} for ${reference} carries no supported payment transition`,
+          );
+        }
         await this.markProviderEventProcessed(providerEventKey);
         return;
       }
@@ -3805,6 +4179,251 @@ export class PaymentService implements OnModuleInit {
     }
   }
 
+  private async processPaystackChargeSuccess(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    storedPayload: Record<string, any>,
+    providerEventKey: string,
+    correlationId: string,
+    context: WebhookProcessContext,
+  ): Promise<void> {
+    const signed = classifyPaystackTransaction(
+      this.asObject(storedPayload.data),
+      await this.paystackEvidenceExpectation(attempt),
+    );
+    if (signed.outcome === 'DISCREPANCY') {
+      await this.recordProviderEvidenceDiscrepancy(
+        attempt,
+        signed,
+        'webhook',
+        providerEventKey,
+        correlationId,
+      );
+      return;
+    }
+
+    if (attempt.status === 'PAID') {
+      if (attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT) {
+        await this.finalizeUnifiedCheckoutAttempt(
+          attempt.reference,
+          String(attempt.buyerId ?? ''),
+        );
+      }
+      const recordedTransactionId = String(attempt.providerTransactionId ?? '').trim();
+      if (
+        signed.transactionId &&
+        recordedTransactionId &&
+        signed.transactionId !== recordedTransactionId
+      ) {
+        await this.recordProviderEvidenceDiscrepancy(
+          attempt,
+          signed,
+          'webhook',
+          providerEventKey,
+          correlationId,
+          'ADDITIONAL_CAPTURE',
+        );
+      }
+      return;
+    }
+
+    const verification = await this.verifyPaystackAttempt(attempt);
+    const verdict: PaystackEvidenceVerdict = verification.evidence ?? {
+      outcome: verification.status === 'PAID' ? 'CONFIRMED' : 'INCOMPLETE',
+      reasons: [],
+      rawStatus: String(verification.rawStatus ?? ''),
+      reference: attempt.reference,
+      transactionId: verification.transactionId ?? null,
+      currency: verification.currency ?? null,
+      amountMinor: null,
+      expectedMinor: null,
+    };
+    if (evidenceNeedsReview(verification.evidence?.outcome)) {
+      await this.recordProviderEvidenceDiscrepancy(
+        attempt,
+        verdict,
+        'webhook',
+        providerEventKey,
+        correlationId,
+      );
+      return;
+    }
+
+    if (this.isTerminalStatus(attempt.status as PaymentAttemptStatus)) {
+      if (verification.status === 'PAID') {
+        await this.recordLatePaymentOnTerminalAttempt(
+          attempt,
+          'PAYSTACK',
+          storedPayload,
+          verification.amount,
+          verification.currency,
+          verification.transactionId,
+          providerEventKey,
+          correlationId,
+        );
+      }
+      return;
+    }
+
+    if (this.isPendingVerificationStatus(verification.status)) {
+      throw new ServiceUnavailableException(
+        'Provider verification has not confirmed the signed capture yet',
+      );
+    }
+    if (verification.status !== 'PAID') {
+      await this.recordProviderEvidenceDiscrepancy(
+        attempt,
+        verdict,
+        'webhook',
+        providerEventKey,
+        correlationId,
+        'SIGNED_SUCCESS_CONTRADICTED',
+      );
+      return;
+    }
+
+    await this.applyAttemptStatus(
+      attempt.reference,
+      attempt.buyerId ?? '',
+      'PAID',
+      'webhook',
+      {
+        eventPayload: storedPayload,
+        correlationId,
+        responseSnapshotPatch: {
+          ...(this.asObject(attempt.responseSnapshot) ?? {}),
+          providerWebhookGateway: 'PAYSTACK',
+          providerWebhookStatus: 'PAID',
+          providerWebhookSource: context.source,
+          providerWebhookQueueAttempt: context.queueAttempt ?? null,
+          providerWebhookQueueJobId: context.queueJobId ?? null,
+          providerWebhookReceivedAt: new Date().toISOString(),
+          providerWebhookAmount: verification.amount,
+          providerWebhookCurrency: verification.currency,
+          providerWebhookEvent: 'charge.success',
+          providerWebhookVerified: true,
+          providerWebhookCorrelationId: correlationId,
+          providerVerificationTransactionId: verification.transactionId,
+          providerVerificationVerifiedAt: new Date().toISOString(),
+          ...(verification.authorization
+            ? {
+                providerWebhookCard: this.toStoredCardSummary(
+                  verification.authorization,
+                ),
+              }
+            : {}),
+        },
+        providerAuthorization: verification.authorization,
+        providerReference: verification.reference,
+        providerTransactionId: verification.transactionId,
+        providerChannel: verification.channel,
+      },
+    );
+  }
+
+  private async recordProviderEvidenceDiscrepancy(
+    attempt: { id: string; reference: string; buyerId: string | null },
+    verdict: PaystackEvidenceVerdict,
+    source: string,
+    sourceEventKey: string | null,
+    correlationId: string,
+    extraReason?: string,
+  ): Promise<void> {
+    const reasons: string[] = [...verdict.reasons];
+    if (extraReason) reasons.push(extraReason);
+    const reasonKey = reasons.length > 0 ? reasons.join('+') : verdict.outcome;
+    const dedupeKey = `evidence:${attempt.id}:${verdict.transactionId ?? 'none'}:${reasonKey}`;
+    const details = {
+      outcome: verdict.outcome,
+      reasons,
+      rawStatus: verdict.rawStatus,
+      transactionId: verdict.transactionId,
+      currency: verdict.currency,
+      amountMinor: verdict.amountMinor,
+      expectedMinor: verdict.expectedMinor,
+      source,
+      sourceEventKey,
+    };
+    try {
+      await this.prisma.paymentEvent.create({
+        data: {
+          paymentAttemptId: attempt.id,
+          type: 'PROVIDER_EVIDENCE_DISCREPANCY',
+          source,
+          correlationId,
+          providerEventKey: dedupeKey,
+          providerEventType: 'provider-evidence',
+          providerEventReceivedAt: new Date(),
+          processedAt: new Date(),
+          payload: details as Prisma.InputJsonValue,
+        },
+      });
+    } catch (error: any) {
+      if (
+        error?.code === 'P2002' ||
+        String(error?.message ?? '').includes('Unique constraint')
+      ) {
+        return;
+      }
+      throw error;
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const locked = await lockPaymentAttempt(tx, attempt.reference);
+      if (!locked) return;
+      const snapshot = this.asObject(locked.responseSnapshot);
+      await tx.paymentAttempt.update({
+        where: { id: locked.id },
+        data: {
+          responseSnapshot: {
+            ...snapshot,
+            providerEvidenceReview: {
+              outcome: verdict.outcome,
+              reasons,
+              recordedAt: new Date().toISOString(),
+            },
+            ...(this.isTerminalStatus(locked.status as PaymentAttemptStatus)
+              ? {}
+              : {
+                  recoveryAction: 'PAYMENT_UNDER_REVIEW',
+                  recoveryMessage:
+                    'We are confirming this payment with the provider. Do not pay again; we will update this order once the review is complete.',
+                }),
+          } as Prisma.InputJsonValue,
+        },
+      });
+      await tx.operationalAlert?.upsert?.({
+        where: { dedupeKey: `payment-evidence:${locked.id}` },
+        create: {
+          category: 'PAYMENT',
+          severity: 'CRITICAL',
+          event: 'PAYMENT_PROVIDER_EVIDENCE_DISCREPANCY',
+          title: 'Payment provider evidence needs review',
+          message: `Provider evidence for ${locked.reference} needs finance review (${reasonKey}). Do not fulfil or refund automatically.`,
+          userId: locked.buyerId,
+          entityType: 'PaymentAttempt',
+          entityId: locked.id,
+          correlationId,
+          dedupeKey: `payment-evidence:${locked.id}`,
+          metadata: details as Prisma.InputJsonValue,
+        },
+        update: {
+          lastSeenAt: new Date(),
+          occurrenceCount: { increment: 1 },
+          correlationId,
+        },
+      });
+    });
+
+    this.emitReliabilityAlert('PAYMENT_PROVIDER_EVIDENCE_DISCREPANCY', {
+      reference: attempt.reference,
+      paymentAttemptId: attempt.id,
+      outcome: verdict.outcome,
+      reasons,
+      source,
+      correlationId,
+    });
+  }
+
   private async initializeGateway(
     paymentMethod: PaymentMethod,
     reference: string,
@@ -3893,7 +4512,12 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
-    if (channel === 'CARD' && this.hasRawPaystackCardDetails(paymentData)) {
+    if (this.hasRawPaystackCardDetails(paymentData)) {
+      if (channel !== 'CARD' || !this.isPaystackCustomCardEntryEnabled()) {
+        throw new BadRequestException(
+          'Enter card details only on the secure hosted checkout screen.',
+        );
+      }
       return this.chargePaystackNewCard(
         reference,
         paymentData,
@@ -3927,18 +4551,18 @@ export class PaymentService implements OnModuleInit {
             source: 'wiez-checkout',
           },
         }),
+        signal: AbortSignal.timeout(PAYSTACK_SUBMIT_TIMEOUT_MS),
       },
     );
 
     const payload = await this.parseJsonResponse(response);
     if (
       !response.ok ||
-      payload?.status === false ||
-      !payload?.data?.reference
+      !payload ||
+      payload.status === false ||
+      String(payload.data?.reference ?? '').trim() !== reference
     ) {
-      throw new BadRequestException(
-        String(payload?.message || 'Unable to initialize Paystack payment'),
-      );
+      throw new BadRequestException('Unable to initialize Paystack payment');
     }
 
     const providerAccessCode =
@@ -3948,15 +4572,20 @@ export class PaymentService implements OnModuleInit {
         'Paystack did not return an inline access code. ARU only supports in-app secure checkout and will not route buyers out of the product.',
       );
     }
+    const hostedUrl = payload.data.authorization_url
+      ? approvedPaystackHostedUrl(payload.data.authorization_url)
+      : null;
+    if (payload.data.authorization_url && !hostedUrl) {
+      throw new BadRequestException('Unable to initialize Paystack payment');
+    }
 
     return {
       gateway: 'PAYSTACK',
       status: 'REQUIRES_ACTION',
       channel,
       callbackUrl: callbackBaseUrl,
-      authorizationUrl:
-        String(payload.data.authorization_url || '').trim() || undefined,
-      providerReference: String(payload.data.reference || reference),
+      authorizationUrl: hostedUrl ?? undefined,
+      providerReference: reference,
       providerAccessCode,
       providerChannel: channel,
       nextAction: {
@@ -4086,50 +4715,96 @@ export class PaymentService implements OnModuleInit {
     const email =
       authorizationEmail ?? String(paymentData.email ?? '').trim() ?? '';
 
-    const response = await fetch(
-      'https://api.paystack.co/transaction/charge_authorization',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${secret}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          authorization_code: authorizationCode,
-          email,
-          amount: Math.round(this.roundMoney(amount) * 100),
-          currency,
-          reference,
-          metadata: {
-            wiezReference: reference,
-            wiezChannel: 'CARD',
-            payerPhone: paymentData.phone,
-            source: 'wiez-checkout',
-            savedCard: true,
+    let response: Response;
+    try {
+      response = await fetch(
+        'https://api.paystack.co/transaction/charge_authorization',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${secret}`,
+            'Content-Type': 'application/json',
           },
-        }),
-      },
-    );
+          body: JSON.stringify({
+            authorization_code: authorizationCode,
+            email,
+            amount: Math.round(this.roundMoney(amount) * 100),
+            currency,
+            reference,
+            metadata: {
+              wiezReference: reference,
+              wiezChannel: 'CARD',
+              payerPhone: paymentData.phone,
+              source: 'wiez-checkout',
+              savedCard: true,
+            },
+          }),
+          signal: AbortSignal.timeout(PAYSTACK_SUBMIT_TIMEOUT_MS),
+        },
+      );
+    } catch {
+      throw new ProviderSubmissionUncertainError(reference);
+    }
 
     const payload = await this.parseJsonResponse(response);
     const data = this.asObject(payload?.data);
 
-    if (!response.ok || payload?.status === false || !data) {
+    if (isDefinitiveProviderRejection(response.status, payload)) {
       throw new BadRequestException(
-        String(
-          payload?.message ||
-            'Unable to charge the saved card. Try another card.',
-        ),
+        'Unable to charge the saved card. Try another card.',
       );
     }
+    if (!response.ok || !payload || payload.status === false || Object.keys(data).length === 0) {
+      throw new ProviderSubmissionUncertainError(reference);
+    }
 
-    const providerReference =
-      String(data.reference ?? reference).trim() || reference;
+    const returnedReference = String(data.reference ?? '').trim();
+    if (returnedReference && returnedReference !== reference) {
+      throw new ProviderSubmissionUncertainError(reference);
+    }
+    const providerReference = reference;
     const rawStatus = String(data.status ?? '')
       .trim()
       .toLowerCase();
     const providerMessage =
       String(data.gateway_response ?? payload?.message ?? '').trim() || null;
+
+    if (data.paused === true || rawStatus === 'open_url' || rawStatus === 'send_otp') {
+      const challengeUrl = approvedPaystackHostedUrl(
+        data.authorization_url ?? data.url,
+      );
+      if (!challengeUrl) {
+        throw new ProviderSubmissionUncertainError(reference);
+      }
+      return {
+        gateway: 'PAYSTACK',
+        status: 'REQUIRES_ACTION',
+        channel: 'CARD',
+        callbackUrl: callbackBaseUrl,
+        authorizationUrl: challengeUrl,
+        providerReference,
+        providerChannel: 'CARD',
+        nextAction: {
+          type: 'REDIRECT',
+          title: 'Confirm this payment with your bank',
+          description:
+            'Your bank needs to confirm this saved-card payment. Complete the secure check and ARU will confirm the order.',
+          ctaLabel: 'Continue to secure check',
+          instructions: [
+            'Complete the bank check on the secure Paystack page.',
+            'Return to ARU afterwards. The order is confirmed only after ARU verifies the payment.',
+            'Do not pay again while this check is open.',
+          ],
+        },
+        responseSnapshot: {
+          initializedAt: new Date().toISOString(),
+          providerStatus: rawStatus || 'paused',
+          providerMessage,
+          providerChannel: 'CARD',
+          savedCardChallenge: true,
+        },
+      };
+    }
 
     if (rawStatus === 'failed' || rawStatus === 'abandoned') {
       return {
@@ -4220,8 +4895,13 @@ export class PaymentService implements OnModuleInit {
     const rawStatus = String(data.status ?? '')
       .trim()
       .toLowerCase();
-    const authorizationUrl =
-      String(data.url ?? data.authorization_url ?? '').trim() || undefined;
+    const rawAuthorizationUrl = data.url ?? data.authorization_url;
+    const authorizationUrl = rawAuthorizationUrl
+      ? (approvedPaystackHostedUrl(rawAuthorizationUrl) ?? undefined)
+      : undefined;
+    if (rawAuthorizationUrl && !authorizationUrl) {
+      throw new BadRequestException('Unable to initialize Paystack card charge');
+    }
     const providerMessage =
       String(
         data.display_text ?? data.gateway_response ?? payload?.message ?? '',
@@ -7434,7 +8114,7 @@ export class PaymentService implements OnModuleInit {
   private async markProviderEventProcessed(providerEventKey: string) {
     await this.prisma.paymentEvent.updateMany({
       where: { providerEventKey },
-      data: { processedAt: new Date() },
+      data: { processedAt: new Date(), leaseExpiresAt: null, nextAttemptAt: null },
     });
   }
 
@@ -7444,7 +8124,9 @@ export class PaymentService implements OnModuleInit {
       | 'INVALID_SIGNATURE'
       | 'UNKNOWN_REFERENCE'
       | 'MALFORMED_PAYLOAD'
-      | 'AMOUNT_CURRENCY_MISMATCH';
+      | 'AMOUNT_CURRENCY_MISMATCH'
+      | 'UNSUPPORTED_EVENT'
+      | 'PROVIDER_EVIDENCE_DISCREPANCY';
     payloadSnapshot: unknown;
     context: WebhookContext;
     correlationId: string;
@@ -7779,11 +8461,7 @@ export class PaymentService implements OnModuleInit {
   }
 
   private isPaystackCustomCardEntryEnabled(): boolean {
-    return (
-      String(process.env.PAYSTACK_CUSTOM_CARD_ENTRY_ENABLED ?? 'false')
-        .trim()
-        .toLowerCase() !== 'false'
-    );
+    return process.env.PAYSTACK_CUSTOM_CARD_ENTRY_ENABLED === 'true';
   }
 
   private resolvePaystackCardholderNameMatchMode(): PaystackCardholderNameMatchMode {
@@ -8226,10 +8904,34 @@ export class PaymentService implements OnModuleInit {
       : null;
   }
 
+  private async paystackEvidenceExpectation(
+    attempt: NonNullable<PaymentAttemptRecord>,
+  ) {
+    const request = this.asObject(attempt.requestSnapshot);
+    const savedMethodId = String(attempt.savedPaymentMethodId ?? '').trim();
+    const savedMethod =
+      savedMethodId && typeof this.prisma.savedPaymentMethod?.findUnique === 'function'
+        ? await this.prisma.savedPaymentMethod.findUnique({
+            where: { id: savedMethodId },
+            select: { providerAuthorizationSignature: true },
+          })
+        : null;
+    const usesSavedCard = Boolean(savedMethodId || request.useSavedCard);
+    return {
+      reference: attempt.reference,
+      currency: String(attempt.currency || '').trim().toUpperCase(),
+      amount: attempt.amount ?? 0,
+      environment: attempt.paystackEnvironment,
+      authorizationSignature: savedMethod?.providerAuthorizationSignature ?? null,
+      customerEmail: usesSavedCard ? null : this.normalizeCardText(request.email),
+    };
+  }
+
   private async verifyPaystackAttempt(
     attempt: NonNullable<PaymentAttemptRecord>,
   ): Promise<{
     status: PaymentAttemptStatus;
+    evidence: PaystackEvidenceVerdict;
     rawStatus: string;
     reference: string;
     transactionId: string | null;
@@ -8248,84 +8950,47 @@ export class PaymentService implements OnModuleInit {
           Authorization: `Bearer ${secret}`,
           Accept: 'application/json',
         },
+        signal: AbortSignal.timeout(PAYSTACK_VERIFY_TIMEOUT_MS),
       },
     );
 
     const payload = await this.parseJsonResponse(response);
+    if (isPaystackTransactionNotFound(response.status, payload)) {
+      throw new PaystackTransactionNotFoundError();
+    }
     if (!response.ok || payload?.status === false || !payload?.data) {
-      throw new BadRequestException(
-        String(payload?.message || 'Unable to verify Paystack payment'),
+      throw new ServiceUnavailableException(
+        'Payment provider verification is temporarily unavailable',
       );
     }
 
-    const providerReference = String(
-      payload.data.reference || attempt.reference,
-    ).trim();
-    if (providerReference !== attempt.reference) {
-      throw new BadRequestException(
-        'Provider verification reference does not match the payment attempt',
-      );
-    }
-
-    const rawAmount = payload?.data?.amount;
-    if (rawAmount == null) {
-      throw new BadRequestException(
-        'Provider verification payload is missing the amount field',
-      );
-    }
-
-    const attemptCurrency = String(attempt.currency || '')
-      .trim()
-      .toUpperCase();
-    const currency =
-      String(payload.data.currency || '')
-        .trim()
-        .toUpperCase() || null;
-    if (!currency || (attemptCurrency && currency !== attemptCurrency)) {
-      throw new BadRequestException(
-        'Provider verification currency does not match the payment attempt',
-      );
-    }
-
-    const amountMinor = Number(rawAmount);
-    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
-      throw new BadRequestException(
-        'Provider verification payload returned an invalid amount',
-      );
-    }
-
-    const amountDecimal = providerMinorToMajorDecimal(amountMinor, currency);
-    const amount = amountDecimal.toNumber();
-    if (!minorUnitsEqual(amountDecimal, attempt.amount ?? 0, currency)) {
-      throw new BadRequestException(
-        'Provider verification amount does not match the payment attempt',
-      );
-    }
-
-    const rawStatus = String(payload.data.status || '')
-      .trim()
-      .toLowerCase();
-    const normalizedStatus =
-      rawStatus === 'success'
-        ? 'PAID'
-        : rawStatus === 'failed'
-          ? 'FAILED'
-          : rawStatus === 'abandoned'
-            ? 'CANCELLED'
-            : ['pending', 'ongoing', 'processing', 'queued'].includes(rawStatus)
-              ? 'PROCESSING'
-              : (this.normalizeStatusHint(rawStatus) ?? 'PROCESSING');
-    const authorization = this.extractPaystackAuthorizationSnapshot(
-      payload?.data?.authorization,
+    const evidence = classifyPaystackTransaction(
+      payload.data,
+      await this.paystackEvidenceExpectation(attempt),
     );
+    const currency = evidence.currency;
+    let amount: number | null = null;
+    if (evidence.amountMinor !== null && currency) {
+      try {
+        amount = this.roundMoney(
+          providerMinorToMajorDecimal(evidence.amountMinor, currency).toNumber(),
+        );
+      } catch {
+        amount = null;
+      }
+    }
+    const authorization =
+      evidence.outcome === 'CONFIRMED'
+        ? this.extractPaystackAuthorizationSnapshot(payload?.data?.authorization)
+        : null;
 
     return {
-      status: normalizedStatus,
-      rawStatus,
-      reference: providerReference,
-      transactionId:
-        payload.data.id != null ? String(payload.data.id).trim() || null : null,
-      amount: this.roundMoney(amount),
+      status: evidenceAttemptStatus(evidence.outcome),
+      evidence,
+      rawStatus: evidence.rawStatus ?? '',
+      reference: evidence.reference ?? attempt.reference,
+      transactionId: evidence.transactionId,
+      amount,
       currency,
       channel:
         payload.data.channel != null

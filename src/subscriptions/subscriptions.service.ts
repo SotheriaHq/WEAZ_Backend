@@ -11,6 +11,7 @@ import { withSecurityTransaction } from 'src/auth/access/transactional-enforceme
 import { requireBillingAction } from 'src/auth/access/billing-action-authority';
 import { SubscriptionCheckoutCommands } from './subscription-checkout-command';
 import { savedPaymentMethodVersion, savedPaymentMethodApprovalState } from 'src/payment/saved-payment-method-version';
+import { classifyPaystackTransaction, evidenceNeedsReview } from 'src/payment/paystack-evidence';
 import { getLiveSecurityContext, securityRequestContext } from 'src/auth/access/security-request-context';
 import { lockCurrentSecurityActor } from 'src/auth/access/security-actor';
 import { assertMandatoryAdaptiveScope } from 'src/auth/access/transactional-enforcement';
@@ -1389,13 +1390,17 @@ export class SubscriptionsService {
     }
     const result = await this.paystack.verify(reference, invoice);
     if (!result) return 'NOT_FOUND';
-    if (
-      result.reference !== reference ||
-      Math.round(Number(invoice.amount) * 100) !== Number(result.amount) ||
-      result.currency !== invoice.currency ||
-      result.customer?.email?.toLowerCase() !==
-        this.paymentEmail(invoice, reference)?.toLowerCase()
-    ) {
+    const expectedEmail = this.paymentEmail(invoice, reference)?.trim().toLowerCase() || null;
+    const evidence = classifyPaystackTransaction(result, {
+      reference,
+      currency: invoice.currency,
+      amount: invoice.amount,
+      environment: invoice.paystackEnvironment,
+      customerEmail: expectedEmail,
+    });
+    const providerEmail = result.customer?.email?.trim().toLowerCase() || null;
+    const emailUnbound = evidence.outcome === 'CONFIRMED' && providerEmail !== expectedEmail;
+    if (evidenceNeedsReview(evidence.outcome) || emailUnbound) {
       if (readOnlyFailure) return 'REVIEW';
       await this.prisma.brandSubscriptionInvoice.updateMany({
         where: { id: invoice.id, status: { notIn: ['PAID', 'PAID_REVIEW'] } },
@@ -1411,9 +1416,15 @@ export class SubscriptionsService {
         'This payment needs billing review before subscription access can change.',
       );
     }
-    if (result.status === 'success')
-      return this.applyPayment(invoice.id, result);
-    if (['failed', 'abandoned', 'reversed'].includes(result.status)) {
+    if (evidence.outcome === 'CONFIRMED')
+      return this.applyPayment(invoice.id, {
+        ...result,
+        reference: evidence.reference,
+        id: evidence.transactionId,
+        amount: evidence.amountMinor,
+        currency: evidence.currency,
+      });
+    if (evidence.outcome === 'FAILED' || evidence.outcome === 'CANCELLED') {
       if (!readOnlyFailure) await this.prisma.brandSubscriptionInvoice.updateMany({
         where: { id: invoice.id, status: { notIn: ['PAID', 'PAID_REVIEW'] } },
         data: {
