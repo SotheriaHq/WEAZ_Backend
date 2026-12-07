@@ -31,7 +31,6 @@ export interface MarketCatalogScope {
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const aliases = { p: Prisma.sql`p`, mp: Prisma.sql`mp` } as const;
 
-/** Server-only scope construction. No endpoint accepts these restrictions as SQL. */
 export function createMarketCatalogScope(
   input: MarketCatalogScope,
 ): MarketCatalogScope {
@@ -129,7 +128,6 @@ export function marketCatalogOwnerSql(viewer: MarketCatalogViewer): Prisma.Sql {
       : Prisma.sql`false`;
 }
 
-/** Always a live SQL authorization/filter, never a cached list with a take cap. */
 export function marketCatalogScopeSql(
   scope: MarketCatalogScope | undefined,
   alias: keyof typeof aliases,
@@ -201,7 +199,6 @@ export function marketCatalogScopeSql(
     : Prisma.sql`true`;
 }
 
-/** Cursor context only. Live suppression SQL above remains authoritative. */
 export async function marketCatalogViewerContext(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   viewer: MarketCatalogViewer,

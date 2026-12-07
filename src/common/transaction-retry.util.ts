@@ -1,4 +1,3 @@
-/** Retry the complete rolled-back transaction, never external side effects. */
 export async function retryDatabaseTransaction<T>(operation: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {

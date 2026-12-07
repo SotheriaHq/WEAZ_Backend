@@ -2,8 +2,6 @@ import { Prisma } from '@prisma/client';
 import type { PrismaService } from 'src/prisma/prisma.service';
 import { ADMIN_PERMISSIONS as P } from 'src/admin/constants/permissions';
 
-/** Current administrator grants and persisted file associations, in one batch.
- * A role, a MIME type or a raw product-image string is not a file grant. */
 export async function loadAdministratorFileIds(
   prisma: PrismaService,
   fileIds: string[],

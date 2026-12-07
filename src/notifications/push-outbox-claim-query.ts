@@ -45,7 +45,6 @@ export async function reapExhaustedPushOutbox(tx: Prisma.TransactionClient) {
   `;
 }
 
-/** Accepted tickets survive retries; only active devices without an accepted ticket need another send. */
 export function loadPendingPushTokens(
   tx: Prisma.TransactionClient,
   outbox: Pick<PushOutbox, 'id' | 'recipientId'>,

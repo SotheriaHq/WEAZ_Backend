@@ -1,4 +1,3 @@
--- CreateTable
 CREATE TABLE "settlement_snapshot" (
     "id" UUID NOT NULL,
     "orderType" "SettlementOrderType" NOT NULL,
@@ -31,24 +30,19 @@ CREATE TABLE "settlement_snapshot" (
     CONSTRAINT "settlement_snapshot_pkey" PRIMARY KEY ("id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "settlement_snapshot_orderId_key"
 ON "settlement_snapshot"("orderId")
 WHERE "orderId" IS NOT NULL;
 
--- CreateIndex
 CREATE UNIQUE INDEX "settlement_snapshot_customOrderId_key"
 ON "settlement_snapshot"("customOrderId")
 WHERE "customOrderId" IS NOT NULL;
 
--- CreateIndex
 CREATE INDEX "settlement_snapshot_brandId_orderType_createdAt_idx"
 ON "settlement_snapshot"("brandId", "orderType", "createdAt");
 
--- CreateIndex
 CREATE INDEX "settlement_snapshot_settlementPolicyId_idx"
 ON "settlement_snapshot"("settlementPolicyId");
 
--- CreateIndex
 CREATE INDEX "settlement_snapshot_commissionRuleId_idx"
 ON "settlement_snapshot"("commissionRuleId");

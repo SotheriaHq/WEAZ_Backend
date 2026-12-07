@@ -46,9 +46,6 @@ describe('SizeComputationService', () => {
     expect(result.confidenceLabel).toBe(
       RecommendationConfidenceLabel.VERY_HIGH,
     );
-    // HEIGHT and SLEEVE_LENGTH are deliberately absent: both are length class,
-    // not girth size. Seeded alpha rows widen them toward 4XL, so scoring them
-    // as size slots is a pure upward bias.
     expect(result.usedMeasurements).toEqual([
       'CHEST_BUST',
       'SHOULDER',
@@ -166,13 +163,9 @@ describe('SizeComputationService', () => {
       fitPreference: FitPreference.LOOSE,
     });
 
-    // At REGULAR the body sits at the very top of L and is told so.
     expect(base.recommendedSize).toBe('L');
     expect(base.warnings.join(' ')).toContain('upper boundary');
 
-    // At LOOSE the engine no longer merely warns — it moves up. A shopper who
-    // has asked for room and is already against the ceiling of a size wants the
-    // next one, which is the whole point of stating the preference.
     expect(relaxed.recommendedSize).toBe('XL');
     expect(relaxed.confidenceScore).toBeLessThanOrEqual(base.confidenceScore);
   });
@@ -326,15 +319,6 @@ describe('SizeComputationService', () => {
     expect(result.data.status).toBe('REVIEW_REQUIRED');
   });
 
-  /*
-    The reported defect, pinned.
-
-    A shopper who buys XXL–3XL tops and 31–32" trousers was shown 4XL. The saved
-    profile was 182 cm tall with a 45 cm "chest", a 26 cm "hip" and a 59 cm
-    shoulder — the girths had been measured across the front rather than around
-    the body. Two independent faults turned that into a confident 4XL, and both
-    are asserted here so neither can come back.
-  */
   describe('regression: implausible measurements must not elect a size', () => {
     const reportedProfile = {
       HEIGHT: 182,
@@ -355,7 +339,6 @@ describe('SizeComputationService', () => {
         rows: fullTopLadder(),
       });
 
-      // The whole bug in one assertion: this used to be '4XL'.
       expect(result.recommendedSize).toBeNull();
       expect(result.primaryMeasurementUnavailable).toBe(true);
       expect(
@@ -363,14 +346,10 @@ describe('SizeComputationService', () => {
           (problem) => problem.key === 'CHEST_BUST',
         ),
       ).toMatchObject({ code: 'LIKELY_HALF_GIRTH', suggestedValue: 90 });
-      // It names the fix rather than asking for a measurement already given.
       expect(result.warnings.join(' ')).toContain('all the way around');
     });
 
     it('scores an off-chart primary in the right DIRECTION instead of going silent', () => {
-      // The old curve floored at zero roughly one row-width outside the range,
-      // so a 45 cm chest scored 0.000 against all eight rows and stopped
-      // ranking them at all. Every row must now be ordered by proximity.
       const smallest = scoreMeasurement(45, 78, 84);
       const largest = scoreMeasurement(45, 142, 156);
       expect(smallest.score).toBeGreaterThan(0);
@@ -397,8 +376,6 @@ describe('SizeComputationService', () => {
     });
 
     it('does not let secondary measurements outvote the primary dimension', () => {
-      // Chest says XL. Shoulder and sleeve are at the very top of the ladder.
-      // ISO designates a top by chest girth; the trim measurements qualify it.
       const result = compute({
         service,
         garmentCategory: GarmentCategory.TOP,
@@ -414,8 +391,6 @@ describe('SizeComputationService', () => {
     });
 
     it('does not push an athletic drop up a size on a top', () => {
-      // 114 cm chest with an 80 cm waist is a drop, not a misfit: waist below a
-      // top's range used to score 0 and drag the whole row down.
       const athletic = compute({
         service,
         garmentCategory: GarmentCategory.TOP,
@@ -435,12 +410,6 @@ describe('SizeComputationService', () => {
     });
 
     it('still designates from chest when a long sleeve would have voted 4XL', () => {
-      /*
-        The 2026-08-31 screenshot: fittings complete, size missing. Chest 90
-        (S) sat beside sleeve 71 (the seeded 4XL row). Sleeve is a LENGTH, not
-        a girth — ISO 8559-2 uses arm length to pick short/regular/long. The
-        disagreement gate that hid the size treated it as a size vote.
-      */
       const result = compute({
         service,
         garmentCategory: GarmentCategory.TOP,
@@ -467,8 +436,6 @@ describe('SizeComputationService', () => {
     });
 
     it('does not refuse for the ordinary spread between a chest and a sleeve', () => {
-      // A real body straddles sizes all the time. The disagreement check must
-      // fire on contradiction, not on normal variation, or it never answers.
       const result = compute({
         service,
         garmentCategory: GarmentCategory.TOP,
@@ -487,8 +454,6 @@ describe('SizeComputationService', () => {
     });
 
     it('does not let height alone carry a tall body up the ladder', () => {
-      // Every row from XL up accepts 182 cm, so height could only ever bias
-      // upward. It is a length-class warning now and moves no size.
       const tall = compute({
         service,
         garmentCategory: GarmentCategory.TOP,
@@ -548,7 +513,6 @@ describe('SizeComputationService', () => {
   });
 });
 
-/** The seeded INTERNATIONAL top ladder, XS through 4XL. */
 function fullTopLadder() {
   return [
     chartRow('XS', 0, { chestBust: [78, 84], waist: [62, 70], shoulder: [35, 38], sleeve: [55, 59], height: [152, 170] }),

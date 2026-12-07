@@ -33,14 +33,12 @@ describe('bounded tag rebuild', () => {
       },
       tagBinding: {
         deleteMany: jest.fn(),
-        // The design already carries a stale binding the rebuild must remove.
         findMany: jest.fn(async ({ where }: any) =>
           where.entityType === 'COLLECTION'
             ? [{ entityId: 'design', tag: { normalizedName: 'old-tag' } }]
             : [],
         ),
       },
-      // Ineligible-binding sweep: nothing stale in this fixture.
       $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn(async (run) => run(prisma)),
     };
@@ -69,7 +67,6 @@ describe('bounded tag rebuild', () => {
     });
     expect(single).not.toHaveBeenCalled();
     expect(sync).toHaveBeenCalledTimes(4);
-    // Converges from the current bindings instead of deleting the whole index.
     expect(prisma.tagBinding.deleteMany).not.toHaveBeenCalled();
     expect(sync.mock.calls[0][0]).toEqual([
       {
@@ -94,7 +91,6 @@ describe('bounded tag rebuild', () => {
     expect(prisma.collection.findMany.mock.calls[1][0].where.id).toEqual({
       gt: 'design',
     });
-    // Store collections are indexed under their own type.
     expect(prisma.storeCollection.findMany.mock.calls[0][0]).toMatchObject({
       where: { status: 'PUBLISHED', visibility: 'PUBLIC', deletedAt: null },
       take: 500,

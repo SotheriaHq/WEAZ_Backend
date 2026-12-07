@@ -1,24 +1,3 @@
-/**
- * Operator CLI for Telegram monitoring. Run on the server from the backend
- * directory after a build:
- *
- *   node -r module-alias/register dist/telegram-monitoring/telegram-monitoring.cli.js <command> [flags]
- *   (npm run monitoring:telegram -- <command> [flags])
- *
- * Commands
- *   check                         config + token (getMe) + Sentry settings, no message sent
- *   test-message [--note=text]    send one clearly labelled test message
- *   report --kind=morning|evening [--at=ISO] [--send] [--scheduled]
- *                                 print a report preview; --send delivers it marked PREVIEW;
- *                                 --scheduled runs the real scheduled path (duplicate-protected)
- *   report-log                    recent scheduled report deliveries (audit trail)
- *   watchdog [--dry-run]          run the infrastructure sweep once
- *   sentry-test-error             capture a labelled synthetic error in Sentry (refused in production)
- *   sentry-webhook-selftest [--url=…] [--bad-signature]
- *                                 POST a signed sample alert to this server's webhook
- *
- * Never prints the bot token, the Sentry secret or the Sentry API token.
- */
 import 'src/common/observability/sentry.instrument';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -52,7 +31,6 @@ class TelegramMonitoringCliModule {}
 
 type Flags = Record<string, string | boolean>;
 
-/** JSON with Python's default separators (", " and ": "), as Sentry sends it. */
 function pythonJsonDumps(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(pythonJsonDumps).join(', ')}]`;
   if (value && typeof value === 'object') {
@@ -262,8 +240,6 @@ async function main(): Promise<number> {
             : `http://127.0.0.1:${port}/webhooks/sentry`;
         const env = config.sentryAlertEnvironments[0] ?? 'sit';
         const now = new Date();
-        // Serialised like Sentry's Python json.dumps (", " and ": "), so the
-        // receiver must verify the raw bytes, exactly as with real Sentry.
         const body = pythonJsonDumps({
           action: 'triggered',
           installation: { uuid: 'selftest' },

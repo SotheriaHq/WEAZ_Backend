@@ -48,7 +48,6 @@ export interface MarketPipelinePageInput {
   readonly sectionLimit?: number;
 }
 
-/** Hash validated definitions, never caller-selected version text or preview IDs. */
 export function marketPipelineSpecHash(input: unknown): string {
   return createHash('sha256')
     .update(JSON.stringify(parsePipelineSpec(input)))
@@ -98,7 +97,6 @@ function productSource(source: PipelineSource): source is Extract<
   ].includes(source.kind);
 }
 
-/** Request-local composition; no singleton stores viewer state or hydrated media. */
 @Injectable()
 export class MarketPipelineService {
   constructor(
@@ -112,16 +110,10 @@ export class MarketPipelineService {
     @Optional() private readonly published?: MarketPublishedSpecsService,
   ) {}
 
-  /** Published specs for the served set; empty when the service is absent. */
   private async publishedSpecs(): Promise<readonly PipelineSpec[]> {
     return this.published ? this.published.list() : [];
   }
 
-  /**
-   * Specs for one section. Callers' explicit specs win; otherwise the code
-   * defaults overlaid with published sections. The small-catalogue rail always
-   * resolves against the one-rail default set, as the page does.
-   */
   private async sectionSpecs(
     input: MarketPipelinePageInput & { readonly key: string },
   ): Promise<readonly unknown[]> {
@@ -133,7 +125,6 @@ export class MarketPipelineService {
     );
   }
 
-  /** True when an ACTIVE published section exists under this key. */
   async isPublishedSection(key: string): Promise<boolean> {
     return (await this.publishedSpecs()).some(
       (spec) => spec.key === key && spec.status === 'ACTIVE',
@@ -163,12 +154,10 @@ export class MarketPipelineService {
     return (await this.build(input)).public;
   }
 
-  /** Server delivery hook for the receipt writer; only `.public` is serialized. */
   async preparePage(input: MarketPipelinePageInput) {
     return this.build(input);
   }
 
-  /** Internal use only. HTTP accepts a section key; it never accepts this scope. */
   async getScope(input: MarketPipelinePageInput & { readonly key: string }) {
     const resolved = await resolvePipelineSectionSource({
       reads: this.reads,
@@ -248,8 +237,6 @@ export class MarketPipelineService {
   ) {
     const request = parseMarketCatalogRequest(input.query);
     const trusted = await this.getScope(input);
-    // Source-order lists require their dedicated cursor reader. The facade keeps
-    // its existing route until that full-set reader is available.
     if (
       request.sort &&
       !trusted.section.viewAll.availableSorts.some(

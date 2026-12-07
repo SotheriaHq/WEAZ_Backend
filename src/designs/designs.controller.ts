@@ -152,12 +152,6 @@ export class DesignsController {
   @UseGuards(OptionalJwtAuthGuard)
   @Get(':id')
   async getDesign(@Param('id') designId: string, @Req() req: any) {
-    /*
-      The native app reads design detail from HERE; only the web app calls
-      `GET /collections/:id`. Both funnel into `CollectionsService.getCollection`,
-      which is where the view is counted — so passing the context is all this
-      route has to do, and the two clients cannot end up with different rules.
-    */
     return this.designsService.getDesignDetail(
       designId,
       req.user?.id,

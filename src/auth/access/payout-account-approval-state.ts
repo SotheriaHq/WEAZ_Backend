@@ -1,7 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import type { PrismaService } from 'src/prisma/prisma.service';
 
-/** Defaults inherited from an existing account are part of what the owner approves. */
 export async function payoutAccountApprovalState(
   client: PrismaService | Prisma.TransactionClient,
   brandId: string,

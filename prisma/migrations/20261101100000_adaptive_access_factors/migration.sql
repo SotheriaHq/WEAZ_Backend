@@ -1,13 +1,9 @@
--- CreateEnum
 CREATE TYPE "SecurityRiskState" AS ENUM ('NORMAL', 'CHALLENGE', 'REVOKED');
 
--- CreateEnum
 CREATE TYPE "SecurityFactorKind" AS ENUM ('TOTP', 'PASSKEY');
 
--- CreateEnum
 CREATE TYPE "SecurityActionSensitivity" AS ENUM ('SENSITIVE_READ', 'CRITICAL_CHANGE');
 
--- AlterTable
 ALTER TABLE "RefreshToken" ADD COLUMN     "riskObservedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 ADD COLUMN     "riskReasons" TEXT[] DEFAULT ARRAY[]::TEXT[],
 ADD COLUMN     "riskScore" INTEGER NOT NULL DEFAULT 0,
@@ -17,7 +13,6 @@ ADD COLUMN     "strongAuthVersion" INTEGER,
 ADD COLUMN     "strongAuthenticatedAt" TIMESTAMP(3),
 ALTER COLUMN "sessionVersion" SET DEFAULT 0;
 
--- CreateTable
 CREATE TABLE "SecurityFactor" (
     "id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -39,7 +34,6 @@ CREATE TABLE "SecurityFactor" (
     CONSTRAINT "SecurityFactor_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "SecurityRecoveryCode" (
     "id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -51,7 +45,6 @@ CREATE TABLE "SecurityRecoveryCode" (
     CONSTRAINT "SecurityRecoveryCode_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "SecurityStepUpChallenge" (
     "id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -72,40 +65,28 @@ CREATE TABLE "SecurityStepUpChallenge" (
     CONSTRAINT "SecurityStepUpChallenge_pkey" PRIMARY KEY ("id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "SecurityFactor_credentialId_key" ON "SecurityFactor"("credentialId");
 
--- CreateIndex
 CREATE INDEX "SecurityFactor_userId_kind_revokedAt_idx" ON "SecurityFactor"("userId", "kind", "revokedAt");
 
--- CreateIndex
 CREATE INDEX "SecurityFactor_expiresAt_idx" ON "SecurityFactor"("expiresAt");
 
--- CreateIndex
 CREATE UNIQUE INDEX "SecurityRecoveryCode_codeHash_key" ON "SecurityRecoveryCode"("codeHash");
 
--- CreateIndex
 CREATE INDEX "SecurityRecoveryCode_userId_usedAt_idx" ON "SecurityRecoveryCode"("userId", "usedAt");
 
--- CreateIndex
 CREATE INDEX "SecurityStepUpChallenge_userId_sessionId_operationDigest_ex_idx" ON "SecurityStepUpChallenge"("userId", "sessionId", "operationDigest", "expiresAt");
 
--- CreateIndex
 CREATE INDEX "SecurityStepUpChallenge_expiresAt_idx" ON "SecurityStepUpChallenge"("expiresAt");
 
--- AddForeignKey
 ALTER TABLE "SecurityFactor" ADD CONSTRAINT "SecurityFactor_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "SecurityRecoveryCode" ADD CONSTRAINT "SecurityRecoveryCode_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "SecurityRecoveryCode" ADD CONSTRAINT "SecurityRecoveryCode_factorId_fkey" FOREIGN KEY ("factorId") REFERENCES "SecurityFactor"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "SecurityStepUpChallenge" ADD CONSTRAINT "SecurityStepUpChallenge_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "SecurityStepUpChallenge" ADD CONSTRAINT "SecurityStepUpChallenge_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "RefreshToken"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 ALTER TABLE "SecurityStepUpChallenge" ADD COLUMN "usedByRequestId" UUID;

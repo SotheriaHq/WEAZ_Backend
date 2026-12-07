@@ -24,9 +24,6 @@ export class GoogleAuthDto {
   @Transform(({ value }) => trimString(value))
   idToken: string;
 
-  // Which screen initiated this: the login page ('LOGIN') must never create a
-  // new account for an unknown Google user; the signup page ('SIGNUP') may.
-  // Omitted for backward compatibility — inferred from `type` when absent.
   @IsOptional()
   @IsIn(['LOGIN', 'SIGNUP'])
   intent?: 'LOGIN' | 'SIGNUP';
@@ -38,7 +35,6 @@ export class GoogleAuthDto {
   @IsOptional()
   @IsString()
   @Transform(({ value }) => trimString(value))
-  // Same ceiling as the brand profile name (UpdateBrandProfileDto).
   @MaxLength(120)
   @IsNotReservedName()
   brandFullName?: string;

@@ -1,6 +1,3 @@
-// Real PostgreSQL proof for Market signal contribution rules on the current
-// schema: who may move global popularity, through the actual ingestion service.
-// Raw events are always stored; only counted events reach the global aggregates.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -174,7 +171,6 @@ async function main() {
       anonymousSessionId: 'proof_' + randomUUID().replaceAll('-', ''),
     });
 
-    // A shopper's impression counts; the raw row is always stored.
     const plain = await product();
     await send([event(plain)], { userId: shopper.id });
     check(
@@ -183,7 +179,6 @@ async function main() {
       'Shopper impression is stored and counted',
     );
 
-    // Owners, active staff, collection creators and operators never count.
     const own = await product();
     await send([event(own)], { userId: owner.id });
     await send([event(own)], { userId: staff.id });
@@ -204,7 +199,6 @@ async function main() {
       'A design creator cannot promote their own design',
     );
 
-    // A guest counts once per item and class per day.
     const capped = await product();
     const device = guest();
     await send([event(capped)], device);
@@ -215,7 +209,6 @@ async function main() {
       'Guest impressions are capped at one per item per day',
     );
 
-    // Opens count only after an impression served to the same viewer.
     const gated = await product();
     await send([event(gated, 'OPEN')], guest());
     check(
@@ -227,7 +220,6 @@ async function main() {
     await send([event(opened), event(opened, 'OPEN')], guest());
     check(await counted(opened), 2, 'An impression then an open both count');
 
-    // Commerce actions are counted only from domain records.
     const claimed = await product();
     await send([event(claimed, 'ADD_TO_CART'), event(claimed, 'PURCHASE')], {
       userId: shopper.id,
@@ -238,8 +230,6 @@ async function main() {
       'Client cart and purchase claims never count',
     );
 
-    // Client-supplied server metadata is always stripped; enrichment is
-    // written only when the flag is exactly "true".
     const metadataOf = async (targetId) =>
       (
         await db.query(
@@ -285,8 +275,6 @@ async function main() {
       else process.env.MARKET_SIGNAL_ENRICHMENT_V1 = previous;
     }
 
-    // The contribution read is one bounded statement: a bigger batch costs no
-    // more statements than a small one.
     const measure = async (size) => {
       const targets = [];
       for (let index = 0; index < size; index++) targets.push(await product());

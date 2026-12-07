@@ -1,7 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { retryDatabaseTransaction } from '../common/transaction-retry.util';
 
-/** One buyer's bag mutations serialize across replicas; unrelated buyers proceed. */
 export async function lockBuyerCart(
   tx: Prisma.TransactionClient,
   userId: string,
@@ -22,7 +21,6 @@ export function withCartTransaction<T>(
   );
 }
 
-/** Consume the paid snapshot only, retaining quantities added while checkout was open. */
 export async function consumePaidCartLines(
   tx: Prisma.TransactionClient,
   userId: string,

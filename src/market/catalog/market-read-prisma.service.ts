@@ -5,13 +5,8 @@ import type { Pool } from 'pg';
 import { createResilientPgPool } from '../../prisma/database-connection';
 import { createMarketPlanNames } from './market-read-plans';
 
-/** One connection per admitted Market read; a read never waits for writers. */
 export const MARKET_READ_CONNECTIONS = 4;
 
-/**
- * Every session is read-only with short limits, so a single statement needs no
- * transaction to be safe. Transactions on this pool set their own limits.
- */
 export const MARKET_READ_SESSION_OPTIONS =
   '-c default_transaction_read_only=on -c statement_timeout=250 -c lock_timeout=250 -c idle_in_transaction_session_timeout=5000';
 
@@ -32,7 +27,6 @@ export function createMarketReadPool(
   return createResilientPgPool(marketReadDatabaseUrl(databaseUrl), onError, {
     max: MARKET_READ_CONNECTIONS,
     idleTimeoutMillis: 60_000,
-    // A recycled session drops plans made before a schema change.
     maxLifetimeSeconds: 1_800,
   });
 }
@@ -44,12 +38,6 @@ export function createMarketReadAdapter(pool: Pool): PrismaPg {
   });
 }
 
-/**
- * Public Market reads on their own small pool, with reusable plans. Kept apart
- * from the application pool so prepared plans live on four connections instead
- * of every one, and so a burst of reads cannot starve checkout or payments.
- * Connections open on first use and close when idle.
- */
 @Injectable()
 export class MarketReadPrismaService
   extends PrismaClient

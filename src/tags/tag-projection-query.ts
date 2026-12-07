@@ -18,7 +18,6 @@ type TagTransaction = Pick<
   '$queryRaw' | '$executeRaw'
 >;
 
-// Identifiers come exclusively from these two internal tables, never a request.
 const table = (kind: QueueKind) =>
   Prisma.raw(kind === 'source' ? '"TagProjectionOutbox"' : '"TagUsageOutbox"');
 const key = (kind: QueueKind) =>
@@ -30,7 +29,6 @@ const matchDue = (kind: QueueKind) =>
     ? Prisma.sql`q."entityType"=due."entityType" AND q."entityId"=due."entityId"`
     : Prisma.sql`q."tagId"=due."tagId"`;
 
-/** Claims commit before source locks are taken; source writers enqueue in the opposite direction. */
 export function claimTagJobs(
   tx: TagTransaction,
   kind: 'source',

@@ -26,7 +26,6 @@ const invalid = (): never => {
 };
 const hash = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-/** Source-order cursors cannot be replayed as catalogue/price cursors. */
 export class PipelineSectionCursorCodec {
   constructor(
     private readonly secret: string,
@@ -256,7 +255,6 @@ export function pipelineSourceKeyAfterSql(
   )})`;
 }
 
-/** Closed server expressions let the source apply seeking before its own LIMIT. */
 export function pipelineNativeKeyAfterSql(
   source: PipelineSource,
   expressions: readonly Prisma.Sql[],
@@ -298,7 +296,6 @@ export function pipelineNativeKeyOrderSql(
   );
 }
 
-/** Version is a change detector only. Live eligibility/suppression remains SQL authority. */
 export function pipelineSourceRevisionSql(): Prisma.Sql {
   return Prisma.sql`count(*)::text||':'||COALESCE(sum(hashtextextended(id||':'||"orderKey"::text,0)),0)::text||':'||COALESCE(sum(hashtextextended(id||':'||"orderKey"::text,1)),0)::text`;
 }

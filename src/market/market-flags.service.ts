@@ -13,7 +13,6 @@ export interface MarketSurfaceFlags {
   readonly invalidSurfaceConfiguration: boolean;
 }
 
-/** Empty or malformed rollout configuration preserves all existing V1 routes. */
 @Injectable()
 export class MarketFlagsService {
   private readonly logger = new Logger(MarketFlagsService.name);
@@ -51,7 +50,6 @@ export class MarketFlagsService {
     raw: string,
     invalidTokens: readonly string[] | null,
   ): MarketSurfaceFlags {
-    // Reported once per configured value, not on every routing decision.
     if (this.reportedConfiguration !== raw) {
       this.reportedConfiguration = raw;
       this.logger.warn({

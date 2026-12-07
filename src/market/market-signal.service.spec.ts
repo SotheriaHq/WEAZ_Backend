@@ -11,8 +11,6 @@ import {
 import { MarketSignalService } from './market-signal.service';
 import { MarketSignalAggregationService } from './market-signal-aggregation.service';
 
-// Alert delivery is injected separately; avoid bootstrapping its email/payment
-// dependency graph while testing the actual ingestion transaction.
 jest.mock('src/monitoring/monitoring.service', () => ({
   MonitoringService: class MonitoringService {},
 }));
@@ -941,7 +939,6 @@ describe('MarketSignalService contribution controls', () => {
       }),
     });
     expect(stored()[0].metadata.$server).not.toHaveProperty('forged');
-    // Projections never carry server enrichment.
     expect(
       prisma.marketSectionSignal.createMany.mock.calls[0][0].data[0].metadata,
     ).toEqual({ card: 'preview' });

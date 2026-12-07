@@ -15,7 +15,6 @@ type Route = {
   rolesDeclared: boolean;
 };
 
-/** Parse actual TypeScript decorators, including multiline/class-level guards. */
 describe('HTTP authentication policy coverage', () => {
   const inventory = JSON.parse(
     execFileSync(

@@ -2,43 +2,22 @@ import { Prisma } from '@prisma/client';
 import { marketRenderableCoverSql } from '../catalog/market-filter.sql';
 import { eligibleProductSql } from '../eligibility/market-eligibility';
 
-/**
- * WP13 Market discovery block for the scheduled ops report (Testing §3).
- * Aggregates only: no user, session or product identifier leaves the query.
- * One read-only statement over existing tables; the caller bounds it with a
- * statement timeout.
- */
 export type MarketReportRow = {
-  /** Every placement in the window, cohort or not. */
   exposures: number;
   sections: number;
-  /** Cohort products placed at least once in the window. */
   productsExposed: number;
-  /** The cohort: products eligible and renderable at the window end. */
   eligibleProducts: number;
-  /** Brands with at least one cohort product. */
   eligibleBrands: number;
-  /** Cohort brands with at least one cohort product placed in the window. */
   brandsExposed: number;
-  /** Average distinct brands in slots 1-8 per (section, epoch). */
   top8Brands: number | null;
-  /** Gini of cohort placements over every cohort brand, zeros included. */
   brandGini: number | null;
   hides: number;
   tasteProfiles: number;
   regionalStates: number;
 };
 
-/** Guardrail from Testing §3: any breach blocks further rollout. */
 export const MARKET_BRAND_GINI_GUARDRAIL = 0.8;
 
-/**
- * One cohort on both sides of every ratio (Testing §3): products eligible and
- * renderable at the window end, and the brands that own them. Coverage counts
- * only cohort products, so turnover cannot push it past 100%. The Gini ranges
- * over every cohort brand with zeros, so one brand taking every placement
- * reads as concentrated (1 - 1/k), never as perfectly even.
- */
 export function marketReportSql(start: Date, end: Date): Prisma.Sql {
   const from = Prisma.sql`${start.toISOString()}::timestamptz`;
   const to = Prisma.sql`${end.toISOString()}::timestamptz`;
@@ -82,7 +61,6 @@ export function marketReportSql(start: Date, end: Date): Prisma.Sql {
     (SELECT count(DISTINCT state) FROM market_item_features_regional)::int AS "regionalStates"`;
 }
 
-/** Report lines; `null` means the block could not be read (not zero). */
 export function renderMarketReport(row: MarketReportRow | null): string[] {
   const lines = ['🧭 Market discovery'];
   if (!row) {

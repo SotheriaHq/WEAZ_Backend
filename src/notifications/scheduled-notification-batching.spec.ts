@@ -378,7 +378,6 @@ describe('scheduled event notification batching', () => {
 
   it('hydrates one owner for all suspended-brand featured entities and preserves individual targets', async () => {
     const items = [
-      // Real rows always carry a placement (column default HOME_FEATURED).
       {
         id: 'f1',
         entityType: 'DESIGN',
@@ -391,7 +390,6 @@ describe('scheduled event notification batching', () => {
         entityId: 'product',
         placementKey: 'HOME_FEATURED',
       },
-      // Curated picks are editorial: removed, but never announced.
       {
         id: 'f3',
         entityType: 'PRODUCT',

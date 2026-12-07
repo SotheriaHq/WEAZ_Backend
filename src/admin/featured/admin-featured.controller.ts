@@ -139,7 +139,6 @@ export class AdminFeaturedController {
     return this.featuredService.remove(id, actorId, req);
   }
 
-  // ── SuperAdmin Blocking ──
 
   @Patch('block/product/:id')
   @Roles(Role.SuperAdmin)

@@ -79,7 +79,6 @@ integration('Post reaction concurrency on isolated local PostgreSQL', () => {
   afterAll(async () => {
     if (pool) await pool.end();
     if (admin) {
-      // The generated database is the only deletion target; never use the source database name.
       if (created && /^wiez_reaction_race_\d+$/.test(database)) await admin.query(`DROP DATABASE IF EXISTS "${database}"`);
       await admin.end();
     }

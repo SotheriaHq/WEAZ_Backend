@@ -1,16 +1,3 @@
-/**
- * Event catalog and delivery policy.
- *
- *   immediate — one Telegram message per business fact (deduplicated by its
- *               idempotency key), plus a report counter.
- *   threshold — counted; ONE message when the count reaches `threshold`
- *               inside a rolling bucket of `windowMinutes`.
- *   count     — never messaged on its own; appears only in the 07:00/22:00
- *               reports. Expected user mistakes live here.
- *
- * Every event is counted in hourly Redis buckets regardless of policy, which is
- * what the reports read for failures that leave no database row.
- */
 export type MonitoringSeverity = 'info' | 'warning' | 'error' | 'critical';
 
 export type MonitoringEventKey =
@@ -36,7 +23,6 @@ export type EventPolicy = {
   delivery: 'immediate' | 'threshold' | 'count';
   threshold?: number;
   windowMinutes?: number;
-  /** Label used for this counter in the scheduled reports. */
   reportLabel: string;
 };
 
@@ -62,8 +48,6 @@ export const EVENT_POLICY: Record<MonitoringEventKey, EventPolicy> = {
   'auth.signup_rejected': {
     title: 'Sign-up rejected',
     severity: 'warning',
-    // Duplicate emails, password policy, missing fields: ordinary mistakes.
-    // A burst still matters (broken form, bot traffic), hence the threshold.
     delivery: 'threshold',
     threshold: 15,
     windowMinutes: 60,
@@ -110,7 +94,6 @@ export const EVENT_POLICY: Record<MonitoringEventKey, EventPolicy> = {
   'http.server_error': {
     title: 'Repeated server errors (HTTP 5xx)',
     severity: 'error',
-    // Each 5xx already reaches Sentry; Telegram only hears about bursts.
     delivery: 'threshold',
     threshold: 20,
     windowMinutes: 60,

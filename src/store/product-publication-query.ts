@@ -8,7 +8,6 @@ export interface ProductPublication {
   brandName: string;
 }
 
-/** Published products with an unhandled first-publication alert. */
 export function loadProductPublications(db: Db, now: Date, ids?: string[]) {
   if (ids && !ids.length) return Promise.resolve<ProductPublication[]>([]);
   return db.$queryRaw<ProductPublication[]>(Prisma.sql`

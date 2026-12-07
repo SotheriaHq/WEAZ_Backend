@@ -56,11 +56,6 @@ export function roundCurrencyMoney(
     .toNumber();
 }
 
-/**
- * Convert a decimal major-unit amount into exact integer minor units (e.g. kobo/cents)
- * without IEEE-754 floating-point drift. Rejects non-finite, negative, unsafe-integer,
- * or over-precision inputs (e.g. > 2 decimal places for NGN).
- */
 export function toExactMinorUnits(
   value: Prisma.Decimal | number | string,
   currency = 'NGN',

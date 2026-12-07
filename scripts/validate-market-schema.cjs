@@ -29,8 +29,6 @@ async function main() {
   const db = new Client({ connectionString: url.toString() });
   await db.connect();
   try {
-    // Separate bounded transactions: validation does not take a long-lived
-    // transaction across all commercial tables, and never changes a record.
     for (const [table, constraint] of constraints) {
       await db.query('BEGIN');
       try {

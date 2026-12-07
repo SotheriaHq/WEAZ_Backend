@@ -31,20 +31,9 @@ export type CustomOrderSettlementApplyParams = {
   currency: string;
   effectiveAt: Date;
   releaseEligibleAt: Date;
-  /**
-   * Paid, but still Pending or Up Next. Record the capture in escrow and do
-   * not create the brand's 60% or 40% rows. Those are written when the order
-   * becomes Active.
-   */
   queueHold?: boolean;
 };
 
-/**
- * Ensures paid custom orders have settlement snapshots, dual ledger allocations,
- * payment-received ledger posts, and immediate production (upfront) release when
- * policy requires SPLIT_RELEASE. Idempotent via snapshot uniqueness, allocation
- * type checks, and ledger transaction idempotency keys.
- */
 @Injectable()
 export class CustomOrderFinanceSyncService {
   private readonly logger = new Logger(CustomOrderFinanceSyncService.name);
@@ -94,8 +83,6 @@ export class CustomOrderFinanceSyncService {
       existingAllocations.map((allocation) => allocation.allocationType),
     );
 
-    // Eligibility is read from persisted state, including repair/read-triggered
-    // settlement. A caller cannot override the hold with a stale boolean.
     const queueHold = Boolean(params.queueHold || persisted?.queuePolicyVersion && (!persisted.activatedAt || persisted.cancelledAt) || persisted?.lane === 'PENDING' || persisted?.lane === 'UP_NEXT');
     if (queueHold) {
       if (
@@ -193,10 +180,6 @@ export class CustomOrderFinanceSyncService {
     return snapshot;
   }
 
-  /**
-   * Repair path for paid custom orders missing allocations/snapshots.
-   * Bounded batch for cost control; safe to call from brand finance reads.
-   */
   async ensureSettlementsForBrand(brandId: string, limit = 25): Promise<number> {
     const safeLimit = Math.min(50, Math.max(1, Number(limit) || 25));
     const candidates = await this.findUnsettledPaidOrders({
@@ -206,10 +189,6 @@ export class CustomOrderFinanceSyncService {
     return this.settleCandidates(candidates);
   }
 
-  /**
-   * Admin repair path — platform-wide bounded scan of paid custom orders
-   * missing settlement artifacts.
-   */
   async ensureSettlementsPlatform(limit = 50): Promise<{
     scanned: number;
     repaired: number;
@@ -277,7 +256,6 @@ export class CustomOrderFinanceSyncService {
     brandId?: string;
     take: number;
   }): Promise<PaidCustomOrderSnapshot[]> {
-    // Prefer orders that have zero allocations — cheapest signal of missing settlement.
     const withoutAllocations = await this.prisma.customOrder.findMany({
       where: {
         ...(params.brandId ? { brandId: params.brandId } : {}),
@@ -302,7 +280,6 @@ export class CustomOrderFinanceSyncService {
       return withoutAllocations;
     }
 
-    // Also catch partial allocation rows (one of two missing).
     const remaining = params.take - withoutAllocations.length;
     const already = new Set(withoutAllocations.map((row) => row.id));
     const partial = await this.prisma.customOrder.findMany({

@@ -73,8 +73,6 @@ describe('FeedPreferencesService', () => {
         where: { userId: 'user_1' },
       });
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      // The profile row is locked first so a running profile build cannot
-      // write a profile from activity before this reset.
       expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
       expect(prisma.$executeRaw.mock.calls[0][0].join('?')).toContain(
         'FOR UPDATE',
@@ -173,7 +171,6 @@ describe('FeedPreferencesService', () => {
     });
 
     it('needs a declared state for a regional opt-in, and always accepts an opt-out', async () => {
-      // Regional needs R2 (28 days of events) as well as its own flag.
       process.env.MARKET_PERSONAL_V1 = 'true';
       process.env.MARKET_RAW_SIGNAL_RETENTION_HOURS = '720';
       process.env.MARKET_REGIONAL_V1 = 'true';

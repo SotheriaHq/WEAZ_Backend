@@ -1,13 +1,3 @@
-/**
- * Shopper gender — one source of truth.
- *
- * `UserProfile.gender` is the only place a person's gender is stored. Product
- * `Gender` (MEN/WOMEN/UNISEX) and collection `CollectionType`
- * (MALE/FEMALE/EVERYBODY) are audience labels on CONTENT, not identity. Every
- * caller that needs "what body is this shopper" or "what feed audience should
- * we prefer" must go through this module rather than inferring from
- * measurement-key prefixes or defaulting to WOMEN.
- */
 
 export const PROFILE_GENDERS = [
   'MALE',
@@ -18,11 +8,6 @@ export const PROFILE_GENDERS = [
 
 export type ProfileGender = (typeof PROFILE_GENDERS)[number];
 
-/**
- * Shopper-facing labels. People identify as a man or a woman — never as
- * "men"/"women" (those are garment-audience words) and not as the stored
- * codes MALE/FEMALE.
- */
 export const PROFILE_GENDER_OPTIONS: ReadonlyArray<{
   value: ProfileGender;
   label: string;
@@ -46,10 +31,8 @@ export function profileGenderLabel(
   return PROFILE_GENDER_OPTIONS.find((option) => option.value === gender)?.label ?? null;
 }
 
-/** Body the size engine designates against. */
 export type SizingBody = 'MEN' | 'WOMEN' | 'UNISEX';
 
-/** Content audience on Collection / Product. */
 export type FeedAudience = 'MALE' | 'FEMALE' | 'EVERYBODY';
 
 export function isProfileGender(value: unknown): value is ProfileGender {
@@ -90,12 +73,6 @@ export function parseProfileGender(value: unknown): ProfileGender | null {
   return null;
 }
 
-/**
- * ISO 8559-2 / EN 13402 letter codes are published separately for men (chest)
- * and women (bust). Unisex / undisclosed uses the unisex alpha table — never
- * a silent default to WOMEN, which is how a men's chest was being read against
- * a women's bust ladder.
- */
 export function sizingBodyFromProfileGender(
   gender: ProfileGender | null | undefined,
 ): SizingBody {
@@ -104,11 +81,6 @@ export function sizingBodyFromProfileGender(
   return 'UNISEX';
 }
 
-/**
- * Feed ranking may PREFER matching audience plus EVERYBODY. It must not hide
- * EVERYBODY content, and it must not filter at all when the shopper has not
- * told us or chose not to say — that would quietly shrink the runway.
- */
 export function feedAudienceFromProfileGender(
   gender: ProfileGender | null | undefined,
 ): FeedAudience[] {
@@ -117,7 +89,6 @@ export function feedAudienceFromProfileGender(
   return ['MALE', 'FEMALE', 'EVERYBODY'];
 }
 
-/** Null means we have never asked. UNSPECIFIED is an answer. */
 export function needsGenderPrompt(
   gender: ProfileGender | null | undefined,
 ): boolean {

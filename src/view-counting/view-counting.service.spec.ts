@@ -1,11 +1,6 @@
 import { ViewCountingService } from './view-counting.service';
 import { readDeviceId } from './device-id';
 
-/**
- * A stand-in for the Redis commands the service actually uses, with real
- * key/TTL semantics — the dedupe rules are entirely about which keys exist, so
- * a mock that ignores keys would test nothing.
- */
 function createFakeRedis() {
   const store = new Map<string, string>();
   const hashes = new Map<string, Map<string, number>>();
@@ -29,13 +24,11 @@ function createFakeRedis() {
       return hash.get(field)!;
     },
     async eval(script: string, options: { keys: string[]; arguments: string[] }) {
-      // The dedupe script: all-or-nothing across every identity key.
       if (script.includes('EXISTS')) {
         if (options.keys.some((key) => store.has(key))) return 0;
         for (const key of options.keys) store.set(key, '1');
         return 1;
       }
-      // The drain script.
       const hash = hashes.get(options.keys[0]);
       if (!hash || hash.size === 0) return [];
       const flat: string[] = [];
@@ -97,8 +90,6 @@ describe('ViewCountingService', () => {
 
     it('does not recount when they scroll away and come back to act', async () => {
       await view({ viewerId: 'shopper-1', deviceId: 'device-a' });
-      // Returning with intent is a stronger interest signal, but it is the same
-      // person on the same item in the same sitting — it is not new reach.
       await expect(
         view({ viewerId: 'shopper-1', deviceId: 'device-a' }),
       ).resolves.toMatchObject({ counted: false });
@@ -107,11 +98,9 @@ describe('ViewCountingService', () => {
 
   describe('signing out and back in', () => {
     it('does not recount: the device key survives the identity change', async () => {
-      // Signed out — only the device is known.
       await expect(view({ deviceId: 'device-a' })).resolves.toMatchObject({
         counted: true,
       });
-      // Signs in. The user key is new, but the device key is already set.
       await expect(
         view({ viewerId: 'shopper-1', deviceId: 'device-a' }),
       ).resolves.toEqual({ counted: false, reason: 'duplicate' });
@@ -119,8 +108,6 @@ describe('ViewCountingService', () => {
 
     it('holds in the other direction too', async () => {
       await view({ viewerId: 'shopper-1', deviceId: 'device-a' });
-      // Signs out. The user key is gone from the request, but the device key
-      // was written by the signed-in view.
       await expect(view({ deviceId: 'device-a' })).resolves.toMatchObject({
         counted: false,
       });
@@ -137,9 +124,6 @@ describe('ViewCountingService', () => {
 
     it('two different people on one shared device are counted separately', async () => {
       await view({ viewerId: 'shopper-1', deviceId: 'shared-tablet' });
-      // The device key blocks the second person inside the window. Accepted
-      // trade-off: the window is 30 minutes, so the loss is bounded, and the
-      // alternative (ignoring the device) would double-count every sign-in.
       await expect(
         view({ viewerId: 'shopper-2', deviceId: 'shared-tablet' }),
       ).resolves.toMatchObject({ counted: false });
@@ -201,8 +185,6 @@ describe('ViewCountingService', () => {
     });
 
     it('does not let one office IP suppress signed-in colleagues', async () => {
-      // The old implementation matched on ipHash even for signed-in viewers, so
-      // one person on shared wifi hid the item from everyone else for 24h.
       await view({ viewerId: 'colleague-1', ipAddress: '203.0.113.9' });
       await expect(
         view({ viewerId: 'colleague-2', ipAddress: '203.0.113.9' }),
@@ -300,7 +282,6 @@ describe('ViewCountingService', () => {
       const hash = service.hashIp('203.0.113.9');
       expect(hash).toBeTruthy();
       expect(hash).not.toContain('203');
-      // The old implementation was base64, which decodes straight back.
       expect(Buffer.from(hash!, 'base64').toString()).not.toContain('203.0.113');
     });
 

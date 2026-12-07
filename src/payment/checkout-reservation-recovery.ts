@@ -1,25 +1,11 @@
 import { Prisma } from '@prisma/client';
 
-/**
- * Stock held by a checkout comes back only through the release that runs after
- * the attempt's terminal status commits. If that second step never ran (a
- * failed transaction, a restart between the two commits) or the attempt could
- * never expire on its own (a gateway the stale sweep does not verify), the
- * reserved units stayed subtracted for good. This finds those checkouts.
- *
- * Only rows the caller can act on are selected, so a paid or still-verifiable
- * attempt never takes a slot from an older stranded one.
- */
 export const STRANDED_RESERVATION_GRACE_MS = 10 * 60 * 1000;
 export const STRANDED_RESERVATION_BATCH = 50;
 
 const TERMINAL_UNPAID = ['FAILED', 'CANCELLED', 'EXPIRED'] as const;
 const AWAITING_PROVIDER = ['PENDING', 'REQUIRES_ACTION', 'PROCESSING'] as const;
 
-/**
- * Paystack attempts the provider can verify: sandbox attempts are recorded as
- * 'test' and real ones as 'live'. Only 'mock' is never asked about.
- */
 export const PROVIDER_VERIFIED_PAYSTACK_MODES = ['test', 'live'] as const;
 
 export function isProviderVerifiedPaystack(provider: unknown, providerMode: unknown) {
@@ -76,12 +62,6 @@ export function findStrandedCheckoutReservations(
   `);
 }
 
-/**
- * Re-checked per row because the attempt may have moved since the read; the
- * release and expiry paths take the attempt and session locks themselves.
- * Live Paystack attempts stay with the stale sweep, which asks Paystack before
- * expiring; paid attempts stay with the finalize reconciler.
- */
 export function planStrandedReservationRecovery(
   row: StrandedCheckoutRow,
   now: Date,

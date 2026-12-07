@@ -1,4 +1,3 @@
-// Synthetic provider + the caller's disposable PostgreSQL database only.
 const assert = require('node:assert/strict');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
@@ -580,7 +579,6 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
   record(
     'changing the stable bank identity key fails closed before provider calls instead of permitting duplicate bank ownership',
   );
-  // Prove FK/cascade behavior for an account that actually owns a bank claim.
   await prisma.brand.delete({ where: { id: old.brandId } });
   assert.equal(
     await prisma.storePayoutBankClaim.count({

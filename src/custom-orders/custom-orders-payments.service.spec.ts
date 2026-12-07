@@ -586,7 +586,6 @@ describe('CustomOrdersPaymentsService', () => {
         grossAmount: 1000,
       }),
     );
-    // The card is saved once, after the PAID transition commits.
     expect(paymentService.rememberVerifiedCheckoutCard).toHaveBeenCalledTimes(
       1,
     );

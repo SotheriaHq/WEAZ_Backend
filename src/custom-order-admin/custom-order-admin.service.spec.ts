@@ -82,7 +82,6 @@ describe('CustomOrderAdminService', () => {
       initiateRefund: jest.fn(),
     };
 
-    // Default: the brand owes nothing, so a release pays out in full.
     brandBalance = {
       getDebtSnapshot: jest.fn().mockResolvedValue({
         outstanding: 0,
@@ -92,7 +91,6 @@ describe('CustomOrderAdminService', () => {
         inDebt: false,
       }),
       raiseAdjustment: jest.fn().mockResolvedValue({ id: 'adj_1' }),
-      // No debt: the whole release is payable.
       payableFromRelease: jest
         .fn()
         .mockImplementation(
@@ -107,7 +105,6 @@ describe('CustomOrderAdminService', () => {
       }),
     };
 
-    // Title hydration is a passthrough in tests (returns rows unchanged).
     customOrdersService = {
       hydrateAdminOrderSnapshots: jest.fn(async (items: unknown[]) => items),
       hydrateAdminOrderSnapshot: jest.fn(async (order: unknown) => order),
@@ -121,8 +118,6 @@ describe('CustomOrderAdminService', () => {
         { provide: CustomOrderRefundService, useValue: refundService },
         { provide: CustomOrdersService, useValue: customOrdersService },
         {
-          // Releasing payout-eligible allocations now settles any debt the
-          // brand carries before anything becomes payable.
           provide: BrandBalanceService,
           useValue: brandBalance,
         },
@@ -484,8 +479,6 @@ describe('CustomOrderAdminService', () => {
       completedAt: null,
       createdAt: new Date('2026-10-01T09:00:00.000Z'),
       updatedAt: new Date('2026-10-02T09:00:00.000Z'),
-      // The checkout snapshot disagrees with the account on purpose: the account
-      // is identity, the snapshot is the delivery contact.
       contactInfoJson: {
         customerName: 'A. Shopper',
         email: 'checkout@example.com',
@@ -542,7 +535,6 @@ describe('CustomOrderAdminService', () => {
 
     const result = await service.getOrder('co_1');
 
-    // Identity comes from the account, not from whatever was typed at checkout.
     expect(result.data.buyer).toEqual(
       expect.objectContaining({
         id: 'buyer_1',
@@ -554,13 +546,11 @@ describe('CustomOrderAdminService', () => {
         accountStatus: 'ACTIVE',
       }),
     );
-    // The checkout snapshot survives untouched beside it.
     expect(result.data.buyer.checkoutContact).toEqual({
       name: 'A. Shopper',
       email: 'checkout@example.com',
       phone: '+2348010000000',
     });
-    // Posted = the FIRST attempt, cleared = the one that actually confirmed.
     expect(result.data.payment).toEqual(
       expect.objectContaining({
         status: PaymentStatus.PAID,
@@ -572,11 +562,9 @@ describe('CustomOrderAdminService', () => {
         confirmedAt: new Date('2026-10-01T09:05:00.000Z'),
       }),
     );
-    // Not concluded yet, so the answer is the date it is still expected by.
     expect(result.data.lifecycle.expectedConclusionAt).toEqual(
       new Date('2026-10-20T00:00:00.000Z'),
     );
-    // The uuids leave the pricing blob and arrive as named references.
     expect(result.data.references).toEqual(
       expect.objectContaining({
         checkoutSessionId: 'session_1',
@@ -620,8 +608,6 @@ describe('CustomOrderAdminService', () => {
     expect(result.data.buyer.accountStatus).toBeNull();
     expect(result.data.payment.attemptCount).toBe(0);
     expect(result.data.payment.confirmedAt).toBeNull();
-    // Once it is finished, the conclusion is the completion date — not a promise
-    // that is now in the past.
     expect(result.data.lifecycle.expectedConclusionAt).toEqual(
       new Date('2026-09-30T00:00:00.000Z'),
     );
@@ -673,9 +659,6 @@ describe('CustomOrderAdminService', () => {
   });
 
   it('releases payout-eligible allocations into payout batches through admin action', async () => {
-    // `netBrandAmount` is what the production query selects and what the batch
-    // is totalled from; without it the batch sums to zero and no payout should
-    // be written at all.
     prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
       {
         id: 'alloc_1',
@@ -726,7 +709,6 @@ describe('CustomOrderAdminService', () => {
     );
 
     expect(tx.payout.create).toHaveBeenCalledTimes(1);
-    // The payout is capped by the brand's position before anything is written.
     expect(brandBalance.payableFromRelease).toHaveBeenCalledWith(
       tx,
       expect.objectContaining({
@@ -751,7 +733,6 @@ describe('CustomOrderAdminService', () => {
     expect(result.statusCode).toBe(200);
     expect(result.data.releasedBatches).toBe(1);
     expect(result.data.releasedAllocations).toBe(2);
-    // Releasing payouts clears the PAYOUT_RELEASE_ELIGIBLE attention flag.
     expect(prisma.customOrder.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
@@ -763,14 +744,6 @@ describe('CustomOrderAdminService', () => {
   });
 
   it('pays a brand debt off the top and writes no payout when it swallows the batch', async () => {
-    /*
-      The recovery half of the refund policy: ARU refunds a shopper straight
-      away, the brand carries the shortfall, and its next earnings settle it
-      before anything is payable. A batch entirely consumed by debt must leave
-      no payout row behind — a zero-value payout is something an approver then
-      has to work out the meaning of — and the allocations must be closed, or
-      the next sweep hands the same earnings to the debt a second time.
-    */
     prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
       {
         id: 'alloc_9',
@@ -781,7 +754,6 @@ describe('CustomOrderAdminService', () => {
         customOrder: { brandId: 'brand_9' },
       },
     ]);
-    // The brand's position is still negative: the whole batch settles debt.
     brandBalance.payableFromRelease.mockResolvedValue({
       payable: new Prisma.Decimal(0),
       withheld: new Prisma.Decimal(450),
@@ -903,7 +875,6 @@ describe('CustomOrderAdminService', () => {
         }),
       }),
     );
-    // Narrow select + no interactive transaction for pure reads.
     expect(prisma.customOrder.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({
@@ -929,7 +900,6 @@ describe('CustomOrderAdminService', () => {
     );
 
     expect(result.statusCode).toBe(200);
-    // Sets FLAG_RISK (does not clear).
     expect(prisma.customOrder.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
@@ -1105,7 +1075,6 @@ describe('CustomOrderAdminService', () => {
     ).rejects.toThrow(BadRequestException);
     expect(tx.payout.create).not.toHaveBeenCalled();
 
-    // Disputed order alone yields zero releasable batches
     prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
       {
         id: 'alloc_disp',

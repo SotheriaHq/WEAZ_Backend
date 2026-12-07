@@ -1,5 +1,3 @@
--- Phase 1 user-management refactor: add a dedicated profile table while
--- keeping legacy User profile columns in place for compatibility.
 CREATE TABLE "UserProfile" (
     "_id" UUID NOT NULL,
     "userId" UUID NOT NULL,

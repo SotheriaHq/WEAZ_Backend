@@ -3,7 +3,6 @@ import { Prisma } from '@prisma/client';
 type Allocation = { id: string; amount: Prisma.Decimal; netBrandAmount: Prisma.Decimal; commissionAmount: Prisma.Decimal; status: string; eligibleAt: Date | null; paidOutAt: Date | null };
 const cents = (value: Prisma.Decimal) => value.times(100).toNumber();
 
-/** Reduce each remaining milestone proportionally, preserving every minor unit. */
 export function allocatePartialRefund(rows: Allocation[], amountCents: number, remainingCaptureCents: number) {
   const total = rows.reduce((sum, row) => sum + cents(row.amount), 0);
   if (total !== remainingCaptureCents || amountCents <= 0 || amountCents >= total) throw new Error('CUSTOM_ORDER_PARTIAL_REFUND_RECONCILIATION_REQUIRED');

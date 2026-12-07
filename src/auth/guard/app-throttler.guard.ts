@@ -42,17 +42,6 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     return Boolean(await super.canActivate(context));
   }
 
-  /**
-   * Resolved once, lazily, and cached.
-   *
-   * `getJwtVerificationSecrets` THROWS when `JWT_ACCESS_SECRET` is missing.
-   * Calling it in the constructor would make a misconfigured secret crash the
-   * whole application at boot through the rate limiter, which is a confusing
-   * place to discover it. Resolving here — and treating a throw as "no
-   * secrets" — means a broken secret degrades throttling to IP-based counting
-   * instead of taking the API down. Authentication still fails closed
-   * separately, in `JwtStrategy`, which is where that error belongs.
-   */
   private getSecrets(): readonly string[] {
     if (this.verificationSecrets) return this.verificationSecrets;
     try {
@@ -63,7 +52,6 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     return this.verificationSecrets;
   }
 
-  /** True for a public handler marked @ThrottleByClientAddress. */
   private countsByClientAddress(context: ExecutionContext): boolean {
     const targets = [context.getHandler(), context.getClass()];
     return Boolean(
@@ -75,18 +63,6 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     );
   }
 
-  /**
-   * Identify the caller for counting purposes.
-   *
-   * Signed-in callers are counted per ACCOUNT, anonymous ones per IP. The
-   * reasoning for both — and the rule that the signature is always verified —
-   * lives in `throttler-identity.ts`.
-   *
-   * `req.user` is checked first even though nothing populates it this early
-   * today: it costs one property read, and if a future global guard ever does
-   * authenticate before this one, that identity should win over re-verifying
-   * the token ourselves.
-   */
   protected async getTracker(
     req: Record<string, unknown>,
     context?: ExecutionContext,
@@ -95,9 +71,6 @@ export class AppThrottlerGuard extends ThrottlerGuard {
       req.ip ?? (req.ips as string[] | undefined)?.[0] ?? 'unknown',
     );
 
-    // Public credential routes count by address only: an attached token is
-    // the caller's choice and must not buy a separate per-account budget.
-    // The `context` argument is supplied by @nestjs/throttler 6.x.
     if (context && this.countsByClientAddress(context)) {
       return buildTracker(null, ip);
     }

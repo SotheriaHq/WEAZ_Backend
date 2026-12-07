@@ -3,12 +3,6 @@ import {
   reserveEmailCodeAttempt,
 } from './email-code-attempts';
 
-/**
- * The attempt counter is reserved BEFORE the code is compared, by a
- * conditional UPDATE, so concurrent guesses cannot all read the same count and
- * all be evaluated. The real-database proof lives in
- * scripts/verify-cycle-c-concurrency.cjs; these tests pin the predicates.
- */
 describe('email code attempt reservation', () => {
   const now = new Date('2026-12-02T10:00:00.000Z');
   let prisma: any;

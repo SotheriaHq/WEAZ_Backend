@@ -98,8 +98,6 @@ function listToken(kind: string, raw: string): string {
     if (!slug.test(name)) invalid('Select valid dimension values.');
     return name;
   }
-  // Size labels retain their stored case. Unicode colour folding is performed
-  // by the database on both operands, avoiding JS/database locale differences.
   return kind === 'color' && /^[\x00-\x7f]+$/.test(value)
     ? value.toLowerCase()
     : value;
@@ -119,7 +117,6 @@ function toggle(raw: string): boolean {
   return invalid('Use a valid filter toggle.');
 }
 
-/** Only filter parameters belong here; the HTTP boundary validates controls separately. */
 export function parseMarketFilters(
   params: URLSearchParams,
 ): CanonicalMarketFilters {

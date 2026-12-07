@@ -27,7 +27,6 @@ function percentile(
   return new Map(
     candidates.map((candidate) => {
       const value = get(candidate);
-      // Equal values share a percentile; input order never decides a score.
       const rank = finite(value)
         ? values.findIndex((item) => item === value)
         : -1;
@@ -73,7 +72,6 @@ export function candidateSimilarity(
   );
 }
 
-/** Scores only the bounded preview pool. See All is always the WP03 full-set reader. */
 export function scorePipelineCandidates(
   candidates: readonly PipelineCandidate[],
   spec: PipelineSpec,

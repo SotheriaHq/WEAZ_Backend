@@ -1,12 +1,3 @@
-// Proves the per-shopper checkout initialization lock against real Redis and
-// real PostgreSQL: the production initializeUnifiedCheckout, concurrent calls
-// from one shopper on separate database connections, offline bank-transfer
-// gateway in mock mode (no provider is reachable). Loopback only; the
-// disposable database and the Redis keys it wrote are removed afterwards.
-//
-// `--redis-stub` swaps Redis for an in-process stand-in so the database half
-// can be debugged without a Redis server. That run is NOT Redis evidence and
-// says so in its output; CI runs it against the real redis service.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -84,12 +75,10 @@ function paymentFor(prisma, redisProvider) {
     prisma,
     logger: new Logger('checkout-redis-lock-proof'),
     webhookEventsQueue: { getRedisClient: redisProvider },
-    // Real FX service: NGN to NGN is internal parity, no network call.
     fxRateService: new FxRateService(prisma),
   });
 }
 
-/** Holds the first checkoutSession.findFirst (inside the lock) until released. */
 function gated(prisma) {
   let release;
   let entered;
@@ -115,7 +104,6 @@ function gated(prisma) {
   return { client, entered: enteredPromise, release: () => release() };
 }
 
-/** Waits until the first call holds the gate; fails fast if it died before. */
 async function enteredOrFailed(hold, first) {
   const early = first.then((r) => {
     throw new Error('first initialization ended before the gated read: ' + JSON.stringify(r));
@@ -203,8 +191,6 @@ async function main() {
     const reserved = async (buyerId) =>
       (await a.inventoryReservation.aggregate({ where: { status: 'RESERVED', checkoutSession: { buyerId } }, _sum: { quantity: true } }))._sum.quantity ?? 0;
 
-    // 1. While one initialization holds the lock, a second from the same
-    //    shopper (other idempotency key, other connection) is refused.
     {
       const productId = await product(5);
       const buyer = await shopper(productId, 2);
@@ -229,7 +215,6 @@ async function main() {
       evidence.cases.push({ id: 'LOCK-HELD-REFUSES-SECOND', result: `second initialization 409 while the first holds the lock (TTL ${ttl} ms); lock released after; 1 session, 2 reserved, stock 5 -> 3` });
     }
 
-    // 2. Uncontrolled concurrency on two connections, same and different keys.
     for (const sameKey of [true, false]) {
       let refused = 0;
       let serialized = 0;
@@ -261,8 +246,6 @@ async function main() {
       });
     }
 
-    // 3. Owner-checked release: after a TTL takeover the original owner never
-    //    deletes the new holder's lock, and that lock still refuses entry.
     {
       const productId = await product(5);
       const buyer = await shopper(productId, 1);
@@ -281,7 +264,6 @@ async function main() {
       evidence.cases.push({ id: 'OWNER-CHECKED-RELEASE', result: 'release after a TTL takeover leaves the new holder; its lock refuses a new initialization (409)' });
     }
 
-    // 4. Redis unavailable or failing: fail closed, nothing written.
     {
       const productId = await product(5);
       const buyer = await shopper(productId, 1);

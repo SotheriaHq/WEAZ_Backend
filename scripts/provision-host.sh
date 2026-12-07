@@ -1,45 +1,10 @@
 #!/usr/bin/env bash
-#
-# One-time (and safely repeatable) host setup for a WEAZ backend box.
-#
-# Deliberately NOT part of `deploy.sh`: this installs a PM2 module from the
-# network and edits systemd config. A deploy should not depend on either, and
-# should not silently change how the host is configured. Run it once when a box
-# is built, and again after changing anything here.
-#
-#   bash scripts/provision-host.sh
-#
-# ## Why it exists
-#
-# On 2026-08-31 the SIT box was holding 737MB of logs with no rotation anywhere:
-#
-#   172M  ~/.pm2/logs        (one 75MB error file from the worker crash loop)
-#   565M  /var/log/journal
-#
-# On a 20GB disk that is survivable; the reason to fix it is that unbounded logs
-# are only ever discovered when they are the emergency, and this host has 1.9GB
-# of RAM and no headroom to spare on a disk-full recovery.
-#
-# Nothing here deletes a log. The crash-loop error file is archived and
-# compressed, because it is the only surviving record of what the worker did
-# between 2026-08-15 and 2026-08-24.
-#
 set -euo pipefail
 
 ARCHIVE_DIR="${ARCHIVE_DIR:-$HOME/log-archive}"
 JOURNAL_MAX="${JOURNAL_MAX:-200M}"
 
 echo "==> [1/4] PM2 log rotation via system logrotate"
-#
-# `pm2 install pm2-logrotate` is the obvious choice and it is the wrong one HERE:
-# measured on this box it runs as a fourth PM2 process holding 64MB resident,
-# permanently, to do a job the OS already does from a timer with no resident
-# memory at all. On a host with ~100MB free, spending 64MB to manage log files
-# is the kind of trade that creates the next incident.
-#
-# `copytruncate` is required rather than preferred: PM2 holds the file
-# descriptor open, so a renamed file would keep receiving writes at an offset
-# nothing can read until the process restarts.
 if pm2 ls -m 2>/dev/null | grep -q 'pm2-logrotate'; then
   echo "    removing the pm2-logrotate module (64MB resident, redundant)"
   pm2 uninstall pm2-logrotate || true
@@ -66,13 +31,10 @@ stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 for log in "$HOME"/.pm2/logs/*.log; do
   [ -f "$log" ] || continue
   size="$(stat -c %s "$log")"
-  # 10MB — the threshold rotation will enforce from now on.
   if [ "$size" -gt 10485760 ]; then
     name="$(basename "$log")"
     echo "    archiving $name ($((size / 1048576))MB)"
     gzip -c "$log" > "$ARCHIVE_DIR/${name%.log}-${stamp}.log.gz"
-    # Truncate in place rather than remove: the running process holds this file
-    # descriptor, and unlinking it would send its output nowhere until restart.
     : > "$log"
   fi
 done
@@ -86,8 +48,6 @@ sudo systemctl restart systemd-journald
 sudo journalctl --vacuum-size="$JOURNAL_MAX"
 
 echo "==> [4/4] PM2 resurrect on reboot"
-# `pm2 startup` prints a command that must be run with sudo; it is idempotent to
-# re-run and does nothing if the systemd unit already exists.
 pm2 startup systemd -u "$USER" --hp "$HOME" | tail -1 | grep '^sudo' | bash || true
 pm2 save
 

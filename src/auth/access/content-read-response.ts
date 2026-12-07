@@ -12,11 +12,8 @@ export function guardContentReadResponse<T>(source: () => Observable<T>, prisma:
       ? Object.freeze({ id: request.user.id, role: request.user.role }) : undefined };
     const close = () => { scope.open = false; scope.resources.clear(); scope.actor = undefined; };
     try {
-      // Nest binds CallHandler.handle() with AsyncResource at creation time.
-      // Create its observable inside this scope, not merely its subscription.
       return readResourceContext.run(scope, () => guardReadResponse(source(), async () => {
         await assertCurrentReadContent(prisma, [...scope.resources.values()]);
-        // Actor/parent/grants are checked last, after resource database waits.
         await validateActor();
       }, request, response).pipe(finalize(close)).subscribe(subscriber));
     } catch (error) { close(); throw error; }

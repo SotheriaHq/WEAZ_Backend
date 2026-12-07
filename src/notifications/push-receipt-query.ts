@@ -1,6 +1,5 @@
 import { Prisma } from '@prisma/client';
 
-/** Only the first pending-receipt resolution can change its matching token registration. */
 export async function applyPushReceipt(
   tx: Prisma.TransactionClient,
   receipt: {
@@ -40,7 +39,6 @@ export async function applyPushReceipt(
   };
 }
 
-/** Claim completion against current state; a stale scan cannot finish an active retry. */
 export function completeResolvedPushOutbox(tx: Prisma.TransactionClient) {
   return tx.$executeRaw`
     WITH due AS (
@@ -53,7 +51,6 @@ export function completeResolvedPushOutbox(tx: Prisma.TransactionClient) {
   `;
 }
 
-/** Expo receipts have a finite polling window; preserve an explicit unknown-delivery error. */
 export function expireOldPushReceipts(
   tx: Prisma.TransactionClient,
   take: number,

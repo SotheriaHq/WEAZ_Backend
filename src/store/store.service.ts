@@ -246,9 +246,7 @@ type ProductUpdateContext = Prisma.ProductGetPayload<{
 const CUSTOM_ORDER_OUT_OF_STOCK_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 const CUSTOM_ORDER_OUT_OF_STOCK_REMINDER_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-/** Paid Paystack account-name lookups a brand (all staff) may make per day. */
 const ACCOUNT_LOOKUPS_PER_BRAND_PER_DAY = 20;
-/** Paid lookups one signed-in user may make per day across every brand they act for. */
 const ACCOUNT_LOOKUPS_PER_USER_PER_DAY = 30;
 
 @Injectable()
@@ -732,12 +730,6 @@ export class StoreService {
     }
   }
 
-  /**
-   * Product media rows store raw S3 URLs that browsers cannot load directly
-   * (private bucket). Prefer the configured public/CDN display URL; fall back
-   * to a temporary signed URL so galleries load with ZERO extra client
-   * round-trips per image (no /uploads/public-url call per swipe).
-   */
   private async resolveProductDisplayUrl(file: {
     id?: string | null;
     s3Url?: string | null;
@@ -776,10 +768,6 @@ export class StoreService {
     return width && height ? width / height : null;
   }
 
-  /**
-   * Prefer processed CARD variants (WEBP → AVIF → JPEG) for list/card UIs so
-   * clients do not download full DETAIL/ZOOM originals into ~300px tiles.
-   */
   private async resolveCardVariantUrlsByFileId(
     fileIds: string[],
   ): Promise<Map<string, string>> {
@@ -804,8 +792,6 @@ export class StoreService {
 
     const formatRank = (format: unknown): number => {
       const value = String(format ?? '').toUpperCase();
-      // WEBP first: these are single-URL payloads (no <picture> negotiation),
-      // and AVIF breaks as a plain <img> on iOS Safari < 16.4.
       if (value === 'WEBP') return 0;
       if (value === 'AVIF') return 1;
       if (value === 'JPEG' || value === 'JPG') return 2;
@@ -868,14 +854,6 @@ export class StoreService {
         (entry: any) => entry.file?.s3Url,
       );
 
-      // Exactly ONE row may carry `isPrimary`. This used to be
-      // `matchesThumbnail || index === 0`, which flagged the first row
-      // unconditionally — so a product whose cover sat at index 3 came back
-      // with TWO primaries, and every client that picks the first match
-      // (`normalizePrimary` in the web editor, for one) silently reset the
-      // cover to image #1 on load. Saving then persisted that reset, which is
-      // how a chosen cover "changed by itself" after a round trip through the
-      // editor. Index 0 is only the fallback when nothing matches.
       const thumbnailIndex = product?.thumbnail
         ? displayableMedia.findIndex(
             (entry: any) => entry.file.s3Url === product.thumbnail,
@@ -1131,9 +1109,6 @@ export class StoreService {
 
     await this.assertBrandOwnsProduct(brandOwnerId, productId);
 
-    // Product media uses the dedicated system setting. It retains POST_IMAGE
-    // MIME/extension rules and its immutable 8MB Multer safety ceiling, but
-    // must never inherit the unrelated 2MB social-post setting.
     const uploaded = await this.uploadService.uploadFile(
       file,
       brandOwnerId,
@@ -1182,21 +1157,6 @@ export class StoreService {
       if (this.contentIntegrity) {
         const orderIndex = nextImages.length - 1;
 
-        /**
-         * Which slots this product actually occupies — not which position the
-         * new file happens to land in.
-         *
-         * The slot used to be derived from `nextImages.length - 1` and then
-         * checked for collision. That is correct only until something is
-         * deleted, because deleting media does not renumber the media that
-         * remains. Upload four images (FRONT, BACK, LEFT_SIDE, RIGHT_SIDE),
-         * delete the FRONT one, and the next upload is position 3 —
-         * RIGHT_SIDE — which is still occupied. The upload fails, and it fails
-         * again every time, for any file, while FRONT sits empty and
-         * unreachable. That is the "same image, one uploaded and the other did
-         * not" report: it is a property of the PRODUCT's slot history, not of
-         * the image.
-         */
         const occupied = await (tx as any).productMedia.findMany({
           where: { productId },
           select: { viewSlot: true },
@@ -1209,8 +1169,6 @@ export class StoreService {
         let viewSlot: any;
 
         if (requestedSlotRaw) {
-          // An explicit slot is a real request — honour it, and say so when it
-          // is taken, because the caller can act on that (replace or delete).
           viewSlot = this.contentIntegrity.normalizeViewSlot(
             requestedSlotRaw,
             orderIndex,
@@ -1221,7 +1179,6 @@ export class StoreService {
             );
           }
         } else {
-          // No slot named: put it in the first free one.
           const available =
             this.contentIntegrity.firstAvailableViewSlot(takenSlots);
           if (!available) {
@@ -1813,7 +1770,6 @@ export class StoreService {
 
   private generateSlug(name: string): string {
     const base = this.normalizeSlugBase(name);
-    // Add random suffix for uniqueness
     const suffix = Math.random().toString(36).slice(2, 8);
     return `${base}-${suffix}`;
   }
@@ -1872,7 +1828,6 @@ export class StoreService {
     }
 
     if (this.systemTagsCache && this.systemTagsCache.expiresAt <= now) {
-      // Serve stale tags while refreshing in the background.
       void this.refreshSystemTags();
       return this.systemTagsCache.tags;
     }
@@ -1883,7 +1838,6 @@ export class StoreService {
   private async refreshSystemTags(): Promise<string[]> {
     if (this.systemTagsRefresh) return this.systemTagsRefresh;
     this.systemTagsRefresh = (async () => {
-      // Note: systemTag table not in schema, returning empty
       console.warn(
         'SystemTags cache refresh attempted but systemTag table not available',
       );
@@ -1923,7 +1877,6 @@ export class StoreService {
 
     if (existingDefault?.id) return existingDefault.id;
 
-    // No unique key can cover this bucket, so concurrent first products take turns.
     await lockForTransaction(tx, `default-store-collection-${ownerId}`);
     const concurrentDefault = await tx.storeCollection.findFirst({
       where: {
@@ -2143,7 +2096,6 @@ export class StoreService {
       }));
   }
 
-  // ==================== PRODUCTS ====================
 
   private expiredProductDraftWhere(): Prisma.ProductWhereInput {
     return {
@@ -2157,7 +2109,6 @@ export class StoreService {
 
   @Cron(CronExpression.EVERY_5_MINUTES)
   async cleanupExpiredProductDrafts() {
-    // Retain the existing 90-day draft policy without a write on every catalogue read.
     const expired = this.expiredProductDraftWhere();
     const drafts = await this.prisma.product.findMany({
       where: expired,
@@ -2289,7 +2240,6 @@ export class StoreService {
     return this.createProductWithContext(brandOwnerId, dto, brand);
   }
 
-  /** Operation-local context; never supplied by HTTP and reauthorized for each worker page. */
   async prepareBulkProductCreation(actorUserId: string, collectionId: string) {
     const [brand] = await this.prisma.$queryRaw<
       Array<{ id: string; ownerId: string; currency: string | null }>
@@ -2372,8 +2322,6 @@ export class StoreService {
     );
     const nextIsActive = dto.isActive ?? true;
 
-    // Product boundary: collectionId is only StoreCollection membership. Product
-    // creation owns inventory/price/media, then links to a grouping container.
     if (requestedCollectionId && !checkpoint) {
       const collection = await this.prisma.storeCollection.findFirst({
         where: { id: requestedCollectionId, ownerId: brandOwnerUserId },
@@ -2390,7 +2338,6 @@ export class StoreService {
       }
     }
 
-    // Validate sale price
     const resolvedPrice = dto.price ?? 0;
     if (dto.salePrice !== undefined && dto.salePrice !== null) {
       if (dto.salePrice > resolvedPrice) {
@@ -2484,7 +2431,6 @@ export class StoreService {
         };
     const createIsActive = nextIsActive && publicationDecision.isActive;
 
-    // Resolve product name and slug
     const resolvedName = (dto.name || 'Untitled Product').trim();
     const resolvedTags = this.buildTagSet(dto.tags || []);
     let validatedProductFilterValueIds = requestedFilterValueIds;
@@ -2556,9 +2502,6 @@ export class StoreService {
           let collectionId = requestedCollectionId;
 
           if (!collectionId) {
-            // Product drafts still need a primary StoreCollection link under the
-            // current schema. This is compatibility storage, not collection-owned
-            // product behavior.
             collectionId = await this.ensureDefaultStoreCollection(
               tx,
               brandOwnerUserId,
@@ -2646,7 +2589,6 @@ export class StoreService {
                 : null,
               saleStartAt: dto.saleStartAt ? new Date(dto.saleStartAt) : null,
               saleEndAt: dto.saleEndAt ? new Date(dto.saleEndAt) : null,
-              // Product details
               sku: dto.sku || null,
               weight: dto.weight ? new Prisma.Decimal(dto.weight) : null,
               weightUnit: dto.weightUnit || 'kg',
@@ -2655,7 +2597,6 @@ export class StoreService {
               costPerItem: dto.costPerItem
                 ? new Prisma.Decimal(dto.costPerItem)
                 : null,
-              // Variants (legacy + derived)
               sizes: derivedFromVariants?.sizes ?? dto.sizes ?? [],
               sizeStock:
                 derivedFromVariants?.sizeStock ?? dto.sizeStock ?? null,
@@ -2676,10 +2617,8 @@ export class StoreService {
               colorImages: dto.colorImages || null,
               colorHexCodes:
                 derivedFromVariants?.colorHexCodes ?? dto.colorHexCodes ?? null,
-              // Media
               images: normalizedImages,
               thumbnail: resolvedThumbnail,
-              // Inventory
               totalStock: initialTotalStock,
               lowStockThreshold: dto.lowStockThreshold ?? 5,
               trackInventory: dto.trackInventory ?? true,
@@ -2688,19 +2627,15 @@ export class StoreService {
               customOrderOutOfStockReminderSentAt: null,
               customOrderOutOfStockDiscontinueAt:
                 initialOutOfStockDiscontinueAt,
-              // Metadata
               tags: resolvedTags,
               gender: dto.gender || 'EVERYBODY',
               isActive: createIsActive,
               publicationStatus: publicationDecision.publicationStatus,
               isPhysicalProduct: dto.isPhysicalProduct ?? true,
               customsRegion: dto.customsRegion || null,
-              // Policies
               returnsEligible: dto.returnsEligible ?? true,
-              // SEO
               metaTitle: dto.metaTitle || null,
               metaDescription: dto.metaDescription || null,
-              // Scheduling
               publishAt: dto.publishAt ? new Date(dto.publishAt) : null,
             },
           });
@@ -2767,8 +2702,6 @@ export class StoreService {
                 errorMessage: null,
               },
             });
-            // These membership/scalar values were just written in this transaction.
-            // Import callers need only an ID, so do not reload display relations.
             return {
               ...created,
               collections: [{ collectionId, orderIndex }],
@@ -2805,7 +2738,6 @@ export class StoreService {
       );
     }
 
-    // A checkpoint retry resumes persisted state, including edits since the CSV.
     const indexedTags = this.getIndexedProductTags(
       product,
       checkpoint ? product.tags : resolvedTags,
@@ -3165,12 +3097,8 @@ export class StoreService {
         ? dto.customOrderEnabled === true
         : product.customOrderEnabled === true;
 
-    // Basic info
     if (dto.name !== undefined) updateData.name = dto.name;
 
-    // ===================== Item #14: Slug Immutability After Publish =====================
-    // Once a product has been published (isActive=true and publishAt is in the past or null),
-    // the slug cannot be changed to maintain URL stability and SEO preservation.
     if (dto.slug !== undefined) {
       const now = new Date();
       const isPublished =
@@ -3195,7 +3123,6 @@ export class StoreService {
       updateData.standardCheckoutEnabled = dto.standardCheckoutEnabled;
     }
 
-    // Pricing
     if (dto.price !== undefined)
       updateData.price = new Prisma.Decimal(dto.price);
     if (dto.salePrice !== undefined)
@@ -3209,7 +3136,6 @@ export class StoreService {
     if (dto.saleEndAt !== undefined)
       updateData.saleEndAt = dto.saleEndAt ? new Date(dto.saleEndAt) : null;
 
-    // Product details
     if (dto.sku !== undefined) updateData.sku = dto.sku || null;
     if (dto.weight !== undefined)
       updateData.weight = dto.weight ? new Prisma.Decimal(dto.weight) : null;
@@ -3223,7 +3149,6 @@ export class StoreService {
         ? new Prisma.Decimal(dto.costPerItem)
         : null;
 
-    // Variants
     if (derivedFromVariants) {
       updateData.sizes = derivedFromVariants.sizes;
       updateData.colors = derivedFromVariants.colors;
@@ -3262,7 +3187,6 @@ export class StoreService {
     if (dto.targetAgeGroup !== undefined)
       updateData.targetAgeGroup = dto.targetAgeGroup;
 
-    // Media
     if (structuredUpdateMedia) {
       const nextImages = structuredUpdateMedia.map((media) => media.url);
       updateData.images = nextImages;
@@ -3296,7 +3220,6 @@ export class StoreService {
       updateData.thumbnail = dto.thumbnail;
     }
 
-    // Inventory
     if (dto.totalStock !== undefined) updateData.totalStock = dto.totalStock;
     if (dto.lowStockThreshold !== undefined)
       updateData.lowStockThreshold = dto.lowStockThreshold;
@@ -3308,7 +3231,6 @@ export class StoreService {
       updateData.customOrderEnabled = dto.customOrderEnabled;
     }
 
-    // Metadata
     const nextTags =
       dto.tags !== undefined ? this.buildTagSet(dto.tags || []) : undefined;
     if (nextTags !== undefined) updateData.tags = nextTags;
@@ -3338,17 +3260,14 @@ export class StoreService {
     if (dto.customsRegion !== undefined)
       updateData.customsRegion = dto.customsRegion || null;
 
-    // Policies
     if (dto.returnsEligible !== undefined)
       updateData.returnsEligible = dto.returnsEligible;
 
-    // SEO
     if (dto.metaTitle !== undefined)
       updateData.metaTitle = dto.metaTitle || null;
     if (dto.metaDescription !== undefined)
       updateData.metaDescription = dto.metaDescription || null;
 
-    // Scheduling
     if (dto.publishAt !== undefined)
       updateData.publishAt = dto.publishAt ? new Date(dto.publishAt) : null;
 
@@ -3410,12 +3329,8 @@ export class StoreService {
             membershipChanged = true;
           }
 
-          // Product boundary: update the product's primary StoreCollection
-          // membership without moving product inventory or checkout ownership
-          // into the collection domain.
           updateData.collection = { connect: { id: finalCollectionId } };
 
-          // Keep primary membership aligned with the explicit collectionId selection.
           await tx.storeCollectionProduct.updateMany({
             where: { productId },
             data: { isPrimary: false },
@@ -3435,7 +3350,6 @@ export class StoreService {
             dto.collectionId !== undefined &&
             finalCollectionId !== product.collectionId
           ) {
-            // Reset when switching collection to avoid stale mismatched sub-category.
             updateData.categoryType = { disconnect: true };
           }
         }
@@ -3914,14 +3828,12 @@ export class StoreService {
           salePrice: product.salePrice,
           saleStartAt: product.saleStartAt,
           saleEndAt: product.saleEndAt,
-          // Product details
           sku: null, // Reset SKU for duplicate
           weight: product.weight,
           weightUnit: product.weightUnit,
           materials: product.materials,
           careInstructions: product.careInstructions,
           costPerItem: product.costPerItem,
-          // Variants (legacy + derived)
           sizes:
             derivedFromVariants?.sizes ??
             (Array.isArray(product.sizes) ? product.sizes : []),
@@ -3933,10 +3845,8 @@ export class StoreService {
           colorImages: product.colorImages ?? null,
           colorHexCodes:
             derivedFromVariants?.colorHexCodes ?? product.colorHexCodes ?? null,
-          // Media
           images: Array.isArray(product.images) ? product.images : [],
           thumbnail: product.thumbnail,
-          // Inventory
           totalStock: derivedFromVariants?.totalStock ?? product.totalStock,
           lowStockThreshold: product.lowStockThreshold,
           trackInventory: product.trackInventory,
@@ -3944,19 +3854,15 @@ export class StoreService {
           customOrderOutOfStockTriggeredAt: null,
           customOrderOutOfStockReminderSentAt: null,
           customOrderOutOfStockDiscontinueAt: null,
-          // Metadata
           tags: Array.isArray(product.tags) ? product.tags : [],
           gender: product.gender,
           isActive: false, // Start as draft
           isFeatured: false,
           isPhysicalProduct: product.isPhysicalProduct,
           customsRegion: product.customsRegion,
-          // Policies
           returnsEligible: product.returnsEligible,
-          // SEO - reset for duplicate
           metaTitle: null,
           metaDescription: null,
-          // Reset engagement
           viewsCount: 0,
           threadsCount: 0,
         },
@@ -4040,10 +3946,6 @@ export class StoreService {
     });
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  // DELETE IMPACT CHECK
-  // Returns info about what will be affected if a product is deleted
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   async getDeleteImpact(brandOwnerId: string, productId: string) {
     const product = await this.prisma.product.findFirst({
@@ -4063,7 +3965,6 @@ export class StoreService {
       'You can only check your own products',
     );
 
-    // Product-specific reads only; no scan of every order the brand has.
     const [activeOrders, checkouts, inCarts, inWishlists] = await Promise.all([
       loadProductActiveOrders(this.prisma, product.brandId, productId),
       countProductCheckoutsInProgress(this.prisma, productId),
@@ -4097,10 +3998,6 @@ export class StoreService {
     };
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  // ARCHIVE PRODUCT
-  // Sets archivedAt with 60-day auto-delete schedule
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   async archiveProduct(brandOwnerId: string, productId: string) {
     return this.archiveProductCommand(brandOwnerId, productId, true);
@@ -4175,7 +4072,6 @@ export class StoreService {
       );
     }
 
-    // Notify wishlisted users that the product is unavailable
     if (this.notifications) {
       try {
         await this.notifications.createForRecipients(
@@ -4191,7 +4087,6 @@ export class StoreService {
           },
         );
       } catch (err) {
-        // Non-critical — don't fail the archive operation
         console.warn('Failed to send wishlist unavailable notifications:', err);
       }
     }
@@ -4201,10 +4096,6 @@ export class StoreService {
       : archived;
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  // UNARCHIVE PRODUCT
-  // Restores product and clears archive schedule
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   async unarchiveProduct(brandOwnerId: string, productId: string) {
     const product = await this.prisma.product.findFirst({
@@ -4239,7 +4130,6 @@ export class StoreService {
         archivedAt: null,
         archiveExpiresAt: null,
         archiveLastReminder: null,
-        // Restored archived products should come back as drafts.
         isActive: false,
       },
       include: {
@@ -4278,7 +4168,6 @@ export class StoreService {
       );
     }
 
-    // Only notify availability when the product is actually active/published.
     if (this.notifications && restored.isActive) {
       try {
         const wishlistItems = await this.prisma.wishlistItem.findMany({
@@ -4304,9 +4193,7 @@ export class StoreService {
     return this.attachProductMedia(restored, { includeOwnerFinancials: true });
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-  // toggleFeatured removed - featuring is now admin-only via AdminFeaturedService
 
   async deleteProduct(
     brandOwnerId: string,
@@ -4351,7 +4238,6 @@ export class StoreService {
       false,
     );
 
-    // Get affected collection titles for notification
     const affectedCollections = effects.collectionTitles;
 
     const cancelledOrders: Array<{
@@ -4361,8 +4247,6 @@ export class StoreService {
     }> = [];
 
     const deleted = await withSecurityTransaction(this.prisma, async (tx) => {
-      // Checkout locks this row before reserving stock, so a sale either
-      // commits before this check or sees the product as deleted.
       const [current] = await tx.$queryRaw<Array<{ deletedAt: Date | null }>>`
         SELECT "deletedAt" FROM "Product" WHERE "_id" = ${productId}::uuid FOR UPDATE`;
       if (!current || current.deletedAt) return false;
@@ -4401,7 +4285,6 @@ export class StoreService {
             throw new InternalServerErrorException(
               'Refund processing is unavailable',
             );
-          // Request the refund first: it takes the capture lock before the order lock.
           const requested =
             await this.standardOrderRefunds.requestInTransaction(tx, {
               orderId: order.id,
@@ -4456,7 +4339,6 @@ export class StoreService {
               orderId: order.id,
               status: 'CANCELLED',
               reason: 'Product removed by the brand',
-              // Pending until the payment provider confirms the refund.
               ...(order.refund
                 ? {
                     refundStatus: 'PENDING',
@@ -4490,11 +4372,8 @@ export class StoreService {
       );
     }
 
-    // Send notification if product was in collections
     if (affectedCollections.length > 0) {
       try {
-        // Note: Notification service would be injected in production
-        // For now, log the notification that should be sent
         console.log('[ProductDeletion] Notification would be sent:', {
           recipientId: brandOwnerId,
           type: 'PRODUCT_DELETED_FROM_COLLECTION',
@@ -4505,7 +4384,6 @@ export class StoreService {
           },
         });
       } catch (e) {
-        // Non-blocking notification error
         console.error('[ProductDeletion] Failed to send notification:', e);
       }
     }
@@ -4685,10 +4563,6 @@ export class StoreService {
     );
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  // PRICE CHANGE PREVIEW
-  // Preview how a product price change will affect collection price ranges
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   async getProductPriceChangePreview(
     brandOwnerId: string,
@@ -4713,7 +4587,6 @@ export class StoreService {
       'You can only preview your own products',
     );
 
-    // Get all collections this product belongs to
     const memberships = await this.prisma.storeCollectionProduct.findMany({
       where: { productId },
       include: {
@@ -4776,10 +4649,8 @@ export class StoreService {
     }
 
     for (const m of memberships) {
-      // Get all products in this collection
       const links = linksByCollection.get(m.collectionId) ?? [];
 
-      // Calculate new price range
       const activePrices = links
         .filter(
           (l) =>
@@ -4921,7 +4792,6 @@ export class StoreService {
       userAgent?: string | null;
     },
   ) {
-    // Optimized: Include wishlist check in same query when user is authenticated
     const product = await this.prisma.product.findFirst({
       where: includeDeleted
         ? { id: productId }
@@ -4973,7 +4843,6 @@ export class StoreService {
             ...PRODUCT_ELIGIBILITY_BRAND_FIELDS,
           },
         },
-        // Inline wishlist check - avoids separate query
         wishlistItems: userId
           ? { where: { userId }, take: 1, select: { id: true } }
           : false,
@@ -4993,7 +4862,6 @@ export class StoreService {
       );
     }
 
-    // Store gating: brand must be open and product must be publicly available for non-owners.
     if (!isOwner) {
       if (!product.brand.isStoreOpen) {
         throw new NotFoundException('Store is closed');
@@ -5003,15 +4871,9 @@ export class StoreService {
       }
     }
 
-    // Check if user has wishlisted (from inline query)
     const isWishlisted =
       Array.isArray(product.wishlistItems) && product.wishlistItems.length > 0;
 
-    // One `+1` per detail fetch used to land here unconditionally: no dedupe,
-    // no minimum attention, and no owner exclusion — so a brand refreshing its
-    // own product page inflated its own view count, which is why 8 of 9
-    // products on SIT had views while 0 of 11 designs did. Products and designs
-    // now count through the same rules.
     void this.viewCounting
       .record({
         target: 'PRODUCT',
@@ -5027,12 +4889,8 @@ export class StoreService {
         // Counting must never fail a product read.
       });
 
-    // Remove wishlistItems from response (internal use only)
     const { wishlistItems, ...productData } = product;
     void wishlistItems;
-    // `GET /products/:id` answers both the public product page and the
-    // studio editor, so the financials follow ownership rather than the
-    // route. `isOwner` is computed above from brand.ownerId.
     const withMedia = await this.attachProductMedia(productData, {
       includeOwnerFinancials: Boolean(isOwner),
     });
@@ -5534,7 +5392,6 @@ export class StoreService {
       requesterId?: string;
       includeDeleted?: boolean;
       onlyDeleted?: boolean;
-      /** Owner-only. A Studio status tab, matched on the field the tab shows. */
       publicationStatus?: CollectionStatus;
     } = {},
   ) {
@@ -5571,12 +5428,10 @@ export class StoreService {
 
     const isOwner = requesterId && brand.ownerId === requesterId;
 
-    // Gate by brand store state for non-owners
     if (!isOwner && !brand.isStoreOpen) {
       throw new NotFoundException('Store is closed');
     }
 
-    // Build where clause - owners see all products, public sees only active/published
     const where: Prisma.ProductWhereInput = {
       brandId: brand.id,
     };
@@ -5584,23 +5439,12 @@ export class StoreService {
     const andFilters: Prisma.ProductWhereInput[] = [];
 
     if (isOwner) {
-      // Owner preview: show all products including inactive
-      // Expired drafts were previously deleted before this read. Keep the same
-      // visible result while the bounded retention worker removes them later.
       andFilters.push({ NOT: this.expiredProductDraftWhere() });
-      // Optionally filter by collection status if needed
       if (collectionId) {
         andFilters.push({
           collections: { some: { collectionId } },
         });
       }
-      /*
-        Studio's Drafts tab used to ask for `isActive=false`, but the tab shows
-        what `publicationStatus` says. A row can disagree — a DRAFT left with
-        `isActive=true` exists on SIT — and that draft flashed from the "All"
-        list, then vanished when the Drafts query excluded it. Filter on the
-        field the tab is about.
-      */
       if (publicationStatus) {
         where.publicationStatus = publicationStatus;
       } else if (typeof isActive === 'boolean') {
@@ -5615,7 +5459,6 @@ export class StoreService {
       andFilters.push(eligibleProductWhere());
     }
 
-    // Gender filter
     if (
       gender &&
       ['MALE', 'FEMALE', 'EVERYBODY'].includes(gender.toUpperCase())
@@ -5623,24 +5466,20 @@ export class StoreService {
       where.gender = gender.toUpperCase() as CollectionType;
     }
 
-    // Price range filter
     if (minPrice !== undefined || maxPrice !== undefined) {
       where.price = {};
       if (minPrice !== undefined) where.price.gte = minPrice;
       if (maxPrice !== undefined) where.price.lte = maxPrice;
     }
 
-    // Size filter (any matching)
     if (sizes && sizes.length > 0) {
       where.sizes = { hasSome: sizes };
     }
 
-    // Color filter (any matching)
     if (colors && colors.length > 0) {
       where.colors = { hasSome: colors };
     }
 
-    // Tags filter (any matching)
     if (tags && tags.length > 0) {
       const normalized = this.buildTagSet(tags);
       if (normalized.length > 0) {
@@ -5648,12 +5487,10 @@ export class StoreService {
       }
     }
 
-    // Featured filter
     if (typeof isFeatured === 'boolean') {
       where.isFeatured = isFeatured;
     }
 
-    // On sale filter
     if (onSale) {
       const now = new Date();
       andFilters.push({
@@ -5667,7 +5504,6 @@ export class StoreService {
       });
     }
 
-    // Search filter
     if (search) {
       const normalizedSearch = this.normalizeTag(search).toLowerCase();
       andFilters.push({
@@ -5681,7 +5517,6 @@ export class StoreService {
       });
     }
 
-    // Category filter via collection memberships
     if (category) {
       andFilters.push({
         collections: {
@@ -5701,7 +5536,6 @@ export class StoreService {
       where.AND = [...existingAnd, ...andFilters];
     }
 
-    // Sorting (stable; include id tie-breaker for cursor pagination)
     let orderBy: any = [{ createdAt: 'desc' }, { id: 'desc' }];
     switch (sortBy) {
       case 'price_asc':
@@ -5824,9 +5658,6 @@ export class StoreService {
       for (const u of uploads) uploadByUrl.set(u.s3Url, u);
     }
 
-    // Pre-resolve every image to a browser-loadable display URL (public/CDN
-    // base or temporary signed URL) so product cards and galleries never need
-    // per-image /uploads/public-url round-trips on the client.
     const displayUrlByRawUrl = new Map<string, string>();
     await Promise.all(
       urls.map(async (url) => {
@@ -5860,21 +5691,6 @@ export class StoreService {
           id: upload?.id ?? url,
           fileUploadId: upload?.id ?? null,
           url: displayUrlByRawUrl.get(url) ?? url,
-          /*
-            The raw storage URL this entry was built from.
-
-            `media` and `images` are the SAME list — `media` is `images.map(...)`
-            — but the mapping replaces the raw URL with a resolved display URL on
-            a different host and path, and a client receiving both aliases has no
-            way to tell that `images[i]` and `media[i]` are one photograph. It
-            was matching on file id (absent from the plain-string alias) and on
-            URL path (different by construction), so every photo counted twice
-            and a five-image product paged through ten dots.
-
-            Emitting the raw URL alongside the resolved one gives that link a
-            name. It is not a fetchable address for a client — it is an identity,
-            and the only field the two aliases can be joined on.
-          */
           sourceUrl: url,
           type: 'image',
           width: this.normalizedMediaDimension(upload?.width),
@@ -5969,7 +5785,6 @@ export class StoreService {
     return this.attachProductMedia(restored, { includeOwnerFinancials: true });
   }
 
-  // ==================== CART ====================
 
   private toMoneyNumber(value: unknown): number | null {
     if (value === null || value === undefined) return null;
@@ -5996,9 +5811,6 @@ export class StoreService {
     const variant = this.buildBagVariantLabel(args);
     const variantText = variant ? ` (${variant})` : '';
     const brandText = args.brandName ? ` by ${args.brandName}` : '';
-    // Confirm the action first, then name what was bagged and who made it. The
-    // sentence has to read correctly on its own, because every surface that
-    // shows it renders it whole.
     return `You've successfully bagged ${args.productName}${brandText}${variantText}. Check out soon before your size sells out or the price changes.`;
   }
 
@@ -6149,11 +5961,6 @@ export class StoreService {
     });
   }
 
-  /**
-   * Fire-and-forget nudge to the brand owner when a shopper is blocked from
-   * ordering because the store isn't verified. Deduped ~24h so a busy store
-   * gets at most one prompt per day. Never throws into the caller.
-   */
   private nudgeBrandUnverifiedOrderAttempt(
     brandId: string,
     ownerId?: string | null,
@@ -6207,8 +6014,6 @@ export class StoreService {
         deletedAt: null,
         isActive: true,
         publicationStatus: CollectionStatus.PUBLISHED,
-        // A suspended or deactivated owner's store takes no new orders (DD-1
-        // standing rule; a login lockout does not count).
         brand: { isStoreOpen: true, owner: ownerInGoodStandingWhere() },
         OR: [
           { collections: { none: {} } },
@@ -6313,7 +6118,6 @@ export class StoreService {
       }
     }
 
-    // Validate size
     if (
       (hasVariantSizes || product.sizes.length > 0) &&
       !resolvedSelectedSize
@@ -6328,7 +6132,6 @@ export class StoreService {
       throw new BadRequestException('Invalid size selected');
     }
 
-    // Validate color
     if ((hasVariantColors || product.colors.length > 0) && !dto.selectedColor) {
       throw new BadRequestException('Please select a color');
     }
@@ -6397,7 +6200,6 @@ export class StoreService {
           throw new BadRequestException('Selected variant is not available');
         }
 
-        // Check stock (variant-aware)
         if (product.trackInventory && !product.allowBackorders) {
           if (selectedVariant) {
             const available = Number(selectedVariant.stock || 0);
@@ -6424,7 +6226,6 @@ export class StoreService {
         if (dto.sizeFitData) {
           await this.syncMeasurementsToProfile(userId, dto.sizeFitData, tx);
         }
-        // First touch: only the add that creates a line records its source.
         if (existingItem) {
           await tx.cartItem.update({
             where: { id: existingItem.id },
@@ -6669,7 +6470,6 @@ export class StoreService {
         throw new NotFoundException('Cart item not found');
       }
 
-      // Check stock (variant-aware)
       if (item.product.trackInventory && !item.product.allowBackorders) {
         const variants = Array.isArray((item.product as any).variants)
           ? ((item.product as any).variants as any[])
@@ -6733,7 +6533,6 @@ export class StoreService {
     return { success: true, message: 'Cart cleared' };
   }
 
-  // ==================== WISHLIST ====================
 
   private resolveWishlistAvailability(
     product: any,
@@ -6879,7 +6678,6 @@ export class StoreService {
       );
     }
 
-    // Check if already in wishlist
     const existing = await this.prisma.wishlistItem.findUnique({
       where: { userId_productId: { userId, productId: dto.productId } },
     });
@@ -6956,8 +6754,6 @@ export class StoreService {
       this.prisma.wishlistItem.count({ where: { userId } }),
     ]);
 
-    // Keep wishlist immutable on read: expose availability state instead of
-    // deleting items when products become unavailable.
     const wishlistItems = items.map((item) => {
       const availability = this.resolveWishlistAvailability(
         item.product,
@@ -7005,7 +6801,6 @@ export class StoreService {
     return { isWishlisted: Boolean(item) };
   }
 
-  // ==================== HELPERS ====================
 
   private isProductOnSale(
     product: ProductPriceInput,
@@ -7042,17 +6837,6 @@ export class StoreService {
     return this.canBagOutOfStockCustomOrderProduct(product);
   }
 
-  /**
-   * @param options.includeOwnerFinancials What the product COST the brand, and
-   * the margin derived from it. Off by default, and it has to stay that way:
-   * this serializer feeds `GET /products/:id` and
-   * `GET /brands/:brandId/products`, and both answer an unauthenticated
-   * request. Every shopper browsing the market was being handed each brand's
-   * unit cost and profit margin, which is the brand's business and nobody
-   * else's — a competitor could have read the whole catalogue's margins from
-   * the public feed. Only a caller that has established brand ownership passes
-   * true.
-   */
   private transformProduct(
     product: any,
     options?: {
@@ -7077,7 +6861,6 @@ export class StoreService {
     const isOnSale = pricing?.isOnSale ?? false;
     const effectivePrice = Number(pricing?.effectivePrice ?? product.price);
 
-    // Calculate discount percentage
     let discountPercent: number | null = null;
     if (isOnSale && product.salePrice) {
       discountPercent = Math.round(
@@ -7089,7 +6872,6 @@ export class StoreService {
 
     const variants = Array.isArray(product?.variants) ? product.variants : [];
 
-    // Calculate size availability
     const sizeAvailability = (product.sizes || []).map((size: string) => {
       if (variants.length > 0) {
         const stock = variants
@@ -7102,7 +6884,6 @@ export class StoreService {
       return { size, inStock: stock > 0, quantity: stock };
     });
 
-    // Calculate profit margin if cost is available
     let profitMargin: number | null = null;
     if (product.costPerItem && Number(product.price) > 0) {
       const cost = Number(product.costPerItem);
@@ -7117,12 +6898,10 @@ export class StoreService {
       collectionIds,
       brandId: product.brandId,
       categoryId: product.categoryId ?? null,
-      // Basic info
       name: product.name,
       slug: product.slug,
       description: product.description,
       currency: product.currency || product?.brand?.currency || 'NGN',
-      // Pricing
       price: Number(product.price),
       salePrice: product.salePrice ? Number(product.salePrice) : null,
       effectivePrice,
@@ -7130,15 +6909,11 @@ export class StoreService {
       discountPercent,
       saleStartAt: product.saleStartAt,
       saleEndAt: product.saleEndAt,
-      // Product details
       sku: product.sku,
       weight: product.weight ? Number(product.weight) : null,
       weightUnit: product.weightUnit,
       materials: product.materials,
       careInstructions: product.careInstructions,
-      // Spread, not null: an owner-only field is ABSENT for everyone else
-      // rather than present-and-empty, so no caller can mistake "you may not
-      // see this" for "the brand has not set a cost".
       ...(options?.includeOwnerFinancials
         ? {
             costPerItem: product.costPerItem
@@ -7147,7 +6922,6 @@ export class StoreService {
             profitMargin,
           }
         : {}),
-      // Variants
       sizes: product.sizes || [],
       sizeStock: product.sizeStock,
       sizeAvailability,
@@ -7178,10 +6952,8 @@ export class StoreService {
         stock: v.stock,
         colorHex: v.colorHex,
       })),
-      // Media
       images: product.images || [],
       thumbnail: usableProductImage(product),
-      // Inventory
       totalStock: product.totalStock,
       lowStockThreshold: product.lowStockThreshold,
       trackInventory: product.trackInventory,
@@ -7190,7 +6962,6 @@ export class StoreService {
         product.totalStock > 0 &&
         product.totalStock <= product.lowStockThreshold,
       isOutOfStock: product.totalStock === 0,
-      // Metadata
       tags: product.tags || [],
       gender: product.gender,
       subCategoryId: product.categoryTypeId ?? null,
@@ -7215,20 +6986,14 @@ export class StoreService {
       archivedAt: product.archivedAt,
       archiveExpiresAt: product.archiveExpiresAt,
       deletedAt: product.deletedAt,
-      // Policies
       returnsEligible: product.returnsEligible,
-      // SEO
       metaTitle: product.metaTitle,
       metaDescription: product.metaDescription,
-      // Scheduling
       publishAt: product.publishAt,
-      // Engagement
       viewsCount: product.viewsCount,
       threadsCount: product.threadsCount,
-      // Timestamps
       createdAt: product.createdAt,
       updatedAt: product.updatedAt,
-      // Relations
       collection:
         options?.includePrivateCollections ||
         options?.includeOwnerFinancials ||
@@ -7426,9 +7191,6 @@ export class StoreService {
     };
   }
 
-  // Deduped, renderable image list for an order item: the purchase-time cover
-  // plus the live product's images/thumbnail (present only when the query joins
-  // the product, e.g. the order-detail read). Powers the all-angles gallery.
   private collectOrderItemImages(item: any): string[] {
     const candidates = [
       item?.thumbnailAtPurchase,
@@ -7499,7 +7261,6 @@ export class StoreService {
     return items.some((item) => item?.productId === productId);
   }
 
-  // ==================== CHECKOUT ====================
 
   async checkout(_userId: string, _dto: CheckoutDto) {
     void _userId;
@@ -7509,13 +7270,7 @@ export class StoreService {
     );
   }
 
-  // ==================== BUYER ORDERS ====================
 
-  // Cheap change-detection signature for a buyer's orders (standard + custom):
-  // two indexed aggregates returning count + max(updatedAt). The Orders tab polls
-  // THIS (one light call) only while the realtime socket is down, and refetches
-  // the heavy list ONLY when the signature changes — so the fallback costs ~1
-  // aggregate/tick instead of the full multi-query payload.
   async getMyOrdersVersion(userId: string) {
     const [standard, custom] = await Promise.all([
       this.prisma.order.aggregate({
@@ -7658,8 +7413,6 @@ export class StoreService {
             sizeFitSnapshot: true,
             thumbnailAtPurchase: true,
             nameAtPurchase: true,
-            // Live product media so the order detail can show every angle the
-            // designer posted, not just the single purchase-time cover.
             product: { select: { images: true, thumbnail: true } },
           },
         },
@@ -7985,7 +7738,6 @@ export class StoreService {
       throw new NotFoundException('Order not found');
     }
 
-    // Buyer can confirm delivery when order is SHIPPED (new flow) or DELIVERED (legacy)
     if (
       order.status !== OrderStatus.SHIPPED &&
       order.status !== OrderStatus.DELIVERED
@@ -8005,8 +7757,6 @@ export class StoreService {
 
     const previousStatus = order.status;
     await withSecurityTransaction(this.prisma, async (tx) => {
-      // Conditional on what was validated above: a brand return (or a second
-      // confirmation) that landed in between must not be overwritten.
       const moved = await tx.order.updateMany({
         where: {
           id: orderId,
@@ -8016,7 +7766,6 @@ export class StoreService {
           buyerConfirmedDeliveryAt: null,
         },
         data: {
-          // Move to DELIVERED + set buyer confirmation in one step
           status: OrderStatus.DELIVERED,
           deliveredAt: new Date(),
           buyerConfirmedDeliveryAt: new Date(),
@@ -8247,7 +7996,6 @@ export class StoreService {
     throw new ForbiddenException('You do not have access to this order');
   }
 
-  // ==================== STORE WIZARD PREFILL & SETTINGS ====================
 
   async getStoreWizardPrefill(ownerId: string) {
     const [user, brand, policy, categories, tags] = await Promise.all([
@@ -8321,8 +8069,6 @@ export class StoreService {
         storeName,
         slug,
         contactEmail,
-        // The editor needs the CURRENT setting, not a default, or toggling it
-        // on and reopening the form would silently offer to turn it off again.
         contactEmailPublic: brand?.contactEmailPublic === true,
         description,
         instagram,
@@ -8341,19 +8087,6 @@ export class StoreService {
       flags: {
         isEmailVerified: user.isEmailVerified,
         hasLiveStore: Boolean(brand?.isStoreOpen),
-        /**
-         * Whether Store Essentials has actually been SAVED, per the server.
-         *
-         * The clients decided this from a localStorage flag, which is wrong in
-         * both directions and unavailable to the mobile app entirely (its Studio
-         * is a WebView, so it inherits whatever that WebView's storage happens
-         * to hold). A stale `essentialsComplete: true` sent brands who had never
-         * filled essentials straight into the wizard's Social step, and then
-         * bounced them back to Social every time they tried to walk backwards.
-         *
-         * Mirrors the client's own submit rule — a description plus at least one
-         * brand focus — so the two cannot disagree about what "complete" means.
-         */
         essentialsComplete: Boolean(description) && normalizedTags.length > 0,
       },
     };
@@ -8404,7 +8137,6 @@ export class StoreService {
       ? new Date(lastChangedAt.getTime() + 90 * 24 * 60 * 60 * 1000)
       : null;
 
-    // Compute setup completeness
     const paymentAccount =
       brand?.id != null
         ? await this.getStorePaymentAccountModel().findUnique({
@@ -8436,9 +8168,6 @@ export class StoreService {
       contactEmail: brand?.contactEmail || user.email,
       isEmailVerified: user.isEmailVerified,
       isStoreOpen: Boolean(brand?.isStoreOpen),
-      // "Setup complete" = the owner PRESSED PUBLISH (and data is complete).
-      // Data completeness alone (e.g. bank verification syncing) must never
-      // unlock the studio; pausing must never re-lock it.
       isSetupComplete:
         completeness.isComplete && Boolean(brand?.storePublishedAt),
       isReadyToPublish: completeness.isComplete,
@@ -8546,10 +8275,6 @@ export class StoreService {
     );
   }
 
-  /**
-   * Prefer DTO phone (validated E.164 when non-empty), then existing, then owner profile.
-   * Invalid non-empty DTO values throw; empty DTO falls through to fallbacks (normalized when possible).
-   */
   private resolvePrimaryContactPhone(
     dtoPhone: unknown,
     existingPhone: string | null | undefined,
@@ -8561,7 +8286,6 @@ export class StoreService {
       if (isEmptyPhone(candidate)) continue;
       const e164 = normalizePhoneToE164(candidate);
       if (e164) return e164;
-      // Only the explicit DTO value is a hard validation error; fallbacks may be legacy freeform.
       if (i === 0) {
         throw new BadRequestException(PHONE_INVALID_MESSAGE);
       }
@@ -8835,7 +8559,6 @@ export class StoreService {
 
   @Cron(CronExpression.EVERY_5_MINUTES)
   async retireUnusedPayoutRecipients() {
-    // Nothing to decrypt/call unless an admitted retirement exists.
     if (!(await this.prisma.storePayoutRecipientRetirement.count({ where: { retiredAt: null } }))) return;
     const sync = new StorePaymentAccountSynchronizer(this.prisma,
       (path, options) => this.callPaystack(path, options),
@@ -8967,7 +8690,6 @@ export class StoreService {
     };
   }
 
-  /** Separate resolution, ownership, synchronization and payout-eligibility states. */
   private async presentDestinationStates(
     brandId: string,
     account: {
@@ -9043,8 +8765,6 @@ export class StoreService {
     }
 
     if (this.shouldBypassPaystackSyncForDevTestAccount(bankCode)) {
-      // Development test bank: the name is synthesized, so this result is never
-      // authoritative and can never become ownership evidence.
       return this.presentAccountLookup(brand.id, selectedBank!, accountNumber, brand.name, null, true);
     }
 
@@ -9065,7 +8785,6 @@ export class StoreService {
         'Verified account number does not match the submitted value',
       );
     }
-    // A lookup succeeds only when the provider names this exact account.
     if (!resolvedAccountNumber || !holderName) {
       throw new UnprocessableEntityException({
         code: 'PAYMENT_ACCOUNT_UNRESOLVED',
@@ -9084,13 +8803,6 @@ export class StoreService {
     );
   }
 
-  /**
-   * Daily allowance for paid account-name lookups, on top of the per-account
-   * per-minute route throttle. Counted per brand (all staff share it) and per
-   * signed-in user (one person across several brands), in the shared Redis
-   * throttle store, so it holds across API instances. Storage failure refuses
-   * the lookup rather than admitting an uncounted paid call.
-   */
   private async consumeAccountLookupAllowance(userId: string, brandId: string) {
     if (!this.throttlerStorage) return;
     const day = 24 * 60 * 60 * 1000;
@@ -9120,7 +8832,6 @@ export class StoreService {
     }
   }
 
-  /** Account lookup result. Resolution only: it never claims the brand owns the account. */
   private presentAccountLookup(
     brandId: string,
     bank: { code: string; name: string },
@@ -9142,7 +8853,6 @@ export class StoreService {
       paystackBankId,
       maskedAccountNumber: this.maskAccountNumber(accountNumber),
       accountName: holderName,
-      /** @deprecated Retained for one release for older clients; never render it. */
       accountNumber,
       resolution: {
         status: synthetic ? ('SYNTHETIC' as const) : ('RESOLVED' as const),
@@ -9156,7 +8866,6 @@ export class StoreService {
       confirmationExpiresAt: confirmation.expiresAt.toISOString(),
       message: 'Account name found. Confirm this is your payout account.',
       resolvedAt,
-      /** @deprecated Alias of resolvedAt. */
       verifiedAt: resolvedAt,
     };
   }
@@ -9225,14 +8934,11 @@ export class StoreService {
         recipientCode: existingAccount.paystackMerchantId === paystackMerchant() ? existingAccount.transferRecipientCode : null, bankFingerprint: existingAccount.bankClaimFingerprint } : null,
       devBypass: this.shouldBypassPaystackSyncForDevTestAccount(bankCode),
     }, (value) => this.encryptStorePaymentValue(value));
-    // Provider outcomes must persist after logout, but a revoked caller must not receive the account response.
     const context = getLiveSecurityContext();
     if (context) await securityRequestContext.exit(() => this.prisma.$transaction(async (tx) => {
       await lockCurrentSecurityActor(tx, context.operation.actor);
       await assertMandatoryAdaptiveScope(tx, context.operation);
     }));
-    // Ownership evaluation never fails the saved account: the destination stays unverified
-    // and the brand sees the next action. Evaluation is fenced by destination revision.
     await evaluateDestinationOwnership(this.prisma, {
       brandId: brand.id,
       actorId: ownerId,
@@ -9243,10 +8949,6 @@ export class StoreService {
     return this.getStorePaymentAccount(ownerId);
   }
 
-  /**
-   * A new or changed destination must carry the confirmation token from the lookup the brand
-   * saw. Unchanged destinations (contact edits, resync) need no token.
-   */
   private assertDestinationConfirmed(
     brandId: string,
     existing: { bankCode: string | null; accountNumberEncrypted: string | null } | null,
@@ -9774,28 +9476,7 @@ export class StoreService {
     };
   }
 
-  // ==================== STORE STATUS & COMPLETENESS ====================
 
-  /**
-   * Compute store setup completeness based on Tier 1 requirements:
-   * - name (required)
-   * - description (required)
-   * - tags (required, at least 1)
-   * NOTE: Store logo/banner are derived from the Brand's profile images (synced from User)
-   * and should not block store opening.
-   */
-  /**
-   * The SINGLE definition of "this store is set up".
-   *
-   * It used to omit business hours while `BrandVerificationService.getStoreReadiness`
-   * required them, so a brand could finish the wizard, publish, get full studio
-   * access — and then be told at the verification gate that its store was
-   * incomplete, naming a field no setup screen had ever asked for. Both gates
-   * now read this list, so "complete" means the same thing everywhere.
-   *
-   * Keep this in sync with `getStoreReadiness`; `store-setup-completeness.spec.ts`
-   * fails if the two drift apart again.
-   */
   private computeStoreCompleteness(
     brand: {
       name: string;
@@ -9819,9 +9500,6 @@ export class StoreService {
     ) {
       missingFields.push('paymentAccount');
     }
-    // Gated by the same flag the client route guard reads, so the kill switch
-    // turns the requirement off in BOTH places at once rather than leaving the
-    // server refusing to publish while the client never asks for hours.
     if (this.isWorkingHoursRequired() && !brand.businessHoursConfiguredAt) {
       missingFields.push('businessHours');
     }
@@ -9832,10 +9510,6 @@ export class StoreService {
     };
   }
 
-  /**
-   * Compute whether the brand profile has finished the onboarding fields
-   * required before store setup can be opened.
-   */
   private computeBrandProfileCompleteness(brand: {
     description?: string | null;
     tags?: string[] | null;
@@ -9930,8 +9604,6 @@ export class StoreService {
       throw new NotFoundException('Brand not found');
     }
 
-    // Membership only proves the actor belongs to the brand. Editing the
-    // public profile (contact address, links, tags) needs the profile grant.
     await this.assertDelegatedBrandPermission(
       actorUserId,
       brand,
@@ -9941,10 +9613,6 @@ export class StoreService {
     return brand;
   }
 
-  /**
-   * The legal owner passes; anyone else needs the named brand permission.
-   * Fails closed when the permission service is not wired.
-   */
   private async assertDelegatedBrandPermission(
     actorUserId: string,
     brand: { id: string; ownerId: string },
@@ -10064,8 +9732,6 @@ export class StoreService {
       brand,
       paymentAccount,
     );
-    // Staff reach this through a membership. Payout destination details stay
-    // behind `payouts.read`; setup state (status/isReady) stays visible.
     const paymentAccountSummary = this.summarizePaymentAccount(paymentAccount);
     const visiblePaymentAccount = (await this.canReadBrandPayouts(
       ownerId,
@@ -10080,11 +9746,6 @@ export class StoreService {
       isEmailVerified: owner?.isEmailVerified ?? true,
       isProfileComplete: profileCompleteness.isComplete,
       profileMissingFields: profileCompleteness.missingFields,
-      // Publish-gated: verified bank details alone must never unlock the
-      // studio; pausing (isStoreOpen=false) must not re-lock it. The Business
-      // Hours hard gate (option B) is enforced SEPARATELY in the client route
-      // guard (redirects to the hours settings) rather than folded in here, so
-      // it doesn't send hours-less brands into the publish wizard.
       isSetupComplete: isComplete && Boolean(brand.storePublishedAt),
       isReadyToPublish: isComplete,
       isPublished: Boolean(brand.storePublishedAt),
@@ -10112,7 +9773,6 @@ export class StoreService {
     };
   }
 
-  /** Same keys, so clients keep working; only setup state survives. */
   private redactPaymentAccountSummary(
     summary: ReturnType<StoreService['summarizePaymentAccount']>,
   ): ReturnType<StoreService['summarizePaymentAccount']> {
@@ -10130,14 +9790,6 @@ export class StoreService {
     };
   }
 
-  /**
-   * Business hours are required by DEFAULT. They were opt-in via env while the
-   * feature rolled out, which left every environment (including SIT) with the
-   * flag unset: the client hard gate never fired, nothing in the setup flow
-   * asked for hours, and the requirement only ever surfaced at the verification
-   * gate. Set `STORE_WORKING_HOURS_REQUIRED=false` to switch the requirement off
-   * everywhere at once.
-   */
   private isWorkingHoursRequired(): boolean {
     return (
       String(process.env.STORE_WORKING_HOURS_REQUIRED ?? 'true')
@@ -10146,8 +9798,6 @@ export class StoreService {
     );
   }
 
-  // Business Hours feature: validate + persist a brand's working schedule +
-  // timezone, and stamp `businessHoursConfiguredAt` (satisfies the hard gate).
   async updateWorkingHours(
     ownerId: string,
     dto: { workingHours: unknown; timezone: string },
@@ -10266,7 +9916,6 @@ export class StoreService {
       where: { id: brand.id },
       data: {
         isStoreOpen: true,
-        // Durable publish marker — the ONLY thing that unlocks the studio.
         ...(brand.storePublishedAt ? {} : { storePublishedAt: new Date() }),
       },
     }));
@@ -10374,18 +10023,11 @@ export class StoreService {
     if (dto.description !== undefined) updateData.description = dto.description;
     if (dto.tagline !== undefined) updateData.tagline = dto.tagline;
     if (dto.tags !== undefined) {
-      // Normalize and de-duplicate tags.
-      // NOTE: Do not hard-filter against "system tags" here.
-      // In a fresh environment (or early product lifecycle), system tags may be empty,
-      // which would make it impossible for any brand to ever complete store setup.
       nextStoreTags = this.buildTagSet(dto.tags || []);
       updateData.tags = nextStoreTags;
     }
     if (dto.contactEmail !== undefined)
       updateData.contactEmail = dto.contactEmail;
-    // Brand-only switch. This handler is already owner-authenticated, which is
-    // the whole access model: there is no admin route that can publish a
-    // brand's contact address on their behalf.
     if (dto.contactEmailPublic !== undefined)
       updateData.contactEmailPublic = Boolean(dto.contactEmailPublic);
     if (dto.socialInstagram !== undefined)
@@ -10496,8 +10138,6 @@ export class StoreService {
     if (!brand) {
       const resolved = await this.resolveBrandByIdOrOwner(ownerId);
       if (resolved) {
-        // Reached through a membership, not ownership: shipping, returns and
-        // refund terms are store settings.
         await this.assertDelegatedBrandPermission(
           ownerId,
           resolved,
@@ -10540,8 +10180,6 @@ export class StoreService {
       createData.shippingRegions = sanitizedRegions;
     }
     if (dto.processingTime !== undefined) {
-      // Sanitized as well as asserted: the assert rejects an out-of-range value
-      // outright, this pulls a legacy one already in the row down to the cap.
       const processingTime = sanitizeProcessingTime(dto.processingTime);
       updateData.processingTime = processingTime;
       createData.processingTime = processingTime;

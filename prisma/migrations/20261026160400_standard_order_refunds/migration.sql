@@ -1,5 +1,3 @@
--- Durable provider refunds for standard orders: one per order, never the whole
--- parent capture, with the same lifecycle as custom-order queue refunds.
 CREATE TABLE "StandardOrderRefund" (
   "id" UUID NOT NULL,
   "requestKey" TEXT NOT NULL,

@@ -663,7 +663,6 @@ describe('AdminPayoutsService', () => {
       }),
     );
 
-    // Duplicate success arriving when already in RECONCILIATION_REVIEW with marker must not double-record
     tx.payoutEvent.findFirst.mockResolvedValueOnce({ id: 'evt_existing' });
     jest.clearAllMocks();
     const dup = await (service as any).applyProviderTransferSync(

@@ -16,14 +16,6 @@ import {
   PhysicalVerificationService,
 } from './physical-verification.service';
 
-/**
- * The rules that make the visit step trustworthy, pinned.
- *
- * Three of them carry the whole design:
- *  - a brand may only choose a time the agent actually offered;
- *  - refusing the visit fails the attempt outright;
- *  - a verdict cannot be recorded without evidence behind it.
- */
 describe('PhysicalVerificationService', () => {
   const futureSlot = (days: number) =>
     new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
@@ -51,7 +43,6 @@ describe('PhysicalVerificationService', () => {
       },
       brand: { update: jest.fn() },
       brandVerificationAttempt: { update: jest.fn() },
-      // No paid plan by default: the brand's view asks whether a video call is allowed.
       brandSubscription: { count: jest.fn(async () => 0) },
       user: {
         findUnique: jest.fn(async () => ({
@@ -69,7 +60,6 @@ describe('PhysicalVerificationService', () => {
       prisma as any,
       notifications as any,
     );
-    // Every mutating path ends by re-reading the row for its response.
     jest
       .spyOn(service, 'getDetail')
       .mockResolvedValue({ id: 'pv_1' } as any);
@@ -161,7 +151,6 @@ describe('PhysicalVerificationService', () => {
     await expect(
       service.submitBrandReply('owner_1', 'pv_1', {
         response: PhysicalVerificationBrandResponse.AGREED,
-        // A real, parseable time — just not one on the table.
         selectedSlot: futureSlot(9),
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -228,8 +217,6 @@ describe('PhysicalVerificationService', () => {
       note: 'Not interested',
     });
 
-    // The brand is rejected, not merely left unscheduled: refusing the visit
-    // is refusing verification, and a new attempt starts from the beginning.
     const brandUpdate = prisma.brand.update.mock.calls[0][0];
     expect(brandUpdate.data.verificationStatus).toBe(
       BrandVerificationStatus.REJECTED,
@@ -322,27 +309,17 @@ describe('PhysicalVerificationService', () => {
 
   it('two agents cannot both claim the same visit', async () => {
     const { service, prisma } = buildService();
-    // The conditional update matches nothing because someone else won.
     prisma.brandPhysicalVerification.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(service.claim('pv_1', 'agent_2')).rejects.toBeInstanceOf(
       ConflictException,
     );
 
-    // The guard is in the WHERE clause, not a read-then-write.
     const where = prisma.brandPhysicalVerification.updateMany.mock.calls[0][0]
       .where;
     expect(where.status).toBe(PhysicalVerificationStatus.PENDING_ASSIGNMENT);
   });
 
-  /*
-    The reschedule loop, closed.
-
-    A brand asking for another time is a question. Before these three, the
-    agent could only re-propose — there was no way to simply take the slot the
-    brand picked, and no way to postpone honestly — and either way the brand
-    heard nothing back.
-  */
   describe('answering a reschedule request', () => {
     const rescheduleRow = () => ({
       id: 'pv_1',
@@ -386,8 +363,6 @@ describe('PhysicalVerificationService', () => {
 
       const data = prisma.brandPhysicalVerification.update.mock.calls[0][0].data;
       expect(data.status).toBe(PhysicalVerificationStatus.ON_HOLD);
-      // Keeping the brand's pick here would show a confirmed appointment
-      // nobody is coming to.
       expect(data.selectedSlotAt).toBeNull();
       expect(notifications.create).toHaveBeenCalledWith(
         'owner_1',
@@ -452,10 +427,6 @@ describe('PhysicalVerificationService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  /*
-    Free brands may verify by live video call (owner, Nov 2026). Proof stays
-    required; brands on a paid plan are visited in person.
-  */
   describe('video call (free plan)', () => {
     const freePlan = () => ({ brandSubscription: { count: jest.fn(async () => 0) } });
     const paidPlan = () => ({ brandSubscription: { count: jest.fn(async () => 1) } });

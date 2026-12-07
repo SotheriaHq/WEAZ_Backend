@@ -3,7 +3,6 @@ import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { loadBrandPosition } from 'src/finance/brand-position-query';
 
-/** Same serialization point as payout admission and manual debt adjustments. */
 export async function lockPayoutSource(
   tx: Prisma.TransactionClient,
   payoutId: string,
@@ -35,7 +34,6 @@ export async function claimPayoutTransfer(
   return token;
 }
 
-/** Recheck after obtaining the brand lock; the reservation already includes this payout. */
 export async function assertPayoutPosition(
   tx: Prisma.TransactionClient,
   brandId: string,

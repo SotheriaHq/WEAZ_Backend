@@ -125,7 +125,6 @@ describe('owner standing (DD-1: suspended owner restricts delegates)', () => {
 });
 
 describe('owner standing Prisma filter (CYCLE-E-E05-01)', () => {
-  // Minimal evaluator for the exact shape ownerInGoodStandingWhere returns.
   const matches = (
     where: ReturnType<typeof ownerInGoodStandingWhere>,
     owner: { status: string; adminSuspendedReason: string | null },

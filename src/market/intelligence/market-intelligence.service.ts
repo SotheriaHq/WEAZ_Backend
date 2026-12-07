@@ -52,11 +52,9 @@ const SQL_BUDGET_MS = 3_000;
 const JOB_BUDGET_MS = MARKET_JOB_BUDGET_MS;
 const LOCK_NAMESPACE = 72_304;
 
-/** These jobs never consume identity rows to manufacture unavailable histories. */
 @Injectable()
 export class MarketIntelligenceService {
   private readonly logger = new Logger(MarketIntelligenceService.name);
-  /** Per-process rotation through identities; a restart rescans from the start. */
   private readonly actorCursors = new Map<MarketRetentionClass, string>();
   constructor(private readonly prisma: PrismaService) {}
 
@@ -91,7 +89,6 @@ export class MarketIntelligenceService {
   }
 
   private async watermark(tx: Tx, key: string, value: object): Promise<void> {
-    // Progress commits with the result, never before it. A crash is safe to retry.
     await tx.$executeRaw`INSERT INTO system_config (key,value,"updatedAt")
       VALUES (${key},${JSON.stringify(value)},statement_timestamp())
       ON CONFLICT (key) DO UPDATE SET value=excluded.value,"updatedAt"=excluded."updatedAt"`;
@@ -100,8 +97,6 @@ export class MarketIntelligenceService {
   async refreshFeatures(): Promise<MarketIntelligenceResult> {
     return this.transaction(async (tx) => {
       if (!(await this.lock(tx, 1))) return { status: 'skipped', rows: 0 };
-      // Same repeatable-read snapshot as the pages: refuse before any write when
-      // the catalogue exceeds the measured capacity, instead of timing out later.
       const [capacity] = await tx.$queryRaw<{ products: number }[]>`
         SELECT count(*)::int AS products FROM (
           SELECT 1 FROM "Product" LIMIT ${MARKET_MAX_PRODUCTS + 1}) bounded`;
@@ -149,11 +144,6 @@ export class MarketIntelligenceService {
     });
   }
 
-  /**
-   * WP11b: rebuilds taste profiles for shoppers with new activity and for
-   * profiles older than a week. R2 only; the caller checks activation. Each
-   * batch commits with its own progress marker, so a run cut short resumes.
-   */
   async refreshAffinity(
     deadlineMs = 30_000,
   ): Promise<MarketIntelligenceResult & { removed?: number }> {
@@ -182,8 +172,6 @@ export class MarketIntelligenceService {
       if (Date.now() >= deadline) return { status: 'backlog', rows, removed };
       const result = await this.prisma.$transaction(
         async (tx) => {
-          // READ COMMITTED: the build below takes a fresh snapshot after the
-          // profile rows are locked, so it sees any reset or opt-out first.
           await tx.$queryRaw`SELECT set_config('statement_timeout','15000',true),
             set_config('lock_timeout','2000',true)`;
           if (!(await this.lock(tx, 5))) return null;
@@ -218,10 +206,6 @@ export class MarketIntelligenceService {
     return { status: 'completed', rows, removed };
   }
 
-  /**
-   * WP12 per-state picks: one statement rebuilds every state, at most once an
-   * hour, inside the existing features job. Callers check activation first.
-   */
   async refreshRegional(): Promise<
     MarketIntelligenceResult & { removed?: number; states?: number }
   > {
@@ -320,7 +304,6 @@ export class MarketIntelligenceService {
         (id,"stateKey",generation,"epochStart","epochEnd","sourceAsOf","acceptUntil",parameters,"cleanupAfter")
         VALUES (${id}::uuid,${MARKET_FEATURE_STATE_KEY},${generation},${epochStart}::timestamptz,
           ${epochEnd}::timestamptz,${now}::timestamptz,${epochEnd}::timestamptz,${parameters}::jsonb,${cleanupAfter}::timestamptz)`;
-      // G3 assigns its authoritative source instant when the transaction claims ownership.
       await tx.$executeRaw`UPDATE market_feature_epochs SET "writerXid"=pg_current_xact_id() WHERE id=${id}::uuid`;
       let rows = 0;
       let after: string | null = null;
@@ -340,7 +323,6 @@ export class MarketIntelligenceService {
           finished = true;
           break;
         }
-        // RETURNING does not guarantee row order.
         after = batch.reduce(
           (maximum, row) => (row.id > maximum ? row.id : maximum),
           batch[0].id,
@@ -371,8 +353,6 @@ export class MarketIntelligenceService {
           quality: readSummary.quality,
         },
       };
-      // The summary and READY pointer become visible atomically. Historical
-      // parameters/immutability guards remain unchanged.
       await this.watermark(tx, 'market.features.snapshot', {
         epochId: id,
         generation: generation.toString(),
@@ -386,7 +366,6 @@ export class MarketIntelligenceService {
     });
   }
 
-  /** WP08: default facet counts for the API filter panel (read-only). */
   computeDefaultFacets() {
     return computeDefaultMarketFacets(this.prisma);
   }
@@ -394,7 +373,6 @@ export class MarketIntelligenceService {
   async sweepPrices(): Promise<MarketIntelligenceResult> {
     let rows = 0;
     const deadline = Date.now() + 30_000;
-    // Each chunk commits independently; an interrupted sweep resumes via due boundaries.
     for (let chunk = 0; chunk < 20 && Date.now() < deadline; chunk++) {
       const count = await this.transaction(async (tx) => {
         if (!(await this.lock(tx, 3))) return -1;
@@ -411,10 +389,6 @@ export class MarketIntelligenceService {
     return { status: 'backlog', rows };
   }
 
-  /**
-   * Stored eligibility flags are refreshed by triggers that skip rows another
-   * transaction holds; this bounded pass repairs any row a race left stale.
-   */
   private async repairEligibilityFlags(): Promise<number> {
     const [row] = await this.transaction(
       async (tx) =>
@@ -430,7 +404,6 @@ export class MarketIntelligenceService {
     return row?.repaired ?? 0;
   }
 
-  /** Each step is its own short transaction under the class lock. */
   private async retentionStep(
     kind: MarketRetentionClass,
     step: number,
@@ -447,7 +420,6 @@ export class MarketIntelligenceService {
       );
       if (step < steps.length) {
         const count = await tx.$executeRaw(steps[step].delete);
-        // SKIP LOCKED may return fewer rows while expired rows remain locked.
         const [evidence] =
           count < MARKET_WRITE_CHUNK
             ? await tx.$queryRaw<{ remaining: boolean }[]>(
@@ -469,7 +441,6 @@ export class MarketIntelligenceService {
           remaining: boolean;
         }[]
       >(actorSql);
-      // A segment with locked or excess rows is rescanned; otherwise advance.
       if (!actors.remaining) {
         if (actors.scanned < MARKET_RETENTION_ACTOR_SCAN || !actors.lastActor)
           this.actorCursors.delete(kind);
@@ -489,8 +460,6 @@ export class MarketIntelligenceService {
     const pending = new Set<MarketRetentionClass>();
     const failed = new Set<MarketRetentionClass>();
     let rows = 0;
-    // Round robin prevents a large old event table starving profile/aggregate
-    // erasure. A failing class never stops the classes after it.
     for (
       let pass = 0;
       pass < 8 && rotation.size && Date.now() < deadline;
@@ -513,8 +482,6 @@ export class MarketIntelligenceService {
           }
           if (remaining) pending.add(kind);
           else pending.delete(kind);
-          // Classes with an unfinished identity rotation keep scanning while
-          // time allows; that alone is not known expired data.
           if (!remaining && !more) rotation.delete(kind);
         } catch (error) {
           rotation.delete(kind);
@@ -558,8 +525,6 @@ export class MarketIntelligenceService {
     return this.transaction(async (tx) => {
       if (!(await this.lock(tx, 4))) return { status: 'skipped', rows: 0 };
       const now = await this.clock(tx);
-      // Epochs have bounded product fanout; delete snapshots explicitly in chunks
-      // before deleting their manifests. Never cascade a whole catalogue in one DELETE.
       const [expired] = await tx.$queryRaw<{ id: string }[]>`
         SELECT e.id FROM market_feature_epochs e WHERE e."cleanupAfter"<=${now}::timestamptz
           AND NOT EXISTS(SELECT 1 FROM market_feature_state s WHERE s."currentEpochId"=e.id)
@@ -571,8 +536,6 @@ export class MarketIntelligenceService {
           ORDER BY "productId" LIMIT ${MARKET_WRITE_CHUNK})
           DELETE FROM market_item_feature_snapshots f USING batch b
           WHERE f."epochId"=${expired.id}::uuid AND f."productId"=b."productId"`;
-        // The FK uses SET NULL for retained nonpersonal tenure rows. Detach a
-        // bounded page explicitly so manifest deletion cannot fan out unboundedly.
         await tx.$executeRaw`WITH batch AS MATERIALIZED (
           SELECT "sectionKey","productId",epoch FROM market_section_exposure
           WHERE "epochId"=${expired.id}::uuid ORDER BY epoch,"sectionKey","productId" LIMIT ${MARKET_WRITE_CHUNK})

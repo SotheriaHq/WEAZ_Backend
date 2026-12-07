@@ -13,19 +13,12 @@ export type ViewTargetType = 'DESIGN' | 'PRODUCT';
 export type RecordViewInput = {
   target: ViewTargetType;
   targetId: string;
-  /** Owner of the content. Self-views are never counted. */
   ownerId?: string | null;
   viewerId?: string | null;
-  /** Role from the JWT: console operators are not an audience. */
   viewerRole?: string | null;
-  /**
-   * Durable, client-generated device id. Survives sign-out, sign-in and app
-   * restarts — which is what makes the dedupe hold across a login.
-   */
   deviceId?: string | null;
   ipAddress?: string | null;
   userAgent?: string | null;
-  /** Client-generated event id. Makes a retried delivery idempotent. */
   eventId?: string | null;
 };
 
@@ -44,44 +37,17 @@ export type RecordViewOutcome = {
   reason: ViewOutcomeReason;
 };
 
-/**
- * One view per viewer per item per window.
- *
- * 30 minutes is the standard analytics session gap (the same idle timeout GA
- * and most session models use), which makes the number readable as "how many
- * viewing sessions this item got" rather than an arbitrary cut. Coming back the
- * next morning is a second view; swiping past and back is not.
- */
 const DEFAULT_WINDOW_SECONDS = 30 * 60;
 
-/** Long enough to swallow a client retry, short enough to be free. */
 const EVENT_IDEMPOTENCY_SECONDS = 300;
 
 const FLUSH_INTERVAL_MS = 10_000;
 
-/**
- * Console operators browse content to moderate it. Counting that as audience
- * means every item an admin reviews gains a view from the person judging it.
- */
 const OPERATOR_ROLES = new Set(['Admin', 'SuperAdmin']);
 
-/**
- * Deliberately conservative: it matches self-identifying automation, not
- * "anything unusual". A false positive silently loses a real view, which is
- * worse than letting an unknown agent through.
- */
 const BOT_USER_AGENT =
   /bot|crawler|spider|crawl|slurp|bingpreview|facebookexternalhit|whatsapp|telegrambot|discordbot|embedly|quora link preview|pinterest|redditbot|applebot|ia_archiver|headlesschrome|lighthouse|gtmetrix|pingdom|uptimerobot|curl\/|wget\/|python-requests|axios\/|okhttp|go-http-client/i;
 
-/**
- * Dedupe across EVERY identity we hold for this viewer, atomically.
- *
- * A signed-out shopper views a design (device key), signs in, and views it
- * again (user key + device key). Checking one key at a time would count that
- * twice; N separate `SET NX` calls are also not atomic under concurrent
- * requests from two tabs. So: if any key is already present, count nothing and
- * set nothing; otherwise set them all.
- */
 const DEDUPE_LUA = `
   for i = 1, #KEYS do
     if redis.call('EXISTS', KEYS[i]) == 1 then
@@ -94,7 +60,6 @@ const DEDUPE_LUA = `
   return 1
 `;
 
-/** Atomic read-and-clear so increments are never lost mid-flush. */
 const DRAIN_LUA = `
   local key = KEYS[1]
   local data = redis.call('HGETALL', key)
@@ -156,11 +121,6 @@ export class ViewCountingService implements OnModuleInit, OnModuleDestroy {
     this.redis = null;
   }
 
-  /**
-   * `disconnect()` returns a promise that REJECTS when the socket is already
-   * closed, so it must be awaited inside the catch — the same defect that once
-   * stopped the worker from ever exiting cleanly.
-   */
   private async closeRedisClient(client: RedisClientType | null) {
     if (!client) return;
     try {
@@ -175,15 +135,6 @@ export class ViewCountingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /**
-   * Pseudonymise an IP so it cannot be recovered from the database.
-   *
-   * Keyed HMAC, not a bare digest: the IPv4 space is small enough to enumerate,
-   * so an unkeyed hash of an address is reversible in seconds. Falls back to
-   * JWT_ACCESS_SECRET when no dedicated pepper is configured, and refuses to
-   * produce a hash at all if neither exists rather than emitting a guessable
-   * one.
-   */
   hashIp(ip: string | null | undefined): string | null {
     const value = String(ip ?? '').trim();
     if (!value) return null;
@@ -193,14 +144,6 @@ export class ViewCountingService implements OnModuleInit, OnModuleDestroy {
     return createHmac('sha256', pepper).update(value).digest('hex').slice(0, 32);
   }
 
-  /**
-   * Every identity we hold for this viewer, most durable first.
-   *
-   * The IP is a last resort and is used ONLY when nothing better exists. It
-   * used to participate even for signed-in viewers, which meant one person in
-   * an office or on shared home wifi suppressed everyone else on that network
-   * for a full day.
-   */
   private viewerKeys(input: RecordViewInput): string[] {
     const keys: string[] = [];
     if (input.viewerId) keys.push(`u:${input.viewerId}`);
@@ -212,14 +155,6 @@ export class ViewCountingService implements OnModuleInit, OnModuleDestroy {
     return keys;
   }
 
-  /**
-   * Should this be counted, and if so record it.
-   *
-   * Fails CLOSED. If Redis is unavailable we cannot tell a first view from a
-   * hundredth, and a view count that quietly doubles during an outage is worse
-   * than one that under-reports: a brand can live with a number that is
-   * conservative, not with one it stops believing.
-   */
   async record(input: RecordViewInput): Promise<RecordViewOutcome> {
     if (!input.targetId) return { counted: false, reason: 'unidentified' };
 
@@ -242,8 +177,6 @@ export class ViewCountingService implements OnModuleInit, OnModuleDestroy {
     const scope = `${input.target}:${input.targetId}`;
 
     try {
-      // Idempotency first: a retried batch must not consume the dedupe window
-      // and must not count twice.
       if (input.eventId) {
         const fresh = await redis.set(
           `wiez:views:evt:${input.eventId}`,
@@ -268,12 +201,6 @@ export class ViewCountingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /**
-   * Move buffered counts into the denormalised columns.
-   *
-   * `increment` rather than a recount: the previous design ran a full
-   * `COUNT(*)` over the View table on every single view.
-   */
   private async flush() {
     const redis = this.redis;
     if (!redis) return;
@@ -331,8 +258,6 @@ export class ViewCountingService implements OnModuleInit, OnModuleDestroy {
           ),
         );
       } catch (err: any) {
-        // A deleted item makes the whole chunk fail. Retry singly so one
-        // removed design cannot discard 249 real counts.
         for (const [id, count] of chunk) {
           try {
             await (this.prisma as any)[model].update({

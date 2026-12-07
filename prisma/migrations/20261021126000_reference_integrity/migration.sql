@@ -9,7 +9,6 @@ DO $$ BEGIN
     RAISE EXCEPTION 'Inconsistent entity-filter references require review before migration';
   END IF;
 END $$;
--- entityId is the canonical discriminator target; productId is its ORM relation bridge.
 UPDATE "EntityFilter" SET "productId"="entityId" WHERE "entityType"='PRODUCT' AND "productId" IS DISTINCT FROM "entityId";
 ALTER TABLE "EntityFilter" ADD CONSTRAINT "EntityFilter_product_target_check" CHECK (
   ("entityType"='PRODUCT' AND "productId" IS NOT DISTINCT FROM "entityId") OR

@@ -1,24 +1,12 @@
 import { Prisma } from '@prisma/client';
 
-/**
- * WP12 "Popular in your state" (D-06, owner-approved). Per-state product
- * intent built only from shoppers who opted in, confirmed 18+, are active and
- * declared a state. A state is kept only while at least 20 different shoppers
- * there took part in the last 28 days, so its numbers never describe one
- * person; below the floor every row of that state is deleted. Brand owners'
- * and staff activity on their own items is not counted (Privacy Policy §3.4).
- */
 export const MARKET_REGIONAL_REBUILT_KEY = 'market.regional.rebuilt.v1';
 export const MARKET_REGIONAL_WINDOW_DAYS = 28;
 export const MARKET_REGIONAL_HALF_LIFE_DAYS = 7;
-/** Distinct engaged shoppers a state needs before it is built or served. */
 export const MARKET_REGIONAL_FLOOR_VIEWERS = 20;
-/** Distinct shoppers a product needs inside a state before it is served. */
 export const MARKET_REGIONAL_MIN_PRODUCT_ACTORS = 3;
 export const MARKET_REGIONAL_MAX_PRODUCTS_PER_STATE = 500;
-/** The whole table is rebuilt at most this often (no extra schedule). */
 export const MARKET_REGIONAL_REBUILD_MINUTES = 60;
-/** Rows older than this are never served (a stopped rebuild goes quiet). */
 export const MARKET_REGIONAL_FRESH_HOURS = 6;
 export const MARKET_REGIONAL_WEIGHTS = Object.freeze({
   open: 1,
@@ -27,7 +15,6 @@ export const MARKET_REGIONAL_WEIGHTS = Object.freeze({
   purchase: 10,
 });
 
-/** The stored, comparable form of a declared state. */
 export function marketRegionalStateKeySql(column: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`left(lower(btrim(${column})),64)`;
 }
@@ -43,18 +30,11 @@ export function marketRegionalDue(
   );
 }
 
-/**
- * One statement rebuilds every state: upserts the kept rows and deletes every
- * other row, including whole states that fell below the floor. The upsert and
- * the delete touch disjoint rows.
- */
 export function marketRegionalRefreshSql(): Prisma.Sql {
   const w = MARKET_REGIONAL_WEIGHTS;
   const now = Prisma.sql`statement_timestamp()`;
   const since = Prisma.sql`${now}-make_interval(days=>${MARKET_REGIONAL_WINDOW_DAYS})`;
   const state = marketRegionalStateKeySql(Prisma.sql`profile.state`);
-  // The shared coverage shape (wiez_market_coverage_valid): both stored
-  // metrics are complete over the 28-day window ending now.
   const iso = (at: Prisma.Sql) =>
     Prisma.sql`to_char((${at}) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
   const evidence = Prisma.sql`jsonb_build_object('completeness','COMPLETE','reason','SOURCE_COMPLETE',

@@ -17,8 +17,6 @@ import { LegalAcceptanceInputDto } from 'src/legal/dto/legal-acceptance.dto';
 import { IsNotReservedName } from '../../common/decorators/is-not-reserved-name.decorator';
 
 export class CreateUserDto {
-  // Owner names are required during signup for both regular and brand users.
-  // Additional brand-specific validation lives in the auth service for clearer feedback.
   @IsNotEmpty({ message: 'First name is required' })
   @IsString({ message: 'First name must be a string' })
   @Matches(/^[a-zA-Z\s-]+$/, {
@@ -42,16 +40,11 @@ export class CreateUserDto {
   @MinLength(PASSWORD_POLICY_MIN_LENGTH, {
     message: `Password must be at least ${PASSWORD_POLICY_MIN_LENGTH} characters long`,
   })
-  // Uncomment these for stronger password requirements
-  // @Matches(/[A-Z]/, { message: 'Password must contain at least one uppercase letter' })
-  // @Matches(/[!@#$%^&*(),.?":{}|<>]/, { message: 'Password must contain at least one special character' })
   password: string;
 
-  // phoneNumber removed - not required
 
   @IsOptional()
   @IsString({ message: 'Brand full name must be a string' })
-  // Same ceiling as the brand profile name (UpdateBrandProfileDto).
   @MaxLength(120)
   @IsNotReservedName()
   brandFullName?: string;

@@ -52,7 +52,6 @@ async function authorize(request, settings, nowSeconds) {
   const expires = Number(expiration);
   if (!Number.isSafeInteger(expires) || expires <= nowSeconds || expires - nowSeconds > Number(settings.maxTtl)) return null;
   const requestedMethod = request.method === 'OPTIONS' ? request.headers.get('access-control-request-method') : request.method;
-  // HEAD is a safe subset of GET. A HEAD-only token never grants a body read.
   if (!['GET', 'HEAD'].includes(requestedMethod) || (method === 'HEAD' && requestedMethod !== 'HEAD')) return null;
   const rawKey = url.pathname.slice(settings.prefix.length + 1);
   const key = decodeURIComponent(rawKey);
@@ -95,7 +94,6 @@ function objectHeaders(object) {
   const headers = new Headers();
   object.writeHttpMetadata?.(headers);
   const contentType = String(object.httpMetadata?.contentType ?? headers.get('Content-Type') ?? '').trim();
-  // HTML and documents do not belong on the public fashion-media gateway.
   if (!/^(?:image\/(?:jpeg|png|webp|gif|avif)|video\/(?:mp4|webm|quicktime))$/i.test(contentType)) return null;
   headers.set('Content-Type', contentType);
   headers.set('Content-Length', String(object.size));
@@ -157,7 +155,6 @@ function rangeMayApply(request, headers) {
   return Number.isFinite(date) && Number.isFinite(modified) && modified <= date;
 }
 
-/** Exported for deterministic tests; production uses the default fetch handler. */
 export async function handleMediaRequest(request, env, context, runtime = {}) {
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
     const response = errorResponse(405);
@@ -180,7 +177,6 @@ export async function handleMediaRequest(request, env, context, runtime = {}) {
     return response;
   }
 
-  // Authorization MUST precede even a cache hit: expired/tampered URLs cannot read cached bodies.
   const cache = runtime.cache ?? globalThis.caches?.default;
   const cacheUrl = new URL(url.origin + url.pathname);
   cacheUrl.search = new URLSearchParams({ env: settings.environment, v: settings.cacheVersion }).toString();

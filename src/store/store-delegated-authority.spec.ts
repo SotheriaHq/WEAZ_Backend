@@ -2,11 +2,6 @@ import { ForbiddenException } from '@nestjs/common';
 import { StoreService } from './store.service';
 import { BRAND_PERMISSIONS } from '../brands/permissions/brand-permissions';
 
-/**
- * Store endpoints keyed on the caller (`/store/profile`, `/store/policies`,
- * `/store/status`) fall back to the caller's brand membership when the caller
- * is not the legal owner. Membership alone must not grant the owner's powers.
- */
 describe('store endpoints reached through a brand membership', () => {
   const BRAND = {
     id: 'brand-1',

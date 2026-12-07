@@ -1,4 +1,3 @@
-// Every write targets a newly created, loopback-only disposable database.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
@@ -54,8 +53,6 @@ async function main() {
     await db.connect();
     connected = true;
     await db.query("SET statement_timeout='5s'; SET lock_timeout='2s'");
-    // Extract the existing table and its exact foundation columns, rather than
-    // making an invented approximation of the published configuration model.
     const original = readMigration(
       '20260526042133_add_market_governance_config',
     );

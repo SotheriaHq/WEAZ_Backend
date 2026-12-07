@@ -1,4 +1,3 @@
-// All fixture writes use a newly created loopback-only database.
 const fs = require('node:fs'),
   path = require('node:path'),
   assert = require('node:assert/strict'),

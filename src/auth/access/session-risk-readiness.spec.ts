@@ -25,7 +25,6 @@ describe('risk counter connection readiness', () => {
   it('awaits one shared explicit connection before concurrent first commands', async () => {
     const { service, client, ready } = fixture();
     const first = service.recordDenied(actor), second = service.recordDenied(actor);
-    // Attach rejection handlers before testing a deliberately pending connection.
     const completed = Promise.allSettled([first, second]);
     expect(client.eval).not.toHaveBeenCalled();
     expect(client.connect).toHaveBeenCalledTimes(1);

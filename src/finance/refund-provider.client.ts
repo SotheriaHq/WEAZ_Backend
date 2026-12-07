@@ -19,11 +19,6 @@ const object = (value: unknown): JsonObject =>
 const text = (value: unknown) =>
   typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 
-/**
- * `definitelyNotSubmitted` is true only when the provider cannot have created a
- * refund (no request sent, or a definitive rejection). Anything else is an
- * uncertain outcome and must never be resubmitted automatically.
- */
 export class RefundProviderError extends Error {
   constructor(
     readonly code: string,
@@ -33,7 +28,6 @@ export class RefundProviderError extends Error {
   }
 }
 
-/** The original capture a refund is drawn from. */
 export type RefundCapture = {
   reference: string;
   provider: string;
@@ -47,7 +41,6 @@ export type RefundCapture = {
   settlementCurrency: string | null;
 };
 
-/** What the provider is asked to return, in the currency the capture was charged in. */
 export type RefundTarget = { amount: Prisma.Decimal; currency: string };
 
 export type ProviderRefundState =
@@ -75,11 +68,6 @@ const FLUTTERWAVE_SETTLED = [
   'completed-preauth',
 ];
 
-/**
- * The one provider protocol for refunds: original-capture verification,
- * submission, status lookup, identity checks and reconciliation lookups.
- * It holds no database state and is called only outside database locks.
- */
 @Injectable()
 export class RefundProviderClient {
   private readonly baseUrls: Record<RefundGateway, string>;
@@ -99,7 +87,6 @@ export class RefundProviderClient {
     return value;
   }
 
-  /** Mode `mock` is never sent to a provider; callers handle simulation. */
   secret(gateway: RefundGateway, mode: string, capture?: RefundCapture): string {
     const normalized = String(mode || '').toLowerCase();
     if (normalized !== 'live' && normalized !== 'test')
@@ -131,7 +118,6 @@ export class RefundProviderClient {
     return secret;
   }
 
-  /** The currency and amount the capture was actually charged in. */
   chargedAmount(capture: RefundCapture): RefundTarget {
     return {
       currency: capture.currency.toUpperCase(),
@@ -139,7 +125,6 @@ export class RefundProviderClient {
     };
   }
 
-  /** Confirms the original capture really succeeded for the expected amount. */
   async verifyCapture(capture: RefundCapture): Promise<void> {
     const gateway = this.gateway(capture.provider);
     const secret = this.secret(gateway, capture.providerMode, capture);
@@ -177,11 +162,6 @@ export class RefundProviderClient {
       );
   }
 
-  /**
-   * Ask the provider to refund `target` from the capture. Resolves only with a
-   * provider refund id; rejects with `definitelyNotSubmitted=false` whenever
-   * the provider may have created a refund.
-   */
   async submit(
     capture: RefundCapture,
     target: RefundTarget,
@@ -232,7 +212,6 @@ export class RefundProviderClient {
     return refund;
   }
 
-  /** Current provider state of one refund. Safe to repeat. */
   async fetch(
     capture: RefundCapture,
     providerRefundId: string,
@@ -252,17 +231,6 @@ export class RefundProviderClient {
     return this.normalize(gateway, capture, data);
   }
 
-  /**
-   * Refunds the provider holds for this capture whose note carries `marker`
-   * (or any one of `marker` when a list is given, so a renamed note still
-   * finds refunds submitted under its earlier wording).
-   * Used after an uncertain submission to find the refund that was created,
-   * instead of creating another. Paystack only; others return null (unknown).
-   * Use the current documented transaction-id filter and inspect every reported
-   * page, even when a provider ignores that optional filter. The ten-page budget
-   * and creation-time lower bound also preserve recovery on older provider APIs. A failed/incomplete search is unknown, never a
-   * partial match. Missing transaction ids require manual reconciliation.
-   */
   async findByNote(
     capture: RefundCapture,
     marker: string | readonly string[],
@@ -320,7 +288,6 @@ export class RefundProviderClient {
     return null;
   }
 
-  /** Refund belongs to this capture and moves exactly `target`. */
   matches(
     capture: RefundCapture,
     target: RefundTarget,
@@ -344,7 +311,6 @@ export class RefundProviderClient {
     );
   }
 
-  /** Identity hints carried by a signed refund webhook. */
   webhookIdentity(gateway: RefundGateway, payload: unknown) {
     const envelope = object(payload);
     const event = text(envelope.event ?? envelope['event.type']).toLowerCase();
@@ -397,7 +363,6 @@ export class RefundProviderClient {
         (typeof data.transaction !== 'object' ? data.transaction : ''),
     );
     if (gateway === 'FLUTTERWAVE' && !currency) {
-      // Flutterwave refund objects omit currency; read it from the verified transaction.
       if (!transactionId || transactionId !== capture.providerTransactionId)
         throw new RefundProviderError(
           'REFUND_PROVIDER_TRANSACTION_MISMATCH',

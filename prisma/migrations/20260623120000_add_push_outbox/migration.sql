@@ -1,4 +1,3 @@
--- Durable push delivery: transactional outbox + per-ticket receipt tracking.
 
 CREATE TYPE "PushOutboxStatus" AS ENUM (
   'PENDING',

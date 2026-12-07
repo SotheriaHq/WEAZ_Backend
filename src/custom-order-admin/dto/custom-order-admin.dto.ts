@@ -23,7 +23,6 @@ import {
   MinLength,
 } from 'class-validator';
 
-/** Query-string truthy: true / "true" / "1" / 1. */
 const toQueryBoolean = ({ value }: { value: unknown }): boolean | undefined => {
   if (value === undefined || value === null || value === '') return undefined;
   if (value === true || value === 'true' || value === '1' || value === 1) {
@@ -111,13 +110,6 @@ export class QueryAdminCustomOrdersDto {
   @IsEnum(CustomOrderStatus)
   status?: CustomOrderStatus;
 
-  /**
-   * Orders with an OPEN dispute, whatever their status.
-   *
-   * Distinct from `status=DISPUTED`, which only catches the subset where the
-   * dispute changed the status. A delay dispute deliberately does not, so
-   * filtering on status alone hides exactly the cases that are running late.
-   */
   @IsOptional()
   @Type(() => Boolean)
   @IsBoolean()
@@ -135,28 +127,15 @@ export class QueryAdminCustomOrdersDto {
   @IsString()
   q?: string;
 
-  /**
-   * When true, only return orders with an active admin-attention flag
-   * (non-terminal, non-anonymized). Powers the dashboard deep-link
-   * `?attention=1` and the "Needs review" toggle.
-   */
   @IsOptional()
   @Transform(toQueryBoolean)
   @IsBoolean()
   attention?: boolean;
 
-  /**
-   * Server-side sort. Default `attention` puts flagged rows first (then newest).
-   * `amount` falls back to newest — grand total lives in JSON, no scalar index.
-   */
   @IsOptional()
   @IsIn(['attention', 'newest', 'oldest', 'amount'])
   sort?: 'attention' | 'newest' | 'oldest' | 'amount';
 
-  /**
-   * Keyset cursor (opaque) from a previous response's `nextCursor`.
-   * Prefer over deep `page` offsets for large queues.
-   */
   @IsOptional()
   @IsString()
   @MaxLength(512)
@@ -327,15 +306,6 @@ export class AdminCustomOrderReminderDto {
   note?: string;
 }
 
-/**
- * A private word from an admin to one side of an order.
- *
- * Deliberately NOT a message in the shared buyer-brand thread: an intervention
- * usually needs a different sentence for each party, and saying both out loud in
- * front of the other is how a mediation turns into an argument. The recipient
- * reads and acknowledges; there is no reply path, which is the same contract the
- * brand notice channel has always had.
- */
 export class AdminCustomOrderNoticeDto {
   @IsIn(['BUYER', 'BRAND', 'BOTH'])
   audience: 'BUYER' | 'BRAND' | 'BOTH';

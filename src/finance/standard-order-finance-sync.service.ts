@@ -129,10 +129,6 @@ export class StandardOrderFinanceSyncService {
     }
   }
 
-  /**
-   * Same as the post-payment sync, inside the caller's transaction: a refund
-   * requested before the asynchronous sync ran still finds its escrow hold.
-   */
   async ensureHoldsForReferenceInTransaction(
     tx: Prisma.TransactionClient,
     reference: string,
@@ -189,8 +185,6 @@ export class StandardOrderFinanceSyncService {
       (sum, order) => sum.plus(order.totalAmount ?? 0),
       new Prisma.Decimal(0),
     );
-    // These orders' share of the capture at the original payment rate. A
-    // unified capture can also carry custom lines and other brands' orders.
     const captureAmount = new Prisma.Decimal(attempt.amount ?? 0);
     const settlement =
       settlementCurrency === paymentCurrency

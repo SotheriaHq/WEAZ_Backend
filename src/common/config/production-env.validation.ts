@@ -1,4 +1,3 @@
-/** Every default this code ever shipped. Historical values: never rename them. */
 export const LEGACY_VERIFICATION_DRAFT_SECRETS: readonly string[] = [
   'threadly-verification-draft-secret',
   'wiez-verification-draft-secret',
@@ -27,7 +26,6 @@ function assertStrongSecret(
   options?: { disallow?: readonly string[] },
 ): void {
   const value = String(config[key] ?? '').trim();
-  // Named before length, so a short legacy value is still reported as legacy.
   if (options?.disallow?.includes(value)) {
     throw new Error(`${key} uses an unsafe legacy value.`);
   }

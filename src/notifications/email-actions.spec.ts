@@ -1,14 +1,6 @@
 import { NotificationType } from '@prisma/client';
 import { renderNotificationEmail } from './email.policy';
 
-/**
- * Every actionable email must give the reader somewhere to go.
- *
- * The motivating failure: "#CO-F9967352 needs a quick review. Tap to open it
- * and take action." arrived with no button and no link — the code was plain
- * text and the sender had not set `payload.targetUrl`. The copy said "tap" and
- * there was nothing to tap.
- */
 describe('notification email actions', () => {
   const baseArgs = {
     appName: 'ARU',
@@ -27,7 +19,6 @@ describe('notification email actions', () => {
     expect(rendered.html).toContain(
       '<a href="https://weaz.me/admin/custom-orders/f9967352"',
     );
-    // The code itself is the link text, not a bare string next to one.
     expect(rendered.html).toMatch(/>#CO-F9967352<\/a>/);
   });
 
@@ -68,7 +59,6 @@ describe('notification email actions', () => {
     const rendered = renderNotificationEmail(baseArgs);
     expect(rendered.html).not.toContain('Button not working?');
     expect(rendered.html).toContain('#CO-F9967352');
-    // No anchor was invented for a link we do not have.
     expect(rendered.html).not.toMatch(/>#CO-F9967352<\/a>/);
   });
 
@@ -89,15 +79,10 @@ describe('notification email actions', () => {
 
     expect(rendered.html).toContain('/u/jayde');
     expect(rendered.html).toMatch(/>Jayde Druid<\/a>/);
-    // The order row reads as the code, not a 36-character UUID.
     expect(rendered.html).toContain('#CO-F9967352');
     expect(rendered.html).not.toContain('f9967352-1111-2222-3333-444455556666');
   });
 
-  /*
-    Escaping still has to hold. The linkifier runs over already-escaped text,
-    so a payload cannot smuggle markup through a display name.
-  */
   it('escapes names and never emits raw markup from a payload', () => {
     const rendered = renderNotificationEmail({
       appName: 'ARU',
@@ -114,7 +99,6 @@ describe('notification email actions', () => {
 
     expect(rendered.html).not.toContain('<img src=x');
     expect(rendered.html).toContain('&lt;img src=x');
-    // An unusable handle produces no link at all, rather than a broken one.
     expect(rendered.html).not.toContain('/u/not a valid handle!');
   });
 });

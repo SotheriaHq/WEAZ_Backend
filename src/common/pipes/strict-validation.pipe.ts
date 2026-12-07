@@ -7,35 +7,6 @@ import {
 import { TransformationType } from 'class-transformer';
 import { getMetadataStorage, type ValidationError } from 'class-validator';
 
-/**
- * Implicit conversion (class-transformer `enableImplicitConversion`) turns any
- * wire value into the declared scalar type: `"false"` and `"0"` become `true`,
- * `true`, `""`, `"0x10"` and `"1e3"` become numbers, and an object becomes the
- * string `"[object Object]"`. Query strings and form fields only carry text, so
- * a boolean filter sent as `false` used to arrive as `true`.
- *
- * This pipe keeps the global conversion contract existing clients rely on and
- * removes its ambiguity. Before conversion it checks each raw value against
- * the type class-transformer is about to convert it to, using the same type
- * resolution (`@Type` first, else the declared design type):
- *
- * - boolean: `true`/`false` or the text `"true"`/`"false"`;
- * - number: a JSON number or plain decimal text, within the safe integer
- *   range; empty text means "not sent";
- * - string: text, or a number/boolean (kept as before: unambiguous);
- *   never an object.
- *
- * An array field holds at most `DEFAULT_MAX_ARRAY_ITEMS` entries unless it
- * declares its own `@ArrayMaxSize`; the length is checked before any element
- * is converted or validated.
- *
- * A property with its own `@Transform` owns its parsing; only the
- * unambiguous `"true"`/`"false"` text is normalized for it, so transforms that
- * read the already-converted value see the right boolean. Single named
- * values (`@Query('page') page: number`, `@Body('isEnabled') isEnabled:
- * boolean`) follow the same rules instead of Nest's `+value` and
- * `value === 'true'` (query/route) or no check at all (body).
- */
 
 type Scalar = typeof Boolean | typeof Number | typeof String;
 type TypeMetadata = {
@@ -51,8 +22,6 @@ type TransformerStorage = {
   ): unknown[];
 };
 
-// class-transformer keeps decorator metadata in this internal module;
-// @nestjs/mapped-types reads the same module to copy it between classes.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const transformerStorage = (
   require('class-transformer/cjs/storage') as {
@@ -62,12 +31,6 @@ const transformerStorage = (
 
 const DECIMAL_TEXT = /^-?\d+(?:\.\d+)?$/;
 const MAX_DEPTH = 32;
-/**
- * Structural ceiling for any array field that does not declare its own
- * `@ArrayMaxSize`; equal to the largest limit a route already enforces
- * (bulk-upload row retries). Checked before any element is converted or
- * validated, so an oversized list costs one length read.
- */
 export const DEFAULT_MAX_ARRAY_ITEMS = 1000;
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -87,7 +50,6 @@ const validatedProperties = (target: Function): string[] => [
   ...new Set(validationMetadatas(target).map((meta) => meta.propertyName)),
 ];
 
-/** Properties that declare their own `@ArrayMaxSize`. */
 const ownArrayLimits = (target: Function): Set<string> =>
   new Set(
     validationMetadatas(target)
@@ -95,7 +57,6 @@ const ownArrayLimits = (target: Function): Set<string> =>
       .map((meta) => meta.propertyName),
   );
 
-/** True for classes the validator knows (DTOs), not Date/Object/Array. */
 const isDtoClass = (type: unknown): type is Function =>
   typeof type === 'function' &&
   type !== Object &&
@@ -114,7 +75,6 @@ export type StrictScalarResult =
   | { ok: true; value: unknown }
   | { ok: false; message: string };
 
-/** One raw wire value against the scalar it is about to become. */
 export function strictScalar(
   raw: unknown,
   type: Scalar,
@@ -165,10 +125,6 @@ function resolveType(target: Function, property: string, raw: object): unknown {
   return Reflect.getMetadata('design:type', target.prototype, property);
 }
 
-/**
- * A normalized copy of `raw` for `target`, collecting every ambiguous scalar.
- * Only properties class-transformer would convert are touched.
- */
 export function normalizeStrictScalars(
   raw: unknown,
   target: Function,
@@ -210,7 +166,6 @@ export function normalizeStrictScalars(
         errors.push(problem(at, result.message));
         return item;
       };
-      // class-transformer converts arrays element by element.
       next = Array.isArray(value)
         ? value.map((item, index) => check(item, `${field}.${index}`))
         : check(value, field);
@@ -260,7 +215,6 @@ export class StrictValidationPipe extends ValidationPipe {
     return super.transform(value, metadata);
   }
 
-  /** A single named value with a scalar type: same rules as DTO fields. */
   protected transformPrimitive(
     value: unknown,
     metadata: ArgumentMetadata,
@@ -274,8 +228,6 @@ export class StrictValidationPipe extends ValidationPipe {
       return super.transformPrimitive(value, metadata);
     if (value === undefined) return undefined;
     if (metatype === String) {
-      // Repeated keys keep their established comma-joined text; an object
-      // (`?key[a]=1`) never names a single value.
       if (isPlainObject(value))
         throw this.rejectAmbiguous([
           problem(data, 'must be text, not an object'),

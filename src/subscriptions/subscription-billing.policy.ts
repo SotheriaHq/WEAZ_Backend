@@ -1,7 +1,6 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LAGOS_OFFSET_MS = 60 * 60 * 1000;
 
-/** Monthly anniversary in Lagos, preserving the original anchor after February. */
 export function nextBillingAnniversary(start: Date, anchorDay?: number): Date {
   const local = new Date(start.getTime() + LAGOS_OFFSET_MS);
   const year = local.getUTCFullYear();
@@ -27,7 +26,6 @@ export function billingAnchorDay(date: Date): number {
   return new Date(date.getTime() + LAGOS_OFFSET_MS).getUTCDate();
 }
 
-/** Integer kobo; a positive upgrade difference never rounds into free service. */
 export function proratedUpgradeKobo(
   oldMonthlyNgn: number,
   newMonthlyNgn: number,
@@ -50,7 +48,6 @@ export function recoveryDeadline(periodEnd: Date): Date {
   return new Date(periodEnd.getTime() + 7 * DAY_MS);
 }
 
-/** Initial charge is due at renewal, with three authorized retries at day 1/3/7. */
 export function renewalAttemptAt(
   periodEnd: Date,
   attemptCount: number,

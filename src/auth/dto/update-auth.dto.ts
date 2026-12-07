@@ -13,10 +13,6 @@ import {
 } from '../../common/decorators/is-phone-number.decorator';
 import { PHONE_E164_MAX_LENGTH } from '../../common/utils/phone-number';
 
-/**
- * Admin-safe user update DTO.
- * Intentionally excludes `password` and `role` to prevent unsafe mass assignment.
- */
 export class UpdateAuthDto {
   @IsOptional()
   @IsString()

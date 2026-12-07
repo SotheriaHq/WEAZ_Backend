@@ -3,8 +3,6 @@ const { randomUUID } = require('node:crypto');
 const { PhysicalVerificationService } = require('../src/brand-verification/physical-verification.service');
 const { deleteOwnedFile } = require('../src/upload/file-deletion-query');
 
-// The enclosing harness creates and removes a disposable loopback database.
-// These cases call the production service/deletion commands, not a storage API.
 module.exports = async function verifyPhysicalProofs({ prisma, makeUser, record, config }) {
   const agent = await makeUser('Admin'), other = await makeUser();
   const attempt = await prisma.brandVerificationAttempt.create({ data: {

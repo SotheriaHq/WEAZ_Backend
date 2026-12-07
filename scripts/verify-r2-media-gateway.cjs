@@ -1,4 +1,3 @@
-/* Disposable SIT gateway probe. Never starts the app, deploys, or changes active.env. */
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
@@ -36,7 +35,6 @@ async function main() {
     ensure(settings.provider === 'R2' && settings.bucket === 'wiez-sit-media', 'INVALID_SIT_PROVIDER');
     ensure(settings.publicGateway?.baseUrl === EXPECTED_GATEWAY && settings.publicGateway?.environment === 'sit', 'GATEWAY_NOT_CONFIGURED');
     const gateway = settings.publicGateway;
-    // Check deployed authorization before creating even a disposable object.
     phase = 'worker-readiness';
     ensure((await request(`${gateway.baseUrl}/__wiez_gateway_smoke/readiness.png`)).status === 403, 'WORKER_NOT_READY');
     pass('unsigned-worker-request-denied');

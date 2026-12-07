@@ -4,7 +4,6 @@ const needsRepair = `("effectivePriceComputedAt" IS NULL OR "effectivePrice" IS 
   ("firstPublishedAt" IS NULL AND "publicationStatus"='PUBLISHED' AND "isActive"
     AND "deletedAt" IS NULL AND "archivedAt" IS NULL))`;
 
-/** Bounded, resumable expansion backfill; never rewrites a payment or quote. */
 async function backfillMarketProducts(db, options = {}) {
   const {
     batchSize = 500,
@@ -50,8 +49,6 @@ async function backfillMarketProducts(db, options = {}) {
       }
       scanned += rows.length;
       if (apply && rows.length) {
-        // The publication trigger labels existing due rows INFERRED and assigns
-        // a future schedule provisionally. The price trigger captures one clock.
         const result = await db.query(
           `UPDATE "Product" SET
           "effectivePriceComputedAt"=NULL

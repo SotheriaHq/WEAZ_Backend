@@ -1,6 +1,5 @@
 import { PaymentMethod } from '@prisma/client';
 
-// Only scalar fields from the supported payment contracts belong in a snapshot.
 function fields(input: Record<string, unknown>, keys: string[]) {
   const result: Record<string, unknown> = {};
   for (const key of keys) {

@@ -24,7 +24,6 @@ export interface NotificationEvent {
   opts?: CreateNotificationOptions;
 }
 
-/** Different payloads/types/actors still share policy reads; each event keeps its own dedupe scope. */
 export async function loadNotificationEventPolicies(
   prisma: Prisma.TransactionClient,
   events: NotificationEvent[],
@@ -111,7 +110,6 @@ export async function loadNotificationEventPolicies(
   return policies;
 }
 
-/** Operation-local data only; never cache consent across requests/jobs. */
 export async function loadNotificationBatchPolicy(
   prisma: Prisma.TransactionClient,
   recipientIds: string[],
@@ -189,8 +187,6 @@ export async function loadNotificationBatchPolicy(
   }
   const dedupeMs = Math.max(opts?.dedupeMs ?? 45_000, 0);
   if (dedupeMs > 0 && !opts?.notificationId) {
-    // Each lateral branch has its own per-recipient bound. The target fast path
-    // may match an older row than the newest 25 semantic candidates.
     const since = new Date(Date.now() - dedupeMs);
     const candidates = await prisma.$queryRaw<
       Array<{

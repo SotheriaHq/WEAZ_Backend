@@ -19,8 +19,6 @@ export const resourceUuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const anonymous = 'anonymous';
 
-/** Bounded audience query shared by HTTP content checks and realtime. Private
- * collection approval follows the existing owner-scoped Collections contract. */
 export async function contentAudience(
   prisma: PrismaService,
   type: ContentTarget,
@@ -109,8 +107,6 @@ export async function canViewContent(
   return allowed;
 }
 
-/** Store collections have a separate table and no private-viewer approval.
- * Keep their existing owner-or-published/public rule distinct from designs. */
 export async function canViewStoreContent(
   prisma: PrismaService,
   id: string,

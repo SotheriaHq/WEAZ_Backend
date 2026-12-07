@@ -135,7 +135,6 @@ describe('market signal contribution decisions', () => {
         recent,
       ),
     ).toEqual(['counted']);
-    // Section and brand interactions have no item impression to require.
     expect(
       decideMarketSignalContributions(
         [ev(MarketSignalType.CLICK, 'fresh-drops', 'SECTION')],
@@ -252,7 +251,6 @@ describe('market signal contribution decisions', () => {
         batch,
       ),
     ).toBeNull();
-    // Targets ageing out between batches still produce one transition.
     expect(
       contributionVelocityCrossed(
         context(
@@ -286,7 +284,6 @@ describe('market signal contribution decisions', () => {
     expect(sql.text).toContain('LIMIT');
     expect(sql.values).toContain(MARKET_SIGNAL_CONTRIBUTION_BUDGET.USER + 1);
     expect(sql.values).toContainEqual([PRODUCT]);
-    // Only the history target list carries it; the ownership list is UUID-only.
     expect(
       sql.values.filter(
         (value) => Array.isArray(value) && value.includes('not-a-uuid'),
@@ -317,7 +314,6 @@ describe('market signal contribution decisions', () => {
     expect(parsed.history.size).toBe(0);
     expect(parsed.ownedTargets.size).toBe(0);
     expect(parsed.velocity.current.events).toBe(0);
-    // Corrupt history fails the batch instead of silently counting everything.
     expect(() =>
       parseContributionContext([{ recentCount: 0, history: 'not json' }]),
     ).toThrow(SyntaxError);

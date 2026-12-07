@@ -4,7 +4,6 @@ const {
   marketSnapshotPageSql,
 } = require('../../src/market/catalog/market-snapshot-order.sql');
 
-/** Called only inside the owning script's guarded disposable database. */
 module.exports = async function assertSnapshotOrder({ db, query, now }) {
   await db.query(`
     CREATE TABLE market_feature_epochs (
@@ -91,7 +90,6 @@ module.exports = async function assertSnapshotOrder({ db, query, now }) {
     most_saved: '"savesCount" DESC,"productId" ASC',
   };
   for (const [sort, order] of Object.entries(orders)) {
-    // order is an internal closed map, never a request value.
     const oracle = (
       await db.query(
         `SELECT "productId" AS id FROM market_item_feature_snapshots WHERE "epochId"=$1 ORDER BY ${order}`,
@@ -227,8 +225,6 @@ module.exports = async function assertSnapshotOrder({ db, query, now }) {
     'One day of evidence cannot claim 28 days',
   );
   checks++;
-  // These are an intentionally minimal reader fixture. G3's separate full-schema
-  // suite proves READY immutability/publication guards, not this fixture's updates.
   await db.query(
     'DROP TABLE market_item_feature_snapshots; DROP TABLE market_feature_epochs',
   );

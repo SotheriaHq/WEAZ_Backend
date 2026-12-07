@@ -40,7 +40,6 @@ describe('market section lifecycle helpers', () => {
         endsAt: null,
       }),
     );
-    // Columns the spec does not own come from the classic code default.
     expect(presentation.viewAllEnabled).toBe(true);
     expect(presentation.fallbackMode).toBe('CODE_DEFAULTS');
   });
@@ -190,7 +189,6 @@ describe('AdminMarketSectionLifecycleService', () => {
     expect(preview).toEqual(
       expect.objectContaining({ draftRevision: 4, viewer: 'guest' }),
     );
-    // The editor gets one stable summary, not the internal pipeline result.
     expect(preview.preview).toEqual({
       title: 'Latest drops',
       subtitle: null,

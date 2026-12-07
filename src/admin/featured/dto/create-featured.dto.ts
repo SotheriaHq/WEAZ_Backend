@@ -38,20 +38,17 @@ export class CreateFeaturedDto {
   @IsBoolean()
   useCoverOnly?: boolean;
 
-  /** HOME_FEATURED (default) or a curated Market section's placement key. */
   @IsOptional()
   @IsString()
   @Matches(PLACEMENT_KEY_PATTERN)
   placementKey?: string;
 
-  /** Order inside a curated placement; appended last when omitted. */
   @IsOptional()
   @IsInt()
   @Min(0)
   @Max(MAX_PLACEMENT_POSITION)
   position?: number;
 
-  /** Curated placements only; home featuring always runs 7 days. */
   @IsOptional()
   @IsInt()
   @Min(1)

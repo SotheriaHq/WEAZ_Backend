@@ -4,8 +4,6 @@ import type { BrandPermissionService } from 'src/brands/permissions/brand-permis
 import { BRAND_PERMISSIONS } from 'src/brands/permissions/brand-permissions';
 import { loadAdministratorFileIds } from './upload-admin-read-access';
 
-/** Canonical file-read decisions shared by URL admission and response checks.
- * No storage clients, bearer URLs or request-scoped callbacks are retained. */
 export class UploadReadAccess {
   constructor(private readonly prisma: PrismaService,
     private readonly privateCollectionsEnabled: boolean,
@@ -58,10 +56,6 @@ export class UploadReadAccess {
   }
 
   private isAnonymouslySignableCollectionRow(collection: any): boolean {
-    // Only published + public rows are anonymously signable. In-review, draft,
-    // rejected and private previews must go through the authenticated
-    // signed-url paths; that is what stops unapproved content from leaking when
-    // a fileId or S3 key escapes.
     return Boolean(
       collection &&
         collection.status === 'PUBLISHED' &&
@@ -74,9 +68,6 @@ export class UploadReadAccess {
     const medias = Array.isArray(file?.collectionMedias)
       ? file.collectionMedias
       : [];
-    // `domain` is the design/store boundary. A CollectionMedia row with no
-    // domain loaded is NOT assumed to be either — failing closed here keeps a
-    // partial select from silently widening public access.
     return medias.filter((media: any) => media?.collection?.domain === domain);
   }
 
@@ -97,10 +88,8 @@ export class UploadReadAccess {
     return medias.some((media: any) => {
       const product = media?.product;
       if (!product || product.deletedAt) return false;
-      // Active listed products (or explicitly published) may be shown on Market.
       if (product.isActive === false) return false;
       const status = String(product.publicationStatus ?? '').toUpperCase();
-      // Only fully published catalog products may be anonymously signed.
       if (status && status !== 'PUBLISHED') {
         return false;
       }
@@ -130,8 +119,6 @@ export class UploadReadAccess {
       ].includes(file.fileType)
     )
       return false;
-    // Intentionally no bare POST_IMAGE/POST_VIDEO prefix bypass: that allowed
-    // draft/in-review media to be signed anonymously when a key/fileId leaked.
     return Boolean(
       file.isPublic ||
         this.isPublicDesignFile(file) ||

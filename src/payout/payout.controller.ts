@@ -58,11 +58,6 @@ export class PayoutController {
     return this.payoutService.getOverview(brandId);
   }
 
-  /**
-   * The brand's debt statement: what is owed, why, and what each later order
-   * has paid down. A single negative balance figure is not something a brand
-   * can act on or dispute — this is the account behind it.
-   */
   @Get('balance-adjustments')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async getBalanceAdjustments(
@@ -120,12 +115,6 @@ export class PayoutController {
     );
   }
 
-  /**
-   * Starts a payout. Creates NOTHING — it validates and emails a code.
-   *
-   * The response is a challenge (`challengeRequired: true`), and the payout
-   * exists only once `request/confirm` spends that code.
-   */
   @Post('request')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async requestPayout(
@@ -140,16 +129,6 @@ export class PayoutController {
     return this.payoutService.requestPayout(brandId, body.amount, req.user.id);
   }
 
-  /**
-   * Spends the emailed code and creates the payout.
-   *
-   * Tighter than the request throttle on purpose: this is the endpoint a
-   * six-digit code can be guessed against. The per-code attempt budget is the
-   * real defence — five wrong tries burns it — and this caps how fast an
-   * attacker can cycle through fresh codes to widen that budget.
-   *
-   * No amount is accepted here. It comes from the code.
-   */
   @Post('request/confirm')
   @Throttle({ default: { limit: 10, ttl: 300000 } })
   async confirmPayoutRequest(

@@ -29,21 +29,15 @@ export interface MarketFacetsInput {
   readonly filters: CanonicalMarketFilters;
   readonly fixedFilters?: CanonicalMarketFilters;
   readonly scope?: MarketCatalogScope;
-  /** The surrounding repeatable-read transaction's captured database clock. */
   readonly now: Date;
-  /** Worker-computed public size/colour vocabularies; absent means live. */
   readonly vocabulary?: MarketFacetVocabulary;
 }
 
-/** Facet groups plus the matched-product id sets they join. */
 export interface MarketFacetQuerySet {
-  /** Statement-level CTEs, one per distinct layer set; see `marketFacetQueries`. */
   readonly scopes: readonly Prisma.Sql[];
   readonly groups: readonly Prisma.Sql[];
 }
 
-/** Normalised size and colour tokens of the whole public catalogue. They do
- * not depend on any filter, so the worker computes them on the price sweep. */
 export interface MarketFacetVocabulary {
   readonly sizes: readonly string[];
   readonly colors: readonly string[];
@@ -59,8 +53,6 @@ const positiveWhole = (value: Prisma.Sql) => Prisma.sql`CASE
     AND trunc((${value} #>> '{}')::numeric)=(${value} #>> '{}')::numeric
   ELSE false END`;
 
-/** Size vocabulary is declared sizes plus actual positive inventory, never a
- * fabricated finite enumeration of the custom-fit channel. */
 export const sizeVocabulary = Prisma.sql`SELECT unnest(p.sizes) AS value
   UNION SELECT v.size FROM "ProductVariant" v WHERE v."productId"=p."_id" AND v.stock>0
   UNION SELECT s.key FROM jsonb_each(CASE WHEN jsonb_typeof(p."sizeStock"::jsonb)='object'
@@ -69,8 +61,6 @@ export const colorVocabulary = Prisma.sql`SELECT unnest(p.colors) AS value
   WHERE p."customOrderEnabled"=true OR NOT EXISTS(SELECT 1 FROM "ProductVariant" any_variant WHERE any_variant."productId"=p."_id")
   UNION SELECT v.color FROM "ProductVariant" v WHERE v."productId"=p."_id" AND v.stock>0`;
 
-/** The same vocabularies over a whole relation (aliased `p`) in one pass each,
- * instead of one lateral per product. Rows may repeat; callers take DISTINCT. */
 const sizeVocabularyRows = (source: Prisma.Sql) =>
   Prisma.sql`SELECT unnest(p.sizes) AS value FROM ${source} p
   UNION ALL SELECT v.size FROM ${source} p JOIN "ProductVariant" v ON v."productId"=p."_id" AND v.stock>0
@@ -81,11 +71,6 @@ const colorVocabularyRows = (source: Prisma.Sql) =>
   WHERE p."customOrderEnabled"=true OR NOT EXISTS(SELECT 1 FROM "ProductVariant" any_variant WHERE any_variant."productId"=p."_id")
   UNION ALL SELECT v.color FROM ${source} p JOIN "ProductVariant" v ON v."productId"=p."_id" AND v.stock>0`;
 
-/** `option_rows`, `tokens` and `counts` CTEs: distinct products per token.
- * Each distinct raw option is normalised once, not once per product row.
- * Distinct (product, token) pairs are counted with hashing: a
- * `count(DISTINCT ...)` per token forced a sort on the collated token text.
- * `token` must read `raw.value`. */
 const optionCounts = (token: Prisma.Sql, rows: Prisma.Sql) =>
   Prisma.sql`option_rows AS MATERIALIZED (
     SELECT DISTINCT id,value FROM (${rows}) admitted WHERE value IS NOT NULL
@@ -97,8 +82,6 @@ const optionCounts = (token: Prisma.Sql, rows: Prisma.Sql) =>
     ) pairs GROUP BY 1
   )`;
 
-/** Bound the transferred rows, preserve selected approved options, and expose
- * the pre-limit cardinality. No per-option database round trips. */
 function boundedOptions(
   query: Prisma.Sql,
   limit: number,
@@ -121,27 +104,17 @@ function boundedOptions(
     ORDER BY key COLLATE "C",count DESC,value COLLATE "C"`;
 }
 
-/** Statement-level CTE name holding the canonical public catalogue ids. */
 const MARKET_FACET_PUBLIC = Prisma.raw('market_facet_public');
-/** Public catalogue rows; every facet adds only its own layers and scope. */
 const products = Prisma.sql`(SELECT p.* FROM "Product" p JOIN ${MARKET_FACET_PUBLIC} pub ON pub.id=p."_id")`;
 
-/** Live public vocabularies: one normalised token per distinct raw option. */
 const sizeVocabularySql = Prisma.sql`SELECT DISTINCT ${normalizeTokenSql(Prisma.sql`option.value`)} AS value
     FROM (SELECT DISTINCT value FROM (${sizeVocabularyRows(products)}) raw) option`;
 const colorVocabularySql = Prisma.sql`SELECT DISTINCT lower(${normalizeTokenSql(Prisma.sql`option.value`)}) AS value
     FROM (SELECT DISTINCT value FROM (${colorVocabularyRows(products)}) raw) option`;
 const cachedVocabularySql = (values: readonly string[] | undefined) =>
   values ? Prisma.sql`SELECT unnest(${[...values]}::text[]) AS value` : null;
-/**
- * Options to list: the vocabulary plus every token that has counts. A live
- * vocabulary already holds every counted token, so the union changes nothing
- * then; with a cached vocabulary it keeps an option with stock visible even if
- * it appeared after the worker's last sweep.
- */
 const knownOptions = Prisma.sql`(SELECT value FROM vocabulary UNION SELECT value FROM counts)`;
 
-/** Worker only: both public vocabularies in one statement, bounded per token. */
 export function marketFacetVocabularySql(now: Date): Prisma.Sql {
   const list = (kind: string, vocabulary: Prisma.Sql) =>
     Prisma.sql`SELECT ${kind}::text AS kind,
@@ -153,11 +126,6 @@ export function marketFacetVocabularySql(now: Date): Prisma.Sql {
   ]);
 }
 
-/**
- * Wraps the facet groups in one statement. Canonical eligibility and the
- * renderable-cover rule are planned and evaluated once, not once per group:
- * planning that repeated predicate dominated the statement's cost.
- */
 export function marketFacetStatementSql(
   input: Pick<MarketFacetsInput, 'now'>,
   groups: readonly Prisma.Sql[],
@@ -197,16 +165,6 @@ export function marketFacetQueries(
   ) => Prisma.sql`${key}::text AS key,${value}::text AS value,
       ${label}::text AS label,${count}::bigint AS count,(${selected})::boolean AS selected,
       ${category} AS "categoryId",${name} AS name,${multi} AS "isMulti"`;
-  /**
-   * The facet's matching products, filtered once and kept as a small id set.
-   * Joining products with the predicate in the ON clause let the planner
-   * expect one row and re-run the whole public scan per outer row (a size
-   * filter made the tag group take 2.2 s on 9.4k products).
-   * Facets whose layers are equal (every facet but the filtered ones) share
-   * one statement-level set: one public scan per distinct layer set instead
-   * of one per group. The set is a subset of the public catalogue, so groups
-   * join it to "Product" directly.
-   */
   const scopeSql: Prisma.Sql[] = [];
   const scopeNames = new Map<string, Prisma.Sql>();
   const matched = (key: MarketFacetKey) => {
@@ -298,8 +256,6 @@ export function marketFacetQueries(
     '',
     Prisma.sql`v.slug`,
     Prisma.sql`v.name`,
-    // EntityFilter is unique on (filterValueId, entityType, entityId), so a
-    // value counts each product at most once without DISTINCT.
     Prisma.sql`count(p."_id")`,
     selectedDimension.length
       ? Prisma.sql`(${Prisma.join(selectedDimension, ' OR ')})`
@@ -406,18 +362,6 @@ export function marketFacetQueries(
   FROM stats LEFT JOIN ranges ON true LEFT JOIN prices
     ON prices.amount>=coalesce(ranges.previous+0.01,stats.min::numeric) AND prices.amount<=ranges.upper
   GROUP BY stats.count,stats.min,stats.max,stats.percentiles,ranges.previous,ranges.upper ORDER BY ranges.upper`;
-  /*
-   * Adding a layer only narrows a match: more conditions, more colour/size
-   * lists, and the custom channel can only close (in stock / ready to wear).
-   * So every product matching `layers(key) + candidate` also matches
-   * `layers(key)`, and each toggle row is evaluated only inside that key's
-   * matched set (shared with the other facets of equal layers) instead of
-   * each row scanning the whole public catalogue.
-   * A candidate without colour, size, in-stock or ready-to-wear leaves the
-   * SKU stock selection unchanged, so inside the set only its own column
-   * conditions remain. The two that close the custom channel keep the full
-   * predicate.
-   */
   const booleanGroup = (
     key: MarketFacetKey,
     value: string,

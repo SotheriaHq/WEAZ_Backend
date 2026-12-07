@@ -25,11 +25,6 @@ import { REVIEW_ERRORS, REVIEW_FEATURE_FLAGS } from './review.constants';
 import { ReviewsObservabilityService } from './reviews-observability.service';
 import { ReviewsService } from './reviews.service';
 
-/**
- * OD-FG-2 (owner decision, 3 December 2026): the brand owner and its ACTIVE or
- * SUSPENDED staff may buy from the brand but may not review it. INVITED and
- * REMOVED members, and everyone else, review like any buyer.
- */
 describe('OD-FG-2: brand owner and staff cannot review their own brand', () => {
   const BRAND = 'brand_1';
   const OWNER = 'brand_owner_1';
@@ -43,7 +38,6 @@ describe('OD-FG-2: brand owner and staff cannot review their own brand', () => {
   let eligibility: ReviewEligibilityService;
   let service: ReviewsService;
 
-  // brandMember.findMany honours the real filter, so the status list is tested.
   const findMembers = jest.fn(async ({ where, select }: any) =>
     members
       .filter(
@@ -346,10 +340,6 @@ describe('OD-FG-2: brand owner and staff cannot review their own brand', () => {
     });
   });
 
-  /**
-   * REVIEW-G-G07-01 (Cycle H): editing is reviewing. A buyer who reviewed
-   * before joining the brand's staff must not re-rate that review from inside.
-   */
   describe('edits (REVIEW-G-G07-01)', () => {
     const existingProductReview = (userId: string) => ({
       id: 'product_review_1',

@@ -8,20 +8,9 @@ import { PipelineSpec } from 'src/market/pipeline/market-pipeline.types';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
 import { MarketSectionItemDto } from 'src/market/dto/market-section.dto';
 
-/**
- * Serialises every write that can switch a classic Market rail off (classic
- * PATCH and lifecycle publish), so "at least one rail stays live" is checked
- * against committed state. Take it before any row lock to keep one lock order.
- */
 export const lockClassicRails = (tx: Prisma.TransactionClient) =>
   lockForTransaction(tx, 'market-classic-rails');
 
-/**
- * The exact JSON object `wiez_market_section_presentation(row)` builds in
- * migration 20261115090500_market_section_spec. The publish triggers compare
- * the stored snapshot with that projection using jsonb equality, so every key
- * and value type here must match the SQL function.
- */
 export interface MarketSectionPresentation {
   sectionKey: string;
   title: string;
@@ -51,7 +40,6 @@ export interface MarketSectionDraftDefinition {
   presentation: MarketSectionPresentation;
 }
 
-/** Columns a spec does not own; they keep the row's (or the code default's) value. */
 type CarriedColumns = Pick<
   MarketSectionPresentation,
   | 'sourceType'
@@ -98,11 +86,6 @@ export function carriedColumns(
   };
 }
 
-/**
- * Presentation is derived from the spec on the server, never typed by an
- * admin. A classic key also moves the classic rail (pausing pauses both); a
- * V2-only key stays hidden from the classic Market.
- */
 export function derivePresentation(
   spec: PipelineSpec,
   carried: CarriedColumns,
@@ -133,7 +116,6 @@ export function derivePresentation(
   };
 }
 
-/** Row columns that must equal the published snapshot after a publish. */
 export function presentationColumns(presentation: MarketSectionPresentation) {
   return {
     title: presentation.title,
@@ -162,12 +144,6 @@ export function presentationColumns(presentation: MarketSectionPresentation) {
   };
 }
 
-/**
- * The set serving would see: code defaults, each overridden by its published
- * spec, plus an optional candidate. The graph check runs over the whole set so
- * a publish can never strand another section's fallback. Serving overlays the
- * same way (`servingPipelineSpecs`), so a preview shows what shoppers get.
- */
 export function mergeSectionSpecs(
   published: readonly unknown[],
   candidate?: PipelineSpec,
@@ -177,12 +153,10 @@ export function mergeSectionSpecs(
 
 const PREVIEW_ITEMS = 12;
 
-/** What the section editor shows for a preview: one shape for every source. */
 export interface MarketSectionPreviewSummary {
   title: string;
   subtitle: string | null;
   template: string;
-  /** False for brand, category and collection sources, which list no products. */
   productList: boolean;
   fallbackUsed: boolean;
   fallbackReason: string | null;

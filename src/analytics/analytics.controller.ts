@@ -36,8 +36,6 @@ export class AnalyticsController {
       ? new Date(toDate.getTime() - DEFAULT_RANGE_MS)
       : parsedFrom;
 
-    // Clamp the window so an unbounded/inverted range can't drive an
-    // expensive aggregation scan.
     if (fromDate.getTime() > toDate.getTime()) {
       fromDate = new Date(toDate.getTime() - DEFAULT_RANGE_MS);
     }

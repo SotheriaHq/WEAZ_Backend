@@ -10,8 +10,6 @@ import {
 import { NotificationsService } from './notifications.service';
 import { IsPublic } from 'src/auth/decorator/is-public.decorator';
 
-// External email-provider callback (no JWT); verified by signature/basic-auth
-// inside handleEmailWebhook, not by an auth guard.
 @IsPublic()
 @Controller('notifications')
 export class NotificationsEmailWebhookController {

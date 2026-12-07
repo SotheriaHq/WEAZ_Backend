@@ -22,7 +22,6 @@ import {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const CONTROL = /[\u0000-\u001f\u007f�]/u;
-/** Category labels like "Senator Wear" are searched as "senator" too. */
 const CATEGORY_SUFFIX =
   /\s+(?:wear|wears|set|sets|style|styles|clothing|outfit|outfits)$/;
 
@@ -77,11 +76,9 @@ function formsFor(kind: SearchLexiconKind, names: readonly string[]): string[] {
   for (const name of names) {
     if (typeof name !== 'string') continue;
     raw.add(name);
-    // "Owambe / Party" also answers to "owambe" and "party".
     if (kind === 'dimension' && name.includes('/'))
       for (const part of name.split('/')) raw.add(part);
     if (kind === 'category') {
-      // "Dresses & Gowns" also answers to "dress" and "gown".
       for (const part of [name, ...name.split(/\s*[&/+]\s*|\s+and\s+/i)]) {
         raw.add(part);
         const stripped = normalizeLexiconText(part).replace(
@@ -108,7 +105,6 @@ function formsFor(kind: SearchLexiconKind, names: readonly string[]): string[] {
   return [...forms].sort().slice(0, SEARCH_LEXICON_LIMITS.formsPerEntry);
 }
 
-/** Canonical bytes; the version changes exactly when any served input changes. */
 function digest(
   blob: Pick<SearchLexiconBlob, 'entries' | 'synonyms' | 'words' | 'price'>,
 ): string {
@@ -119,11 +115,6 @@ function digest(
     .slice(0, 24);
 }
 
-/**
- * Maps one bounded source result. Mandatory vocabulary beyond the ceiling is a
- * refusal (the caller keeps the last good lexicon); only the optional
- * known-word list may be truncated to fit.
- */
 export function buildSearchLexiconBlob(
   rows: readonly SearchLexiconSourceRow[],
   input: { sourceAsOf: Date; builtAt: Date; maxRows: number },
@@ -195,7 +186,6 @@ export function buildSearchLexiconBlob(
       }),
     );
   }
-  // Form words are vocabulary too, so a word inside "t shirt" is never corrected.
   for (const entry of entries)
     for (const form of entry.forms)
       for (const word of lexiconTokens(form))
@@ -240,10 +230,6 @@ const isKey = (value: unknown): value is string =>
   value === formKey(value) &&
   lexiconTokens(value).length <= SEARCH_LEXICON_LIMITS.formTokens;
 
-/**
- * Strict reader for a stored blob. Anything malformed (a hand edit, a partial
- * value, an older shape) is rejected whole instead of half-trusted.
- */
 export function parseSearchLexiconBlob(
   raw: string | null | undefined,
 ): SearchLexiconBlob | null {

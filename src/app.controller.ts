@@ -5,7 +5,6 @@ import { AppService } from './app.service';
 import { ReadinessService } from './health/readiness.service';
 import { IsPublic } from './auth/decorator/is-public.decorator';
 
-// Root + health/readiness probes must be reachable without auth.
 @IsPublic()
 @Controller()
 export class AppController {
@@ -19,8 +18,6 @@ export class AppController {
     return this.appService.getHello();
   }
 
-  // Liveness does no I/O, and it must not report the process as dead because
-  // the rate-limit store is unreachable. /ready is what reports Redis.
   @SkipThrottle()
   @Get('healthz')
   getHealth() {

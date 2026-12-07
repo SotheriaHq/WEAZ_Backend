@@ -1,6 +1,3 @@
-// Proves curated Market placements (WP10f) against real PostgreSQL. Uses a new
-// loopback-only database built from the full migration history and drops it
-// afterwards; never touches an app database.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -137,7 +134,6 @@ async function main() {
       assert.equal(brand.featuredCount, 0);
       const flagged = await prisma.product.count({ where: { id: { in: productsA }, isFeatured: true } });
       assert.equal(flagged, 0);
-      // Brand A already holds six curated picks; the one-per-brand home quota still admits it.
       const home = await feature(productsA[0]);
       assert.equal(home.placementKey, HOME_FEATURED_PLACEMENT);
       const product = await prisma.product.findUnique({ where: { id: productsA[0] } });

@@ -11,7 +11,6 @@ import {
   ownerInGoodStandingWhere,
 } from '../../brands/permissions/owner-standing';
 
-/** Fields required by the hydrated gate. Missing authority fields fail closed. */
 export const PRODUCT_ELIGIBILITY_FIELDS = {
   isActive: true,
   publicationStatus: true,
@@ -38,8 +37,6 @@ export const PRODUCT_ELIGIBILITY_FIELDS = {
   },
 } satisfies Prisma.ProductSelect;
 
-// Owner standing (OD-E1): an automatic login lockout does not take a store
-// off the Market; an admin suspension or a deactivation does.
 export const PRODUCT_ELIGIBILITY_BRAND_FIELDS = {
   isStoreOpen: true,
   owner: { select: OWNER_STANDING_SELECT },
@@ -73,7 +70,6 @@ export interface ProductEligibilityRow {
   }> | null;
 }
 
-/** Rendering requires usable metadata in addition to the database policy. */
 export function usableProductImage(
   row: Pick<ProductEligibilityRow, 'thumbnail' | 'images'> | null | undefined,
 ): string | null {
@@ -91,7 +87,6 @@ export function usableProductImage(
   );
 }
 
-/** D03 product eligibility deliberately does not depend on collection visibility. */
 function isEligibleStoreCollectionMembership(
   collection:
     | {
@@ -110,7 +105,6 @@ function isEligibleStoreCollectionMembership(
   );
 }
 
-/** Public projections must not disclose private or incompletely hydrated membership. */
 export function isPublicStoreCollectionMembership(
   collection: Parameters<typeof isEligibleStoreCollectionMembership>[0],
 ): boolean {
@@ -120,12 +114,6 @@ export function isPublicStoreCollectionMembership(
   );
 }
 
-/**
- * Discovery inventory is net of checkout holds. Backorders and untracked zero
- * stock do not broaden it; custom-order products retain their existing access.
- * A valid sale is strictly positive and below list price, so price > 0 also
- * guarantees positive effective price without depending on a future column.
- */
 export function eligibleProductWhere(
   now = new Date(),
   extraAnd: Prisma.ProductWhereInput[] = [],
@@ -195,7 +183,6 @@ export function eligibleDesignWhere(): Prisma.CollectionWhereInput {
   };
 }
 
-/** Fixed aliases correspond to the existing Search queries. */
 export function eligibleBrandSql(): Prisma.Sql {
   return Prisma.sql`b."isStoreOpen" = true AND EXISTS (
     SELECT 1 FROM "User" eligibility_owner
@@ -223,12 +210,9 @@ export function eligibleStoreCollectionSql(now = new Date()): Prisma.Sql {
     )`;
 }
 
-// Identifiers cannot be bound as SQL values. No request-controlled string is
-// ever passed to Prisma.raw: aliases are a closed set of literal SQL fragments.
 const PRODUCT_ALIASES = { p: Prisma.sql`p`, mp: Prisma.sql`mp` } as const;
 type ProductAlias = keyof typeof PRODUCT_ALIASES;
 
-/** SQL counterpart of usableProductImage for public result/facet counts. */
 export function usableProductImageSql(alias: ProductAlias = 'p'): Prisma.Sql {
   if (!Object.prototype.hasOwnProperty.call(PRODUCT_ALIASES, alias))
     throw new RangeError('Unsupported product image SQL alias');
@@ -247,14 +231,6 @@ export function eligibleProductSql(
     throw new Error('Unsupported product eligibility SQL alias');
   }
   const p = PRODUCT_ALIASES[alias];
-  // marketEligibleBase is maintained by trg_product_market_flags from the
-  // product, brand, owner and collection rule (aru_market_product_base_eligible).
-  // publishAt depends on the clock, not a write, so it stays live here.
-  // The four column tests repeat part of the stored rule on purpose: they are
-  // the exact WHERE clause of the Product_market_* partial indexes, and the
-  // planner can use those indexes only when the query states that predicate.
-  // A held product is a withdrawal whose flag refresh skipped a locked row;
-  // it stays hidden until the sweep repairs the flag (the table is near empty).
   return Prisma.sql`
     ${p}."isActive" = true
     AND ${p}."publicationStatus" = 'PUBLISHED'
@@ -301,8 +277,6 @@ export function isEligibleProduct(
   if (!Number.isFinite(price) || price <= 0) return false;
   if (!(Number(row.totalStock) > 0 || row.customOrderEnabled === true))
     return false;
-  // This is reference existence, matching Prisma and SQL. Rendering separately
-  // requires a usable image; a blank reference is never itself a card cover.
   if (
     !(
       typeof row.thumbnail === 'string' ||

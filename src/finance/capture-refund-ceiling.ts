@@ -76,10 +76,6 @@ function extractLostChargebackMinor(
   });
 }
 
-/**
- * Authoritative shared capture refund ceiling across BOTH StandardOrderRefund and
- * CustomOrderQueueRefund under the caller's locked PaymentAttempt row.
- */
 export async function assertSharedCaptureRefundCeiling(
   tx: CaptureCeilingTx,
   params: {

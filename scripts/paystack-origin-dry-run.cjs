@@ -1,4 +1,3 @@
-// Compare a restricted dashboard-derived manifest with ARU's existing records. No writes.
 const fs = require('node:fs');
 const { Client } = require('pg');
 

@@ -16,8 +16,6 @@ const { AdminJobsController } = require('../src/admin/jobs/admin-jobs.controller
 const { AdaptiveAccessInterceptor } = require('../src/auth/access/adaptive-access.interceptor');
 const { SessionRiskService } = require('../src/auth/access/session-risk.service');
 
-// Real authentication/admission/completion with the actual physical-review
-// permission metadata. This is not full physical-verification UI acceptance.
 module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
   assert(/^wiez_adaptive_test_[a-f0-9]{32}$/.test((await prisma.$queryRaw`SELECT current_database() AS name`)[0].name));
   const admin = await makeUser('Admin'), regular = await makeUser(), grantor = await makeUser('SuperAdmin');

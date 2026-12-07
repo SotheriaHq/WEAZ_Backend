@@ -12,12 +12,6 @@ interface InitiateOrderRefundParams {
   actorId?: string;
 }
 
-/**
- * Entry point used by order commands (return, SLA cancellation, admin
- * cancellation). It only reserves the refund inside the caller's transaction;
- * the provider is contacted later by the refund worker, and the order becomes
- * REFUNDED only when the provider confirms.
- */
 @Injectable()
 export class OrderRefundService {
   constructor(private readonly refunds: StandardOrderRefundsService) {}
@@ -37,7 +31,6 @@ export class OrderRefundService {
       refundId: refund.id,
       paymentAttemptId: refund.paymentAttemptId,
       status: refund.status,
-      // What the shopper paid and gets back, not the NGN accounting figure.
       amount: refund.amount,
       currency: refund.currency,
       alreadyRefunded: refund.status === 'SETTLED',

@@ -7,7 +7,6 @@ import {
   OWNER_STANDING_SELECT,
 } from './owner-standing';
 
-/** Canonical permission calculation, usable with the active transaction client. */
 export async function effectiveBrandPermissions(
   client: Pick<Prisma.TransactionClient, 'brand' | 'brandMember'>,
   userId: string,
@@ -27,7 +26,6 @@ export async function effectiveBrandPermissions(
     select: { id: true, brandId: true, userId: true, role: true, status: true,
       permissionGrants: { select: { permissionCode: true }, orderBy: { createdAt: 'asc' } } } });
   if (!member || member.status !== 'ACTIVE') return [];
-  // Delegates, co-owners included, lose all but order and message work while the legal owner is suspended.
   if (isActiveOwnerMembership(member))
     return delegatePermissionsUnderOwner(
       [...BRAND_PERMISSION_CODES],

@@ -10,9 +10,6 @@ const { AppThrottlerGuard } = require('../src/auth/guard/app-throttler.guard');
 const { RedisThrottlerStorage } = require('../src/auth/guard/redis-throttler.storage');
 const { isSentryEnabled } = require('../src/common/observability/sentry.instrument');
 
-// Quota-only HTTP fixture. Authentication/MFA/revocation have separate real
-// database cases. Use the actual controller decorators, guard and Redis store;
-// only the JWT principal adapter is replaced to avoid another database fixture.
 module.exports = async ({ config, record }) => {
   assert.equal(isSentryEnabled(), false, 'Never send external telemetry from a quota test');
   const secret = config.get('JWT_ACCESS_SECRET');
@@ -50,8 +47,6 @@ module.exports = async ({ config, record }) => {
     assert(Number(blocked.headers.get('retry-after')) > 0);
     assert.equal((await metadata(0, other)).status, 201);
     for (let i = 0; i < 3; i++) {
-      // Sentry is intentionally uninitialised: reaching its precondition is
-      // enough to prove the quota without creating a billed telemetry event.
       const response = await fetch(`${bases[i % 2]}/debug-sentry`, {
         headers: { authorization: `Bearer ${token(actor)}` }, signal: AbortSignal.timeout(15000) });
       assert.equal(response.status, 403);

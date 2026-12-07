@@ -116,7 +116,6 @@ function resolveGateway(
     );
   }
   const baseUrl = parsed.href.replace(/\/+$/, '');
-  // A route prefix must already have the same canonical encoding used by the Worker.
   if (parsed.pathname !== '/' && /%|\\|\/\//.test(parsed.pathname)) {
     throw new Error(
       'MEDIA_GATEWAY_BASE_URL must use a plain canonical route prefix',
@@ -125,7 +124,6 @@ function resolveGateway(
   return { baseUrl, secret, environment, ttlSeconds };
 }
 
-/** R2 is the sole object store; missing credentials must fail startup. */
 export function resolveStorageProviderSettings(
   config: StorageConfigReader,
 ): StorageProviderSettings {
@@ -187,7 +185,6 @@ export function resolveStorageProviderSettings(
   };
 }
 
-/** Includes development/public R2 hosts: none are an authenticated delivery gateway. */
 export function isRawStorageUrl(
   settings: StorageProviderSettings | undefined,
   value: string,
@@ -205,7 +202,6 @@ export function isRawStorageUrl(
   }
 }
 
-/** Metadata identity only; callers must authorize and resolve a delivery URL. */
 export function storageObjectUrl(
   settings: StorageProviderSettings,
   key: string,
@@ -231,7 +227,6 @@ export function encodeMediaObjectKey(key: string): string {
   }
 }
 
-/** Only call after publication/visibility eligibility has been established. */
 export function signPublicGatewayUrl(
   gateway: PublicMediaGatewaySettings,
   key: string,

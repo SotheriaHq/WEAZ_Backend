@@ -105,7 +105,6 @@ function xid(value: string): boolean {
   return uint64.test(value) && BigInt(value) <= maxXid;
 }
 
-/** PostgreSQL emits ordered top-level IDs. Never accept subtransaction metadata. */
 export function parseMarketSnapshot(snapshot: string): {
   xmin: string;
   xmax: string;
@@ -231,7 +230,6 @@ function validate(value: unknown): MarketCursorState {
   return value as unknown as MarketCursorState;
 }
 
-/** A cursor authenticates ordering state; it never authorizes a product read. */
 export class MarketCursorCodec {
   private readonly keys: readonly Buffer[];
   constructor(
@@ -259,7 +257,6 @@ export class MarketCursorCodec {
     );
   }
 
-  /** Use for server-owned viewer/scope inputs; no raw identifiers enter tokens. */
   contextHash(domain: 'viewer' | 'scope', canonicalContext: string): string {
     return this.contextHashWith(this.keys[0], domain, canonicalContext);
   }
@@ -318,7 +315,6 @@ export class MarketCursorCodec {
     )
       invalid();
     let verifiedKey: Buffer | undefined;
-    // Check all accepted keys; rotation does not reveal which one matched.
     for (const key of this.keys) {
       const candidate = createHmac('sha256', key).update(parts[0]).digest();
       if (timingSafeEqual(candidate, signature)) verifiedKey = key;
@@ -334,7 +330,6 @@ export class MarketCursorCodec {
     return { cursor, verifiedKey };
   }
 
-  /** Reject tampered/oversized state before acquiring a database connection. */
   authenticate(token: string): void {
     this.authenticated(token);
   }

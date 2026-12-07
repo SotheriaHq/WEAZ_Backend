@@ -126,15 +126,6 @@ export class NotificationsService {
     private readonly notificationRealtimeBus?: NotificationRealtimeBusService,
   ) {}
 
-  /**
-   * Broadcast a lightweight order status/progress change to recipients' realtime
-   * rooms so their Orders views re-sync immediately — independent of the
-   * notification/email pipeline (no DB row, no email). Reuses the notification
-   * realtime bus (Redis fan-out when available) with a direct socket fallback.
-   * Best-effort and swallow-all: never throws into the caller's mutation path.
-   * Emits `order.updated` (standard) or `custom-order.updated` (custom); web/
-   * mobile subscribe to these via the generic message-event channel.
-   */
   async emitOrderUpdated(
     recipientIds: Array<string | null | undefined>,
     payload: {
@@ -215,14 +206,11 @@ export class NotificationsService {
 
   private sanitizeTargetUrl(url: unknown): string | undefined {
     if (!url || typeof url !== 'string') return undefined;
-    // Disallow protocols and hosts
     try {
       const hasScheme = /^(https?:)?\/\//i.test(url);
       if (hasScheme) return undefined;
     } catch {}
-    // Normalize to ensure leading slash
     const cleaned = url.startsWith('/') ? url : `/${url}`;
-    // Allow only known internal prefixes
     const allowed = [
       '/',
       '/collections/',
@@ -296,11 +284,9 @@ export class NotificationsService {
     const hasNextPage = items.length > take;
     const sliced = hasNextPage ? items.slice(0, -1) : items;
 
-    // Transform to include structured target data for Multi-Target Pattern
     const data = sliced.map((n) => {
       const payload = n.payload as Record<string, any> | null;
 
-      // Extract structured target from payload
       const target = this.extractTarget(n.type, payload);
       const subTargetId = payload?.subTargetId || payload?.commentId || null;
       const targetUrl = this.sanitizeTargetUrl(payload?.targetUrl);
@@ -329,16 +315,12 @@ export class NotificationsService {
     };
   }
 
-  /**
-   * Extract structured target from notification payload
-   */
   private extractTarget(
     type: NotificationType,
     payload: Record<string, any> | null,
   ): NotificationTarget | null {
     if (!payload) return null;
 
-    // Direct target object
     if (payload.target?.type && payload.target?.id) {
       const catalogTarget = normalizeCatalogTarget({
         targetType: payload.target.type,
@@ -360,7 +342,6 @@ export class NotificationsService {
       };
     }
 
-    // Infer from payload fields
     const explicitCatalogTarget = normalizeCatalogTarget({
       targetType: payload.targetType ?? payload.entityType,
       targetId: payload.targetId,
@@ -401,7 +382,6 @@ export class NotificationsService {
       };
     }
 
-    // Infer from targetUrl
     const url = payload.targetUrl as string | undefined;
     if (url) {
       const designMatch = url.match(/\/designs\/([a-f0-9-]+)/);
@@ -444,14 +424,12 @@ export class NotificationsService {
   }
 
   async markRead(recipientId: string, id: string) {
-    // Check if notification exists and current read state (idempotency)
     const notification = await this.prisma.notification.findFirst({
       where: { id, recipientId },
       select: { id: true, isRead: true },
     });
 
     if (!notification) {
-      // Check if it exists at all but belongs to someone else
       const exists = await this.prisma.notification.findUnique({
         where: { id },
         select: { id: true },
@@ -460,18 +438,15 @@ export class NotificationsService {
       throw new ForbiddenException('Cannot modify this notification');
     }
 
-    // Idempotent: if already read, return success without updating
     if (notification.isRead) {
       return { success: true, alreadyRead: true };
     }
 
-    // Mark as read
     await this.prisma.notification.update({
       where: { id },
       data: { isRead: true },
     });
 
-    // Invalidate cache
     await this.cacheManager.del(`unread_count:${recipientId}`);
     return { success: true, alreadyRead: false };
   }
@@ -481,7 +456,6 @@ export class NotificationsService {
       where: { recipientId, isRead: false },
       data: { isRead: true },
     });
-    // Invalidate cache
     await this.cacheManager.del(`unread_count:${recipientId}`);
     return { success: true, count: res.count };
   }
@@ -543,7 +517,6 @@ export class NotificationsService {
     const raw = (value as any) ?? {};
     const legacyEngagement = raw.engagement ?? {};
 
-    // Merge with defaults, including legacy key migration (engagement -> social/tags)
     return {
       ...DEFAULT_NOTIFICATION_SETTINGS,
       ...raw,
@@ -624,8 +597,6 @@ export class NotificationsService {
     const patch = this.sanitizeSettingsPatch(settings);
     if (Object.keys(patch).length === 0) return this.getSettings(userId);
     return this.prisma.$transaction(async tx => {
-      // Read the effective preferences only after acquiring this account's row
-      // lock. Another device must never merge against an earlier snapshot.
       const rows = await tx.$queryRaw<Array<{ notificationSettings: Prisma.JsonValue }>>(Prisma.sql`
         SELECT "notificationSettings" FROM "User" WHERE "_id" = ${userId}::uuid FOR UPDATE
       `);
@@ -1358,7 +1329,6 @@ export class NotificationsService {
         return settings.messaging.reminders;
       case NotificationType.MESSAGE_MODERATED:
       case NotificationType.MESSAGE_THREAD_REOPENED:
-        // Moderation and support recovery notices are system-critical.
         return true;
       case NotificationType.CUSTOM_ORDER_PAYMENT_RECEIVED:
       case NotificationType.CUSTOM_ORDER_REVIEW_REQUIRED:
@@ -1380,7 +1350,6 @@ export class NotificationsService {
       case NotificationType.SIGNUP:
       case NotificationType.ADMIN_ACTION:
       case NotificationType.CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED:
-        // Account creation, admin actions, and admin-review triggers are system-critical.
         return true;
       default:
         return true; // Default to true for critical/other types
@@ -1654,8 +1623,6 @@ export class NotificationsService {
           .map((row) => row.recipientId),
       ),
     ];
-    // Single-event producers have no email snapshot. Resolve their policies once
-    // per bounded claim group, before opening independent channel transactions.
     const policies = await loadNotificationBatchPolicy(
       this.prisma,
       recipientIds,
@@ -1819,7 +1786,6 @@ export class NotificationsService {
     return this.createWithPolicy(recipientId, type, opts);
   }
 
-  /** Bounded fan-out, with recipient policy and dedupe reads joined per batch. */
   async createForRecipients(
     recipientIds: string[],
     type: NotificationType,
@@ -1861,8 +1827,6 @@ export class NotificationsService {
       const batch = await Promise.allSettled(
         ids.map((id) => {
           const policy = policies.get(id);
-          // An absent recipient cannot receive a notification, and must not fall
-          // back to N individual policy reads.
           if (!policy)
             return Promise.reject(
               new NotFoundException('Notification recipient not found'),
@@ -1885,7 +1849,6 @@ export class NotificationsService {
     return results;
   }
 
-  /** Persist category-decision inbox/channel intents in the same transaction as the draft metadata. */
   async stageCategoryDecisionEvents(
     tx: Prisma.TransactionClient,
     events: NotificationEvent[],
@@ -1907,13 +1870,10 @@ export class NotificationsService {
     ]);
   }
 
-  /** Bounded manual cleanup intents commit with the operator authority check;
-   * channel workers deliver them later without provider I/O in this transaction. */
   async stageDraftExpiryEvents(tx: Prisma.TransactionClient, events: NotificationEvent[]): Promise<number> {
     return this.stageSystemDecisionEvents(tx, events, [NotificationType.COLLECTION_DELETED]);
   }
 
-  /** Persist decision, inbox and channel intent atomically; never call providers inside a transaction. */
   private async stageSystemDecisionEvents(
     tx: Prisma.TransactionClient,
     events: NotificationEvent[],
@@ -1974,7 +1934,6 @@ export class NotificationsService {
       await tx.notificationChannelOutbox.createMany({ data: channels });
     return notifications.length;
   }
-  /** Mixed scheduled events: bounded shared policy/actor reads without sharing payloads or consent. */
   async createEvents(events: NotificationEvent[]) {
     const results: PromiseSettledResult<
       Awaited<ReturnType<NotificationsService['create']>>
@@ -2024,8 +1983,6 @@ export class NotificationsService {
       const actorMap = new Map(actors.map((actor) => [actor.id, actor]));
       const replayMap = new Map(replays.map((replay) => [replay.id, replay]));
       const channelIds = new Set<string>();
-      // Preserve serial semantics for repeated events to the same recipient;
-      // add successful writes to later event snapshots instead of rereading SQL.
       for (let index = 0; index < batch.length; index += 1) {
         const event = batch[index];
         try {
@@ -2150,7 +2107,6 @@ export class NotificationsService {
       }
     }
 
-    // Check user settings
     const settings = batch
       ? this.normalizeSettings(batch.policy.notificationSettings)
       : await this.getSettings(recipientId);
@@ -2216,12 +2172,10 @@ export class NotificationsService {
     }
 
     try {
-      // Validate payload by type
       const sanitizedPayload = this.validateAndSanitizePayload(
         type,
         opts?.payload ?? {},
       );
-      // Enforce internal-only targetUrl if present
       if (sanitizedPayload && typeof sanitizedPayload === 'object') {
         const tu = this.sanitizeTargetUrl((sanitizedPayload as any).targetUrl);
         if (tu) (sanitizedPayload as any).targetUrl = tu;
@@ -2245,7 +2199,6 @@ export class NotificationsService {
       if (dedupeWindowMs > 0 && !notificationId) {
         const since = new Date(Date.now() - dedupeWindowMs);
 
-        // Fast path: when explicit target and dedupe window are provided, use JSON path lookup.
         if (opts?.dedupeMs && opts.target) {
           const existing = batch
             ? batch.policy.targetDuplicate
@@ -2393,7 +2346,6 @@ export class NotificationsService {
         throw error;
       });
 
-      // A concurrent worker already persisted this delivery and owns its side effects.
       if (replayedDelivery) {
         if (!batch) await this.dispatchNotificationChannelsForId(created.id);
         else batch.channelIds.add(created.id);
@@ -2402,11 +2354,9 @@ export class NotificationsService {
 
       this.logger.debug(`Notification created successfully: id=${created.id}`);
 
-      // Invalidate cache for unread count
       await this.cacheManager.del(`unread_count:${recipientId}`);
 
       try {
-        // Sanitize payload for emission: remove sensitive fields
         const emittedPayload =
           created.payload &&
           typeof created.payload === 'object' &&

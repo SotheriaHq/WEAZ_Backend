@@ -1,6 +1,5 @@
 import { Prisma } from '@prisma/client';
 
-/** Holds one logical action to a single runner until the surrounding transaction ends. */
 export const lockForTransaction = (
   tx: Prisma.TransactionClient,
   key: string,

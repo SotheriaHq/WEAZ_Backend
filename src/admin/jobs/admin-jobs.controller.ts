@@ -19,18 +19,6 @@ const manualJobsAllowed = () => ['local', 'development', 'test', 'sit', 'uat'].i
   String(process.env.APP_ENV ?? '').trim().toLowerCase(),
 );
 
-/**
- * Non-production-only manual job triggers for QA / SIT / local testing.
- * All endpoints return 403 when APP_ENV=production.
- *
- * QA flow:
- *   1. Set CLOCK_MODE=offset CLOCK_OFFSET_DAYS=N in .env
- *   2. Restart API and worker
- *   3. POST /v1/admin/jobs/clock-state  — confirm effectiveNow is offset
- *   4. POST /v1/admin/jobs/run-collection-draft-expiry
- *   5. Inspect summary: draftsDeleted / warningsSent counts
- *   6. Reset CLOCK_MODE=real and restart
- */
 @ApiTags('Admin Jobs (non-production)')
 @Controller('v1/admin/jobs')
 @UseGuards(JwtAuthGuard, RolesGuard)

@@ -1,13 +1,3 @@
--- Custom-order subscription queue.
---
--- Adds the lane a paid custom order sits in, the brand subscription that caps
--- Active and In Delivery seats, the placement-capture ledger type, and the
--- Runway notice a brand sees during a seasonal bonus or free-order period.
---
--- Existing orders are backfilled from their production status so a brand who
--- is already making a piece stays Active. Completed and cancelled rows become
--- Terminal and free the seat. The column is nullable until that backfill
--- finishes, then it is required. New inserts default to PENDING.
 
 CREATE TYPE "CustomOrderLane" AS ENUM (
   'PENDING',
@@ -42,9 +32,6 @@ CREATE TYPE "RunwayBrandNoticeKind" AS ENUM (
   'GENERAL'
 );
 
--- Recreate the allocation enum so the new values can be used later in this
--- same migration. PostgreSQL will not accept a value added with ADD VALUE
--- until the transaction commits.
 ALTER TYPE "CustomOrderLedgerAllocationType" RENAME TO "CustomOrderLedgerAllocationType_old";
 
 CREATE TYPE "CustomOrderLedgerAllocationType" AS ENUM (
@@ -140,7 +127,6 @@ ALTER TABLE "BrandSubscription"
   ADD CONSTRAINT "BrandSubscription_tierKey_fkey"
   FOREIGN KEY ("tierKey") REFERENCES "SubscriptionTier"("key") ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- One open subscription per brand. Cancelled and past-due rows stay as history.
 CREATE UNIQUE INDEX "BrandSubscription_one_active_per_brand"
   ON "BrandSubscription" ("brandId")
   WHERE "status" = 'ACTIVE';

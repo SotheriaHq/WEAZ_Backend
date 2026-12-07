@@ -806,9 +806,6 @@ export class AdminModerationService {
     };
   }
 
-  /**
-   * Get the moderation queue (pending items: freeform measurement points, size charts).
-   */
   async getQueue(params: {
     cursor?: string;
     limit?: number;
@@ -817,7 +814,6 @@ export class AdminModerationService {
   }) {
     const take = Math.min(params.limit ?? 20, 50);
 
-    // Freeform points pending review
     const freeformWhere: Record<string, unknown> = {
       source: 'BRAND_FREEFORM',
     };
@@ -836,7 +832,6 @@ export class AdminModerationService {
         : {}),
     });
 
-    // Brand size charts pending review
     const chartWhere: Record<string, unknown> = {};
     if (params.status === 'PENDING') {
       chartWhere.status = 'PENDING';
@@ -858,16 +853,12 @@ export class AdminModerationService {
     };
   }
 
-  /**
-   * Review a moderation item (approve/reject freeform point or size chart).
-   */
   async reviewItem(
     itemId: string,
     decision: { action: string; reason?: string },
     actorId: string,
     req: Request,
   ) {
-    // Try as measurement point first
     const point = await this.prisma.measurementPoint.findUnique({
       where: { id: itemId },
     });
@@ -876,7 +867,6 @@ export class AdminModerationService {
       return this.reviewMeasurementPoint(point.id, decision, actorId, req);
     }
 
-    // Try as size chart
     const chart = await this.prisma.brandSizeChart.findUnique({
       where: { id: itemId },
     });

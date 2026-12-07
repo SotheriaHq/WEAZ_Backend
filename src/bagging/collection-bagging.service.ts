@@ -309,7 +309,6 @@ export class CollectionBaggingService {
       );
     }
 
-    // First touch: lines this bag creates record the source; existing lines keep theirs.
     const attribution = resolveDiscoveryAttribution(dto);
     const added = await withCartTransaction(this.prisma, userId, async (tx) => {
       const currentRows = prepared.length ? await tx.cartItem.findMany({

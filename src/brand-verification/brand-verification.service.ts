@@ -241,8 +241,6 @@ export class BrandVerificationService {
       infoRequestMessage: brand.verificationInfoRequestMessage ?? null,
       badgeState,
       canSubmit: this.canSubmit(brand) && storeReadiness.isReady,
-      // Surfaced so the wizard can block entry and name what is outstanding,
-      // rather than letting the owner fill in the whole form and fail at submit.
       storeReadiness,
       nudgeOptOut: brand.verificationNudgeOptOut,
       attemptHistory: attemptHistory.map((attempt) => ({
@@ -266,13 +264,6 @@ export class BrandVerificationService {
       };
     }
 
-    // `submit` nulls the draft once an attempt is filed, so EVERY path that
-    // sends an owner back into the wizard — ADDITIONAL_INFO_REQUESTED above
-    // all — handed them a completely blank form. To answer one question an
-    // admin asked, the owner had to retype every legal detail and re-upload
-    // every document, and the submit DTO requires all of them, so there was no
-    // way to partially comply. Rehydrate from the last attempt instead: it
-    // stores exactly the fields the wizard collects.
     const lastAttempt = await this.prisma.brandVerificationAttempt.findFirst({
       where: { brandId: brand.id },
       orderBy: [{ attemptNumber: 'desc' }],
@@ -288,16 +279,6 @@ export class BrandVerificationService {
     };
   }
 
-  /**
-   * Narrows a stored date to the `YYYY-MM-DD` the wizard's `<input type="date">`
-   * accepts. A full ISO string is rejected by the control and renders as an
-   * EMPTY field — the value would be present in state but invisible on screen,
-   * which is indistinguishable from the blank-form bug this rehydration fixes.
-   *
-   * Deliberately UTC: submit stores these from a `YYYY-MM-DD` string, which
-   * parses to UTC midnight, so reading them back in local time would shift the
-   * day backwards for any server west of Greenwich.
-   */
   private toDateInputValue(value?: Date | null): string {
     if (!value) return '';
     const date = value instanceof Date ? value : new Date(value);
@@ -305,11 +286,6 @@ export class BrandVerificationService {
     return date.toISOString().slice(0, 10);
   }
 
-  /**
-   * Projects a filed attempt back onto the shape the wizard binds to. Field
-   * names line up one-for-one except `letterOfConfirmationKey`, which the
-   * client calls `letterKey`.
-   */
   private attemptToDraftData(attempt: BrandVerificationAttempt) {
     const address =
       (attempt.businessAddress as Record<string, unknown> | null) ?? {};
@@ -337,15 +313,9 @@ export class BrandVerificationService {
       cacCertificateKey: attempt.cacCertificateKey ?? '',
       authorityProofKey: attempt.authorityProofKey ?? '',
       letterKey: attempt.letterOfConfirmationKey ?? '',
-      // Start the owner at step 1 so they walk the whole package and see what
-      // the admin flagged in context, rather than landing mid-form.
       currentStep: null,
     };
 
-    // Enum-backed selects are assigned only when set. The client merges with
-    // `{ ...current, ...draft }`, so an explicit `undefined` here would erase
-    // its own sane defaults ('PREFER_NOT_TO_SAY', 'NIN_SLIP', …) and leave the
-    // dropdowns showing nothing.
     if (attempt.ownerGender) draft.ownerGender = attempt.ownerGender;
     if (attempt.idDocumentType) draft.idDocumentType = attempt.idDocumentType;
     if (attempt.legalEntityType)
@@ -446,9 +416,6 @@ export class BrandVerificationService {
         verificationLetterKey: upload.s3Key,
         verificationLetterHash: hash,
         verificationLetterVersion: template.version,
-        // Previously discarded: `signedAt` only reached the PDF body and
-        // `signatureMethod` nowhere at all, so the attempt row (and therefore
-        // admin review) reported both as "Not recorded".
         verificationLetterSignedAt: signedAt,
         verificationLetterSignatureMethod: dto.signatureMethod,
       },
@@ -467,10 +434,6 @@ export class BrandVerificationService {
     const ownerUserId = brand.ownerId;
     this.assertCanSubmit(brand);
 
-    // Hard gate: an approved verification is worthless while the store is
-    // unpublished, because the badge also requires `isStoreOpen`. Refuse with
-    // the exact outstanding steps so the client can point the owner straight at
-    // what is left instead of failing vaguely.
     const readiness = await this.getStoreReadiness(brand.id);
     if (!readiness.isReady) {
       throw new BadRequestException({
@@ -746,20 +709,11 @@ export class BrandVerificationService {
     for (const [key, value] of Object.entries(dto)) {
       if (value === undefined) continue;
 
-      // The attempt column is `letterOfConfirmationKey`; the client field is
-      // `letterKey`, and the wizard sends it on EVERY submission. Passing the
-      // client name straight into `brandVerificationAttempt.update` made Prisma
-      // reject the whole call with `Unknown argument 'letterKey'`, so answering
-      // an admin's request for more information always failed. `submit` maps
-      // this name by hand, which is why the first-time path worked and only the
-      // correction path was broken.
       if (key === 'letterKey') {
         patch.letterOfConfirmationKey = value;
         continue;
       }
 
-      // Store the same E.164 form the brand and profile records get, so the
-      // attempt an admin reviews does not disagree with the account.
       if (key === 'ownerPhoneNumber') {
         patch.ownerPhoneNumber = resolvedOwnerPhoneNumber ?? value;
         continue;
@@ -771,18 +725,6 @@ export class BrandVerificationService {
           : value;
     }
 
-    // A resubmission is a NEW attempt, not an edit of the old one.
-    //
-    // This used to `update` the same row in place, so `attemptNumber` never
-    // moved and the admin queue kept reporting "1st submission" for a brand
-    // that had already answered a change request. Worse, the update wiped
-    // `infoRequestedItems`/`infoRequestMessage` off the only row that held
-    // them — so the moment a brand responded, the record of what had been asked
-    // for was destroyed and there was nothing left to audit.
-    //
-    // Appending a row fixes both: the counter advances naturally, and every
-    // submission keeps its own snapshot of what was filed and what had been
-    // requested at the time.
     await this.prisma.$transaction(async (tx) => {
       await this.lockVerificationBrand(tx, brand);
       const latestAttempt = await tx.brandVerificationAttempt.findFirst({
@@ -821,11 +763,7 @@ export class BrandVerificationService {
           submittedAt: now,
           reviewStartedAt: now,
           reviewedAt: null,
-          // Stays with the reviewer who asked, so the work does not fall back
-          // into the unassigned pool the moment the brand cooperates.
           reviewedById: latestAttempt.reviewedById,
-          // The request is answered as of THIS attempt; the previous row keeps
-          // its copy of what was asked, which is what the history reads.
           infoRequestedItems: null,
           infoRequestMessage: null,
         },
@@ -940,8 +878,6 @@ export class BrandVerificationService {
         verificationSubmittedAt: true,
         verificationAttemptNumber: true,
         verificationReviewedById: true,
-        // Lets the queue flag "this brand answered YOUR request" instead of
-        // dropping the row back into the undifferentiated IN_REVIEW pile.
         verificationInfoRequestedAt: true,
         verificationInfoRespondedAt: true,
         owner: {
@@ -964,9 +900,6 @@ export class BrandVerificationService {
       items: results.map((item) => ({
         ...item,
         owner: this.mapOwnerDisplay(item.owner),
-        // Derived once here so every client (and any future one) draws the same
-        // conclusion. True == the brand has replied to an info request and
-        // nobody has acted on the reply yet.
         hasUnreviewedInfoResponse:
           Boolean(item.verificationInfoRespondedAt) &&
           item.verificationStatus === BrandVerificationStatus.IN_REVIEW,
@@ -1229,8 +1162,6 @@ export class BrandVerificationService {
           verificationInfoRequestedAt: now,
           verificationInfoRequestedItems: dto.items as any,
           verificationInfoRequestMessage: dto.generalMessage ?? null,
-          // A new request supersedes the previous reply, so the queue marker
-          // goes back to "waiting on the brand".
           verificationInfoRespondedAt: null,
         },
       });
@@ -1261,9 +1192,6 @@ export class BrandVerificationService {
             verificationStatus:
               BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED,
             items: dto.items,
-            // The admin's note was recorded ONLY on the brand/attempt columns,
-            // which the next request overwrites and a resubmission clears — so
-            // it never survived to be audited. This row is append-only.
             message: dto.generalMessage ?? null,
           },
         },
@@ -1335,15 +1263,6 @@ export class BrandVerificationService {
       );
     }
 
-    /*
-      Approving the DOCUMENTS is not approving the brand.
-
-      Documents prove a brand exists on paper. What remains is the visit: a
-      person goes and looks at the workspace, the packaging and the branding.
-      So a passed review moves the brand to PHYSICAL_PENDING and opens a visit
-      record; `PhysicalVerificationService.decide` is what writes APPROVED,
-      because that is the step that actually verifies anything.
-    */
     const newStatus =
       decision === 'APPROVED'
         ? BrandVerificationStatus.PHYSICAL_PENDING
@@ -1374,7 +1293,6 @@ export class BrandVerificationService {
           verificationStatus: newStatus,
           verificationReviewedAt: now,
           verificationReviewStartedAt: brand.verificationReviewStartedAt ?? now,
-          // The reply has now been acted on, so the queue marker retires.
           verificationInfoRespondedAt: null,
           verificationRejectionReason:
             decision === 'REJECTED'
@@ -1408,13 +1326,6 @@ export class BrandVerificationService {
         },
       });
 
-      /*
-        In the SAME transaction as the status change.
-
-        A brand left in PHYSICAL_PENDING with no visit record has nothing to
-        act on and appears in no queue — it would simply stop, invisibly. The
-        two writes have to stand or fall together.
-      */
       if (decision === 'APPROVED') {
         await this.physicalVerification.openForAttempt(tx, {
           brandId,
@@ -1461,13 +1372,6 @@ export class BrandVerificationService {
 
     const appName = this.emailService.getAppName();
     if (decision === 'APPROVED') {
-      /*
-        "Documents accepted, one step to go" — not "you are verified".
-
-        The approval email is deliberately NOT sent here any more: it announces
-        a verified brand, and at this point nothing has been verified beyond
-        the paperwork. It is sent when the visit passes.
-      */
       await this.notifications.create(
         brand.ownerId,
         NotificationType.VERIFICATION_PHYSICAL_REQUIRED,
@@ -1475,9 +1379,7 @@ export class BrandVerificationService {
           actorId: adminId,
           payload: {
             brandId,
-            // The push greets the brand by name ("Aru <brand> 🎉").
             brandName: brand.name,
-            // Free brands are told they may choose a live video call.
             videoCallAllowed:
               await this.physicalVerification.videoCallAllowed(brandId),
             documentsApprovedAt: now.toISOString(),
@@ -1643,24 +1545,6 @@ export class BrandVerificationService {
     };
   }
 
-  /**
-   * Chronological audit trail of the back-and-forth on one brand's
-   * verification: every information request an admin sent, and every
-   * submission the brand filed in response.
-   *
-   * Reviewers had no way to see this. `requestInfo` OVERWRITES
-   * `infoRequestedItems`/`infoRequestMessage` on the brand and the attempt, and
-   * a resubmission cleared them — so the live record only ever showed the most
-   * recent open request, and showed nothing at all once the brand replied.
-   *
-   * Nothing was actually lost: `requestInfo` has always written an
-   * `AdminAuditLog` row carrying `newState.items`, indexed on
-   * `(targetType, targetId)`. The requests are read back from there, the
-   * responses from the attempt rows (one per submission since resubmission
-   * started appending), and the two are merged into a single timeline. No
-   * separate history table is needed, and the trail is retroactive — requests
-   * made before this endpoint existed still appear.
-   */
   async getInfoRequestHistory(brandId: string, adminId: string) {
     const brand = await this.prisma.brand.findUnique({
       where: { id: brandId }, select: { verificationReviewedById: true },
@@ -1743,12 +1627,9 @@ export class BrandVerificationService {
     const submissionEvents = attempts.map((attempt) => ({
       id: attempt.id,
       kind: 'BRAND_SUBMITTED' as const,
-      // Legacy rows predating the append-on-resubmit change can have a null
-      // `submittedAt`; fall back so they still sort into the timeline.
       at: attempt.submittedAt ?? attempt.createdAt,
       attemptNumber: attempt.attemptNumber,
       status: attempt.status,
-      // What this particular submission was answering, if anything.
       respondedToItems: Array.isArray(attempt.infoRequestedItems)
         ? attempt.infoRequestedItems
         : [],
@@ -1838,20 +1719,6 @@ export class BrandVerificationService {
     };
   }
 
-  /**
-   * Which store-setup steps are still outstanding for this brand.
-   *
-   * Verification and store setup used to be entirely independent, which
-   * produced a dead end nobody could see: a brand could verify with an
-   * unpublished store, get APPROVED, and still show no verified badge — because
-   * `getBrandVerificationTruth` also requires `isStoreOpen`, and
-   * `Brand.isStoreOpen` defaults to false. The admin saw a successful approval,
-   * the brand saw nothing change, and no screen anywhere named the reason.
-   *
-   * Gating submission on store readiness closes that loop: you cannot reach a
-   * state where approval is meaningless. Each entry carries the exact route to
-   * fix it so the client can link straight to the pending step.
-   */
   async getStoreReadiness(brandId: string): Promise<{
     isReady: boolean;
     pending: Array<{ code: string; label: string; href: string }>;
@@ -1907,11 +1774,6 @@ export class BrandVerificationService {
       pending.push({
         code: 'paymentAccount',
         label: 'Add and verify your payout bank account',
-        // These hrefs are rendered as real links by the verification banner, so
-        // they must be routes that EXIST. `/studio/store/payments` and
-        // `/studio/store/hours` were never registered in the web router and fell
-        // through to the catch-all 404 — the "Fix →" affordance next to the
-        // blocking step took the brand to a dead page.
         href: '/settings?tab=billing',
       });
     }
@@ -2189,10 +2051,6 @@ export class BrandVerificationService {
     return Promise.all(
       docConfig.map(async (item) => {
         const meta = fileMap.get(item.s3Key!);
-        // Verification evidence is private, so the PUBLIC signer denies it and
-        // returns null for every document — which is why reviewers saw "No
-        // reviewer preview is available" on all evidence, including the signed
-        // letter. Sign through the verification-review path instead.
         const signedUrl = item.s3Key
           ? (signedUrls.get(item.s3Key) ?? null)
           : null;

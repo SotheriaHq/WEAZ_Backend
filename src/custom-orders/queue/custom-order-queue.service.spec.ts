@@ -636,12 +636,6 @@ describe('paid custom-order intake entitlement', () => {
       ),
     };
   }
-  /*
-    Owner, Nov 2026: a free account takes ONE Active custom order at a time.
-    No paid plan in force (none, past due, cancelled, expired) = the free
-    plan. Intake opens for it; verification, owner status and blocks still
-    decide.
-  */
   it('puts an unsubscribed brand on the free plan: intake open, one Active', async () => {
     const h = setup();
     expect(await h.service.capacity(h.prisma, 'brand', now)).toMatchObject({
@@ -732,11 +726,6 @@ describe('paid custom-order intake entitlement', () => {
       intakeAllowed: true,
     });
   });
-  /*
-    OD-E1 (owner, 3 Dec): an automatic login lockout must not stop custom
-    intake or hold work already in the queue (dispatch, drain, completion
-    release all read safetyAllowed). Admin suspension and deactivation still do.
-  */
   it.each([
     ['an active owner', 'ACTIVE', null, true],
     [

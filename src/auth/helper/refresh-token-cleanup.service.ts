@@ -48,10 +48,6 @@ export class RefreshTokenCleanupService {
         );
       }
 
-      // Identifier lockout rows: kept for the attempt window, or for the
-      // suspension retention period once suspended. Refresh reuse evidence
-      // needs no pruning of its own: it is the session row's generation and
-      // lives exactly as long as the session.
       const identifierLockouts =
         await this.loginLockout.pruneIdentifierLockouts();
       if (identifierLockouts > 0) {

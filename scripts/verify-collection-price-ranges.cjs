@@ -1,4 +1,3 @@
-// Exercises the production aggregate SQL in an isolated schema on loopback PostgreSQL.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -68,7 +67,6 @@ async function main() {
     await client.query('BEGIN'); await refreshCollectionPriceRanges(tx(client), [collection]); await client.query('COMMIT');
     assert.equal((await read(collection)).maxPrice, 999, 'Base price must be used when no positive variants exist');
 
-    // The second refresh must wait for the first lock, then read the committed price.
     await second.connect();
     await second.query(`SET search_path TO "${schema}"`);
     await client.query('BEGIN');

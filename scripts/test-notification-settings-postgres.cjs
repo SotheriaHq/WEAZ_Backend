@@ -1,4 +1,3 @@
-// Executes the real service SQL in a newly created loopback-only database.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { Client } = require('pg');
@@ -37,8 +36,6 @@ async function main() {
     const chartB = Object.create(CustomOrdersService.prototype);
     chartB.prisma = sb.prisma;
     const row = async () => (await read.query('SELECT "notificationSettings" FROM "User" WHERE "_id"=$1', [id])).rows[0].notificationSettings;
-    // Force the second writer to wait on the first row lock. It must merge
-    // against the newly committed row, including sibling keys in the same section.
     for (const [first, second] of [
       [{ social: { threads: false } }, { orders: { placed: false } }],
       [{ push: { sound: false } }, { push: { vibration: false } }],
@@ -63,8 +60,6 @@ async function main() {
     const legacy = await sa.updateSettings(id, { security: { login: true } });
     assert.deepEqual(legacy.security, { login: true, logout: false });
     console.log('PASS changing a legacy sign-in preference preserves effective sign-out choice');
-    // Actual notification and fitting writers sharing the same row must keep
-    // each other's changes, including when the chart writer waits for a lock.
     await a.query('BEGIN');
     await a.query('UPDATE "User" SET "notificationSettings"=$1::jsonb WHERE "_id"=$2', [JSON.stringify({ social: { threads: false } }), id]);
     let chartDone = false;

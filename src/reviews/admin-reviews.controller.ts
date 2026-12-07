@@ -26,10 +26,6 @@ import { queryLimit } from '../common/utils/query-pagination';
 export class AdminReviewsController {
   constructor(private readonly reviewsService: ReviewsService) {}
 
-  /**
-   * GET /admin/reviews
-   * Admin review list with optional status filter.
-   */
   @Get()
   @RequirePermissions(ADMIN_PERMISSIONS.MODERATION_READ)
   async getReviews(
@@ -44,10 +40,6 @@ export class AdminReviewsController {
     });
   }
 
-  /**
-   * GET /admin/reviews/lifecycle
-   * Admin lifecycle review list with moderation-oriented filters.
-   */
   @Get('lifecycle')
   @RequirePermissions(ADMIN_PERMISSIONS.MODERATION_READ)
   async getLifecycleReviews(
@@ -72,30 +64,18 @@ export class AdminReviewsController {
     });
   }
 
-  /**
-   * GET /admin/reviews/analytics
-   * Admin lifecycle review analytics.
-   */
   @Get('analytics')
   @RequirePermissions(ADMIN_PERMISSIONS.MODERATION_READ)
   async getReviewAnalytics() {
     return this.reviewsService.adminGetReviewAnalytics();
   }
 
-  /**
-   * GET /admin/reviews/lifecycle/:reviewId
-   * Admin lifecycle review detail.
-   */
   @Get('lifecycle/:reviewId')
   @RequirePermissions(ADMIN_PERMISSIONS.MODERATION_READ)
   async getLifecycleReview(@Param('reviewId') reviewId: string) {
     return this.reviewsService.adminGetLifecycleReview(reviewId);
   }
 
-  /**
-   * GET /admin/reviews/reports
-   * Admin report queue.
-   */
   @Get('reports')
   @RequirePermissions(ADMIN_PERMISSIONS.MODERATION_READ)
   async getReports(
@@ -108,10 +88,6 @@ export class AdminReviewsController {
     });
   }
 
-  /**
-   * PATCH /admin/reviews/:reviewId/moderation
-   * Admin moderates a review (keep/hide/restore/delete).
-   */
   @Patch(':reviewId/moderation')
   @RequirePermissions(ADMIN_PERMISSIONS.MODERATION_WRITE)
   async moderateReview(

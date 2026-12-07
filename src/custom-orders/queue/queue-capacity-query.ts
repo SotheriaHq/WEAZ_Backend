@@ -34,7 +34,6 @@ type Row = CapacityBrand & {
   deltaActive: number | null;
 };
 
-/** One fresh capacity projection; callers retain the brand lock for mutations. */
 export async function loadQueueCapacityContext(
   db: Pick<Prisma.TransactionClient, '$queryRaw'>,
   brandId: string,

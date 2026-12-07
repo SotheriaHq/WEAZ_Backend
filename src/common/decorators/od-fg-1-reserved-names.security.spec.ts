@@ -14,10 +14,6 @@ import {
   isReservedName,
 } from './is-not-reserved-name.decorator';
 
-/**
- * OD-FG-1 (owner decision, 3 December 2026): user-chosen brand names,
- * usernames and store names may not pose as the platform.
- */
 describe('OD-FG-1: reserved platform names', () => {
   const RESERVED = [
     'ARU',
@@ -94,7 +90,6 @@ describe('OD-FG-1: reserved platform names', () => {
     beforeEach(() => prisma.user.findUnique.mockClear());
 
     it('never derives a reserved username from a truncated brand name', async () => {
-      // "thearuofficialstore" truncates to the reserved "thearuofficial".
       await expect(
         helper.generateUsernameFromBrand('The Aru Official Store'),
       ).resolves.toBe('brand');
@@ -107,7 +102,6 @@ describe('OD-FG-1: reserved platform names', () => {
     });
 
     it('never derives a reserved username from a person name', async () => {
-      // first initial + last name: "w" + "iezsupport" = "wiezsupport".
       await expect(
         helper.generateUniqueUsername('Wale', 'Iez Support'),
       ).resolves.toBe('user');

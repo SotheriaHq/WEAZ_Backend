@@ -20,7 +20,6 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
     } }, $transaction: (...args) => prisma.$transaction(...args) };
     const service = new TokenService(tokenService.jwtService, proxy, tokenService.configService);
     const res = response(); const pending = service.refreshToken(owner.tokens.refreshToken, request, res);
-    // Attach a handler before the barrier is released; assertions below inspect the final outcome.
     const outcome = pending.then(value => ({ value }), error => ({ error }));
     await read.promise;
     return { release: release.resolve, outcome, res };

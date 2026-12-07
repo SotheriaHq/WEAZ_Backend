@@ -136,7 +136,6 @@ describe('verifySentrySignature', () => {
 });
 
 describe('verifySentrySignature with Sentry-style (Python json.dumps) bodies', () => {
-  // Sentry sends `{"a": 1, "b": [1, 2]}` — spaces after separators.
   const pythonBody =
     '{"action": "triggered", "data": {"event": {"level": "error", "tags": [["a", "b"]]}}}';
   const signature = createHmac('sha256', SECRET)

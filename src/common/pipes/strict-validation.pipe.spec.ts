@@ -49,7 +49,6 @@ class BodyDto {
   @MaxLength(40)
   label?: string;
 
-  // Pattern used across the codebase: reads the already-converted value.
   @IsOptional()
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
@@ -309,7 +308,6 @@ describe('global strict validation (production pipe configuration)', () => {
       (await request(server).get('/probe/primitive?q=a&q=b').expect(200)).body
         .q,
     ).toBe('a,b');
-    // Express 5's simple query parser has no bracket objects: the key stays literal.
     expect(
       (await request(server).get('/probe/primitive?q[a]=1').expect(200)).body.q,
     ).toBeNull();

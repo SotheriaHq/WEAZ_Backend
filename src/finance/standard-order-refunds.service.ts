@@ -58,13 +58,6 @@ type RefundWithCapture = StandardOrderRefund & {
   buyerId: string | null;
 };
 
-/**
- * The canonical standard-order refund. A request reserves the order's own
- * share of its capture inside the business transaction and never calls a
- * provider; a worker submits it outside every lock, records the provider's
- * refund id, and settles money, escrow and the order together only when the
- * provider confirms. An uncertain submission is looked up, never resent.
- */
 @Injectable()
 export class StandardOrderRefundsService {
   private readonly logger = new Logger(StandardOrderRefundsService.name);
@@ -78,11 +71,6 @@ export class StandardOrderRefundsService {
     @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
-  /**
-   * Reserve a full refund of one paid standard order. Idempotent per order:
-   * a buyer, an admin, the SLA job and a product deletion asking at once all
-   * converge on one refund. Lock order: capture → order → hold → brand → ledger.
-   */
   async requestInTransaction(
     tx: Tx,
     params: {
@@ -217,7 +205,6 @@ export class StandardOrderRefundsService {
     return updated;
   }
 
-  /** Worker loop: submit due requests, poll provider-accepted refunds, notify. */
   @Cron(CronExpression.EVERY_MINUTE)
   async tick() {
     if (this.running) return;
@@ -265,7 +252,6 @@ export class StandardOrderRefundsService {
     return { processed, stale: stale.length };
   }
 
-  /** Claim with a fresh lease token; only the token holder may record the outcome. */
   private async submit(id: string): Promise<boolean> {
     const leaseToken = randomUUID();
     const claimed = await claimStandardRefundSubmission(
@@ -337,10 +323,6 @@ export class StandardOrderRefundsService {
     }
   }
 
-  /**
-   * The provider may have created a refund. Look for it by the note we sent;
-   * link it when exactly one matching refund exists, otherwise ask a person.
-   */
   private async resolveUncertain(
     id: string,
     leaseToken: string | null,
@@ -405,7 +387,6 @@ export class StandardOrderRefundsService {
       }
       return this.apply(row, refund, owner);
     } catch {
-      // Repeating a status lookup is safe. Repeating a refund creation is not.
       await this.withOwnedLease(id, owner, ['PROCESSING'], async (tx) => {
         await scheduleStandardRefundRetry(
           tx,
@@ -420,7 +401,6 @@ export class StandardOrderRefundsService {
     }
   }
 
-  /** Caller has verified the signature. Returns true when the event was ours. */
   async handleWebhook(
     gateway: RefundGateway,
     payload: unknown,
@@ -450,12 +430,10 @@ export class StandardOrderRefundsService {
             take: BATCH,
           })
         : [];
-    // A webhook is a hint: each stored refund is re-read from the provider.
     for (const row of rows) await this.poll(row.id);
     return rows.length > 0;
   }
 
-  /** Admin authorization belongs to the caller. A provider id never bypasses verification. */
   async reconcile(refundId: string, providerRefundId: string, actorId: string) {
     if (!/^[A-Za-z0-9_:-]{1,120}$/.test(providerRefundId))
       throw new ConflictException('REFUND_PROVIDER_ID_INVALID');
@@ -584,10 +562,6 @@ export class StandardOrderRefundsService {
     });
   }
 
-  /**
-   * The provider confirmed the refund. Money, escrow and order change together.
-   * Lock order: capture → order → hold → refund row → brand → ledger.
-   */
   private async complete(
     id: string,
     providerStatus: string,
@@ -623,7 +597,6 @@ export class StandardOrderRefundsService {
           lastError: null,
         },
       });
-      // A full refund: the order leaves paid-customer counts exactly here, once.
       await tx.order.updateMany({
         where: {
           id: current.orderId,
@@ -707,7 +680,6 @@ export class StandardOrderRefundsService {
     });
   }
 
-  /** Local development and tests only, and only when explicitly enabled. */
   private async simulate(row: RefundWithCapture, leaseToken: string) {
     if (
       !['development', 'test'].includes(process.env.NODE_ENV ?? '') ||
@@ -731,7 +703,6 @@ export class StandardOrderRefundsService {
     return this.complete(row.id, 'SIMULATED_PROCESSED', true, leaseToken);
   }
 
-  /** Check ownership with a new database-clock statement after a real row-lock wait. */
   private async lockParents(tx: Tx, id: string) {
     const head = await tx.standardOrderRefund.findUniqueOrThrow({
       where: { id },
@@ -800,7 +771,6 @@ export class StandardOrderRefundsService {
     );
   }
 
-  /** A late provider result is evidence, never permission to clear another claim. */
   private async recordLateProviderResult(
     id: string,
     providerRefundId: string,
@@ -875,7 +845,6 @@ export class StandardOrderRefundsService {
     );
   }
 
-  /** Tell shoppers about committed settlements, after commit, once per refund. */
   async notifySettled() {
     if (!this.notifications) return 0;
     const rows = await this.prisma.standardOrderRefund.findMany({
@@ -921,7 +890,6 @@ export class StandardOrderRefundsService {
     return sent;
   }
 
-  /** Shopper-facing wording while a refund is not yet confirmed by the provider. */
   static pendingMessage(currency: string, amount: Prisma.Decimal) {
     return `Your refund of ${currency} ${amount.toFixed(2)} has been requested and is being processed with the payment provider. We will tell you when it completes.`;
   }
@@ -934,8 +902,6 @@ export class StandardOrderRefundsService {
     return `ARU standard refund ${row.id}`;
   }
 
-  /** The note refunds carried before the ARU rename. Reconciliation must
-   * still find a refund submitted under it, or it could be submitted twice. */
   private legacyNote(row: { id: string }) {
     return `WIEZ standard refund ${row.id}`;
   }

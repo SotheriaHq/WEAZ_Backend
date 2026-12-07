@@ -1,24 +1,9 @@
 import type { IncomingHttpHeaders } from 'http';
 
-/**
- * One set of response security headers for everything the API answers.
- *
- * The Express middleware in `main.ts` only sees requests that reach Express.
- * Socket.IO's transport (Engine.IO) answers `/socket.io/` on the raw HTTP
- * server before Express runs, so those responses went out with none of these
- * headers — the ZAP scan of SIT flagged them for clickjacking, MIME sniffing,
- * HSTS and CSP. `EventsGateway` now applies the same set through Engine.IO's
- * `headers` hook, so both paths come from this one list.
- */
 
 export const STRICT_TRANSPORT_SECURITY =
   'max-age=31536000; includeSubDomains; preload';
 
-/**
- * The transport serves no documents, so nothing may load or frame it. Kept off
- * the Express routes on purpose: those include the Swagger page, which needs
- * scripts and styles.
- */
 export const REALTIME_CONTENT_SECURITY_POLICY =
   "default-src 'none'; frame-ancestors 'none'";
 
@@ -32,20 +17,10 @@ const BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
 
 type RequestLike = {
   headers: IncomingHttpHeaders;
-  /** Express sets this (honouring `trust proxy`); a raw Node request does not. */
   secure?: boolean;
-  /** A `tls.TLSSocket` carries `encrypted: true`; a plain `net.Socket` has no such field. */
   socket?: unknown;
 };
 
-/**
- * True when the client reached us over HTTPS: directly over TLS, or through
- * the TLS-terminating proxy in front of the API (`X-Forwarded-Proto`).
- *
- * The forwarded header is read even without `trust proxy`, as the existing
- * HSTS middleware already did. A forged value can only make the response
- * stricter (HSTS, Secure cookies), never weaker.
- */
 export function isHttpsRequest(req: RequestLike | null | undefined): boolean {
   if (!req) return false;
   if (req.secure === true) return true;
@@ -75,7 +50,6 @@ export function securityHeadersFor(
   return headers;
 }
 
-/** Engine.IO's `headers` event hands over a mutable header map. */
 export function applyRealtimeSecurityHeaders(
   headers: Record<string, unknown>,
   req: RequestLike | null | undefined,

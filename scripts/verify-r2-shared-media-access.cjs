@@ -1,5 +1,3 @@
-// Run: node scripts/verify-r2-shared-media-access.cjs (loopback DATABASE_URL with CREATEDB).
-// Extracts current authorization methods and canonical role defaults; application data is never queried or mutated.
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');

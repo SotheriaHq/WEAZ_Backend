@@ -92,8 +92,6 @@ module.exports = async ({ prisma, makeUser, access, config, record }) => {
     const critical = { actor: coOwner.actor, policy: { scope: 'BRAND_OWNER', brandId: brand.brandId, sensitivity: 'CRITICAL_CHANGE', action: 'brand.billing.change' },
       method: 'POST', path: '/fixture/critical', route: '/fixture/critical', body: {}, requiredAdminPermissions: [],
       requestId: randomUUID(), operationDigest: 'already-admitted-fixture' };
-    // Completion deliberately has no reusable proof: admission/execution has
-    // already consumed it. No challenge row may be minted after a command.
     const beforeChallenges = await prisma.securityStepUpChallenge.count();
     await access.revalidateCommand(critical);
     assert.equal(await prisma.securityStepUpChallenge.count(), beforeChallenges);

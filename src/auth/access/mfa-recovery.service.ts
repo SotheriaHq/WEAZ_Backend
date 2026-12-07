@@ -114,7 +114,6 @@ export class MfaRecoveryService {
       if (!openStates.some(state => state === request.status)) throw new ConflictException('This recovery request has already ended.');
       await tx.securityMfaRecoveryRequest.update({ where: { id }, data: reason === null ? { status: 'CANCELLED' } : {
         reason, publicMessage: null, status: 'PENDING_REVIEW', revision: { increment: 1 }, approvedUntil: null } });
-      // An old pending setup or email proof cannot outlive a cancellation/revision.
       await tx.securityFactor.deleteMany({ where: { userId: actor.id, recoveryRequestId: id, verifiedAt: null } });
       await this.notice(tx, actor.id, `${id}:${request.revision}:${reason === null ? 'cancelled' : 'information'}`,
         reason === null ? 'Your recovery request was cancelled. Your existing verification methods remain active.' : 'Your recovery information was updated. Both approvals must be collected again.');

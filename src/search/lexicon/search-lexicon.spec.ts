@@ -78,7 +78,6 @@ describe('search lexicon text', () => {
     expect(boundedEditDistance('agbada', 'agbda', 1)).toBe(1);
     expect(boundedEditDistance('agbada', 'xyz', 1)).toBe(2);
     expect(lexiconSimilarity('agbda', 'agbada')).toBeGreaterThanOrEqual(0.8);
-    // Short words are never fuzzy-matched by edit distance.
     expect(lexiconSimilarity('red', 'rod')).toBeLessThan(0.5);
   });
 });

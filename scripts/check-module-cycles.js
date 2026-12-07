@@ -1,59 +1,11 @@
 #!/usr/bin/env node
-/**
- * Fails the build when a NestJS module cycle is left WITHOUT `forwardRef`.
- *
- * ## The failure this exists to prevent
- *
- * Between 2026-08-15 and 2026-08-24 the SIT worker restarted 74,771 times with:
- *
- *   Error: Cannot access 'StoreModule' before initialization
- *       at .../dist/categories/categories.module.js:19
- *       at .../dist/collections/collections.module.js:49
- *
- * The cycle was StoreModule -> CategoriesModule -> CollectionsModule ->
- * StoreModule. `collections.module.ts` named `StoreModule` DIRECTLY in its
- * `imports` array, which is evaluated the moment the module file is required.
- * In a cycle one of those files is always still mid-evaluation, so its `class`
- * binding is in the temporal dead zone and reading it throws.
- *
- * Nothing caught it because it is not a type error and not a lint error — the
- * code is perfectly valid TypeScript. It is an *evaluation-order* bug, and
- * whether it throws depends on which entry point loads the graph first. The API
- * reached CollectionsModule first and survived; `worker.ts` reached it the other
- * way round and died on every boot for nine days.
- *
- * `forwardRef(() => StoreModule)` fixes it by deferring the read until Nest
- * resolves the graph, long after every module file has finished evaluating.
- *
- * ## What this checks
- *
- * Every `@Module({ imports: [...] })` in `src/**\/*.module.ts` is parsed for the
- * modules it names. Cycles in that graph are located, and EVERY bare (not
- * `forwardRef`-wrapped) edge inside a cycle is reported.
- *
- * "One forwardRef somewhere in the ring is enough" is NOT the rule, and
- * believing it is what let this bug ship: on 2026-08-15 the ring
- * StoreModule -> CategoriesModule -> CollectionsModule -> StoreModule already
- * had a `forwardRef` on the Categories -> Collections edge, and the worker still
- * died — because the edge that throws is whichever bare one happens to close the
- * require chain, and which one that is depends on the entry point. `main.ts` and
- * `worker.ts` root the graph differently, so an edge that is safe in the API can
- * be fatal in the worker. Nothing static can tell them apart, so every bare edge
- * in a ring is treated as a latent failure.
- *
- * Deliberately a text scan and not a TypeScript program: it has to run in a
- * second, with no dependencies, so it can sit in front of every build.
- */
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Overridable so the guard itself can be tested against fixture trees; defaults
-// to this repo's src/ for every real invocation.
 const SRC = process.argv[2]
   ? path.resolve(process.argv[2])
   : path.join(__dirname, '..', 'src');
 
-/** All `*.module.ts` files under src/. */
 function moduleFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -63,13 +15,6 @@ function moduleFiles(dir, out = []) {
   return out;
 }
 
-/**
- * One named array of the file's `@Module({...})` decorator — `imports` or
- * `providers`.
- *
- * Found by brace-matching from `@Module(` rather than by regex, because the
- * decorator spans many lines and contains nested arrays and objects.
- */
 function moduleArrayBlock(source, key) {
   const start = source.indexOf('@Module(');
   if (start === -1) return null;
@@ -108,7 +53,6 @@ function moduleArrayBlock(source, key) {
   return null;
 }
 
-/** Strip comments so a commented-out import is not counted as an edge. */
 function stripComments(source) {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
@@ -117,7 +61,6 @@ function stripComments(source) {
 
 const files = moduleFiles(SRC);
 
-/** class name -> { file, edges: Map<importedClass, deferred:boolean> } */
 const graph = new Map();
 
 for (const file of files) {
@@ -132,11 +75,9 @@ for (const file of files) {
   const edges = new Map();
 
   if (block) {
-    // `forwardRef(() => X)` — the deferred form.
     for (const m of block.matchAll(/forwardRef\s*\(\s*\(\s*\)\s*=>\s*(\w+)/g)) {
       edges.set(m[1], true);
     }
-    // Bare `X` or `X.forRoot(...)`/`X.register(...)` — evaluated immediately.
     for (const m of block.matchAll(/(^|[,[\s])([A-Z]\w*Module)\b/g)) {
       if (!edges.has(m[2])) edges.set(m[2], false);
     }
@@ -150,12 +91,6 @@ for (const file of files) {
   });
 }
 
-/**
- * Every elementary cycle, via DFS over the current path.
- *
- * Deduplicated by rotating each cycle to start at its alphabetically smallest
- * member, so A->B->A and B->A->B are reported once.
- */
 const cycles = new Map();
 
 function walk(node, pathSoFar, seen) {
@@ -182,7 +117,6 @@ function walk(node, pathSoFar, seen) {
 
 for (const node of graph.keys()) walk(node, [node], new Set([node]));
 
-/** Every bare edge that sits inside a ring. Keyed so one edge reports once. */
 const offenders = new Map();
 for (const ring of cycles.values()) {
   for (let i = 0; i < ring.length; i += 1) {
@@ -196,19 +130,6 @@ for (const ring of cycles.values()) {
   }
 }
 
-/**
- * Second rule: `PrismaService` may only be declared in `prisma.module.ts`.
- *
- * `PrismaModule` is `@Global` and exports it, but a module that ALSO lists
- * `PrismaService` in its own `providers` gets a module-local instance that
- * shadows the global one — and every `PrismaClient` opens its own connection
- * pool. Twelve modules had done exactly that. Measured on SIT at ~50 rps,
- * Postgres backends climbed from 6 to 48 on a host where memory is the binding
- * constraint.
- *
- * It reads like a harmless import and there is no runtime warning, which is why
- * it needs a check rather than a convention.
- */
 const duplicatePrisma = [];
 for (const [name, entry] of graph) {
   if (entry.basename === 'prisma.module.ts') continue;

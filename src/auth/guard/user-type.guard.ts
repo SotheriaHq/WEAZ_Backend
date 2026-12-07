@@ -14,7 +14,6 @@ export class UserTypeGuard implements CanActivate {
     const req = context.switchToHttp().getRequest();
     const user = req.user;
     if (!user) return false;
-    // If token doesn't include 'type' allow (backwards compatibility)
     if (!user.type) return true;
     if (user.type === this.requiredType) return true;
     throw new BadRequestException(

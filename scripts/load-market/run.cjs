@@ -1,15 +1,3 @@
-// WP14 performance verification (Performance §7). Builds the representative
-// dataset in a disposable loopback database from the real migrations, times
-// the feature jobs, then drives each Market read statement with concurrent
-// virtual users and reports p50/p95 against the SLO table.
-//
-// Scope: database statements only, exactly as the services build them. HTTP,
-// Nest and JSON serialisation sit on top and are not measured here; an
-// operation passes only if its database p95 alone fits inside the endpoint SLO.
-//
-//   node scripts/load-market/run.cjs
-//   env: LOAD_PRODUCTS=10000 LOAD_USERS=20000 LOAD_EVENTS=1000000
-//        LOAD_VUS=20 LOAD_SECONDS=20 LOAD_REPORT_ONLY=1 (never fail)
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -42,7 +30,6 @@ const EVENTS = int('LOAD_EVENTS', 1_000_000);
 const VUS = int('LOAD_VUS', 20);
 const SECONDS = int('LOAD_SECONDS', 20);
 
-/** Endpoint p95 ceilings in ms (Performance §7); the DB share must fit inside. */
 const SLO = {
   catalog_newest: 250,
   catalog_price: 250,
@@ -59,10 +46,6 @@ function percentile(sorted, p) {
   return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
 }
 
-// Statements marked with marketPlan() are named prepared statements in
-// production (market-read-prisma.service.ts), so their plans are reused per
-// connection. Sending them unnamed would re-plan every call and measure a path
-// production never takes.
 const planNames = createMarketPlanNames();
 const send = (pool, sql) => {
   const name = planNames({ sql: sql.text });
@@ -168,9 +151,6 @@ async function main() {
        FROM generate_series(1,$1::int) g`,
       [USERS],
     );
-    // Power-law product popularity over 28 days; outcome mix follows a funnel.
-    // Users and products are numbered once and joined by a random number:
-    // subscripting a 20k-element array detoasts the whole array on every row.
     await db.query(`CREATE TEMP TABLE load_users AS SELECT row_number() OVER (ORDER BY "_id")::int AS n, "_id" FROM "User";
       CREATE TEMP TABLE load_products AS SELECT row_number() OVER (ORDER BY "_id")::int AS n, "_id"
         FROM "Product" WHERE "marketEligibleBase";
@@ -217,7 +197,6 @@ async function main() {
     assert(epoch, 'A READY feature epoch exists');
 
     pool = new Pool({ connectionString: withUtcDatabaseUrl(target.toString()), max: VUS });
-    // Production market reads run with jit=off (marketReadSetupSql).
     pool.on('connect', (client) => client.query("SET statement_timeout='30s'; SET jit=off"));
     const now = new Date();
     const [{ brand }] = await query(`SELECT "brandId"::text AS brand FROM "Product" WHERE "marketEligibleBase" GROUP BY 1 ORDER BY count(*) DESC LIMIT 1`);
@@ -238,8 +217,6 @@ async function main() {
         fixedFilterLayers: [{}],
         filters: {},
         asOf: now,
-        // Production requests popular/trending only with a READY epoch
-        // (pipelineUnavailableReason), so the measured batch carries it too.
         epoch: { id: epoch.id },
         limit: 61,
         suppressionMode: 'public_pool',
@@ -259,8 +236,6 @@ async function main() {
     await run('catalog_filtered', () => marketNewestPageSql({ filters: filtered, now, limit: 25 }));
     await run('catalog_count', () =>
       marketSnapshotPageSql({ epochId: epoch.id, sort: 'popular', filters: {}, now, limit: 25, countOnly: true }));
-    // Same statement shape as MarketFacetsService: each facet query is
-    // aggregated into one row per group before the UNION ALL.
     await run('facets_miss', () =>
       marketFacetStatementSql(
         { now },
@@ -269,10 +244,6 @@ async function main() {
             Prisma.sql`SELECT ${index}::int AS "group",COALESCE(jsonb_agg(to_jsonb(facet_row)),'[]'::jsonb) AS rows FROM (${query}) facet_row`,
         ),
       ));
-    // Unfiltered home sources are marked 'page-sources' exactly as
-    // market-pipeline.database.ts does, so they reuse a prepared plan.
-    // Concurrent cold misses share one statement through the same stampede
-    // guard captureMarketPipelinePage uses for public-pool HOME batches.
     const homeKey = publicPipelineBatchKey(sources);
     await run('home_sources_miss', () => marketPlan('page-sources', pipelineBatchSourcesSql(sources, {})),
       (sql) => sharePublicPipelineBatch(homeKey, () => send(pool, sql).then((result) => result.rows)));
@@ -302,7 +273,6 @@ async function main() {
       if (connected) await db.end();
     } finally {
       if (created && process.env.LOAD_KEEP_DB === '1') {
-        // For profiling a query against the fixture; drop it by hand afterwards.
         console.log(`KEPT disposable database ${name}`);
       } else if (created) {
         assert.equal(target.pathname, '/' + name);

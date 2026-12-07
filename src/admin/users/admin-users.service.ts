@@ -59,10 +59,6 @@ export class AdminUsersService {
     private readonly emailService: EmailService,
   ) {}
 
-  /**
-   * Create a new admin account. SuperAdmin only.
-   * Generates a temporary password that must be reset on first login.
-   */
   async createAdmin(
     dto: {
       email: string;
@@ -84,7 +80,6 @@ export class AdminUsersService {
     const targetRole =
       dto.role === Role.SuperAdmin ? Role.SuperAdmin : Role.Admin;
 
-    // Generate temporary password
     const tempPassword = randomBytes(16).toString('base64url');
     const hashedPassword =
       await this.passwordService.hashPassword(tempPassword);
@@ -125,11 +120,6 @@ export class AdminUsersService {
         },
       });
 
-      // A new Admin starts with the read-only baseline (see
-      // BASELINE_ADMIN_PERMISSIONS) so the console is never an empty screen on
-      // first sign-in; every capability beyond it is granted explicitly by a
-      // SuperAdmin. SuperAdmin targets are seeded nothing — the permission guard
-      // bypasses them entirely, and grants on that role would be dead rows.
       const seededPermissions =
         targetRole === Role.Admin ? BASELINE_ADMIN_PERMISSIONS : [];
       if (seededPermissions.length > 0) {
@@ -163,7 +153,6 @@ export class AdminUsersService {
       return created;
     });
 
-    // Send admin account creation email with temporary password
     const loginUrl = `${resolveWebAppBaseUrl()}/admin/login`;
     const creationEmail = emailTemplates.adminAccountCreatedEmail(
       dto.email,
@@ -188,10 +177,6 @@ export class AdminUsersService {
     };
   }
 
-  /**
-   * Update user role. SuperAdmin only.
-   * Includes last-SuperAdmin protection.
-   */
   async updateRole(
     targetUserId: string,
     newRole: Role,
@@ -204,7 +189,6 @@ export class AdminUsersService {
     });
     if (!target) throw new NotFoundException('User not found');
 
-    // Prevent demoting last SuperAdmin
     if (target.role === Role.SuperAdmin && newRole !== Role.SuperAdmin) {
       const superAdminCount = await this.prisma.user.count({
         where: { role: Role.SuperAdmin, status: UserStatus.ACTIVE },
@@ -228,9 +212,7 @@ export class AdminUsersService {
         select: { id: true, role: true, email: true },
       });
 
-      // If promoted to Admin, permissions remain explicit (no auto-grants).
 
-      // If demoted from Admin, revoke all permissions
       if (
         previousRole === Role.Admin &&
         (newRole === Role.User || newRole === Role.SuperAdmin)
@@ -257,15 +239,11 @@ export class AdminUsersService {
       return user;
     });
 
-    // Revoke all refresh tokens to force re-auth with new permissions
     await this.tokenService.revokeAllRefreshTokens(targetUserId);
 
     return updated;
   }
 
-  /**
-   * Update permissions for an Admin user. SuperAdmin only.
-   */
   async updatePermissions(
     targetUserId: string,
     permissions: string[],
@@ -312,12 +290,10 @@ export class AdminUsersService {
     const currentCodes = currentGrants.map((g) => g.permissionCode);
 
     await withSecurityTransaction(this.prisma, async (tx) => {
-      // Remove all current grants
       await tx.adminPermissionGrant.deleteMany({
         where: { userId: targetUserId },
       });
 
-      // Insert new grants
       if (normalizedPermissions.length > 0) {
         await tx.adminPermissionGrant.createMany({
           data: normalizedPermissions.map((code) => ({
@@ -349,7 +325,6 @@ export class AdminUsersService {
       });
     });
 
-    // Revoke refresh tokens to force re-auth with new permissions
     await this.tokenService.revokeAllRefreshTokens(targetUserId);
 
     return {
@@ -358,9 +333,6 @@ export class AdminUsersService {
     };
   }
 
-  /**
-   * Update user status (activate/suspend/deactivate).
-   */
   async updateStatus(
     targetUserId: string,
     newStatus: UserStatus,
@@ -375,10 +347,8 @@ export class AdminUsersService {
     });
     if (!target) throw new NotFoundException('User not found');
 
-    // Validate transition per state machine
     this.validateStatusTransition(target.status, newStatus, actorRole);
 
-    // Non-SuperAdmin cannot change admin account status
     if (
       actorRole !== Role.SuperAdmin &&
       (target.role === Role.Admin || target.role === Role.SuperAdmin)
@@ -388,7 +358,6 @@ export class AdminUsersService {
       );
     }
 
-    // Prevent self-deactivation of last SuperAdmin
     if (target.role === Role.SuperAdmin && newStatus !== UserStatus.ACTIVE) {
       const count = await this.prisma.user.count({
         where: { role: Role.SuperAdmin, status: UserStatus.ACTIVE },
@@ -446,12 +415,10 @@ export class AdminUsersService {
       return user;
     });
 
-    // If suspended or deactivated, revoke all tokens
     if (newStatus !== UserStatus.ACTIVE) {
       await this.tokenService.revokeAllRefreshTokens(targetUserId);
     }
 
-    // Send status change email notification
     if (updated.email) {
       const appName = this.emailService.getAppName();
       if (newStatus === UserStatus.SUSPENDED) {
@@ -482,9 +449,6 @@ export class AdminUsersService {
     return mapAdminUserDisplay(updated);
   }
 
-  /**
-   * Force password reset for an admin user.
-   */
   async forcePasswordReset(
     targetUserId: string,
     actorId: string,
@@ -619,9 +583,6 @@ export class AdminUsersService {
     };
   }
 
-  /**
-   * List users with cursor-based pagination and filters.
-   */
   async list(params: {
     cursor?: string;
     limit?: number;
@@ -641,8 +602,6 @@ export class AdminUsersService {
     }
     if (params.role) where.role = params.role;
     if (params.status) where.status = params.status;
-    // Account type filter (REGULAR buyers vs BRAND accounts) — lets the unified
-    // admin Users console separate the Shoppers tab from the Brands tab.
     if (params.type) {
       const normalizedType = String(params.type).toUpperCase();
       if (normalizedType === 'REGULAR' || normalizedType === 'BRAND') {
@@ -690,9 +649,6 @@ export class AdminUsersService {
     };
   }
 
-  /**
-   * Get a single user by ID.
-   */
   async getById(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -849,7 +805,6 @@ export class AdminUsersService {
       };
     }
 
-    // APPROVE path
     if (request.user.role !== Role.User && actorRole !== Role.SuperAdmin) {
       throw new ForbiddenException(
         'Only SuperAdmin can reactivate admin/superadmin accounts',
@@ -914,7 +869,6 @@ export class AdminUsersService {
 
     await this.tokenService.revokeAllRefreshTokens(request.user.id);
 
-    // Notify user their account has been reactivated
     if (request.user.email) {
       const requestUser = mapAdminUserDisplay(request.user);
       const mail = emailTemplates.accountReactivatedEmail(
@@ -952,7 +906,6 @@ export class AdminUsersService {
       );
     }
 
-    // Deactivated → Active requires SuperAdmin
     if (from === UserStatus.DEACTIVATED && to === UserStatus.ACTIVE) {
       if (actorRole !== Role.SuperAdmin) {
         throw new ForbiddenException(
@@ -962,7 +915,6 @@ export class AdminUsersService {
     }
   }
 
-  // ── GDPR ── Data Export ──
   private getSeededDeletableEmails(): Set<string> {
     const configured = [
       process.env.SYSTEM_ADMIN_EMAIL,
@@ -1232,7 +1184,6 @@ export class AdminUsersService {
       }),
     );
 
-    // Strip sensitive fields
     const { password, refreshTokens, authVersion, ...safeUser } = user as any;
     void password;
     void refreshTokens;
@@ -1249,7 +1200,6 @@ export class AdminUsersService {
     };
   }
 
-  // ── GDPR ── Data Wipe ──
   async dataWipe(userId: string, actorId: string, req: Request) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -1258,7 +1208,6 @@ export class AdminUsersService {
 
     if (!user) throw new NotFoundException('User not found');
 
-    // Audit BEFORE deletion
     await withSecurityWrite(this.prisma, async (tx) =>
       (tx as any).adminAuditLog.create({
         data: {
@@ -1289,7 +1238,6 @@ export class AdminUsersService {
     };
 
     await withSecurityTransaction(this.prisma, async (tx) => {
-      // Delete related entities
       const orders = await tx.order.deleteMany({ where: { buyerId: userId } });
       counts.orders = orders.count;
 
@@ -1392,7 +1340,6 @@ export class AdminUsersService {
       });
       counts.threadBuyerSlotsCleared = threadBuyerSlotsCleared.count;
 
-      // Anonymize user record
       await tx.user.update({
         where: { id: userId },
         data: {

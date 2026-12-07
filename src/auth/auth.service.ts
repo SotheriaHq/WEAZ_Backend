@@ -103,10 +103,8 @@ const RESET_REQUEST_SUPPRESSION_MS = 2 * 60 * 1000;
 const EMAIL_LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
 const PASSWORD_SETUP_TOKEN_TTL_MS = 15 * 60 * 1000;
 const EMAIL_LOGIN_CODE_MAX_ATTEMPTS = 5;
-/** Per-account issuance budget for public email login codes (mirrors the route's per-IP 3/15 min). */
 const EMAIL_LOGIN_CODE_ISSUE_LIMIT = 3;
 const EMAIL_LOGIN_CODE_ISSUE_WINDOW_MS = 15 * 60 * 1000;
-/** Email-change confirmation token: 64 hex characters, a dot, the bound authVersion. */
 const EMAIL_CHANGE_TOKEN_PATTERN = /^[a-f0-9]{64}\.(\d{1,10})$/;
 const INVISIBLE_AUTH_SPACING_REGEX =
   /[\u00A0\u1680\u180E\u2000-\u200D\u202F\u205F\u2060\u3000\uFEFF]/g;
@@ -491,11 +489,6 @@ export class AuthService {
     return fallbackIp ? `IP ${fallbackIp}` : 'Unknown location';
   }
 
-  /**
-   * Second signup notification: "verify your email". In-app + push only: the
-   * verification email itself was just sent, so email is suppressed here, and
-   * the code is never included (pushes are readable on the lock screen).
-   */
   private async queueVerifyEmailNotification(
     user: { id: string; email: string; isEmailVerified?: boolean | null },
     displayName?: string,
@@ -544,7 +537,6 @@ export class AuthService {
     }
   }
   async CreateUser(signupDto: CreateUserDto, req: Request, res: Response) {
-    // Normalize email: trim whitespace and convert to lowercase for case-insensitive matching
     const normalizedEmail = signupDto.email?.trim().toLowerCase();
     signupDto.email = normalizedEmail;
 
@@ -571,12 +563,10 @@ export class AuthService {
       if (signupDto.brandFullName) {
         signupDto.brandFullName = signupDto.brandFullName.trim();
       }
-      // Validate BRAND requirements
       if (signupDto.type === UserType.BRAND) {
         this.validateBrandRequirements(signupDto);
       }
 
-      // Regular users must provide firstName and lastName
       if (signupDto.type !== UserType.BRAND) {
         const missingNames: string[] = [];
         if (!signupDto.firstName) missingNames.push('firstName');
@@ -645,10 +635,8 @@ export class AuthService {
         throw new BadRequestException('Password processing failed');
       }
 
-      // Single-use, 15-minute verification token; only its digest is stored.
       const verification = this.emailVerificationHelper.issueVerificationToken();
       const verificationToken = verification.token;
-      // Ensure database-required name fields are present. Prisma User model requires firstName and lastName.
       const dbFirstName = signupDto.firstName ?? '';
       const dbLastName = signupDto.lastName ?? '';
 
@@ -660,7 +648,6 @@ export class AuthService {
             data: {
               id: uuidv4(),
               username,
-              // Never trust role from client-controlled signup payload.
               role: Role.User,
               email: signupDto.email,
               password: hashedPassword,
@@ -743,9 +730,6 @@ export class AuthService {
         user.type,
       );
 
-      // Send verification email. Native-app signups (identified by the
-      // x-client-platform header) get a deep link that opens the app directly
-      // on the verify-email screen instead of the web app.
       const isMobileSignup = String(req.headers['x-client-platform'] ?? '')
         .toLowerCase()
         .includes('mobile');
@@ -808,8 +792,6 @@ export class AuthService {
         refreshToken = tokenResult.refreshToken;
       } catch (tokenError) {
         this.logger.error('Token generation failed:', tokenError);
-        // If token generation fails, we should probably inform the user or fail the request
-        // returning success with null token is confusing.
         throw new BadRequestException(
           'Account created but failed to generate login session. Please log in manually.',
         );
@@ -820,7 +802,6 @@ export class AuthService {
       const signupLocation = this.describeSignupLocation(req);
       const signupDisplayName = this.resolveSignupDisplayName(user);
 
-      // Persist the signup notification; delivery providers run asynchronously.
       await this.notifications
         .create(user.id, NotificationType.SIGNUP, {
           payload: {
@@ -837,7 +818,6 @@ export class AuthService {
         .catch(() => undefined);
       await this.queueVerifyEmailNotification(user, signupDisplayName);
 
-      // Post-commit, fire-and-forget: the account and session already exist.
       this.telegramEvents?.record(
         signupSucceeded({
           user,
@@ -875,15 +855,12 @@ export class AuthService {
         }),
       );
       if (error.code === 'P2002') {
-        // Unique-constraint race (email/CAC created between our pre-check and
-        // insert). Surface the same standard email-exists contract.
         throw new ConflictException({
           code: 'EMAIL_ALREADY_EXISTS',
           message:
             'Email already exists. Log in with the same email to access your ARU.',
         });
       }
-      // Preserve any intentional HTTP error (Conflict/BadRequest/…) as-is.
       if (error instanceof HttpException) {
         throw error;
       }
@@ -899,7 +876,6 @@ export class AuthService {
       );
       const user = await this.validateUser(identifier, dto.password);
       if (!user) {
-        // Same body as a wrong password for a real account (C04-03).
         throw this.loginLockout.buildInvalidCredentialsException();
       }
 
@@ -920,8 +896,6 @@ export class AuthService {
         );
       }
 
-      // Persist device state and enqueue eligible notification channels before
-      // responding. No email or push provider is contacted on the login path.
       const ipAddress = this.extractClientIp(req);
       const userAgent = req.headers['user-agent'] ?? null;
       const deviceSignals = this.trustedDeviceService.captureSignals(req);
@@ -967,9 +941,6 @@ export class AuthService {
   ) {
     const identity = await this.googleTokenVerifier.verifyIdToken(dto.idToken);
     const requestedType = dto.type ?? UserType.REGULAR;
-    // The login screen must not silently provision a shopper account for an
-    // unknown Google user. When intent is absent (older clients), infer it:
-    // a request carrying an explicit account type came from the signup screen.
     const intent: 'LOGIN' | 'SIGNUP' =
       dto.intent ?? (dto.type ? 'SIGNUP' : 'LOGIN');
     const createdAt = new Date();
@@ -981,10 +952,6 @@ export class AuthService {
       throw new BadRequestException('Brand full name is required');
     }
 
-    // Guard for an already-registered account whose type does not match a brand
-    // signup attempt. Upgrading a shopper account to a brand is a V2 concern
-    // (data migration + verification + billing), so it is scaffolded but gated
-    // off behind GOOGLE_BRAND_UPGRADE_ENABLED and fails closed until then.
     const assertGoogleAccountTypeAllowed = (existing: {
       type: UserType;
     }): void => {
@@ -994,8 +961,6 @@ export class AuthService {
         existing.type !== UserType.BRAND
       ) {
         if (process.env.GOOGLE_BRAND_UPGRADE_ENABLED === 'true') {
-          // TODO(V2): perform an in-place shopper -> brand upgrade here
-          // (create Brand + owner BrandMember, record brand legal acceptances).
           throw new NotImplementedException(
             'Brand account upgrade is not yet available.',
           );
@@ -1025,10 +990,6 @@ export class AuthService {
         });
 
         if (existingIdentity) {
-          // A signup attempt against an email/identity that already has an ARU
-          // account must never silently link + log into it. Block it with the
-          // standard "already exists" error so the user is sent to log in
-          // instead (this also stops a suspended account re-registering).
           if (intent === 'SIGNUP') {
             throw new ConflictException({
               code: 'EMAIL_ALREADY_EXISTS',
@@ -1067,11 +1028,6 @@ export class AuthService {
         });
 
         if (existingUser) {
-          // Same rule for a password-only account that shares this verified
-          // Google email: a SIGNUP must be refused (email already taken), while
-          // an explicit LOGIN is allowed to link Google to it (below). This is
-          // the safe direction — the Google email is verified, so linking on
-          // login proves the same person; only silent signup is the hole.
           if (intent === 'SIGNUP') {
             throw new ConflictException({
               code: 'EMAIL_ALREADY_EXISTS',
@@ -1099,11 +1055,6 @@ export class AuthService {
           });
 
           if (!existingUser.isEmailVerified) {
-            // Pre-account takeover guard. Nobody ever proved they own this
-            // email, so its password may have been set by someone else who
-            // signed up first and is waiting for the real owner to arrive.
-            // Google just proved the owner; whatever was set before that proof
-            // stops working, exactly as a password reset would.
             await lockSecurityAccount(tx, existingUser.id);
             await tx.refreshToken.deleteMany({
               where: { userId: existingUser.id },
@@ -1123,9 +1074,6 @@ export class AuthService {
           return existingUser;
         }
 
-        // No account exists for this Google identity. The login screen must not
-        // create one silently — send the user to signup to pick an account type
-        // and accept the current legal terms.
         if (intent === 'LOGIN') {
           throw new NotFoundException({
             code: 'GOOGLE_NO_ACCOUNT',
@@ -1375,15 +1323,6 @@ export class AuthService {
     };
   }
 
-  /**
-   * One answer for every address (C04-03). The real methods of an account used
-   * to be returned here, and an unknown address got none, so one request told
-   * anyone whether an address has an account. Every sign-in method is offered;
-   * each one then decides eligibility itself with its own uniform response
-   * (password: generic 401 and lockout; Google: proof of the Google account;
-   * email code: "if this account exists"). No account is read, so the timing
-   * carries nothing either.
-   */
   async getLoginOptions(email: string) {
     const normalizedEmail = email?.trim().toLowerCase();
     if (!normalizedEmail) {
@@ -1462,10 +1401,6 @@ export class AuthService {
     const expiresAt = new Date(now.getTime() + EMAIL_LOGIN_CODE_TTL_MS);
 
     const issued = await withSecurityTransaction(this.prisma, async (tx) => {
-      // The route throttle counts per network address only. The account row
-      // lock serialises issuers so the per-account budget below is exact:
-      // distributed callers can neither flood the mailbox nor mint a fresh
-      // attempt budget with every request.
       await lockSecurityAccount(tx, user.id);
       const recentlyIssued = await tx.emailLoginCode.count({
         where: {
@@ -1503,7 +1438,6 @@ export class AuthService {
     });
 
     if (!issued) {
-      // Same response as a sent code: the caller learns nothing new.
       this.logger.log(
         `Email login code suppressed for user ${user.id}: per-account issue budget reached`,
       );
@@ -1967,7 +1901,6 @@ export class AuthService {
     );
   }
 
-  // Validates user credentials for login
   async validateUser(identifier: string, password: string) {
     const normalizedIdentifier = this.normalizeLoginIdentifier(identifier);
     const normalizedLower = normalizedIdentifier?.toLowerCase();
@@ -1989,16 +1922,6 @@ export class AuthService {
         loginLockedUntil: true,
       };
 
-      // Exact match first, case-insensitive only as a fallback.
-      //
-      // `mode: 'insensitive'` compiles to ILIKE, which cannot use the unique
-      // btree indexes on `email` and `username` — so EVERY login, including
-      // every failed one, sequentially scanned the users table. The overwhelming
-      // majority of sign-ins supply the identifier exactly as stored (emails are
-      // normalised to lowercase on the way in), and `findUnique` on that path is
-      // a single index lookup. The old query still runs when the fast path
-      // misses, so a user who registered "Ada@x.com" and types "ADA@X.COM" is
-      // still found — they just pay for the scan instead of everyone paying.
       const user = await this.prisma.user
         .findUnique({
           where: looksLikeEmail
@@ -2068,8 +1991,6 @@ export class AuthService {
           passwordCredentialStatus,
         })
       ) {
-        // An account without a password (Google-only) answers exactly like an
-        // identifier with no account at all.
         await this.loginLockout.registerUnmatchedIdentifierFailure(
           normalizedLower,
           () => this.runPasswordDecoy(password),
@@ -2086,16 +2007,8 @@ export class AuthService {
         loginLockedUntil,
       };
 
-      // Lockout gates run BEFORE password verification: while locked (or
-      // suspended by the lockout policy) the password is never evaluated.
-      // The snapshot check is the cheap fast path; the claim below is the
-      // authoritative one.
       this.loginLockout.assertLoginAllowed(lockoutState);
 
-      // One evaluation per account at a time (see claimPasswordEvaluation).
-      // Everything the decision depends on is re-read under the lease, so a
-      // failure, suspension or password reset that committed while this
-      // request was in flight is honoured.
       const lease = await this.loginLockout.claimPasswordEvaluation(user.id);
       try {
         let currentState = lockoutState;
@@ -2122,7 +2035,6 @@ export class AuthService {
             adminSuspendedReason: fresh.adminSuspendedReason,
             failedLoginAttempts: fresh.failedLoginAttempts,
             lastFailedLoginAt: fresh.lastFailedLoginAt,
-            // The lease is ours; it is not a lock against this request.
             loginLockedUntil: null,
           };
           currentHash = fresh.password;
@@ -2178,14 +2090,10 @@ export class AuthService {
           loginLockedUntil,
         });
 
-        // Migrate hashes still carrying the old (64 MiB, p=8) parameters. This
-        // is the only moment the plaintext is available, and it runs off the
-        // response path so the user never waits for it.
         this.rehashPasswordIfStale(user.id, currentHash!, password);
 
         return publicUser as AuthUser;
       } finally {
-        // Conditional on the lease value: never clears a lock written above.
         await this.loginLockout.releasePasswordEvaluation(user.id, lease);
       }
     } catch (error) {
@@ -2199,11 +2107,6 @@ export class AuthService {
 
   private decoyPasswordHash?: Promise<string>;
 
-  /**
-   * The password-hash work a real account costs, spent on a throwaway hash so
-   * an unknown or passwordless identifier does not answer measurably faster.
-   * The decoy is made with the current parameters, like every fresh hash.
-   */
   private runPasswordDecoy(password: string): Promise<boolean> {
     this.decoyPasswordHash ??= this.passwordService.hashPassword(
       randomBytes(24).toString('hex'),
@@ -2216,11 +2119,6 @@ export class AuthService {
       });
   }
 
-  /**
-   * Re-hash a verified password when it was stored with cost parameters other
-   * than the current ones. Fire-and-forget: the login response does not wait,
-   * and a failure leaves the existing (still valid) hash in place.
-   */
   private rehashPasswordIfStale(
     userId: string,
     storedHash: string,
@@ -2242,7 +2140,6 @@ export class AuthService {
     });
   }
 
-  /** Best-effort security email when the lockout policy suspends an account. */
   private notifyLoginLockoutSuspension(userId: string): void {
     void (async () => {
       const target = await this.prisma.user.findUnique({
@@ -2306,10 +2203,6 @@ export class AuthService {
     }
   }
 
-  /**
-   * Profile media IDs must belong to the actor. Prevents attaching another
-   * user's FileUpload (and thus making it publicly signable via identity join).
-   */
   private async assertOwnedProfileMediaId(
     userId: string,
     fileId: string | null,
@@ -2543,15 +2436,12 @@ export class AuthService {
       throw new BadRequestException('Verification token is required');
     }
 
-    // Only the digest is stored, so a leaked row is not a working link.
     const user = await this.prisma.user.findUnique({
       where: { emailVerificationCode: digestEmailToken(verificationToken) },
     });
     if (!user) {
       throw new BadRequestException('Invalid or expired verification link');
     }
-    // A second click on a link that already worked changes nothing; saying so
-    // beats an "expired" error about an email that is in fact confirmed.
     if (user.isEmailVerified) {
       return { message: 'Email already verified' };
     }
@@ -2563,8 +2453,6 @@ export class AuthService {
 
     await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
       where: { id: user.id },
-      // Keep token so repeated clicks remain idempotent and return
-      // "Email already verified" instead of confusing invalid-link errors.
       data: { isEmailVerified: true },
     }));
 
@@ -2601,9 +2489,6 @@ export class AuthService {
       return { message: 'Email already verified' };
     }
 
-    // Always a fresh token. The stored code is a digest, so the old link
-    // cannot be re-sent, and replacing it retires every earlier email: only
-    // the newest link can verify, and only for 15 minutes.
     const verification = this.emailVerificationHelper.issueVerificationToken();
     const verificationToken = verification.token;
     await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
@@ -2670,7 +2555,6 @@ export class AuthService {
     };
   }
 
-  // Verify email by link
   async verifyEmailByLink(userId: string, code: string) {
     this.assertVerificationCode(code);
     if (typeof userId !== 'string' || !userId.trim()) {
@@ -2692,15 +2576,11 @@ export class AuthService {
     return { message: 'Email verified successfully' };
   }
 
-  // Verify email by code
   async verifyEmailByCode(email: string, code: string) {
     this.assertVerificationCode(code);
     if (typeof email !== 'string' || !email.trim()) {
       throw new BadRequestException('Invalid verification code');
     }
-    // Public endpoint: an unknown address, a verified address and a wrong code
-    // must look the same, or it becomes an account and verification-status
-    // lookup. Only the holder of the live code learns anything.
     const normalizedEmail = email.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -2727,7 +2607,6 @@ export class AuthService {
     return { message: 'Email verified successfully' };
   }
 
-  /** The presented code matches the stored digest and has not expired. */
   private assertLiveVerificationCode(
     stored: string | null | undefined,
     code: string,
@@ -2783,17 +2662,6 @@ export class AuthService {
     }
   }
 
-  /**
-   * Start a phone-number change: email the owner a six-digit code.
-   *
-   * The code goes to the account's VERIFIED email, not to the new phone. A
-   * number nobody has proven control of cannot be the thing that authorises
-   * adding it, and we have no SMS provider — the verified inbox is the strongest
-   * factor available, and it is the same one that already guards email changes.
-   *
-   * The pending number lives on the code row, so an unconfirmed value never
-   * touches the user record.
-   */
   async requestPhoneChange(userId: string, newPhoneNumber: string) {
     const normalized = normalizePhoneToE164(newPhoneNumber);
     if (!normalized) {
@@ -2831,8 +2699,6 @@ export class AuthService {
     const expiresAt = new Date(now.getTime() + EMAIL_LOGIN_CODE_TTL_MS);
 
     await withSecurityTransaction(this.prisma, async (tx) => {
-      // Requesting again supersedes any code still in flight, so a user who
-      // mistypes the number cannot confirm the previous one by accident.
       await tx.emailLoginCode.updateMany({
         where: {
           userId: user.id,
@@ -2876,7 +2742,6 @@ export class AuthService {
     };
   }
 
-  /** Confirm a pending phone change with the six-digit code. */
   async confirmPhoneChange(userId: string, submittedCode: string) {
     const now = new Date();
     const activeCode = await this.prisma.emailLoginCode.findFirst({
@@ -2908,8 +2773,6 @@ export class AuthService {
     ).catch(() => false);
 
     if (!valid) {
-      // Burn the code once the attempt budget is spent, so a wrong guess
-      // cannot be retried indefinitely against a live code.
       await burnSpentEmailCode(
         this.prisma,
         activeCode.id,
@@ -2922,8 +2785,6 @@ export class AuthService {
     const phoneNumber = activeCode.pendingValue;
 
     await withSecurityTransaction(this.prisma, async (tx) => {
-      // Claim the code first: `updateMany` with the same predicate makes the
-      // write atomic, so two concurrent confirmations cannot both succeed.
       const claimed = await tx.emailLoginCode.updateMany({
         where: { id: activeCode.id, usedAt: null, expiresAt: { gt: now } },
         data: { usedAt: now },
@@ -2997,24 +2858,10 @@ export class AuthService {
       throw new BadRequestException('That email address is already in use');
     }
 
-    // The link is bound to the account's current authority revision. Any
-    // credential transition (password reset, change or setup, logout-all,
-    // admin reset) increments `authVersion` and so retires a pending change
-    // that an earlier, possibly hostile, session requested. The revision is
-    // inside the hashed token, so it cannot be edited without the lookup
-    // failing.
     const rawToken = `${randomBytes(32).toString('hex')}.${user.authVersion}`;
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
     const expiresAt = new Date(Date.now() + EMAIL_LINK_TTL_MS);
 
-    // D-3: the pending change and the security notice to the CURRENT address
-    // commit together. The notice goes through the durable email outbox in
-    // this transaction, so a pending change can never exist without its
-    // notice queued; if the outbox write fails, nothing is recorded and the
-    // request fails. The destination is the address read from the account,
-    // never anything the client sent. The write is conditional on the state
-    // the password was checked against, so a reset, suspension or completed
-    // change that lands meanwhile wins.
     const notice = emailTemplates.emailChangeRequestedSecurityAlertEmail(
       user.email,
       normalizedEmail,
@@ -3100,9 +2947,6 @@ export class AuthService {
     const invalidLink = () =>
       new BadRequestException('Invalid or expired email change link');
     const rawToken = typeof token === 'string' ? token.trim() : '';
-    // `<64 hex>.<authVersion>` — see requestEmailChange. Links issued before
-    // the revision was bound carry no revision and are refused; they expired
-    // within 15 minutes anyway.
     const parsed = EMAIL_CHANGE_TOKEN_PATTERN.exec(rawToken);
     const boundAuthVersion = parsed ? Number(parsed[1]) : NaN;
     if (!Number.isSafeInteger(boundAuthVersion)) {
@@ -3132,10 +2976,6 @@ export class AuthService {
     const previousEmail = user.email;
     const nextEmail = user.pendingEmail;
 
-    // One conditional write decides and applies: the token, its expiry, the
-    // bound revision and the account status are re-checked by the statement
-    // itself, so a password reset or suspension that lands between the read
-    // above and this write still wins.
     try {
       const applied = await withSecurityWrite(this.prisma, async (tx) =>
         tx.user.updateMany({
@@ -3221,18 +3061,12 @@ export class AuthService {
       throw new UnauthorizedException('User not found');
     }
 
-    // Admin operator accounts are governed through the admin console lifecycle
-    // (deactivate → permanent delete by a SuperAdmin), never self-serve.
     if (user.role === Role.Admin || user.role === Role.SuperAdmin) {
       throw new ForbiddenException(
         'Admin accounts cannot be deleted from account settings.',
       );
     }
 
-    // The confirmation email is compared against the AUTHENTICATED user's own
-    // email only — never used to look up another account. A mismatch reveals
-    // nothing about any other user, and the JWT subject is the only account
-    // this call can ever act on.
     const normalizedConfirmationEmail = String(confirmationEmail ?? '')
       .trim()
       .toLowerCase();
@@ -3319,7 +3153,6 @@ export class AuthService {
       select: { id: true, status: true, email: true },
     });
 
-    // Generic response to avoid account status/email enumeration
     if (!user || user.status === UserStatus.ACTIVE) {
       return genericResponse;
     }
@@ -3469,7 +3302,6 @@ export class AuthService {
       return genericResponse;
     }
 
-    // Send reset email
     const resetLink = buildAdminPasswordResetLink(rawTokenToSend);
     const resetEmail = emailTemplates.passwordResetEmail(
       resetLink,
@@ -3646,9 +3478,6 @@ export class AuthService {
       },
     });
 
-    // Always return generic response to prevent email enumeration.
-    // Accounts suspended by the login lockout policy MAY reset their
-    // password — that reset is the self-service unlock path.
     const statusAllowsReset =
       !!user &&
       (user.status === UserStatus.ACTIVE ||
@@ -3741,7 +3570,6 @@ export class AuthService {
       return genericResponse;
     }
 
-    // Send reset email
     const resetLink = buildPasswordResetLink(rawTokenToSend, {
       mobile: options?.mobile ?? false,
       bridgeBaseUrl: options?.bridgeBaseUrl ?? null,
@@ -3810,8 +3638,6 @@ export class AuthService {
       throw new UnauthorizedException('Invalid or expired reset token');
     }
 
-    // A completed reset proves mailbox ownership, so it also unlocks accounts
-    // the login lockout policy suspended. Admin suspensions stay blocked.
     const wasAutoLockoutSuspended =
       resetToken.user.status === UserStatus.SUSPENDED &&
       this.loginLockout.isAutoLockoutSuspension(
@@ -3948,7 +3774,6 @@ export class AuthService {
       );
     }
 
-    // If not in forced-reset mode, verify current password.
     if (!user.mustResetPassword) {
       if (!currentPassword) {
         throw new BadRequestException('Current password is required');
@@ -4053,12 +3878,6 @@ export class AuthService {
       },
     });
 
-    // Public endpoint for privileged accounts: every failure gets the same
-    // answer, so it cannot be used to list admin emails or tell which are in
-    // first-login state. The password is evaluated ONLY for an account that is
-    // in that state (a 128-bit temporary password): for any other admin this
-    // route has no lockout, and verifying here would make it a password oracle
-    // that bypasses the sign-in lockout.
     const invalidCredentials = () =>
       new UnauthorizedException('Invalid account or credentials');
     if (

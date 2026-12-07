@@ -1,4 +1,3 @@
-// Contract: https://frankfurter.dev/ and verified v2 flat-array responses.
 const http = require('node:http');
 let mode = 'valid';
 let requests = 0;

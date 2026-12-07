@@ -3,7 +3,6 @@ import { MessageParticipantRole, Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { retryDatabaseTransaction } from 'src/common/transaction-retry.util';
 
-/** Retry only rolled-back DB work; callers dispatch network effects after this resolves. */
 export function withMessagingTransaction<T>(
   prisma: PrismaService,
   work: (tx: Prisma.TransactionClient) => Promise<T>,
@@ -12,8 +11,6 @@ export function withMessagingTransaction<T>(
     try {
       return await prisma.$transaction(work);
     } catch (error) {
-      // Older API workers may still race on the existing pair/client-message unique key.
-      // PostgreSQL aborts the first transaction: replay must start a fresh transaction.
       if ((error as { code?: string }).code !== 'P2002') throw error;
       return prisma.$transaction(work);
     }
@@ -40,7 +37,6 @@ export async function nextMessageTimestamp(
   tx: Prisma.TransactionClient,
   previous: Date | null,
 ) {
-  // A separate statement after the row lock avoids transaction-start timestamps and pre-lock projections.
   const rows = await tx.$queryRaw<
     Array<{ now: Date }>
   >`SELECT clock_timestamp() AS "now"`;
@@ -51,7 +47,6 @@ export async function nextMessageTimestamp(
   );
 }
 
-/** Caller holds the thread row lock; an older request cannot regress its recipient watermark. */
 export async function advanceMessageReadState(
   tx: Prisma.TransactionClient,
   threadId: string,

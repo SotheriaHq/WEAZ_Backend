@@ -22,12 +22,6 @@ import { legacyPipelineSection } from './market-pipeline-facade';
 import { MarketCatalogViewer } from './catalog/market-catalog-scope';
 import { requestAbortScope } from './market-page.controller';
 
-/**
- * See All for one server-composed section. The server-composed Market is the
- * only Market (owner, 30 Nov 2026): the retired section builder and its
- * preview list are gone, so a key the pipeline does not compose answers 404
- * and a cursor from the retired reader answers 400.
- */
 @ApiTags('market')
 @IsPublic()
 @UseGuards(OptionalJwtAuthGuard)
@@ -52,10 +46,8 @@ export class MarketSectionController {
         : {};
   }
 
-  /** Default and ACTIVE published keys the pipeline composes. */
   private async known(key: string): Promise<boolean> {
     const activation = marketActivationState();
-    // Personal and regional rails are composed only once their activation is on.
     if (
       key === 'explore-market' ||
       defaultPipelineSpecs().some(
@@ -87,7 +79,6 @@ export class MarketSectionController {
       !req?.originalUrl
     )
       throw new NotFoundException();
-    // Retired reader cursors (an offset or a row id) never carry a signature.
     if (cursor && !cursor.includes('.'))
       throw new BadRequestException({
         code: 'INVALID_CURSOR',
@@ -115,7 +106,6 @@ export class MarketSectionController {
     } finally {
       scope.dispose();
     }
-    // Looks, designers, Runway and category lists keep their own order.
     if (result.kind !== 'catalogue')
       throw new BadRequestException({
         code: 'UNSUPPORTED_SORT',

@@ -27,7 +27,6 @@ export class UpdateMarketPreferencesDto {
   @IsBoolean()
   regionalOptIn?: boolean;
 
-  /** Only `true` is accepted: the 18+ confirmation is one-way (L5). */
   @IsOptional()
   @IsIn([true])
   confirmAdult?: true;

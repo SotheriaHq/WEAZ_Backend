@@ -3,7 +3,6 @@ import type { PrismaService } from 'src/prisma/prisma.service';
 import type { AuthJwtClaims } from '../dto/auth-response.dto';
 import { evaluatePrincipalPolicy } from './principal-policy';
 
-/** One projected read, shared by HTTP and realtime; never trusts JWT grants. */
 export async function resolveCurrentPrincipal(prisma: PrismaService, claims: AuthJwtClaims) {
   if (typeof claims.sid !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(claims.sid)) {
     throw new UnauthorizedException('Sign in again to secure this session');

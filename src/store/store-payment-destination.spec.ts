@@ -6,7 +6,6 @@ import {
   verifyDestinationConfirmation,
 } from './payment-destination-confirmation';
 
-/** In-memory stand-in for the shared Redis throttle store, with the same counting contract. */
 function memoryThrottleStore() {
   const hits = new Map<string, number>();
   return {

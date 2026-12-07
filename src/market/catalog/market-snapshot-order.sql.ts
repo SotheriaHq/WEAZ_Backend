@@ -19,7 +19,6 @@ const metrics = {
   most_saved: Prisma.sql`f."savesCount"`,
 } as const;
 
-/** SQL ordering only. The caller establishes evidence floors/source freshness. */
 export function marketSnapshotPageSql(input: {
   readonly epochId: string;
   readonly sort: MarketSnapshotSort;
@@ -30,7 +29,6 @@ export function marketSnapshotPageSql(input: {
   readonly limit: number;
   readonly after?: MarketSnapshotKey;
   readonly countOnly?: boolean;
-  /** Market-wide sample floor: an unpaged read of up to one hundred rows. */
   readonly evidence?: boolean;
 }): Prisma.Sql {
   const { epochId, sort, filters, now, limit, after } = input;
@@ -66,8 +64,6 @@ export function marketSnapshotPageSql(input: {
       : sort === 'most_saved'
         ? 'savesCount'
         : 'decayedPopularity';
-  // NULL is unknown, never an implicit zero. The schema validates coverage dates;
-  // this reader additionally requires evidence for the actual ranking window.
   const covered = Prisma.sql`f.coverage->${coverageMetric}->>'completeness'='COMPLETE'
     AND (f.coverage->${coverageMetric}->>'requiredWindowEnd')::timestamptz=f."sourceAsOf"
     ${

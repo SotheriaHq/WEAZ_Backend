@@ -9,11 +9,8 @@ import {
   writePipelineExposures,
 } from './pipeline/market-pipeline.delivery';
 
-/** Rows this process already recorded in their epoch. Bounded and self-expiring,
- * so repeat page views skip a write transaction that would insert nothing. */
 export const MARKET_EXPOSURE_MEMO_LIMIT = 20000;
 
-/** Delivery writes are global, bounded and outside every read-only capture. */
 @Injectable()
 export class MarketPipelineDeliveryService {
   private readonly logger = new Logger(MarketPipelineDeliveryService.name);
@@ -35,7 +32,6 @@ export class MarketPipelineDeliveryService {
       this.written.delete(key);
       this.written.set(key, expiresAt);
     }
-    // Map iteration is insertion order: evict the oldest entries first.
     for (const key of this.written.keys()) {
       if (this.written.size <= MARKET_EXPOSURE_MEMO_LIMIT) break;
       this.written.delete(key);
@@ -60,8 +56,6 @@ export class MarketPipelineDeliveryService {
     }
     if (!exposure.keys.length || this.alreadyWritten(exposure.keys, Date.now()))
       return prepared.public;
-    // No unbounded write queue and no abandoned fire-and-forget promise. A
-    // missing exposure never converts a completed public page into a failure.
     if (this.writes < 4 && remaining() > 10 && !input.signal?.aborted) {
       this.writes++;
       try {
@@ -78,7 +72,6 @@ export class MarketPipelineDeliveryService {
           },
           { maxWait, timeout },
         );
-        // Remember only after commit: a rolled-back write must be retried.
         if (committed)
           this.remember(exposure.keys, exposure.expiresAt, Date.now());
       } catch {
@@ -87,7 +80,6 @@ export class MarketPipelineDeliveryService {
         this.writes--;
       }
     } else {
-      // Expected under burst or a spent page budget; the next view retries.
       this.logger.debug({ event: 'market.pipeline.exposure_skipped' });
     }
     return prepared.public;

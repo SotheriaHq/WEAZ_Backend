@@ -170,9 +170,6 @@ describe('MediaProcessingService', () => {
     });
 
     it('converts HEIC-branded buffers after bounded container metadata validation', async () => {
-      // Real phone HEIC often passes sharp.metadata() (container read) but fails
-      // later at jpeg().toBuffer() — conversion must run on ftyp sniff, not on
-      // metadata() throwing.
       const jpeg = await makeNoisyJpeg(32, 32);
       const jpegArrayBuffer = jpeg.buffer.slice(
         jpeg.byteOffset,
@@ -205,7 +202,6 @@ describe('MediaProcessingService', () => {
     });
 
     it('rejects malformed HEIC-branded buffers as bad input', async () => {
-      // A bare ftyp box is refused before allocating the WASM decoder.
       await expect(
         service.toDecodableImageBuffer(makeFakeHeicBuffer()),
       ).rejects.toThrow(BadRequestException);

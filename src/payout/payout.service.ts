@@ -53,18 +53,10 @@ import {
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
 
-/** Matches the other email codes on the platform; long enough to arrive, short
- *  enough that a code sitting in an inbox stops being useful quickly. */
 const PAYOUT_CODE_TTL_MS = 10 * 60 * 1000;
 const PAYOUT_CODE_MAX_ATTEMPTS = 5;
 const PAYOUT_CODE_RESEND_COOLDOWN_MS = 60 * 1000;
 
-/**
- * One message for every way a code can be wrong: not found, expired, already
- * spent, wrong digits, or bound to a different brand or amount. Naming which
- * of those happened would tell someone probing the endpoint whether a live
- * code exists and what it was issued for.
- */
 const PAYOUT_CODE_REJECTED_MESSAGE =
   'That code is not valid or has expired. Request a new payout code.';
 
@@ -125,24 +117,6 @@ export class PayoutService {
     };
   }
 
-  /**
-   * Step one of two: validate the payout, then email a code to authorise it.
-   *
-   * A session on its own must not be able to move money off the platform. The
-   * threat is not an attacker guessing a payout — it is a session that is
-   * already authenticated: a device left open, a stolen token, a staff account
-   * that should no longer have reach. Every one of those can press "Request
-   * payout", and nothing downstream asks a second question, so control of the
-   * account's inbox is now the second question.
-   *
-   * Everything that could reject the payout runs BEFORE a code is sent. A code
-   * that arrives and then cannot be used is worse than no code: it trains the
-   * person to ignore the email, which is the one place an unauthorised payout
-   * is visible to them.
-   *
-   * No payout row is created here. Nothing is reserved, nothing is held; a
-   * challenge that is never confirmed simply expires.
-   */
   async requestPayout(
     brandId: string,
     amount: number,
@@ -150,8 +124,6 @@ export class PayoutService {
   ): Promise<PayoutChallengeResult> {
     const userId = String(actorUserId ?? '').trim();
     if (!userId) {
-      // Previously optional, and only used for the audit trail. A payout that
-      // nobody is on the hook for cannot be authorised by anybody either.
       throw new BadRequestException(
         'Sign in again before requesting a payout.',
       );
@@ -163,7 +135,6 @@ export class PayoutService {
 
     await this.assertBrandExists(brandId);
     await this.assertPayoutAccountReadyForRequest(brandId);
-    // The code authorises one exact destination revision, not "whatever account is saved later".
     const destination = await assertDestinationEligible(this.prisma, brandId, null);
     await this.syncFinanceSources(brandId);
     const balance = await this.calculateAvailableBalance(brandId);
@@ -177,16 +148,6 @@ export class PayoutService {
     return this.issuePayoutChallenge(brandId, amount, userId, destination.revision);
   }
 
-  /**
-   * Step two: spend the code and create the payout.
-   *
-   * The amount is taken from the CODE, not from the request. A client that
-   * could name its own amount here would have turned the challenge into a
-   * formality — confirm a ₦5,000 payout, submit ₦500,000. `pendingValue` binds
-   * the code to the brand and the amount it was issued for, and a mismatch is
-   * treated as a bad code rather than explained, because the only way to
-   * produce one is to be tampering.
-   */
   async confirmPayoutRequest(
     brandId: string,
     submittedCode: string,
@@ -208,8 +169,6 @@ export class PayoutService {
       orderBy: { createdAt: 'desc' },
     });
 
-    // The attempt is spent before the comparison, in one conditional write, so
-    // concurrent confirmations cannot together exceed the budget.
     if (
       !activeCode ||
       !activeCode.pendingValue ||
@@ -228,8 +187,6 @@ export class PayoutService {
       .catch(() => false);
 
     if (!valid) {
-      // Burn the code once the budget is spent, so a wrong guess cannot be
-      // retried indefinitely against a live code.
       const spent = await burnSpentEmailCode(
         this.prisma,
         activeCode.id,
@@ -250,11 +207,6 @@ export class PayoutService {
 
     const amount = authorised.amount;
 
-    /*
-      Re-validated at confirmation, not trusted from the request. Ten minutes
-      is long enough for the balance to move, for the payout account to be
-      changed, or for another payout to be confirmed from a second tab.
-    */
     await this.assertPayoutAccountReadyForRequest(brandId);
     await this.syncFinanceSources(brandId);
     const balance = await this.calculateAvailableBalance(brandId);
@@ -281,12 +233,6 @@ export class PayoutService {
     destinationRevision: number | null,
   ) {
     return withSecurityTransaction(this.prisma, async (tx) => {
-      /*
-        Claim the code inside the same transaction that creates the payout, with
-        the same predicate it was found by. `updateMany` reporting one row is
-        what makes a double confirmation — two tabs, an impatient double press,
-        a retried request — produce one payout instead of two.
-      */
       const claimed = await tx.emailLoginCode.updateMany({
         where: {
           id: challengeCodeId,
@@ -310,11 +256,7 @@ export class PayoutService {
     actorUserId?: string | null,
     authorisedRevision: number | null = null,
   ) {
-    // Brand rows are keyed by "_id"; this lock serializes every payout and
-    // debt-recovery command for the brand.
     await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id" = ${brandId}::uuid FOR UPDATE`;
-    // Recheck the destination under the same lock the payout-account sync takes: a destination
-    // changed after the code was issued needs a fresh authorisation for the new account.
     const destination = await assertDestinationEligible(tx, brandId, authorisedRevision);
     const refreshedBalance = await this.calculateAvailableBalance(brandId, tx);
     if (amount > refreshedBalance) {
@@ -353,7 +295,6 @@ export class PayoutService {
           brandId,
           currency: payout.currency,
           status: payout.status,
-          // The payout was authorised by a code, not by the session alone.
           authorisedBy: 'EMAIL_OTP',
         },
         newState: {
@@ -366,14 +307,6 @@ export class PayoutService {
     return payout;
   }
 
-  /**
-   * Mint a payout code, supersede any earlier one, and email it.
-   *
-   * The code goes to the account's own email and only when that email is
-   * VERIFIED. An unverified address is one nobody has proven control of, so
-   * sending a payout authorisation there would hand the second factor to
-   * whoever typed it — which is the first factor's problem all over again.
-   */
   private async issuePayoutChallenge(
     brandId: string,
     amount: number,
@@ -399,13 +332,6 @@ export class PayoutService {
 
     const now = new Date();
 
-    /*
-      A cooldown, not a rate limiter. Pressing the button again is the obvious
-      thing to do when an email is slow, and every press invalidates the code
-      already in the person's inbox — so without this, an impatient brand can
-      lock themselves into a loop where the code they are reading is never the
-      live one.
-    */
     const recent = await this.prisma.emailLoginCode.findFirst({
       where: {
         userId,
@@ -436,8 +362,6 @@ export class PayoutService {
     const expiresAt = new Date(now.getTime() + PAYOUT_CODE_TTL_MS);
 
     await withSecurityTransaction(this.prisma, async (tx) => {
-      // Requesting again supersedes anything still in flight, so a brand who
-      // changed the amount cannot confirm the previous one by accident.
       await tx.emailLoginCode.updateMany({
         where: {
           userId,
@@ -472,12 +396,6 @@ export class PayoutService {
       this.emailService.getAppName(),
     );
 
-    /*
-      Sent directly rather than through the scenario gate. This is not a
-      notification the brand can have opted out of — they pressed a button one
-      second ago and are waiting for it, and a preference silently swallowing it
-      would present as "payouts are broken".
-    */
     await this.emailService.send(
       user.email,
       emailContent.subject,
@@ -501,16 +419,10 @@ export class PayoutService {
     };
   }
 
-  /** Six digits, from a CSPRNG. `Math.random` is not a source for this. */
   private generatePayoutCode(): string {
     return randomInt(0, 1_000_000).toString().padStart(6, '0');
   }
 
-  /**
-   * What the code authorises, canonically. Amount is fixed to 2dp so the value
-   * written at issue and the value compared at confirmation cannot differ by
-   * float formatting.
-   */
   private buildPayoutChallengeValue(
     brandId: string,
     amount: number,
@@ -519,7 +431,6 @@ export class PayoutService {
     return `${brandId}|${amount.toFixed(2)}|r${destinationRevision}`;
   }
 
-  /** Codes issued before destination binding (brand|amount) stay valid for their 10 minutes. */
   private parsePayoutChallengeValue(
     value: string,
   ): { brandId: string; amount: number; destinationRevision: number | null } | null {
@@ -539,7 +450,6 @@ export class PayoutService {
     })}`;
   }
 
-  /** Enough to recognise the inbox, not enough to learn the address. */
   private maskEmailForHint(email: string): string {
     const [local, domain] = String(email).split('@');
     if (!domain) return '';
@@ -597,11 +507,6 @@ export class PayoutService {
 
     return {
       currency: BRAND_SETTLEMENT_CURRENCY,
-      /*
-        Earnings recorded in another currency are not added to the NGN figures
-        above at face value; they become withdrawable once settled in NGN at
-        the original payment rate.
-      */
       otherCurrencyEarnings: otherCurrencyEarnings.map((row) => ({
         currency: row.currency,
         amount: new Prisma.Decimal(row.amount).toNumber(),
@@ -619,14 +524,6 @@ export class PayoutService {
       queuedCustomOrderCount: queuedCaptures._count,
       pendingRefundAmount: Number(pendingRefunds._sum.amount ?? 0),
       negativeBalance: availableBalance < 0,
-      /*
-        The debt, as a figure a brand can be shown and argue with.
-
-        `negativeBalance` above is only ever a sign bit on an arithmetic result;
-        it cannot say what is owed, why, or what has been paid off it. This is
-        the recorded obligation — the thing the acceptance notice quotes, and
-        the thing later earnings are applied to.
-      */
       outstandingDebt: debt.outstanding,
       inDebt: debt.inDebt,
       debtCount: debt.count,
@@ -640,7 +537,6 @@ export class PayoutService {
     const safePage = Math.max(1, Number(page) || 1);
     const safeLimit = Math.min(50, Math.max(1, Number(limit) || 20));
     const skip = (safePage - 1) * safeLimit;
-    // Over-fetch slightly so merge with bounded fallbacks stays correct without loading all history.
     const ledgerFetchLimit = Math.min(100, skip + safeLimit);
 
     const [entries, entryTotal, fallbackCustomAllocations] =
@@ -700,9 +596,6 @@ export class PayoutService {
             direction: 'CREDIT',
           },
         }),
-        // Released custom-order allocations not yet posted to the ledger. Live
-        // paths mark allocations payout-eligible before a ledger post exists,
-        // so this is not old-data compatibility.
         this.prisma.customOrderLedgerAllocation.findMany({
           where: {
             customOrder: { brandId },
@@ -968,7 +861,6 @@ export class PayoutService {
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     );
 
-    // total ≈ ledger count + fallback rows not already represented in ledger
     const total = Math.max(
       Number(entryTotal || 0) + customFallbackItems.length,
       allItems.length,
@@ -1232,19 +1124,10 @@ export class PayoutService {
     return snapshot.availableBalance;
   }
 
-  /**
-   * What the brand may withdraw, in its settlement currency only. The same
-   * position decides debt and debt recovery, so a refund, payout or manual
-   * adjustment is counted exactly once. Earnings held in other currencies are
-   * reported separately and never added to NGN at face value.
-   */
   private async calculateBalanceSnapshot(
     brandId: string,
     client: Pick<Prisma.TransactionClient, '$queryRaw' | 'order'> = this.prisma,
   ) {
-    // The position is the only authority. A paid order without an escrow hold
-    // is repaired into a hold by `syncFinanceSources` before callers get here;
-    // it is never counted as withdrawable on its own.
     const position = await loadBrandPosition(client, brandId, BRAND_SETTLEMENT_CURRENCY);
 
     return {
@@ -1262,11 +1145,6 @@ export class PayoutService {
     ]);
   }
 
-  /**
-   * A paid order should always have an escrow hold from finance sync at
-   * payment time. If one is missing (a failed sync), create it now so the
-   * money is held and released by the normal rules, never paid out directly.
-   */
   private async repairStandardOrdersMissingHolds(brandId: string) {
     const missingHolds = await this.prisma.order.findMany({
       where: {
@@ -1385,8 +1263,6 @@ export class PayoutService {
       );
     }
 
-    // Fetch only the sources actually selected for this payout, in bounded batches.
-    // ORDER is a polymorphic ledger reference, so it has no Prisma FK to join.
     const orderIds = selectedEntries
       .filter(({ entry }) => String(entry.transaction?.referenceType ?? '').trim().toUpperCase() === 'ORDER')
       .map(({ entry }) => String(entry.transaction?.referenceId ?? '').trim())
@@ -1504,16 +1380,6 @@ export class PayoutService {
       },
     });
 
-    /*
-      Each of these is something the brand can FIX, so each says what to do and
-      carries a code the client can act on.
-
-      They used to be one shape of dead end: prose aimed at an operator ("Sync
-      the brand payment account"), with nothing to distinguish "you never added
-      an account" from "your bank details did not verify". A brand owner read
-      it, had no idea which of those applied to them or where to go, and closed
-      the toast. The code is what lets the client open the right screen instead.
-    */
     if (!paymentAccount) {
       throw new BadRequestException({
         code: 'PAYOUT_ACCOUNT_MISSING',
@@ -1571,11 +1437,6 @@ export class PayoutService {
     return Math.round((value + Number.EPSILON) * 100) / 100;
   }
 
-  /**
-   * Allow a verified brand owner to cancel an authoritatively failed payout
-   * (no active transfer lease and live-verified terminal failure or unsubmitted
-   * transfer) so reserved earnings return cleanly to withdrawable balance.
-   */
   async cancelFailedPayout(
     brandId: string,
     payoutId: string,
@@ -1616,7 +1477,6 @@ export class PayoutService {
         ? correlationHeader[0]
         : correlationHeader) || `cancel-failed-${payoutId}`;
 
-    // Contact Paystack strictly outside any DB transaction/lock.
     const verification = await verifyPaystackTransferForRelease(candidate);
 
     if (verification.outcome === 'CONFIRMED_SUCCESS') {

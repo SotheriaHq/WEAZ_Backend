@@ -137,7 +137,6 @@ export class SubscriptionsService {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'wiez-subscription-' + brandId}))`;
   }
 
-  /** Financial change, inbox receipt and transactional email commit atomically. */
   private async notifyBilling(
     tx: Prisma.TransactionClient,
     brandId: string,
@@ -176,12 +175,6 @@ export class SubscriptionsService {
       ],
       skipDuplicates: true,
     });
-    /*
-      Push as well (owner, Nov 2026: a plan ending must reach the owner "on
-      all fronts"). Same id as the inbox row, so a retried sweep never sends
-      it twice. Billing notices are ADMIN_ACTION, which already bypasses quiet
-      hours; the owner's push switch and preview setting still apply.
-    */
     const pushSettings =
       (
         brand.notificationSettings as {
@@ -413,7 +406,6 @@ export class SubscriptionsService {
     const where = billing
       ? { subscription: { brandId: resolved.brandId } }
       : { brandId: resolved.brandId };
-    // A cursor must itself belong to this owner/brand; it never expands the scope.
     if (
       query.cursor &&
       !(await (model as any).findFirst({
@@ -488,10 +480,6 @@ export class SubscriptionsService {
       userId,
       brandId,
     );
-    // A brand that has never published its store has no use for a plan yet:
-    // everything a plan unlocks needs a live store, and the notice would lead
-    // an unfinished brand toward Studio. Nothing is claimed, so the notice
-    // still arrives once the store is published.
     const store = await this.prisma.brand.findUnique({
       where: { id: resolved.brandId },
       select: { storePublishedAt: true },
@@ -962,7 +950,6 @@ export class SubscriptionsService {
             invoice: null,
           };
         }
-        // A current-period recovery is the same agreement and invoice, not a new price.
         const recovering =
           quote.current?.status === 'PAST_DUE' &&
           quote.current.tierKey === dto.tierKey &&
@@ -1117,7 +1104,6 @@ export class SubscriptionsService {
       };
     const invoice = prepared.invoice;
     const payment = await this.executeCheckoutCommand(prepared.commandId!);
-    // Record provider outcomes after logout; never return private billing data to the revoked caller.
     const context = getLiveSecurityContext();
     if (context) await securityRequestContext.exit(() => this.prisma.$transaction(async (tx) => {
       await lockCurrentSecurityActor(tx, context.operation.actor);
@@ -1341,7 +1327,6 @@ export class SubscriptionsService {
     };
   }
 
-  /** Called only after the central webhook signature gate; still verifies provider facts. */
   async handleProviderCharge(reference: string, merchant?: string | null): Promise<boolean> {
     if (!/^wzsub-[a-f0-9-]+(?:-a[1-4]|-h[a-f0-9-]{36})?$/.test(reference))
       return false;
@@ -1558,7 +1543,6 @@ export class SubscriptionsService {
       const periodEnd = initialPeriod
         ? nextBillingAnniversary(paidAt, anchor)
         : invoice.periodEnd;
-      // Cancel the previous row before activating its replacement, under the same lock.
       if (
         invoice.previousSubscriptionId &&
         invoice.previousSubscriptionId !== invoice.subscriptionId
@@ -1674,7 +1658,6 @@ export class SubscriptionsService {
         cancelled.heading,
         cancelled.message,
       );
-      // An already submitted provider transaction is reconciled, never hidden by deletion.
       await tx.brandSubscriptionInvoice.updateMany({
         where: {
           subscriptionId: current.id,
@@ -1691,7 +1674,6 @@ export class SubscriptionsService {
 
   @Cron(CronExpression.EVERY_MINUTE)
   async cleanupExpiredSubscriptionQuotes() {
-    // Expired, unused offers grant no rights. Row locking allows safe parallel workers.
     await this.prisma.$executeRaw`
       DELETE FROM "BrandSubscriptionQuote" WHERE "id" IN (
         SELECT "id" FROM "BrandSubscriptionQuote" WHERE "usedAt" IS NULL AND "expiresAt" <= clock_timestamp()
@@ -1753,7 +1735,6 @@ export class SubscriptionsService {
       }
     }
     await this.processCompensations(now);
-    // Warnings change by the day, so a quarter-hourly pass is plenty.
     if (now.getUTCMinutes() % 15 === 0) {
       try {
         await this.remindPlanEndings(now);
@@ -1763,17 +1744,6 @@ export class SubscriptionsService {
     }
   }
 
-  /*
-    Warn before a plan ends or shrinks (owner, Nov 2026: "ensure the user is
-    notified as much as possible … at least be aware on all fronts").
-
-     - renewal cancelled: 7, 3 and 1 day(s) before the paid period ends;
-     - renewal failed: 3 and 1 day(s) before the recovery window closes;
-     - lower tier scheduled: 3 and 1 day(s) before it takes over.
-
-    Each goes to the inbox, push and email (notifyBilling). The event key
-    carries the window, so each warning is sent once however often this runs.
-  */
   private async remindPlanEndings(now: Date) {
     const day = 86_400_000;
     const within = (days: number) => new Date(now.getTime() + days * day);
@@ -1888,7 +1858,6 @@ export class SubscriptionsService {
           where: { id },
           data: { status: 'CANCELLED' },
         });
-        // The brand falls back to the free plan, not to no intake.
         const ended = planEndedNotice(current.tierKey);
         await this.notifyBilling(
           tx,
@@ -1986,7 +1955,6 @@ export class SubscriptionsService {
   }
 
   private async processInvoice(id: string, now: Date) {
-    // A human-approved checkout has its own fenced dispatch/recovery protocol.
     if (await this.prisma.brandSubscriptionCheckoutCommand.findFirst({
       where: { invoiceId: id, state: { in: ['READY', 'DISPATCHED', 'WAITING', 'REVIEW'] } }, select: { id: true },
     })) return;
@@ -2020,7 +1988,6 @@ export class SubscriptionsService {
     if (!invoice)
       throw new NotFoundException('Subscription payment not found.');
     try {
-      // Check every durably named prior attempt before considering another charge.
       for (const reference of this.paymentReferences(invoice)) {
         const status = await this.verifyInvoice(invoice, reference);
         if (status === 'PAID' || status === 'PAID_REVIEW') return;
@@ -2175,7 +2142,6 @@ export class SubscriptionsService {
     }
   }
 
-  /** Submission uncertainty is escalated, never followed by a blind second refund. */
   private async processCompensations(now: Date) {
     const rows = await this.prisma.brandSubscriptionPaymentCapture.findMany({
       where: {

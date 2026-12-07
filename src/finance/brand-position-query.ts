@@ -2,10 +2,8 @@ import { Prisma } from '@prisma/client';
 
 type PositionClient = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
-/** Brand earnings settle and pay out in NGN at the original payment rate. */
 export const BRAND_SETTLEMENT_CURRENCY = 'NGN';
 
-/** Payout rows that still hold money back from what a brand may withdraw. */
 export const RESERVED_PAYOUT_STATUSES = [
   'PENDING_APPROVAL',
   'APPROVED',
@@ -17,22 +15,13 @@ export const RESERVED_PAYOUT_STATUSES = [
 
 export type BrandPosition = {
   currency: string;
-  /** Released standard escrow plus eligible/paid custom allocations, net of refunds. */
   released: Prisma.Decimal;
   reserved: Prisma.Decimal;
   paidOut: Prisma.Decimal;
-  /** Manual debits and chargebacks minus manual credits. Refund clawbacks are
-   * already reflected in `released` and are a statement, not a second charge. */
   manualNetDebit: Prisma.Decimal;
-  /** released − reserved − paidOut − manualNetDebit. Negative means the brand owes. */
   position: Prisma.Decimal;
 };
 
-/**
- * The one definition of a brand's money position in one currency. Payout
- * limits, the debt snapshot and debt recovery all read this, so a refund,
- * payout or adjustment is counted exactly once. One bounded aggregate read.
- */
 export async function loadBrandPosition(
   tx: PositionClient,
   brandId: string,
@@ -83,7 +72,6 @@ export async function loadBrandPosition(
   };
 }
 
-/** Earnings a brand holds in currencies other than its settlement currency. */
 export async function loadOtherCurrencyEarnings(
   tx: PositionClient,
   brandId: string,

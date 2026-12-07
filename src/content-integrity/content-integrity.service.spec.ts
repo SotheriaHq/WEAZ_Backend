@@ -179,8 +179,6 @@ describe('ContentIntegrityService', () => {
   });
 
   it('still requires review for an established NORMAL-tier brand', async () => {
-    // Regression: NORMAL mapped to POST_REVIEW_ALLOWED, which published at once
-    // and never created a submission — a design went live unreviewed on SIT.
     const { prisma, service } = createService();
     prisma.brand.findUnique.mockResolvedValue(establishedBrand());
     prisma.product.count.mockResolvedValue(5);
@@ -567,9 +565,6 @@ describe('ContentIntegrityService', () => {
       contentSubmission: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         create: jest.fn().mockResolvedValue({ id: 'submission-2' }),
-        // No open change request in these two cases, so change detection has
-        // nothing to compare against and stays out of the way. The gate itself
-        // is covered by content-change-detection.spec.ts.
         findFirst: jest.fn().mockResolvedValue(null),
       },
       product: {
@@ -604,8 +599,6 @@ describe('ContentIntegrityService', () => {
       const where = tx.contentSubmission.updateMany.mock.calls[0][0].where;
       const data = tx.contentSubmission.updateMany.mock.calls[0][0].data;
 
-      // The bug: this matched IN_REVIEW only, so the change request the brand
-      // had just answered stayed open forever.
       expect(where.status.in).toEqual(
         expect.arrayContaining([
           ContentSubmissionStatus.IN_REVIEW,
@@ -630,8 +623,6 @@ describe('ContentIntegrityService', () => {
 
       const statuses =
         tx.contentSubmission.updateMany.mock.calls[0][0].where.status.in;
-      // APPROVED and REJECTED are the record of a decision that was made, not
-      // open work — rewriting them would erase review history.
       expect(statuses).not.toContain(ContentSubmissionStatus.APPROVED);
       expect(statuses).not.toContain(ContentSubmissionStatus.REJECTED);
       expect(statuses).not.toContain(ContentSubmissionStatus.CANCELLED);

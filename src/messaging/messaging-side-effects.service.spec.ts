@@ -204,9 +204,6 @@ describe('MessagingSideEffectsService', () => {
       {
         threadId: 'thread_1',
         userId: 'user_1',
-        // BRAND_OWNER, because the nudge is only sent to the side that owes a
-        // reply. A BUYER here would be skipped before the cooldown is reached
-        // and the test would pass for the wrong reason.
         role: MessageParticipantRole.BRAND_OWNER,
         lastReadAt: null,
         thread: {
@@ -301,15 +298,6 @@ describe('MessagingSideEffectsService', () => {
 
     await service.enqueueUnreadMessageReminders();
 
-    /*
-      One row, not two: the buyer participant is skipped.
-
-      "You have unread order messages waiting" is a nudge for the side that owes
-      a reply. For a shopper it is not a task — they are waiting on the brand,
-      the thread is one tap away in their inbox, and this cron fires every 30
-      minutes until they open it. For a brand an unread thread IS a piece of
-      work sitting still, which is what the reminder is for.
-    */
     expect(prisma.messageNotificationOutbox.createMany).toHaveBeenCalledTimes(1);
 
     const createdRows =
@@ -355,8 +343,6 @@ describe('MessagingSideEffectsService', () => {
 
     await service.enqueueUnreadMessageReminders();
 
-    // Every other condition is satisfied — unread, not the last sender, no
-    // cooldown. The role is the only thing stopping it.
     expect(prisma.messageNotificationOutbox.create).not.toHaveBeenCalled();
   });
 

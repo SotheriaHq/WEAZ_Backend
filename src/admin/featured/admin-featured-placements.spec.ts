@@ -129,7 +129,6 @@ describe('featured placements', () => {
       expect(data.expiresAt.getTime() - data.startsAt.getTime()).toBe(
         14 * 24 * 60 * 60 * 1000,
       );
-      // Per-placement lock through $executeRaw (a void $queryRaw throws under the pg adapter).
       expect(prisma.$executeRaw).toHaveBeenCalled();
       expect(prisma.featuredItem.count).toHaveBeenCalledWith({
         where: { placementKey: 'STYLE_PICKS', isActive: true },

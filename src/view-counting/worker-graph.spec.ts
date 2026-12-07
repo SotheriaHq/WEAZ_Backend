@@ -1,29 +1,12 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-/**
- * `@Global()` scopes a provider to the application graph that imports it, not
- * to the process. The API boots `AppModule` and the worker boots
- * `QueueWorkerModule`, so a global module registered in one is simply absent
- * from the other — and a service that injects it fails the worker at boot with
- * an unresolved dependency.
- *
- * That is not a hypothetical: it is the failure class behind the worker's
- * 74,771 restarts, and adding ViewCountingService to StoreService and
- * CollectionsService reintroduced it until QueueWorkerModule was updated too.
- *
- * A static check rather than a compiled Nest graph: compiling
- * QueueWorkerModule needs a live database and Redis, so it cannot run in unit
- * CI — which is precisely why the original break reached SIT.
- */
 const readModule = (relativePath: string) =>
   readFileSync(join(__dirname, '..', relativePath), 'utf8');
 
 const importsModule = (source: string, moduleName: string) => {
   const importsBlock = source.match(/imports:\s*\[/);
   if (!importsBlock) return false;
-  // Anywhere in the decorator is good enough — the concern is presence, and a
-  // module named in `providers` instead would not compile.
   return new RegExp(`\\b${moduleName}\\b`).test(source);
 };
 
@@ -36,8 +19,6 @@ describe('worker dependency graph', () => {
   });
 
   it('the worker graph has ViewCountingModule', () => {
-    // QueueWorkerModule imports StoreModule and provides CollectionsService
-    // directly; both inject ViewCountingService.
     expect(importsModule(workerModule, 'ViewCountingModule')).toBe(true);
   });
 

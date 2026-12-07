@@ -100,7 +100,6 @@ export class AdminNotificationsService {
         },
       });
 
-      // Create in-app notification if channel includes in_app
       if (dto.channel === 'in_app' || dto.channel === 'both') {
         await tx.notification.create({
           data: {
@@ -130,7 +129,6 @@ export class AdminNotificationsService {
         },
       });
 
-      // Persist the requested email alongside its audit and optional inbox entry.
       if (dto.channel === 'email' || dto.channel === 'both') {
         const targetUser = await tx.user.findUnique({
           where: { id: dto.targetUserId },

@@ -1,19 +1,10 @@
 import { NotificationType } from '@prisma/client';
 import { CustomOrderSideEffectsService } from './custom-order-side-effects.service';
 
-/**
- * WIEZ-P02-0001: outbox reminders must honour their dedupe window. The
- * dispatcher gives each outbox row a durable notificationId, which skips the
- * notification service's semantic dedupe, so the window has to be enforced
- * when the outbox row is written.
- */
 describe('custom-order reminder dedupe at outbox insert (WIEZ-P02-0001)', () => {
   function setup(alreadyNotified: string[] = []) {
     const tx = {
-      // Advisory lock. It must go through $executeRaw: pg_advisory_xact_lock
-      // returns void, which $queryRaw cannot deserialise (caught on real PG).
       $executeRaw: jest.fn().mockResolvedValue(1),
-      // Recipients with a matching row inside the window
       $queryRaw: jest
         .fn()
         .mockResolvedValueOnce(alreadyNotified.map((recipientId) => ({ recipientId }))),
@@ -48,7 +39,6 @@ describe('custom-order reminder dedupe at outbox insert (WIEZ-P02-0001)', () => 
     const lookupSql = (tx.$queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?');
     expect(lookupSql).toContain('"payloadJson" @>');
     expect(lookupSql).toContain(`"status" <> 'SKIPPED'`);
-    // The containment value is the stable match, never the changing counter.
     expect(tx.$queryRaw.mock.calls[0]).toContain(JSON.stringify(reminder.dedupeMatch));
     expect(tx.customOrderNotificationOutbox.createMany).toHaveBeenCalledWith({
       data: [expect.objectContaining({ recipientId: 'buyer', dedupeMs: reminder.dedupeMs })],

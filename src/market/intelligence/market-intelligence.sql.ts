@@ -9,7 +9,6 @@ import {
   r1FeatureCoverage,
 } from './market-intelligence.contracts';
 
-/** Page products before lateral aggregates; no unbounded JS event/variant lists. */
 export function marketFeatureRefreshSql(
   now: Date,
   after: string | null,
@@ -107,7 +106,6 @@ function marketPaidOrderSql(now: Date): Prisma.Sql {
           AND staff."userId"=buyer."_id" AND staff.status='ACTIVE'))`;
 }
 
-/** Execute under the same read snapshot as sort admission; unknown is not zero. */
 export function marketPlatformPaidOrderFloorSql(now: Date): Prisma.Sql {
   return Prisma.sql`SELECT count(*)::int AS count FROM (
     SELECT paid_order."_id" FROM "Order" paid_order WHERE ${marketPaidOrderSql(now)}
@@ -133,8 +131,6 @@ export function marketSnapshotCopySql(
     ORDER BY "productId" LIMIT ${MARKET_WRITE_CHUNK} RETURNING "productId" AS id`;
 }
 
-/** Worker-only whole-generation verification. Requests consume the id-bound
- * summary and use bounded live eligibility probes for evidence floors. */
 export function marketSnapshotReadSummarySql(epochId: string): Prisma.Sql {
   const covered = (
     metric: string,
@@ -160,14 +156,10 @@ export function marketPriceSweepSql(now: Date): Prisma.Sql {
     FROM due WHERE p."_id"=due."_id"`;
 }
 
-// Closed identifier set. No job data, configuration or request value is SQL text.
-// Event classes expire by age through their ("createdAt","_id") index; a
-// separate bounded actor scan removes rows of erased/inactive identities early.
 const retentionClasses = {
   feed: { table: Prisma.sql`user_feed_signals`, mode: 'event' },
   sections: { table: Prisma.sql`market_section_signals`, mode: 'event' },
   suggestions: { table: Prisma.sql`suggestion_signals`, mode: 'event' },
-  // The only writer assigns seenAt the same server instant as createdAt.
   seen: { table: Prisma.sql`user_seen_items`, mode: 'event' },
   receipts: { table: Prisma.sql`market_signal_batch_receipts`, mode: 'event' },
   identifiedAggregates: {
@@ -181,10 +173,7 @@ export type MarketRetentionClass = keyof typeof retentionClasses;
 export const MARKET_RETENTION_CLASSES = Object.freeze(
   Object.keys(retentionClasses) as MarketRetentionClass[],
 );
-/** Distinct identities examined per actor statement (one index probe each). */
 export const MARKET_RETENTION_ACTOR_SCAN = 500;
-/** Canonical Date#toISOString text with a real calendar date. Matching strings
- * are compared as text, so no cast can raise an error on any PostgreSQL version. */
 export const MARKET_CANONICAL_INSTANT_PATTERN =
   '^(?:[1-9][0-9]{3}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])' +
   '|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8]))' +
@@ -192,9 +181,7 @@ export const MARKET_CANONICAL_INSTANT_PATTERN =
   'T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$';
 
 export interface MarketRetentionStep {
-  /** Bounded by MARKET_WRITE_CHUNK; execute with $executeRaw. */
   readonly delete: Prisma.Sql;
-  /** Returns [{ remaining: boolean }] through an index-bounded EXISTS. */
   readonly remaining: Prisma.Sql;
 }
 
@@ -219,7 +206,6 @@ function boundedStep(
   };
 }
 
-/** Index-driven steps. Each predicate is a single indexed range or key scan. */
 export function marketRetentionSteps(
   kind: MarketRetentionClass,
   cutoff: Date,
@@ -239,7 +225,6 @@ export function marketRetentionSteps(
         ),
       ];
     case 'identified':
-      // Rows with both identities null are retained global totals.
       return [
         boundedStep(
           table,
@@ -255,9 +240,6 @@ export function marketRetentionSteps(
         ),
       ];
     case 'all':
-      // R1 keeps no taste profiles. R2 keeps one until it expires (90 days
-      // after its last refresh) or its owner stops being an active,
-      // opted-in, 18+-confirmed shopper.
       if (retention !== 'R2')
         return [boundedStep(table, userId, Prisma.sql`true`, userId)];
       return [
@@ -279,7 +261,6 @@ export function marketRetentionSteps(
         ),
       ];
     case 'runway':
-      // One short-lived row per recent viewer, keyed by userId.
       return [
         boundedStep(
           table,
@@ -298,7 +279,6 @@ export function marketRetentionSteps(
   }
 }
 
-/** Transactions per class pass: index-driven steps, then any actor scan. */
 export function marketRetentionStepCount(
   kind: MarketRetentionClass,
   retention: MarketRetentionMode | null = 'R1',
@@ -309,10 +289,6 @@ export function marketRetentionStepCount(
   );
 }
 
-/** Event classes only: examines at most MARKET_RETENTION_ACTOR_SCAN distinct
- * identities after `after` (loose index scan on the userId index), then deletes
- * up to MARKET_WRITE_CHUNK rows belonging to missing or inactive accounts.
- * Returns [{ deleted, scanned, lastActor, remaining }]. */
 export function marketRetentionActorSql(
   kind: MarketRetentionClass,
   after: string | null,

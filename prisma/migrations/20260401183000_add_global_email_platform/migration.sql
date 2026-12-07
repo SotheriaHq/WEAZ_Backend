@@ -1,13 +1,9 @@
--- CreateEnum
 CREATE TYPE "EmailOutboxStatus" AS ENUM ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED');
 
--- CreateEnum
 CREATE TYPE "EmailPriority" AS ENUM ('P0_SECURITY', 'P1_TRANSACTIONAL', 'P2_OPERATIONAL', 'P3_SOCIAL', 'P4_DIGEST');
 
--- CreateEnum
 CREATE TYPE "EmailSuppressionReason" AS ENUM ('BOUNCE', 'COMPLAINT', 'MANUAL');
 
--- CreateTable
 CREATE TABLE "UserEmailPreference" (
     "id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -21,7 +17,6 @@ CREATE TABLE "UserEmailPreference" (
     CONSTRAINT "UserEmailPreference_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "UserEmailScenarioPreference" (
     "id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -33,7 +28,6 @@ CREATE TABLE "UserEmailScenarioPreference" (
     CONSTRAINT "UserEmailScenarioPreference_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "UserEmailPreferenceAudit" (
     "id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -48,7 +42,6 @@ CREATE TABLE "UserEmailPreferenceAudit" (
     CONSTRAINT "UserEmailPreferenceAudit_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "TrustedDevice" (
     "id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -66,7 +59,6 @@ CREATE TABLE "TrustedDevice" (
     CONSTRAINT "TrustedDevice_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "EmailSuppression" (
     "id" UUID NOT NULL,
     "recipientEmailHash" TEXT NOT NULL,
@@ -79,7 +71,6 @@ CREATE TABLE "EmailSuppression" (
     CONSTRAINT "EmailSuppression_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "EmailOutbox" (
     "id" UUID NOT NULL,
     "recipientUserId" UUID,
@@ -107,7 +98,6 @@ CREATE TABLE "EmailOutbox" (
     CONSTRAINT "EmailOutbox_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "EmailDeliveryAttempt" (
     "id" UUID NOT NULL,
     "emailOutboxId" UUID NOT NULL,
@@ -123,7 +113,6 @@ CREATE TABLE "EmailDeliveryAttempt" (
     CONSTRAINT "EmailDeliveryAttempt_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
 CREATE TABLE "EmailWebhookEvent" (
     "id" UUID NOT NULL,
     "provider" TEXT NOT NULL,
@@ -138,80 +127,54 @@ CREATE TABLE "EmailWebhookEvent" (
     CONSTRAINT "EmailWebhookEvent_pkey" PRIMARY KEY ("id")
 );
 
--- CreateIndex
 CREATE UNIQUE INDEX "UserEmailPreference_userId_key" ON "UserEmailPreference"("userId");
 
--- CreateIndex
 CREATE INDEX "UserEmailPreference_updatedAt_idx" ON "UserEmailPreference"("updatedAt");
 
--- CreateIndex
 CREATE UNIQUE INDEX "UserEmailScenarioPreference_userId_scenarioKey_key" ON "UserEmailScenarioPreference"("userId", "scenarioKey");
 
--- CreateIndex
 CREATE INDEX "UserEmailScenarioPreference_scenarioKey_idx" ON "UserEmailScenarioPreference"("scenarioKey");
 
--- CreateIndex
 CREATE INDEX "UserEmailPreferenceAudit_userId_createdAt_idx" ON "UserEmailPreferenceAudit"("userId", "createdAt");
 
--- CreateIndex
 CREATE INDEX "UserEmailPreferenceAudit_scenarioKey_createdAt_idx" ON "UserEmailPreferenceAudit"("scenarioKey", "createdAt");
 
--- CreateIndex
 CREATE UNIQUE INDEX "TrustedDevice_userId_fingerprintHash_key" ON "TrustedDevice"("userId", "fingerprintHash");
 
--- CreateIndex
 CREATE INDEX "TrustedDevice_userId_revokedAt_lastSeenAt_idx" ON "TrustedDevice"("userId", "revokedAt", "lastSeenAt");
 
--- CreateIndex
 CREATE UNIQUE INDEX "EmailSuppression_recipientEmailHash_key" ON "EmailSuppression"("recipientEmailHash");
 
--- CreateIndex
 CREATE INDEX "EmailSuppression_expiresAt_idx" ON "EmailSuppression"("expiresAt");
 
--- CreateIndex
 CREATE UNIQUE INDEX "EmailOutbox_idempotencyKey_key" ON "EmailOutbox"("idempotencyKey");
 
--- CreateIndex
 CREATE INDEX "EmailOutbox_status_availableAt_createdAt_idx" ON "EmailOutbox"("status", "availableAt", "createdAt");
 
--- CreateIndex
 CREATE INDEX "EmailOutbox_priority_status_availableAt_idx" ON "EmailOutbox"("priority", "status", "availableAt");
 
--- CreateIndex
 CREATE INDEX "EmailOutbox_lockExpiresAt_idx" ON "EmailOutbox"("lockExpiresAt");
 
--- CreateIndex
 CREATE INDEX "EmailOutbox_recipientUserId_createdAt_idx" ON "EmailOutbox"("recipientUserId", "createdAt");
 
--- CreateIndex
 CREATE INDEX "EmailOutbox_scenarioKey_createdAt_idx" ON "EmailOutbox"("scenarioKey", "createdAt");
 
--- CreateIndex
 CREATE INDEX "EmailDeliveryAttempt_emailOutboxId_createdAt_idx" ON "EmailDeliveryAttempt"("emailOutboxId", "createdAt");
 
--- CreateIndex
 CREATE UNIQUE INDEX "EmailWebhookEvent_provider_providerEventId_key" ON "EmailWebhookEvent"("provider", "providerEventId");
 
--- CreateIndex
 CREATE INDEX "EmailWebhookEvent_processedAt_receivedAt_idx" ON "EmailWebhookEvent"("processedAt", "receivedAt");
 
--- AddForeignKey
 ALTER TABLE "UserEmailPreference" ADD CONSTRAINT "UserEmailPreference_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "UserEmailScenarioPreference" ADD CONSTRAINT "UserEmailScenarioPreference_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "UserEmailPreferenceAudit" ADD CONSTRAINT "UserEmailPreferenceAudit_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "UserEmailPreferenceAudit" ADD CONSTRAINT "UserEmailPreferenceAudit_changedById_fkey" FOREIGN KEY ("changedById") REFERENCES "User"("_id") ON DELETE SET NULL ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "TrustedDevice" ADD CONSTRAINT "TrustedDevice_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("_id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "EmailOutbox" ADD CONSTRAINT "EmailOutbox_recipientUserId_fkey" FOREIGN KEY ("recipientUserId") REFERENCES "User"("_id") ON DELETE SET NULL ON UPDATE CASCADE;
 
--- AddForeignKey
 ALTER TABLE "EmailDeliveryAttempt" ADD CONSTRAINT "EmailDeliveryAttempt_emailOutboxId_fkey" FOREIGN KEY ("emailOutboxId") REFERENCES "EmailOutbox"("id") ON DELETE CASCADE ON UPDATE CASCADE;

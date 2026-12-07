@@ -19,8 +19,6 @@ const { OptionalJwtAuthGuard } = require('../src/auth/guard/optional-jwt-auth.gu
 module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
   assert(/^wiez_adaptive_test_[a-f0-9]{32}$/.test((await prisma.$queryRaw`SELECT current_database() AS name`)[0].name));
   const owner = await makeUser(), viewer = await makeUser();
-  // Presigning uses static fixture credentials and a non-routable endpoint;
-  // it is local signature computation. No object/provider HTTP is performed.
   const s3 = new S3Client({ region: 'auto', endpoint: 'https://storage.example.invalid',
     forcePathStyle: true, credentials: { accessKeyId: 'fixture', secretAccessKey: 'fixture' },
     requestHandler: { async handle() { throw Error('Provider HTTP is prohibited in file signing fixtures'); }, destroy() {} } });
@@ -37,8 +35,6 @@ module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
       return result;
     };
   }
-  // A minimal permission-decorated HTTP host for the real review signer.
-  // This does not stand in for full brand-verification controller acceptance.
   class ReviewFixture {
     async evidence(request) { return { urls: [...await service.getVerificationReviewSignedUrlsByKey([request.query.key])] }; }
     async variants(request) { return { urls: [...await service.getBatchVariantDisplayUrls([request.query.fileId], 'CARD')] }; }

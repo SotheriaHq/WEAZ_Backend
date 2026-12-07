@@ -1,4 +1,3 @@
-// Run against the local Postman simulation; the production FX code makes real HTTP requests.
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const {Prisma}=require('@prisma/client');

@@ -497,7 +497,6 @@ describe('NotificationsService', () => {
     });
 
     it('should throw error for invalid payload', async () => {
-      // Joi validation should throw before DB call
       await expect(
         service.create('recipient-id', NotificationType.LOGIN, {
           payload: { invalidField: 'value' },

@@ -2,9 +2,6 @@ import type { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import * as argon2 from 'argon2';
 
-// Only the `test` environment uses the @test.com system admin; every other
-// environment (local, sit, uat, staging, production, ...) defaults to @wiez.com.
-// An explicit SYSTEM_ADMIN_EMAIL env var always overrides these defaults.
 export const DEFAULT_SYSTEM_ADMIN_EMAIL_TEST = 'adminoversee@test.com';
 export const DEFAULT_SYSTEM_ADMIN_EMAIL_NON_TEST = 'adminoversee@wiez.com';
 export const SYSTEM_ADMIN_EMAIL_ENV_KEY = 'SYSTEM_ADMIN_EMAIL';
@@ -16,10 +13,6 @@ function resolveEnvironmentMarker(env: NodeJS.ProcessEnv = process.env): string 
     .toLowerCase();
 }
 
-/**
- * Default system admin email for the current environment.
- * `test` → @test.com; every other environment → @wiez.com.
- */
 export function resolveDefaultSystemAdminEmail(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
@@ -45,7 +38,6 @@ export async function ensureSystemAdmin(prisma: PrismaClient) {
   let userId = existing?.id;
 
   if (userId) {
-    // Reseeding must never reactivate a suspended account or clear its reset requirement.
     if (existing.role !== 'SuperAdmin') {
       throw new Error('Configured system admin email belongs to a different account role.');
     }

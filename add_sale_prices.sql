@@ -1,5 +1,3 @@
--- SQL script to add sale prices to the test collection
--- Run this in your PostgreSQL database
 
 UPDATE "Collection"
 SET 
@@ -10,7 +8,6 @@ SET
 WHERE 
   id = 'ac2215ce-352c-45eb-9a6f-1bf8b3174832';
 
--- Verify the update
 SELECT 
   id,
   title,

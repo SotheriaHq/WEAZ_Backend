@@ -1,7 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
-// Product, CheckoutSession, Order and their line amounts use NUMERIC(10,2).
 export const MAX_COMMERCE_AMOUNT = 99_999_999.99;
 
 export function commerceAmount(value: Prisma.Decimal): number {

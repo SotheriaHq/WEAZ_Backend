@@ -22,10 +22,6 @@ export class AdminDashboardService {
     private readonly systemConfigService: SystemConfigService,
   ) {}
 
-  /**
-   * Lightweight live badges for the admin overview poll (20s). Avoids re-running
-   * the full stats fan-out (users/brands/designs/…) on every tick.
-   */
   async getLiveBadges() {
     const attentionThreshold = new Date();
     attentionThreshold.setDate(attentionThreshold.getDate() - 7);
@@ -133,9 +129,6 @@ export class AdminDashboardService {
       this.prisma.dispute.count({
         where: { status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS'] } },
       }),
-      // Cheap fulfilment-attention proxy: paid orders still unshipped after a
-      // wall-clock week (indexed count; no per-order business-hours math, so it
-      // stays cheap under dashboard polling).
       this.prisma.order.count({
         where: {
           status: { in: [OrderStatus.PENDING, OrderStatus.PROCESSING] },
@@ -143,18 +136,9 @@ export class AdminDashboardService {
           paidAt: { lt: attentionThreshold },
         },
       }),
-      // Custom orders flagged for admin review that are still actionable
-      // (excludes terminal/anonymized rows so the badge cannot drift).
       this.prisma.customOrder
         .count({ where: adminAttentionActiveWhere() })
         .catch(() => 0),
-      // Content counts (non-deleted), counted by CANONICAL DOMAIN — not by
-      // table — because designs still live (in legacy/dual write mode) as
-      // Collection rows with domain=DESIGN, while true store collections are
-      // domain=STORE. Counting the tables directly conflated the two (designs
-      // showed 0; "collections" inflated by every legacy design-collection).
-      //   designs      = DESIGN-domain collections
-      //   collections  = STORE-domain collections only
       this.prisma.collection.count({
         where: { domain: CollectionDomain.DESIGN, deletedAt: null },
       }),
@@ -231,7 +215,6 @@ export class AdminDashboardService {
       actorUserId: string;
     }>,
   ) {
-    // Collect actor IDs + target IDs by type for batch lookup
     const actorIds = new Set<string>();
     const userIds = new Set<string>();
     const brandIds = new Set<string>();
@@ -248,7 +231,6 @@ export class AdminDashboardService {
       else if (t === 'product') productIds.add(log.targetId);
     }
 
-    // Batch-fetch actors and target entities
     const [actors, users, brands, collections, products] = await Promise.all([
       actorIds.size > 0
         ? this.prisma.user.findMany({

@@ -26,11 +26,8 @@ export type MarketProductSource =
    * server from the profile, never from a request. */
   | { readonly kind: 'regional'; readonly state: string };
 
-/** A taste profile counts as personal from 3 saves/carts/purchases/follows or
- * 10 product opens in the 30-day window (phase3 personalization §6). */
 export const MARKET_AFFINITY_MIN_HARD_ACTIONS = 3;
 export const MARKET_AFFINITY_MIN_OPENS = 10;
-/** "Still thinking about these" looks back over the R2 raw-event window. */
 export const MARKET_RECENTLY_VIEWED_DAYS = 30;
 
 const aliases = { p: Prisma.sql`p`, mp: Prisma.sql`mp` } as const;
@@ -106,8 +103,6 @@ export function validateMarketProductSource(
   return Object.freeze({ ...source }) as MarketProductSource;
 }
 
-/** Shared live source restriction, applied before catalogue/preview pagination.
- * This module cannot import scope/filter SQL: those modules consume this one. */
 export function marketProductSourceSql(
   input: MarketProductSource,
   now: Date,
@@ -160,8 +155,6 @@ export function marketProductSourceSql(
         AND ${eligibleProductSql(now, other)} AND ${usableProductImageSql(other)} AND ${mp}.currency='NGN' AND ${mp}.price<'Infinity'::numeric AND ${relationship})`;
     }
     case 'affinity':
-      // A qualified, unexpired profile whose liked brands or categories
-      // include this product; things the viewer already bought stay out.
       return Prisma.sql`EXISTS(SELECT 1 FROM user_market_affinity taste WHERE taste."userId"=${source.viewerId}::uuid
         AND taste."expiresAt">${time}
         AND (taste."hardActions">=${MARKET_AFFINITY_MIN_HARD_ACTIONS} OR taste."recentOpens">=${MARKET_AFFINITY_MIN_OPENS})
@@ -183,8 +176,6 @@ export function marketProductSourceSql(
         JOIN "Follow" follow ON follow."followingId"=followed_brand."ownerId"
         WHERE followed_brand."_id"=${p}."brandId" AND follow."followerId"=${source.viewerId}::uuid)`;
     case 'regional':
-      // Only rows from a recent rebuild of a state over the floor, with enough
-      // different shoppers behind the product.
       return Prisma.sql`EXISTS(SELECT 1 FROM market_item_features_regional regional
         WHERE regional."productId"=${p}."_id" AND regional.state=${source.state}
           AND regional."actors28d">=${MARKET_REGIONAL_MIN_PRODUCT_ACTORS}
