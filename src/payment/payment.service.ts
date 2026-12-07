@@ -2357,6 +2357,8 @@ export class PaymentService implements OnModuleInit {
             status: true,
             paymentStatus: true,
             cancelledAt: true,
+            currency: true,
+            buyerPriceSummaryJson: true,
           },
         });
         if (!order) return false;
@@ -2365,13 +2367,20 @@ export class PaymentService implements OnModuleInit {
           order.paymentStatus === PaymentStatus.PAID ||
           order.paymentStatus === PaymentStatus.REFUNDED ||
           order.cancelledAt ||
-          ['CANCELLED', 'REFUND_IN_PROGRESS', 'REFUNDED', 'REFUNDED_AND_CLOSED'].includes(
-            String(order.status || '').toUpperCase(),
-          )
+          String(order.status || '').toUpperCase() !== 'PENDING_PAYMENT'
         ) {
           return false;
         }
-        return true;
+        const orderCurrency = String(order.currency || '').trim().toUpperCase();
+        const orderTotal = Number(
+          this.asObject(order.buyerPriceSummaryJson)?.grandTotal ?? 0,
+        );
+        return (
+          Number.isFinite(orderTotal) &&
+          orderTotal > 0 &&
+          orderCurrency === String(attempt.currency || '').trim().toUpperCase() &&
+          minorUnitsEqual(attempt.amount, orderTotal, orderCurrency)
+        );
       }
       return !options?.requireUnexpiredTarget;
     }
@@ -3704,7 +3713,10 @@ export class PaymentService implements OnModuleInit {
       });
       return null;
     }
-    if (eventFamily === 'REFUND' || normalizedGateway === 'FLUTTERWAVE') {
+    if (
+      (normalizedGateway === 'PAYSTACK' && eventFamily === 'REFUND') ||
+      normalizedGateway === 'FLUTTERWAVE'
+    ) {
       const [custom, standard] = await Promise.all([
         this.queueRefunds?.handleWebhook(normalizedGateway, payload, merchant) ?? false,
         this.standardRefunds?.handleWebhook(normalizedGateway, payload, merchant) ?? false,

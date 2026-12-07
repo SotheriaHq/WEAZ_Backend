@@ -36,6 +36,12 @@ const ACTIVE_PAYMENT_ATTEMPT_STATUSES = new Set([
   'PROCESSING',
 ]);
 
+const CLOSED_CUSTOM_ORDER_STATUSES = new Set<CustomOrderStatus>([
+  CustomOrderStatus.REJECTED_BY_BRAND,
+  CustomOrderStatus.CANCELLED_BY_BUYER_PRE_ACCEPTANCE,
+  CustomOrderStatus.REFUND_IN_PROGRESS,
+]);
+
 @Injectable()
 export class CustomOrdersPaymentsService {
   constructor(
@@ -769,7 +775,15 @@ export class CustomOrdersPaymentsService {
   }
 
   private async ensurePaidCustomOrderSettlement(reference: string) {
+    const preview = await this.prisma.paymentAttempt.findUnique({
+      where: { reference },
+      select: { customOrderId: true },
+    });
+    let unclaimedCapture: PaymentAttempt | null = null;
     const reconciliation = await this.prisma.$transaction(async (tx) => {
+      if (preview?.customOrderId) {
+        await tx.$queryRaw`SELECT id FROM "CustomOrder" WHERE id = ${preview.customOrderId}::uuid FOR UPDATE`;
+      }
       const attempt = await lockPaymentAttempt(tx, reference);
 
       if (!attempt || attempt.status !== 'PAID') {
@@ -865,6 +879,51 @@ export class CustomOrdersPaymentsService {
       if (!resolvedCustomOrderId) {
         return null;
       }
+
+      const claim = await this.claimCustomOrderCapture(
+        tx,
+        attempt,
+        resolvedCustomOrderId,
+      );
+      if (claim === 'CLOSED') {
+        return null;
+      }
+      if (claim === 'NO_OBLIGATION') {
+        const unclaimedAt = new Date();
+        unclaimedCapture = await tx.paymentAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: 'CANCELLED',
+            finalizedAt: attempt.finalizedAt ?? unclaimedAt,
+            failureCode: 'CUSTOM_ORDER_STATE_CHANGED',
+            failureMessage:
+              'The custom order changed before this payment was confirmed. Finance will review and refund or reconcile it.',
+            responseSnapshot: {
+              ...(this.asObject(attempt.responseSnapshot) ?? {}),
+              customOrderStateChangedAt: unclaimedAt.toISOString(),
+              customOrderCaptureUnclaimed: true,
+            } as Prisma.InputJsonValue,
+          },
+        });
+        await tx.paymentEvent.create({
+          data: {
+            paymentAttemptId: attempt.id,
+            type: 'CUSTOM_ORDER_STATE_CHANGED_BEFORE_SETTLEMENT',
+            source: 'settlement',
+            payload: {
+              customOrderId: resolvedCustomOrderId,
+              subjectType: PaymentSubjectType.CUSTOM_ORDER,
+              previousStatus: 'PAID',
+            },
+          },
+        });
+        return null;
+      }
+
+      await tx.customOrder.updateMany({
+        where: { id: resolvedCustomOrderId, paymentReference: null },
+        data: { paymentReference: attempt.reference },
+      });
 
       const queueBrand = await tx.customOrder.findUnique({
         where: { id: resolvedCustomOrderId },
@@ -1048,6 +1107,19 @@ export class CustomOrdersPaymentsService {
         shouldNotify: !existingTimeline,
       };
     });
+
+    const unclaimed = unclaimedCapture as PaymentAttempt | null;
+    if (unclaimed) {
+      await this.paymentService.recordCaptureWithoutObligation(
+        unclaimed,
+        {
+          eventPayload: { reason: 'CUSTOM_ORDER_CAPTURE_UNCLAIMED' },
+          responseSnapshotPatch: this.asObject(unclaimed.responseSnapshot),
+          providerTransactionId: unclaimed.providerTransactionId,
+        },
+        'custom-order-settlement',
+      );
+    }
 
     if (!reconciliation) {
       return null;
@@ -1359,6 +1431,51 @@ export class CustomOrdersPaymentsService {
           }
         : {}),
     };
+  }
+
+  private async claimCustomOrderCapture(
+    tx: Prisma.TransactionClient,
+    attempt: {
+      reference: string;
+      amount: Prisma.Decimal | number | string;
+      currency: string;
+    },
+    customOrderId: string,
+  ): Promise<'SETTLE' | 'CLOSED' | 'NO_OBLIGATION'> {
+    const [state] = await tx.$queryRaw<
+      Array<{
+        status: CustomOrderStatus;
+        paymentStatus: PaymentStatus;
+        paymentReference: string | null;
+        currency: string;
+        buyerPriceSummaryJson: Prisma.JsonValue;
+        cancelledAt: Date | null;
+      }>
+    >`SELECT status, "paymentStatus", "paymentReference", currency, "buyerPriceSummaryJson", "cancelledAt" FROM "CustomOrder" WHERE id = ${customOrderId}::uuid FOR UPDATE`;
+    if (!state) {
+      return 'CLOSED';
+    }
+    const winner = state.paymentReference
+      ? state.paymentReference
+      : (
+          await tx.$queryRaw<Array<{ reference: string }>>`SELECT reference FROM "PaymentAttempt" WHERE "customOrderId" = ${customOrderId}::uuid AND status = 'PAID' ORDER BY COALESCE("confirmedAt", "updatedAt") ASC, id ASC LIMIT 1`
+        )[0]?.reference;
+    if (winner && winner !== attempt.reference) {
+      return 'NO_OBLIGATION';
+    }
+    const alreadyPaid =
+      state.paymentStatus === PaymentStatus.PAID ||
+      state.paymentStatus === PaymentStatus.REFUNDED;
+    if (alreadyPaid) {
+      const closed =
+        Boolean(state.cancelledAt) ||
+        state.paymentStatus === PaymentStatus.REFUNDED ||
+        CLOSED_CUSTOM_ORDER_STATUSES.has(state.status);
+      return closed ? 'CLOSED' : 'SETTLE';
+    }
+    return this.isCustomOrderStillPayable(state, attempt)
+      ? 'SETTLE'
+      : 'NO_OBLIGATION';
   }
 
   private isCustomOrderStillPayable(

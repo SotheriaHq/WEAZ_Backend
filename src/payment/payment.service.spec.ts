@@ -3643,6 +3643,43 @@ describe('PaymentService', () => {
   });
 
   describe('Phase 2.1 Group 3 (CYCLE-B-REV-05): Terminal late capture & card validation mismatch', () => {
+    const pendingCustomOrder = {
+      id: 'co-late',
+      buyerId: 'buyer-late',
+      status: 'PENDING_PAYMENT',
+      paymentStatus: 'PENDING',
+      cancelledAt: null,
+      currency: 'NGN',
+      buyerPriceSummaryJson: { grandTotal: 1000 },
+    };
+    const lateCustomAttempt = {
+      subjectType: 'CUSTOM_ORDER',
+      customOrderId: 'co-late',
+      checkoutIntentId: null,
+      buyerId: 'buyer-late',
+      amount: 1000,
+      currency: 'NGN',
+      responseSnapshot: {},
+    };
+
+    it.each([
+      ['still awaiting this amount', pendingCustomOrder, true],
+      ['rejected by the brand', { ...pendingCustomOrder, status: 'REJECTED_BY_BRAND' }, false],
+      ['already accepted', { ...pendingCustomOrder, status: 'ACCEPTED' }, false],
+      ['requoted', { ...pendingCustomOrder, buyerPriceSummaryJson: { grandTotal: 1200 } }, false],
+      ['in another currency', { ...pendingCustomOrder, currency: 'USD' }, false],
+      ['cancelled', { ...pendingCustomOrder, cancelledAt: new Date() }, false],
+    ])('admin late-capture reconcile treats a custom order %s correctly', async (_label, order, expected) => {
+      const db = { customOrder: { findUnique: jest.fn().mockResolvedValue(order) } };
+
+      await expect(
+        (service as any).canAttemptStillFulfillSafely(lateCustomAttempt, new Date(), {
+          tx: db,
+          requireUnexpiredTarget: true,
+        }),
+      ).resolves.toBe(expected);
+    });
+
     it('REV-05: verifyPayment inspects terminal Paystack attempts live, flags late capture without auto-fulfilling, and returns safe recovery copy', async () => {
       let storedAttempt: any = {
         id: 'attempt-term-verify',
