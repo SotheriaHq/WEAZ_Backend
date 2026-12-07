@@ -66,6 +66,10 @@ export function securityHeadersFor(
   options: { contentSecurityPolicy?: string } = {},
 ): Record<string, string> {
   const headers: Record<string, string> = { ...BASE_SECURITY_HEADERS };
+  if (req?.headers?.authorization || req?.headers?.cookie) {
+    headers['Cache-Control'] = 'private, no-store';
+    headers['Vary'] = 'Authorization, Cookie';
+  }
   if (options.contentSecurityPolicy) {
     headers['Content-Security-Policy'] = options.contentSecurityPolicy;
   }

@@ -726,6 +726,68 @@ async function recoveryScenarios(prisma, otherPrisma, cases) {
   });
 }
 
+async function ijScenarios(prisma, otherPrisma, cases) {
+  const { productStockVersion, lockProductInventory, replaceProductVariants } = require('../src/store/product-stock-concurrency');
+  const { assertBrandPermissionInTransaction, lockBrandMemberForRevocation } = require('../src/brands/permissions/brand-permission-tx');
+  const { ownerId, brandId } = await createBrand(prisma);
+  const productId = await createProduct(prisma, brandId, 3, { sizes: ['M'] });
+  const variantId = randomUUID();
+  await prisma.productVariant.create({ data: { id: variantId, productId, size: 'M', stock: 3 } });
+  const original = await prisma.product.findUnique({ where: { id: productId }, include: { variants: true } });
+  const expected = productStockVersion(original);
+  const buyer = await createUser(prisma);
+  await bag(prisma, buyer, productId, 1, { selectedSize: 'M' });
+  await reserveCheckout(otherPrisma, buyer);
+  await assert.rejects(prisma.$transaction(tx => lockProductInventory(tx, productId, expected)), /Stock changed/);
+  const reserved = await prisma.inventoryReservation.findFirstOrThrow({ where: { productId, status: 'RESERVED' } });
+  await prisma.$transaction(async tx => {
+    const snapshot = await tx.product.findUnique({ where: { id: productId }, include: { variants: true } });
+    await lockProductInventory(tx, productId, productStockVersion(snapshot));
+    await replaceProductVariants(tx, productId, [{ size: 'M', stock: 2 }]);
+  });
+  assert.equal((await prisma.inventoryReservation.findUniqueOrThrow({ where: { id: reserved.id } })).productVariantId, variantId);
+  await assert.rejects(prisma.$transaction(tx => replaceProductVariants(tx, productId, [])), /buyer is checking out/);
+  await assert.rejects(prisma.productVariant.update({ where: { id: variantId }, data: { stock: -1 } }));
+  cases.push({ id: 'I02-STOCK-EDIT', invariant: 'stale editor cannot overwrite a real reservation, variant identity is retained, reserved variant removal and negative stock are refused', result: 'PASS' });
+  const staff = await createUser(prisma);
+  const member = await prisma.brandMember.create({ data: { brandId, userId: staff, role: 'CATALOG_MANAGER' } });
+  await prisma.brandPermissionGrant.create({ data: { id: randomUUID(), brandMemberId: member.id, permissionCode: 'orders.update' } });
+  let release;
+  let ready;
+  const held = new Promise(resolve => { ready = resolve; });
+  const barrier = new Promise(resolve => { release = resolve; });
+  const revoke = prisma.$transaction(async tx => {
+    await lockBrandMemberForRevocation(tx, member.id);
+    await tx.brandPermissionGrant.deleteMany({ where: { brandMemberId: member.id } });
+    ready();
+    await barrier;
+  }, { timeout: 15000 });
+  await held;
+  let pid;
+  const action = otherPrisma.$transaction(async tx => {
+    pid = Number((await tx.$queryRaw`SELECT pg_backend_pid() AS pid`)[0].pid);
+    await assertBrandPermissionInTransaction(tx, staff, brandId, 'orders.update');
+  }, { timeout: 15000 });
+  const actionOutcome = settle(action);
+  let blocked = false;
+  try {
+    for (let i = 0; i < 100; i += 1) {
+      if (pid) {
+        const rows = await prisma.$queryRaw`SELECT wait_event_type FROM pg_stat_activity WHERE pid = ${pid}`;
+        if (rows[0]?.wait_event_type === 'Lock') { blocked = true; break; }
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  } finally { release(); }
+  await revoke;
+  assert.equal(blocked, true, 'protected action must actually wait on the revocation row lock');
+  const outcome = await actionOutcome;
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.message, /permission/);
+  await prisma.$transaction(tx => assertBrandPermissionInTransaction(tx, ownerId, brandId, 'orders.update'));
+  cases.push({ id: 'I08-REVOKE-BARRIER', invariant: 'revocation owns the member lock while a second connection waits; after revoke commits, stale staff action is denied and owner remains authorized', result: 'PASS' });
+}
+
 async function migrate(testUrl, database) {
   const code = await new Promise((resolve, reject) => {
     let diagnostics = '';
@@ -785,6 +847,7 @@ async function main() {
     await odE1Scenarios(prisma, evidence.cases);
     await cancelShipScenarios(prisma, otherPrisma, evidence.cases);
     await recoveryScenarios(prisma, otherPrisma, evidence.cases);
+    await ijScenarios(prisma, otherPrisma, evidence.cases);
     evidence.passed = true;
   } catch (error) {
     evidence.error = String(error?.stack ?? error).replace(/postgres(?:ql)?:\/\/\S+/g, '[database-url-redacted]');

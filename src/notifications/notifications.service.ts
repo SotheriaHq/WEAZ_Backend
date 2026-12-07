@@ -1,3 +1,4 @@
+import { canDeliverMessageNotification } from 'src/messaging/message-delivery-access';
 import {
   Injectable,
   ForbiddenException,
@@ -2107,6 +2108,7 @@ export class NotificationsService {
       }> | null;
     },
   ) {
+    if (!(await canDeliverMessageNotification(this.prisma, recipientId, type, opts?.payload))) return null;
     this.logger.debug(
       `Creating notification: type=${type}, recipient=${recipientId}, actor=${opts?.actorId}`,
     );

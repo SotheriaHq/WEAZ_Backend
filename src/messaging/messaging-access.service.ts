@@ -46,38 +46,26 @@ export class MessagingAccessService {
   ): Promise<void> {
     const participant = await this.prisma.messageThreadParticipant.findUnique({
       where: { threadId_userId: { threadId, userId } },
-      select: { id: true },
+      select: { id: true, role: true },
     });
-    if (!participant) {
-      throw new ForbiddenException('Thread access denied');
-    }
+    await this.assertCanReadThread(userId, threadId);
   }
 
   async assertThreadBrandRead(userId: string, threadId: string): Promise<void> {
-    const brandId = await this.resolveThreadBrandId(threadId);
-    if (!brandId) {
-      throw new ForbiddenException('Thread access denied');
-    }
-    await this.brandPermissionService.assertPermission(
-      userId,
-      brandId,
-      BRAND_PERMISSIONS.MESSAGES_READ,
-    );
+    await this.assertThreadBrandPermission(userId, threadId, BRAND_PERMISSIONS.MESSAGES_READ);
   }
 
-  async assertThreadBrandReply(
-    userId: string,
-    threadId: string,
-  ): Promise<void> {
-    const brandId = await this.resolveThreadBrandId(threadId);
-    if (!brandId) {
-      throw new ForbiddenException('Thread access denied');
+  async assertThreadBrandReply(userId: string, threadId: string): Promise<void> {
+    await this.assertThreadBrandPermission(userId, threadId, BRAND_PERMISSIONS.MESSAGES_REPLY);
+  }
+
+  private async assertThreadBrandPermission(userId: string, threadId: string, permission: BrandPermissionCode): Promise<void> {
+    const thread = await this.prisma.messageThread.findUnique({ where: { id: threadId }, select: { brandId: true, brandAId: true, brandBId: true, order: { select: { brandId: true } }, customOrder: { select: { brandId: true } } } });
+    const ids = [...new Set([thread?.brandId, thread?.brandAId, thread?.brandBId, thread?.order?.brandId, thread?.customOrder?.brandId].filter(Boolean))] as string[];
+    for (const id of ids) {
+      try { await this.brandPermissionService.assertPermission(userId, id, permission); return; } catch (error) { if (!(error instanceof ForbiddenException)) throw error; }
     }
-    await this.brandPermissionService.assertPermission(
-      userId,
-      brandId,
-      BRAND_PERMISSIONS.MESSAGES_REPLY,
-    );
+    throw new ForbiddenException('Thread access denied');
   }
 
   async assertBrandRead(
@@ -117,7 +105,7 @@ export class MessagingAccessService {
     if (!thread) {
       throw new NotFoundException('Message thread not found');
     }
-    if (await this.hasDirectParticipant(userId, threadId)) {
+    if (await this.hasDirectParticipant(userId, threadId, 'messaging.moderate')) {
       this.policy.assertCanSend(thread.status);
       return;
     }
@@ -167,12 +155,19 @@ export class MessagingAccessService {
   private async hasDirectParticipant(
     userId: string,
     threadId: string,
+    adminPermission = 'messaging.read',
   ): Promise<boolean> {
     const participant = await this.prisma.messageThreadParticipant.findUnique({
       where: { threadId_userId: { threadId, userId } },
-      select: { id: true },
+      select: { id: true, role: true },
     });
-    return Boolean(participant);
+    if (!participant) return false;
+    if (participant.role === 'BUYER') return true;
+    if (participant.role === 'ADMIN') {
+      const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, status: true, adminPermissionGrants: { select: { permissionCode: true } } } });
+      return actor?.status === 'ACTIVE' && (actor.role === 'SuperAdmin' || (actor.role === 'Admin' && actor.adminPermissionGrants.some(grant => grant.permissionCode === adminPermission)));
+    }
+    return false;
   }
 
   assertThreadWritable(status: MessageThreadStatus): void {

@@ -1,3 +1,4 @@
+import { canReadScannedFile, malwareScanMode } from './document-malware';
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from 'src/prisma/prisma.service';
 import type { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
@@ -14,7 +15,7 @@ export class UploadReadAccess {
     return loadAdministratorFileIds(this.prisma, fileIds, viewerId);
   }
   isDisplayableStoredFile(file: any): boolean {
-    if (!file || file.originalDeletedAt) return false;
+    if (!file || file.originalDeletedAt || !canReadScannedFile(file)) return false;
     const key = typeof file.s3Key === 'string' ? file.s3Key.trim() : '';
     if (!key) return false;
     const status = String(file.processingStatus ?? 'READY').toUpperCase();
@@ -160,6 +161,8 @@ export class UploadReadAccess {
     const rows = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT file."_id" AS id FROM "FileUpload" file
       WHERE file."_id" IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))})
+        AND file."scanStatus" <> 'REJECTED'
+        AND (${malwareScanMode() !== 'enforce'} OR file."mimeType" NOT IN ('application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') OR file."scanStatus" = 'CLEAN')
         AND (
           (${this.privateCollectionsEnabled} AND EXISTS (
             SELECT 1 FROM "CollectionMedia" media
@@ -177,9 +180,13 @@ export class UploadReadAccess {
             LEFT JOIN "CustomOrder" custom_order ON custom_order.id = thread."customOrderId"
             LEFT JOIN "Brand" resolved_brand ON resolved_brand."_id" = COALESCE(thread."brandId", standard_order."brandId", custom_order."brandId")
               OR resolved_brand."ownerId" = COALESCE(thread."brandId", standard_order."brandId", custom_order."brandId")
+              OR resolved_brand."_id" IN (thread."brandAId", thread."brandBId")
             WHERE attachment."fileUploadId" = file."_id" AND message."visibilityState" = 'VISIBLE'
               AND (EXISTS (SELECT 1 FROM "MessageThreadParticipant" participant
-                WHERE participant."threadId" = message."threadId" AND participant."userId" = ${viewerId}::uuid)
+                WHERE participant."threadId" = message."threadId" AND participant."userId" = ${viewerId}::uuid
+                  AND (participant.role = 'BUYER' OR (participant.role = 'ADMIN' AND EXISTS (
+                    SELECT 1 FROM "User" admin_actor WHERE admin_actor."_id" = participant."userId" AND admin_actor.status = 'ACTIVE' AND (admin_actor.role = 'SuperAdmin' OR (admin_actor.role = 'Admin' AND EXISTS (SELECT 1 FROM "AdminPermissionGrant" grant_row WHERE grant_row."userId" = admin_actor."_id" AND grant_row."permissionCode" = 'messaging.read')))
+                  ))))
                 OR ${brandRead})
           )
         )

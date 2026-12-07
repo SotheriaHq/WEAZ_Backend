@@ -101,7 +101,8 @@ describe('request bodies that previously skipped validation', () => {
     const module = await Test.createTestingModule({
       controllers: [ProbeController],
     }).compile();
-    // Production accepts JSON bodies up to BODY_LIMIT (10 MB); Nest's test default is 100 KB.
+
+
     app = module.createNestApplication<NestExpressApplication>();
     app.useBodyParser('json', { limit: '10mb' });
     app.useGlobalPipes(

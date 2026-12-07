@@ -1,3 +1,4 @@
+import { canDeliverMessageNotification } from 'src/messaging/message-delivery-access';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
@@ -144,6 +145,7 @@ export class PushNotificationsService {
     date?: Date;
   }): Promise<PushDeliveryResult> {
     try {
+      if (!(await canDeliverMessageNotification(this.prisma, args.recipientId, args.notification.type, args.notification.payload))) return this.skipped('thread-access-revoked');
       const now = args.date ?? new Date();
       const pushAllowed = this.isPushAllowed({
         type: args.notification.type,
@@ -776,6 +778,12 @@ export class PushNotificationsService {
     const now = new Date();
 
     try {
+      const deliveryData = this.toRecord(row.dataJson) ?? {};
+      if (!(await canDeliverMessageNotification(this.prisma, row.recipientId, String(deliveryData.type ?? ''), deliveryData))) {
+        await this.markOutboxSent(row, now, 'thread-access-revoked');
+        return 'SKIPPED';
+      }
+
       const tokens = await loadPendingPushTokens(this.prisma, row);
 
       if (tokens.length === 0) {

@@ -32,10 +32,32 @@ describe('CustomOrdersService', () => {
 
   it('restricts an order-again predecessor to the same buyer, brand, source and cancelled history', async () => {
     prisma.customOrder.findFirst.mockResolvedValue(null);
-    await expect((service as any).assertOrderPredecessor('buyer_1', 'cancelled-order', { brandId: 'brand_1', sourceId: 'source_1', sourceType: 'DESIGN' })).rejects.toThrow('Cancelled source order not found');
-    expect(prisma.customOrder.findFirst).toHaveBeenCalledWith({ where: { id: 'cancelled-order', buyerId: 'buyer_1', brandId: 'brand_1', sourceId: 'source_1', sourceType: 'DESIGN', cancelledAt: { not: null } }, select: { id: true } });
+    await expect(
+      (service as any).assertOrderPredecessor('buyer_1', 'cancelled-order', {
+        brandId: 'brand_1',
+        sourceId: 'source_1',
+        sourceType: 'DESIGN',
+      }),
+    ).rejects.toThrow('Cancelled source order not found');
+    expect(prisma.customOrder.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'cancelled-order',
+        buyerId: 'buyer_1',
+        brandId: 'brand_1',
+        sourceId: 'source_1',
+        sourceType: 'DESIGN',
+        cancelledAt: { not: null },
+      },
+      select: { id: true },
+    });
     prisma.customOrder.findFirst.mockResolvedValue({ id: 'cancelled-order' });
-    await expect((service as any).assertOrderPredecessor('buyer_1', 'cancelled-order', { brandId: 'brand_1', sourceId: 'source_1', sourceType: 'DESIGN' })).resolves.toBeUndefined();
+    await expect(
+      (service as any).assertOrderPredecessor('buyer_1', 'cancelled-order', {
+        brandId: 'brand_1',
+        sourceId: 'source_1',
+        sourceType: 'DESIGN',
+      }),
+    ).resolves.toBeUndefined();
   });
 
   const buildOrder = (overrides: Record<string, unknown> = {}) => ({
@@ -127,7 +149,7 @@ describe('CustomOrdersService', () => {
       $transaction: jest.fn(),
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
-    prisma.$transaction.mockImplementation(async run => run(prisma));
+    prisma.$transaction.mockImplementation(async (run) => run(prisma));
 
     pricingService = {
       buildPricePreview: jest.fn(),
@@ -261,11 +283,13 @@ describe('CustomOrdersService', () => {
     });
 
     beforeEach(() => {
-      prisma.customOrderCheckoutSession.findFirst = jest.fn().mockResolvedValue({
-        id: 'ccs_1',
-        customOrderId: null,
-        checkoutIntentId: 'intent_1',
-      });
+      prisma.customOrderCheckoutSession.findFirst = jest
+        .fn()
+        .mockResolvedValue({
+          id: 'ccs_1',
+          customOrderId: null,
+          checkoutIntentId: 'intent_1',
+        });
     });
 
     it('removes a line whose payment attempts are all dead', async () => {
@@ -294,7 +318,12 @@ describe('CustomOrdersService', () => {
 
       const attemptWhere = tx.paymentAttempt.findFirst.mock.calls[0][0].where;
       expect(attemptWhere.status.in).toEqual(
-        expect.arrayContaining(['PENDING', 'REQUIRES_ACTION', 'PROCESSING', 'PAID']),
+        expect.arrayContaining([
+          'PENDING',
+          'REQUIRES_ACTION',
+          'PROCESSING',
+          'PAID',
+        ]),
       );
       expect(attemptWhere.status.in).not.toContain('FAILED');
       expect(attemptWhere.status.in).not.toContain('CANCELLED');
@@ -553,7 +582,11 @@ describe('CustomOrdersService', () => {
     );
 
     expect(tx.customOrderExtensionRequest.update).toHaveBeenCalledWith({
-      where: { id: 'extension_1', customOrderId: 'co_1', buyerResponseStatus: CustomOrderExtensionResponseStatus.OPEN },
+      where: {
+        id: 'extension_1',
+        customOrderId: 'co_1',
+        buyerResponseStatus: CustomOrderExtensionResponseStatus.OPEN,
+      },
       data: {
         buyerResponseStatus: CustomOrderExtensionResponseStatus.REJECTED,
         buyerCounterDays: null,
@@ -770,9 +803,11 @@ describe('CustomOrdersService', () => {
       },
       customOrder: {
         findFirst: jest.fn((args) => prisma.customOrder.findFirst(args)),
-        update: jest.fn().mockResolvedValue(
-          buildOrder({ status: CustomOrderStatus.DELIVERY_ISSUE_REPORTED }),
-        ),
+        update: jest
+          .fn()
+          .mockResolvedValue(
+            buildOrder({ status: CustomOrderStatus.DELIVERY_ISSUE_REPORTED }),
+          ),
       },
       customOrderLedgerAllocation: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -863,34 +898,63 @@ describe('CustomOrdersService', () => {
   });
 
   it('rejects a garment complaint if completion won while its row lock was pending', async () => {
-    prisma.customOrder.findFirst.mockResolvedValue(buildOrder({ status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION }));
+    prisma.customOrder.findFirst.mockResolvedValue(
+      buildOrder({
+        status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
+      }),
+    );
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([]),
-      customOrder: { findFirst: jest.fn().mockResolvedValue(buildOrder({ status: CustomOrderStatus.COMPLETED })) },
+      customOrder: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(
+            buildOrder({ status: CustomOrderStatus.COMPLETED }),
+          ),
+      },
       customOrderIssue: { create: jest.fn() },
     };
     prisma.$transaction.mockImplementation(async (work) => work(tx));
-    await expect(service.reportIssue('buyer_1', 'co_1', {
-      issueType: CustomOrderIssueType.WRONG_ITEM, description: 'Wrong garment',
-      evidenceJson: { photos: ['https://example.com/proof.jpg'] },
-    })).rejects.toThrow('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
-    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.customOrder.findFirst.mock.invocationCallOrder[0]);
+    await expect(
+      service.reportIssue('buyer_1', 'co_1', {
+        issueType: CustomOrderIssueType.WRONG_ITEM,
+        description: 'Wrong garment',
+        evidenceJson: { photos: ['https://example.com/proof.jpg'] },
+      }),
+    ).rejects.toThrow('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.customOrder.findFirst.mock.invocationCallOrder[0],
+    );
     expect(tx.customOrderIssue.create).not.toHaveBeenCalled();
   });
 
   it('rechecks open delay disputes after locking, preventing two simultaneous submissions', async () => {
-    const order = buildOrder({ status: CustomOrderStatus.IN_PRODUCTION,
-      promisedProductionAt: new Date(Date.now() - 36 * 3600000), disputes: [] });
+    const order = buildOrder({
+      status: CustomOrderStatus.IN_PRODUCTION,
+      promisedProductionAt: new Date(Date.now() - 36 * 3600000),
+      disputes: [],
+    });
     prisma.customOrder.findFirst.mockResolvedValue(order);
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([]),
-      customOrder: { findFirst: jest.fn().mockResolvedValue({ ...order, disputes: [{ status: 'OPEN', resolvedAt: null }] }) },
+      customOrder: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({
+            ...order,
+            disputes: [{ status: 'OPEN', resolvedAt: null }],
+          }),
+      },
       customOrderIssue: { create: jest.fn() },
     };
     prisma.$transaction.mockImplementation(async (work) => work(tx));
-    await expect(service.reportIssue('buyer_1', 'co_1', {
-      issueType: CustomOrderIssueType.UNREASONABLE_DELAY, description: 'Overdue production', evidenceJson: {},
-    })).rejects.toThrow('CUSTOM_ORDER_DELAY_DISPUTE_');
+    await expect(
+      service.reportIssue('buyer_1', 'co_1', {
+        issueType: CustomOrderIssueType.UNREASONABLE_DELAY,
+        description: 'Overdue production',
+        evidenceJson: {},
+      }),
+    ).rejects.toThrow('CUSTOM_ORDER_DELAY_DISPUTE_');
     expect(tx.customOrderIssue.create).not.toHaveBeenCalled();
   });
 
@@ -913,10 +977,13 @@ describe('CustomOrdersService', () => {
       customOrderDispute: { create: jest.fn() },
       customOrderExtensionRequest: { updateMany: jest.fn() },
       customOrder: {
-        findFirst: jest.fn((args) => prisma.customOrder.findFirst(args)), update: jest.fn().mockResolvedValue(order) },
+        findFirst: jest.fn((args) => prisma.customOrder.findFirst(args)),
+        update: jest.fn().mockResolvedValue(order),
+      },
     };
     prisma.$transaction.mockImplementation(
-      async (callback: (innerTx: typeof tx) => Promise<unknown>) => callback(tx),
+      async (callback: (innerTx: typeof tx) => Promise<unknown>) =>
+        callback(tx),
     );
 
     const result = await service.reportIssue('buyer_1', 'co_1', {
@@ -981,6 +1048,8 @@ describe('CustomOrdersService', () => {
 
   it('allows a second request after the first was granted, and refuses a third', async () => {
     prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
+
+    prisma.$queryRaw.mockResolvedValue([{ id: 'brand_1' }]);
     // One granted extension: asking again is allowed. The old rule counted every
     // row and locked the brand out for the life of the order.
     prisma.customOrder.findFirst.mockResolvedValue(
@@ -1014,9 +1083,7 @@ describe('CustomOrdersService', () => {
         requestedExtraDays: 3,
         reason: 'Fabric delivery slipped at the mill.',
       }),
-    ).resolves.toEqual(
-      expect.objectContaining({ statusCode: 201 }),
-    );
+    ).resolves.toEqual(expect.objectContaining({ statusCode: 201 }));
 
     // Two granted: the shopper has been asked twice and that is the cap.
     prisma.customOrder.findFirst.mockResolvedValue(
@@ -1117,11 +1184,14 @@ describe('CustomOrdersService', () => {
         update: jest
           .fn()
           .mockResolvedValueOnce(undefined)
-          .mockResolvedValueOnce(buildOrder({ status: CustomOrderStatus.IN_PRODUCTION })),
+          .mockResolvedValueOnce(
+            buildOrder({ status: CustomOrderStatus.IN_PRODUCTION }),
+          ),
       },
     };
     prisma.$transaction.mockImplementation(
-      async (callback: (innerTx: typeof tx) => Promise<unknown>) => callback(tx),
+      async (callback: (innerTx: typeof tx) => Promise<unknown>) =>
+        callback(tx),
     );
 
     await service.respondToExtension('buyer_1', 'co_1', 'extension_1', {
@@ -1130,7 +1200,11 @@ describe('CustomOrdersService', () => {
     });
 
     expect(tx.customOrderExtensionRequest.update).toHaveBeenCalledWith({
-      where: { id: 'extension_1', customOrderId: 'co_1', buyerResponseStatus: CustomOrderExtensionResponseStatus.OPEN },
+      where: {
+        id: 'extension_1',
+        customOrderId: 'co_1',
+        buyerResponseStatus: CustomOrderExtensionResponseStatus.OPEN,
+      },
       data: expect.objectContaining({
         buyerResponseStatus: CustomOrderExtensionResponseStatus.ACCEPTED,
         buyerNote: 'Fine, take the time.',
@@ -1141,7 +1215,9 @@ describe('CustomOrdersService', () => {
     const grantUpdate = tx.customOrder.update.mock.calls[0][0];
     // The commitment is snapshotted before the shift lands, and the downstream
     // clocks move with it so payout cannot release while production continues.
-    expect(grantUpdate.data.originalPromisedDeliveryAt).toEqual(originalDelivery);
+    expect(grantUpdate.data.originalPromisedDeliveryAt).toEqual(
+      originalDelivery,
+    );
     expect(grantUpdate.data.promisedDeliveryAt).toEqual(
       new Date('2026-04-13T10:00:00.000Z'),
     );
@@ -1151,7 +1227,9 @@ describe('CustomOrdersService', () => {
     expect(grantUpdate.data.measurementRetentionUntil).toEqual(
       new Date('2026-05-13T10:00:00.000Z'),
     );
-    expect(grantUpdate.data.totalExtensionDaysGranted).toEqual({ increment: 3 });
+    expect(grantUpdate.data.totalExtensionDaysGranted).toEqual({
+      increment: 3,
+    });
     expect(grantUpdate.data.approvedExtensionCount).toEqual({ increment: 1 });
   });
 
@@ -1224,6 +1302,43 @@ describe('CustomOrdersService', () => {
     );
   });
 
+  it('a concurrent second accept writes nothing once the first committed (CYCLE-I-I13-01)', async () => {
+    prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
+    prisma.customOrder.findFirst.mockResolvedValue(
+      buildOrder({
+        status: CustomOrderStatus.PENDING_BRAND_ACCEPTANCE,
+        paymentStatus: PaymentStatus.PAID,
+        progressEvents: [],
+      }),
+    );
+    const tx = {
+
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([{ id: 'member_1' }])
+        .mockResolvedValueOnce([{ id: 'brand_1' }])
+        .mockResolvedValueOnce([]),
+      customOrder: { update: jest.fn() },
+      customOrderLedgerAllocation: { updateMany: jest.fn() },
+    };
+    prisma.$transaction.mockImplementation(
+      async (callback: (innerTx: typeof tx) => Promise<unknown>) =>
+        callback(tx),
+    );
+
+    await expect(
+      service.acceptBrandOrder('owner_1', 'brand_1', 'co_1', {}),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'CUSTOM_ORDER_STATE_CHANGED' }),
+    });
+    expect(tx.$queryRaw.mock.calls[2][0].join('?')).toMatch(
+      /"status" = \?::"CustomOrderStatus"\s+FOR UPDATE/,
+    );
+    expect(tx.customOrder.update).not.toHaveBeenCalled();
+    expect(tx.customOrderLedgerAllocation.updateMany).not.toHaveBeenCalled();
+    expect(sideEffects.enqueueNotification).not.toHaveBeenCalled();
+  });
+
   it('accepts a paid custom order and releases the acceptance allocation', async () => {
     prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
     prisma.customOrder.findFirst.mockResolvedValue(
@@ -1241,6 +1356,8 @@ describe('CustomOrdersService', () => {
     });
 
     const tx = {
+
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'brand_1' }]),
       customOrder: {
         update: jest.fn().mockResolvedValue(updatedOrder),
       },
@@ -1629,21 +1746,42 @@ describe('CustomOrdersService', () => {
 
   it('stores only the chart subtree and returns the saved display preference', async () => {
     prisma.$executeRaw = jest.fn().mockResolvedValue(1);
-    prisma.user.findUnique.mockResolvedValue({ notificationSettings: {
-      customOrders: { displayChartFamily: 'NIGERIA', displayChartUpdatedAtMs: 12345 },
-    } });
-    await service.updateDisplayChartPreference('buyer_1', { displayChartFamily: 'NIGERIA', updatedAtMs: 12345 });
+    prisma.user.findUnique.mockResolvedValue({
+      notificationSettings: {
+        customOrders: {
+          displayChartFamily: 'NIGERIA',
+          displayChartUpdatedAtMs: 12345,
+        },
+      },
+    });
+    await service.updateDisplayChartPreference('buyer_1', {
+      displayChartFamily: 'NIGERIA',
+      updatedAtMs: 12345,
+    });
     expect(prisma.user.findUnique).not.toHaveBeenCalled();
     expect(prisma.user.update).not.toHaveBeenCalled();
     const sql = prisma.$executeRaw.mock.calls[0][0];
-    expect(sql.text).toContain('jsonb_set'); expect(sql.text).not.toContain('buyer_1');
-    expect(sql.values).toEqual([JSON.stringify({ displayChartFamily: 'NIGERIA', displayChartUpdatedAtMs: 12345 }), 'buyer_1']);
+    expect(sql.text).toContain('jsonb_set');
+    expect(sql.text).not.toContain('buyer_1');
+    expect(sql.values).toEqual([
+      JSON.stringify({
+        displayChartFamily: 'NIGERIA',
+        displayChartUpdatedAtMs: 12345,
+      }),
+      'buyer_1',
+    ]);
     const result = await service.getDisplayChartPreference('buyer_1');
-    expect(result.data.displayChartFamily).toBe('NIGERIA'); expect(result.data.updatedAtMs).toBe(12345);
+    expect(result.data.displayChartFamily).toBe('NIGERIA');
+    expect(result.data.updatedAtMs).toBe(12345);
   });
   it('rejects a chart preference save for a missing account', async () => {
     prisma.$executeRaw = jest.fn().mockResolvedValue(0);
-    await expect(service.updateDisplayChartPreference('buyer_1', { displayChartFamily: 'NIGERIA', updatedAtMs: 12345 })).rejects.toThrow('Account not found');
+    await expect(
+      service.updateDisplayChartPreference('buyer_1', {
+        displayChartFamily: 'NIGERIA',
+        updatedAtMs: 12345,
+      }),
+    ).rejects.toThrow('Account not found');
   });
 
   it.each([
@@ -1738,5 +1876,4 @@ describe('CustomOrdersService', () => {
     expect(res.statusCode).toBe(200);
     expect(prisma.customOrder.update).toHaveBeenCalledTimes(1);
   });
-
 });

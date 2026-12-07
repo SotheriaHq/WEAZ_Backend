@@ -196,3 +196,11 @@ describe('session cookies', () => {
     expect(calls.every((c) => c.options.secure === true)).toBe(true);
   });
 });
+
+describe('private response caching', () => {
+  it('prevents intermediary storage for bearer and cookie requests', () => {
+    expect(securityHeadersFor({ headers: { authorization: 'Bearer fixture' } })['Cache-Control']).toBe('private, no-store');
+    expect(securityHeadersFor({ headers: { cookie: 'accessToken=fixture' } })['Cache-Control']).toBe('private, no-store');
+    expect(securityHeadersFor({ headers: {} })['Cache-Control']).toBeUndefined();
+  });
+});

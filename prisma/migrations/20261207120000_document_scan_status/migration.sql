@@ -1,0 +1,3 @@
+ALTER TABLE "FileUpload" ADD COLUMN "scanStatus" VARCHAR(16) NOT NULL DEFAULT 'NOT_SCANNED', ADD COLUMN "scannedAt" TIMESTAMP(3);
+ALTER TABLE "FileUpload" ADD CONSTRAINT "FileUpload_scanStatus_allowed" CHECK ("scanStatus" IN ('NOT_SCANNED', 'PENDING', 'CLEAN', 'REJECTED')) NOT VALID;
+ALTER TABLE "FileUpload" VALIDATE CONSTRAINT "FileUpload_scanStatus_allowed";

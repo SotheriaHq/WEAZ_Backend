@@ -50,6 +50,9 @@ jobs:
 
       - name: NestJS module cycle guard
         run: npm run check:module-cycles
+      - name: H I J security regressions
+        run: npm test -- src/common/http/body-limits.security.spec.ts src/common/logging/pino.config.spec.ts src/brands/permissions/brand-permission-tx.spec.ts src/brands/permissions/brand-permission.service.spec.ts src/common/scheduling/schedule-registration.contract.spec.ts src/store/product-stock-concurrency.spec.ts src/store/size-chart-access.spec.ts src/common/middleware/request-logger.security.spec.ts src/messaging/message-delivery-access.spec.ts src/upload/document-malware.spec.ts src/messaging/messaging-access.service.spec.ts src/messaging/messaging-side-effects.service.spec.ts src/custom-orders/custom-orders.service.spec.ts src/order/order.service.spec.ts src/email/email.service.spec.ts --runInBand
+
       - name: Telemetry privacy regressions
         run: npm test -- src/common/observability/sentry-scrub.spec.ts --runInBand
       - name: Design upload preflight regression

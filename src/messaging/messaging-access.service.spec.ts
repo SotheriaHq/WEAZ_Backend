@@ -32,7 +32,7 @@ describe('MessagingAccessService', () => {
 
   it('allows a direct participant to read a thread', async () => {
     prisma.messageThreadParticipant.findUnique.mockResolvedValue({
-      id: 'participant_1',
+      id: 'participant_1', role: 'BUYER',
     });
 
     await expect(
@@ -78,7 +78,7 @@ describe('MessagingAccessService', () => {
 
   it('blocks replies to read-only threads', async () => {
     prisma.messageThreadParticipant.findUnique.mockResolvedValue({
-      id: 'participant_1',
+      id: 'participant_1', role: 'BUYER',
     });
     prisma.messageThread.findUnique.mockResolvedValue({
       status: MessageThreadStatus.READ_ONLY,
@@ -88,4 +88,18 @@ describe('MessagingAccessService', () => {
       service.assertCanSendMessage('staff_1', 'thread_1'),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
+  it('does not turn a historical staff participant into permanent access', async () => {
+    prisma.messageThreadParticipant.findUnique.mockResolvedValue({ id: 'former', role: 'BRAND_OWNER' });
+    prisma.messageThread.findUnique.mockResolvedValue({ brandId: 'brand_1', status: MessageThreadStatus.OPEN });
+    permissions.assertPermission.mockRejectedValue(new ForbiddenException('Revoked'));
+    await expect(service.assertCanReadThread('former', 'thread_1')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.assertCanSendMessage('former', 'thread_1')).rejects.toBeInstanceOf(ForbiddenException);
+  });
+  it('preserves direct brand-to-brand conversations for current owners', async () => {
+    prisma.messageThreadParticipant.findUnique.mockResolvedValue({ id: 'owner', role: 'BRAND_OWNER' });
+    prisma.messageThread.findUnique.mockResolvedValue({ brandAId: 'a', brandBId: 'b' });
+    permissions.assertPermission.mockImplementation(async (_user: string, brand: string) => { if (brand !== 'b') throw new ForbiddenException(); });
+    await expect(service.assertCanReadThread('owner-b', 'thread_1')).resolves.toBeUndefined();
+  });
+
 });

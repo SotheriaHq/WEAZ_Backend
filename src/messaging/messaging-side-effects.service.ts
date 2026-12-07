@@ -1,3 +1,4 @@
+import { MessagingAccessService } from './messaging-access.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { MessageNotificationOutbox } from '@prisma/client';
@@ -35,6 +36,7 @@ export class MessagingSideEffectsService {
     @Optional()
     private readonly events: EventsGateway,
     private readonly uploadService: UploadService,
+    private readonly access: MessagingAccessService,
   ) {}
 
   async dispatchMessageOutboxForMessage(messageId: string): Promise<void> {
@@ -90,6 +92,10 @@ export class MessagingSideEffectsService {
     }
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
+      if (!(await this.access.canReadThread(row.recipientId, row.threadId))) {
+        await this.prisma.messageNotificationOutbox.updateMany({ where: ownership, data: { status: MessageOutboxStatus.COMPLETED, processedAt: new Date(), lastError: 'ACCESS_REVOKED', processingLeaseToken: null, processingLeaseUntil: null } });
+        return;
+      }
       const payload = this.asRecord(row.payloadJson);
       await Promise.race([
         this.notificationsQueue.enqueueFanout({
@@ -186,6 +192,7 @@ export class MessagingSideEffectsService {
 
     const reminders: Prisma.MessageNotificationOutboxCreateManyInput[] = [];
     for (const participant of participants) {
+      if (!(await this.access.canReadThread(participant.userId, participant.threadId))) continue;
       /*
         The unread nudge is for the side that OWES a reply.
 
@@ -357,11 +364,12 @@ export class MessagingSideEffectsService {
     );
   }
 
-  emitThreadInvalidation(thread: MessageThread, recipientIds: string[]) {
+  async emitThreadInvalidation(thread: MessageThread, recipientIds: string[]) {
     const uniqueRecipientIds = Array.from(
       new Set(recipientIds.filter(Boolean)),
     );
     for (const recipientId of uniqueRecipientIds) {
+      if (!(await this.access.canReadThread(recipientId, thread.id))) continue;
       void this.events?.emitAuthorized(`USER:${recipientId}`, 'thread.updated', {
         threadId: thread.id,
         contextType: thread.contextType,
@@ -372,7 +380,7 @@ export class MessagingSideEffectsService {
     }
   }
 
-  emitMessageCreated(
+  async emitMessageCreated(
     thread: MessageThread,
     recipientIds: string[],
     message: {
@@ -385,6 +393,7 @@ export class MessagingSideEffectsService {
       new Set(recipientIds.filter(Boolean)),
     );
     for (const recipientId of uniqueRecipientIds) {
+      if (!(await this.access.canReadThread(recipientId, thread.id))) continue;
       void this.events?.emitAuthorized(`USER:${recipientId}`, 'message.created', {
         threadId: thread.id,
         messageId: message.id,
@@ -419,13 +428,14 @@ export class MessagingSideEffectsService {
    * It carries the message ids so the sender's client can update those bubbles
    * in place instead of re-fetching the conversation to discover what changed.
    */
-  emitMessageDelivered(
+  async emitMessageDelivered(
     thread: MessageThread,
     senderUserId: string,
     messageIds: string[],
     deliveredToUserIds: string[],
   ) {
     if (!senderUserId || messageIds.length === 0) return;
+    if (!(await this.access.canReadThread(senderUserId, thread.id))) return;
     void this.events?.emitAuthorized(`USER:${senderUserId}`, 'message.delivered', {
       threadId: thread.id,
       contextType: thread.contextType,
@@ -437,7 +447,7 @@ export class MessagingSideEffectsService {
     });
   }
 
-  emitMessageRead(
+  async emitMessageRead(
     thread: MessageThread,
     actorId: string,
     lastReadMessageId: string | null,
@@ -454,12 +464,12 @@ export class MessagingSideEffectsService {
     };
 
     // Emit to the reader themselves
-    void this.events?.emitAuthorized(`USER:${actorId}`, 'message.read', payload);
+    if (await this.access.canReadThread(actorId, thread.id)) void this.events?.emitAuthorized(`USER:${actorId}`, 'message.read', payload);
 
     // Also emit to all other participants so senders can update their tick status
     if (broadcastToParticipantIds?.length) {
       for (const pid of broadcastToParticipantIds) {
-        if (pid !== actorId) {
+        if (pid !== actorId && await this.access.canReadThread(pid, thread.id)) {
           void this.events?.emitAuthorized(`USER:${pid}`, 'message.read', payload);
         }
       }

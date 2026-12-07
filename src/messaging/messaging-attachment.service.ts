@@ -1,3 +1,4 @@
+import { canReadScannedFile } from '../upload/document-malware';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { FileType, MessageAttachmentKind } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -27,7 +28,7 @@ export class MessagingAttachmentService {
 
     const files = await this.prisma.fileUpload.findMany({
       where: { id: { in: fileIds }, userId },
-      select: { id: true, fileType: true, size: true },
+      select: { id: true, fileType: true, size: true, mimeType: true, scanStatus: true },
     });
 
     if (files.length !== fileIds.length) {
@@ -53,6 +54,7 @@ export class MessagingAttachmentService {
       'upload.maxSize.messageDocument',
     );
     for (const file of files) {
+      if (!canReadScannedFile(file)) throw new BadRequestException('Document security validation is required before sharing');
       const limit =
         file.fileType === FileType.MESSAGE_DOCUMENT ? docLimit : imageLimit;
       if (file.size > limit) {

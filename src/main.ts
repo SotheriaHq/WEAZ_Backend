@@ -24,20 +24,19 @@ import { ForbiddenException } from '@nestjs/common';
 import { Logger } from 'nestjs-pino';
 import { AllExceptionsFilter } from './filters/All-exception.filter';
 import cookieParser from 'cookie-parser';
-import bodyParser from 'body-parser';
 import type * as express from 'express';
 import { ConfigService } from '@nestjs/config';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { requestLoggerMiddleware } from './common/middleware/request-logger.middleware';
 import { securityHeadersFor } from './common/middleware/security-headers';
 import { createOriginPolicy } from './common/http/origin-policy';
+import { createBodyParsers } from './common/http/body-limits';
 import { createGlobalValidationPipes } from './common/pipes/global-validation.pipe';
 import { sanitizeErrorForLog } from './common/utils/sensitive-log';
 import { MonitoringService } from './monitoring/monitoring.service';
 import { existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 
-const DEFAULT_BODY_LIMIT = '10mb';
 const DEFAULT_PORT = 3040;
 const DEFAULT_HOST = '0.0.0.0';
 
@@ -308,19 +307,14 @@ async function bootstrap() {
     });
 
     app.use(cookieParser());
-    app.use(
-      bodyParser.json({
-        limit: configService.get<string>('BODY_LIMIT', DEFAULT_BODY_LIMIT),
-        verify: rawBodySaver,
-      }),
-    );
-    app.use(
-      bodyParser.urlencoded({
-        extended: true,
-        limit: configService.get<string>('BODY_LIMIT', DEFAULT_BODY_LIMIT),
-        verify: rawBodySaver,
-      }),
-    );
+
+
+    const bodyParsers = createBodyParsers({
+      configuredLimit: configService.get<string>('BODY_LIMIT'),
+      verify: rawBodySaver,
+    });
+    if (bodyParsers.resolved.warning) logger.warn(bodyParsers.resolved.warning);
+    for (const handler of bodyParsers.handlers) app.use(handler);
 
     const port = parsePort(
       configService.get<string>('APP_PORT') ??

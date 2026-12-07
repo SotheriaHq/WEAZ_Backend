@@ -16,6 +16,8 @@ import {
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { reconcileStandardOrderPaymentStatuses } from 'src/common/payments/order-payment-reconciliation.util';
 import { OrderRefundService } from './order-refund.service';
+import { assertBrandPermissionInTransaction } from 'src/brands/permissions/brand-permission-tx';
+import { BRAND_PERMISSIONS } from 'src/brands/permissions/brand-permissions';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
 import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
 import { canonicalUserProfileSelect } from 'src/common/user-profile-source.helper';
@@ -503,6 +505,14 @@ export class OrderService {
       status === OrderStatus.RETURNED &&
       order.paymentStatus === PaymentStatus.PAID;
     const updated = await this.prisma.$transaction(async (tx) => {
+
+
+      await assertBrandPermissionInTransaction(
+        tx,
+        actorUserId,
+        realBrandId,
+        BRAND_PERMISSIONS.ORDERS_UPDATE,
+      );
       // Conditional on the status and PAID payment state this command validated:
       // a concurrent transition or refund makes this fail instead of overwriting it.
       const moved = await tx.order.updateMany({

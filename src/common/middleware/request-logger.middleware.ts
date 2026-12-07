@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { v4 as uuidv4 } from 'uuid';
 import type { NextFunction, Request, Response } from 'express';
+import { stripQuery } from '../observability/sentry-scrub';
 
 const httpLogger = new Logger('HTTP');
 
@@ -21,7 +22,7 @@ export function requestLoggerMiddleware(
   res.on('finish', () => {
     const durationMs = Date.now() - start;
     const method = req.method;
-    const path = (req.originalUrl || req.url || '').split('?')[0];
+    const path = stripQuery(req.originalUrl || req.url || '');
     const status = res.statusCode;
     const user = (req as any).user as
       | { id?: string; sub?: string; brandId?: string }

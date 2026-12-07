@@ -16,6 +16,7 @@ type Scope =
 const references = Prisma.sql`
   SELECT 1 FROM "MessageAttachment" WHERE "fileUploadId" = f."_id"
   UNION ALL SELECT 1 FROM "CollectionMedia" WHERE "fileUploadId" = f."_id"
+  UNION ALL SELECT 1 FROM "StoreSizeChartAsset" WHERE "fileUploadId" = f."_id"
   UNION ALL SELECT 1 FROM "ProductMedia" WHERE "fileUploadId" = f."_id"
   UNION ALL SELECT 1 FROM "UserProfile" WHERE "profileImageId" = f."_id"
   UNION ALL SELECT 1 FROM "UserProfile" WHERE "bannerImageId" = f."_id"

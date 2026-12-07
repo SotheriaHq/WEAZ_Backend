@@ -45,7 +45,11 @@ describe('discovery attribution', () => {
   it.each([AddToCartDto, BagCollectionAllDto])(
     '%p accepts old clients and validates the optional fields',
     async (Dto: any) => {
-      const base = Dto === AddToCartDto ? { productId: 'p1' } : {};
+
+      const base =
+        Dto === AddToCartDto
+          ? { productId: '00000000-0000-4000-8000-000000000001' }
+          : {};
       const errors = async (body: Record<string, unknown>) =>
         (await validate(plainToInstance(Dto, { ...base, ...body }))).flatMap(
           (error) => error.property,
