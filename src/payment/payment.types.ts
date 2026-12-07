@@ -193,6 +193,64 @@ export class InitializeUnifiedCheckoutDto {
   @IsString()
   @MaxLength(128)
   correlationId?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(Number.MAX_SAFE_INTEGER)
+  expectedTotalMinor?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(3)
+  expectedCurrency?: string;
+}
+
+export class UnifiedCheckoutQuoteDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  shippingState: string;
+}
+
+export interface UnifiedCheckoutQuoteLine {
+  lineType: 'STANDARD_ITEM' | 'CUSTOM_ORDER';
+  lineId: string;
+  productId: string | null;
+  brandId: string | null;
+  brandName: string | null;
+  name: string;
+  thumbnail: string | null;
+  selectedSize: string | null;
+  selectedColor: string | null;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface UnifiedCheckoutQuote {
+  currency: string;
+  payable: boolean;
+  items: UnifiedCheckoutQuoteLine[];
+  standardSubtotal: number;
+  customSubtotal: number;
+  subtotal: number;
+  shippingBrandCount: number;
+  shippingRatePerBrand: number;
+  shippingCost: number;
+  discountAmount: number;
+  grandTotal: number;
+  grandTotalMinor: number;
+  exceedsCheckoutLimit: boolean;
+  blockedLines: Array<{
+    type: 'CUSTOM_ORDER';
+    sessionId: string;
+    checkoutIntentId: string;
+    sourceTitle: string;
+    reason: string;
+  }>;
+  quotedAt: string;
+  expiresAt: string;
 }
 
 export type PaymentChannel =

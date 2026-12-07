@@ -762,6 +762,7 @@ describe('PaymentService', () => {
     };
     const prisma = {
       checkoutSession: {
+        findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),
       },
       $transaction: jest.fn((callback) => callback(tx)),
@@ -2236,6 +2237,7 @@ describe('PaymentService', () => {
       };
       const prisma = {
         checkoutSession: {
+          findMany: jest.fn().mockResolvedValue([]),
           findFirst: jest
             .fn()
             .mockResolvedValueOnce(null)
@@ -3757,7 +3759,7 @@ describe('PaymentService', () => {
         subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
         expiresAt: new Date(Date.now() - 60000),
       };
-      const prisma = { paymentAttempt: { findMany: jest.fn().mockResolvedValueOnce([attempt]).mockResolvedValueOnce([]) } } as any;
+      const prisma = { $queryRaw: jest.fn().mockResolvedValue([{ id: attempt.id }]), paymentAttempt: { findMany: jest.fn().mockResolvedValueOnce([attempt]).mockResolvedValueOnce([]), updateMany: jest.fn().mockResolvedValue({ count: 1 }) } } as any;
       const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
       const verify = jest.spyOn(target as any, 'resolveAttemptVerification');
       if (providerState === 'unavailable') verify.mockRejectedValue(new Error('provider unavailable'));
@@ -3766,8 +3768,379 @@ describe('PaymentService', () => {
       const result = await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
       expect(applyStatus).not.toHaveBeenCalled();
       expect(result.updated).toBe(0);
+      expect(prisma.paymentAttempt.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: attempt.id }), data: expect.objectContaining({ nextProbeAt: expect.any(Date), probeCount: { increment: 1 }, probeLeaseExpiresAt: null }) }));
       if (providerState === 'unavailable') expect(result.failed).toEqual([expect.objectContaining({ reference: attempt.reference })]);
       else expect(result.skipped).toContain(`${attempt.reference}:awaiting-provider-confirmation`);
+    });
+
+    describe('PAY-P04-F001 authoritative quote', () => {
+      const standardLine = (brandId: string, unitPrice: number, quantity = 1) => ({
+        cartItemId: `cart-${brandId}-${unitPrice}`,
+        brandId,
+        productId: `product-${brandId}`,
+        productName: `Item ${brandId}`,
+        thumbnail: null,
+        quantity,
+        selectedSize: 'M',
+        selectedColor: null,
+        currency: 'NGN',
+        unitPrice,
+        lineTotal: unitPrice * quantity,
+        sizingMode: 'STANDARD',
+        requiredMeasurementKeys: [],
+        sizeFitData: null,
+        sizeRecommendationSnapshot: null,
+        sourceSection: null,
+        variantId: null,
+        reserveInventory: false,
+        sourceProduct: { id: `product-${brandId}`, trackInventory: false, allowBackorders: false, totalStock: 0, sizeStock: null, sizes: [], colors: [] },
+      });
+      const customLine = (lineTotal: number) => ({
+        sessionId: `custom-session-${lineTotal}`,
+        checkoutIntentId: `intent-${lineTotal}`,
+        sourceTitle: 'Commissioned gown',
+        sourceType: 'DESIGN',
+        sourceId: 'design-1',
+        sourcePrimaryMediaUrl: null,
+        sourceBrandName: 'Atelier',
+        currency: 'NGN',
+        lineTotal,
+        unitPrice: lineTotal,
+      });
+
+      function quoteService(standard: unknown[], custom: unknown[]) {
+        const prisma = {
+          checkoutSession: { findFirst: jest.fn().mockResolvedValue(null) },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any) as any;
+        jest.spyOn(target, 'loadUnifiedStandardLineDrafts').mockResolvedValue(standard);
+        jest.spyOn(target, 'loadUnifiedCustomLineDrafts').mockResolvedValue({ lines: custom, blocked: [] });
+        return target;
+      }
+
+      it('returns a non-payable zero quote for an empty bag', async () => {
+        const quote = await quoteService([], []).quoteUnifiedCheckout('buyer-1', 'Lagos');
+        expect(quote).toEqual(expect.objectContaining({ payable: false, items: [], grandTotal: 0, grandTotalMinor: 0, shippingCost: 0 }));
+      });
+
+      it.each<[string, unknown[], unknown[], number]>([
+        ['single brand', [standardLine('b1', 1000, 2)], [], 1],
+        ['multi brand', [standardLine('b1', 1000), standardLine('b2', 2500.5)], [], 2],
+        ['same brand twice', [standardLine('b1', 1000), standardLine('b1', 500)], [], 1],
+        ['mixed standard and custom', [standardLine('b1', 1000)], [customLine(40000)], 1],
+        ['custom only', [], [customLine(40000)], 0],
+      ])('charges shipping once per standard brand for a %s bag', async (_label, standard, custom, brandCount) => {
+        const target = quoteService(standard, custom);
+        const rate = target.resolveShippingCostForState('Lagos');
+        const quote = await target.quoteUnifiedCheckout('buyer-1', 'Lagos');
+        const linesTotal = [...standard, ...custom].reduce<number>(
+          (sum, line) => sum + Number((line as { lineTotal: number }).lineTotal),
+          0,
+        );
+
+        expect(quote.shippingBrandCount).toBe(brandCount);
+        expect(quote.shippingCost).toBe(rate * brandCount);
+        expect(quote.grandTotal).toBeCloseTo(linesTotal + rate * brandCount, 2);
+        expect(quote.grandTotalMinor).toBe(Math.round((linesTotal + rate * brandCount) * 100));
+        expect(quote.items).toHaveLength(standard.length + custom.length);
+        expect(quote.payable).toBe(true);
+      });
+
+      it('rejects initialization when the accepted total no longer matches', () => {
+        const target = quoteService([], []);
+        expect(() =>
+          target.assertAcceptedCheckoutTotal({ expectedTotalMinor: 100000, expectedCurrency: 'NGN' }, { currency: 'NGN', grandTotal: 1200 }),
+        ).toThrow(ConflictException);
+        expect(() =>
+          target.assertAcceptedCheckoutTotal({ expectedTotalMinor: 120000, expectedCurrency: 'USD' }, { currency: 'NGN', grandTotal: 1200 }),
+        ).toThrow(ConflictException);
+      });
+
+      it('accepts a matching total and stays compatible with clients that send none', () => {
+        const target = quoteService([], []);
+        expect(() =>
+          target.assertAcceptedCheckoutTotal({ expectedTotalMinor: 120050, expectedCurrency: 'ngn' }, { currency: 'NGN', grandTotal: 1200.5 }),
+        ).not.toThrow();
+        expect(() => target.assertAcceptedCheckoutTotal({}, { currency: 'NGN', grandTotal: 1200.5 })).not.toThrow();
+      });
+
+      it('tells the client where a custom-order reference must be verified', async () => {
+        const prisma = {
+          paymentAttempt: {
+            findUnique: jest.fn().mockResolvedValue({ reference: 'TH-CO-1', buyerId: 'buyer-1', subjectType: 'CUSTOM_ORDER', customOrderId: 'co-1' }),
+          },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+
+        await expect(target.verifyPayment({ reference: 'TH-CO-1', gateway: 'PAYSTACK' }, 'buyer-1')).rejects.toMatchObject({
+          response: expect.objectContaining({ code: 'PAYMENT_SUBJECT_CUSTOM_ORDER', customOrderId: 'co-1' }),
+        });
+      });
+    });
+
+    describe('PAY-P05-F004 capture registry', () => {
+      const paidAttempt = {
+        id: 'attempt-paid-extra',
+        reference: 'TH-UC-paid-extra',
+        ...origin,
+        buyerId: 'buyer-1',
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        status: 'PAID',
+        amount: 145,
+        currency: 'NGN',
+        providerTransactionId: 'tx-first',
+        responseSnapshot: {},
+      };
+
+      function captureService(locked: Record<string, unknown>, createdCount = 1) {
+        const tx = {
+          $queryRaw: jest.fn().mockResolvedValue([locked]),
+          paymentCaptureEvidence: {
+            createMany: jest.fn().mockResolvedValue({ count: createdCount }),
+          },
+          paymentEvent: { create: jest.fn().mockResolvedValue({}) },
+          paymentAttempt: { update: jest.fn().mockResolvedValue(locked) },
+          operationalAlert: { upsert: jest.fn().mockResolvedValue({}) },
+        } as any;
+        const prisma = {
+          $transaction: jest.fn((callback: (inner: unknown) => unknown) => callback(tx)),
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        return { tx, target };
+      }
+
+      it('records a second verified capture on a paid attempt for review without fulfilment', async () => {
+        const { tx, target } = captureService(paidAttempt);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentCaptureEvidence.createMany).toHaveBeenCalledWith({
+          data: [expect.objectContaining({ providerTransactionId: 'tx-second', disposition: 'EXCESS_REVIEW', amountMinor: 14500n })],
+          skipDuplicates: true,
+        });
+        expect(tx.paymentEvent.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ type: 'ADDITIONAL_CAPTURE_DETECTED' }),
+        });
+        expect(tx.operationalAlert.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { dedupeKey: 'payment-additional-capture:tx-second' } }),
+        );
+        expect(tx.paymentAttempt.update).not.toHaveBeenCalled();
+      });
+
+      it('does not repeat the review when the same extra capture is replayed', async () => {
+        const { tx, target } = captureService(paidAttempt, 0);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentEvent.create).not.toHaveBeenCalled();
+        expect(tx.operationalAlert.upsert).not.toHaveBeenCalled();
+      });
+
+      it('treats a replay of the paid capture as already applied', async () => {
+        const { tx, target } = captureService(paidAttempt, 0);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          paidAttempt, 'PAYSTACK', {}, 145, 'NGN', 'tx-first', 'evt-1', 'corr-1', 'webhook-reconcile',
+        );
+
+        expect(tx.paymentCaptureEvidence.createMany).toHaveBeenCalledWith({
+          data: [expect.objectContaining({ disposition: 'APPLIED' })],
+          skipDuplicates: true,
+        });
+        expect(tx.paymentEvent.create).not.toHaveBeenCalled();
+      });
+
+      it('keeps a second late capture visible after the first was flagged', async () => {
+        const lateFlagged = {
+          ...paidAttempt,
+          status: 'EXPIRED',
+          responseSnapshot: { lateProviderCaptureDetectedAt: new Date().toISOString(), lateProviderTransactionId: 'tx-first' },
+        };
+        const { tx, target } = captureService(lateFlagged);
+
+        await (target as any).recordLatePaymentOnTerminalAttempt(
+          lateFlagged, 'PAYSTACK', {}, 145, 'NGN', 'tx-second', 'evt-2', 'corr-2', 'cron-reconcile',
+        );
+
+        expect(tx.paymentEvent.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ type: 'ADDITIONAL_CAPTURE_DETECTED' }),
+        });
+        expect(tx.paymentAttempt.update).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('PAY-P05-F002 bounded holds', () => {
+      const pastDeadline = () => new Date(Date.now() - 1000);
+      const heldAttempt = (overrides: Record<string, unknown> = {}) => ({
+        id: 'attempt-deadline',
+        reference: 'TH-UC-deadline',
+        ...origin,
+        provider: 'PAYSTACK',
+        providerMode: 'live',
+        status: 'PROCESSING',
+        subjectType: PaymentSubjectType.UNIFIED_CHECKOUT,
+        createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000),
+        expiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+        holdDeadlineAt: pastDeadline(),
+        probeCount: 4,
+        responseSnapshot: { gatewayInitializationStatus: 'UNCERTAIN' },
+        ...overrides,
+      });
+
+      function deadlineService(attempt: Record<string, unknown>) {
+        const prisma = {
+          $queryRaw: jest.fn().mockResolvedValue([{ id: attempt.id }]),
+          paymentAttempt: {
+            findMany: jest.fn().mockResolvedValueOnce([attempt]).mockResolvedValueOnce([]),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          },
+          operationalAlert: { upsert: jest.fn().mockResolvedValue({}) },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        const applyStatus = jest
+          .spyOn(target as any, 'applyAttemptStatus')
+          .mockImplementation(async (...args: any[]) => ({ ...attempt, status: args[2] }));
+        return { prisma, target, applyStatus };
+      }
+
+      it.each(['unavailable', 'pending'])(
+        'releases stock once at the deadline when Paystack is %s',
+        async (providerState) => {
+          const attempt = heldAttempt();
+          const { prisma, target, applyStatus } = deadlineService(attempt);
+          const verify = jest.spyOn(target as any, 'resolveAttemptVerification');
+          if (providerState === 'unavailable') verify.mockRejectedValue(new Error('provider unavailable'));
+          else verify.mockResolvedValue({ nextStatus: 'PROCESSING', awaitingProviderConfirmation: true });
+
+          const result = await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
+
+          expect(applyStatus).toHaveBeenCalledWith(
+            attempt.reference,
+            '',
+            'EXPIRED',
+            'reconcile',
+            expect.objectContaining({
+              eventPayload: expect.objectContaining({ reason: 'HOLD_DEADLINE_REACHED' }),
+            }),
+          );
+          expect(prisma.paymentAttempt.updateMany).toHaveBeenCalledWith({
+            where: { id: attempt.id, holdReleasedAt: null },
+            data: expect.objectContaining({
+              holdReleasedAt: expect.any(Date),
+              nextProbeAt: null,
+              lateCaptureNextCheckAt: expect.any(Date),
+            }),
+          });
+          expect(prisma.operationalAlert.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: { dedupeKey: `payment-hold-released:${attempt.id}` },
+            }),
+          );
+          expect(result.failed).toEqual([]);
+          expect(result.reconciled).toContain(`${attempt.reference}:PROCESSING->EXPIRED`);
+        },
+      );
+
+      it('does not re-alert when a concurrent worker already released the hold', async () => {
+        const attempt = heldAttempt();
+        const { prisma, target } = deadlineService(attempt);
+        prisma.paymentAttempt.updateMany.mockResolvedValue({ count: 0 });
+        jest.spyOn(target as any, 'resolveAttemptVerification').mockRejectedValue(new Error('down'));
+
+        await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
+
+        expect(prisma.operationalAlert.upsert).not.toHaveBeenCalled();
+      });
+
+      it('does not release stock when the deadline has not passed', async () => {
+        const attempt = heldAttempt({
+          holdDeadlineAt: new Date(Date.now() + 60 * 60 * 1000),
+          probeCount: 1,
+        });
+        const { prisma, target, applyStatus } = deadlineService(attempt);
+        jest
+          .spyOn(target as any, 'resolveAttemptVerification')
+          .mockResolvedValue({ nextStatus: 'PROCESSING', awaitingProviderConfirmation: true });
+
+        await target.reconcileStalePaymentAttempts({ limit: 20 } as any, 'system-cron');
+
+        expect(applyStatus).not.toHaveBeenCalled();
+        const scheduled = prisma.paymentAttempt.updateMany.mock.calls[0][0];
+        expect(scheduled.data.nextProbeAt.getTime() - Date.now()).toBeGreaterThan(14 * 60 * 1000);
+        expect(scheduled.data.nextProbeAt.getTime() - Date.now()).toBeLessThanOrEqual(15 * 60 * 1000);
+      });
+
+      it.each([
+        ['passed', pastDeadline(), 'CLEAR'],
+        ['ahead', new Date(Date.now() + 60 * 60 * 1000), 'PENDING'],
+      ])('replacement treats an unresolved submission whose deadline is %s', async (_label, holdDeadlineAt, expected) => {
+        const attempt = heldAttempt({ holdDeadlineAt });
+        const { target, applyStatus } = deadlineService(attempt);
+        jest.spyOn(target as any, 'getProviderModeForAttempt').mockReturnValue('live');
+        jest.spyOn(target as any, 'verifyPaystackAttempt').mockRejectedValue(new Error('timeout'));
+
+        await expect(
+          (target as any).settleAttemptBeforeReplacement(attempt, 'buyer-1', 'corr-1'),
+        ).resolves.toBe(expected);
+        if (expected === 'CLEAR') {
+          expect(applyStatus).toHaveBeenCalledWith(attempt.reference, '', 'EXPIRED', 'reconcile', expect.anything());
+        } else {
+          expect(applyStatus).not.toHaveBeenCalled();
+        }
+      });
+
+      it('rejects a new checkout while two others still hold stock awaiting the provider', async () => {
+        const prisma = {
+          checkoutSession: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 's1', paymentAttempt: { reference: 'R1', status: 'PROCESSING' } },
+              { id: 's2', paymentAttempt: { reference: 'R2', status: 'PENDING' } },
+            ]),
+          },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        const release = jest.spyOn(target as any, 'releaseUnifiedCheckoutAttempt').mockResolvedValue(undefined);
+
+        await expect((target as any).assertBuyerReservationAllowance('buyer-1')).rejects.toMatchObject({
+          status: 429,
+        });
+        expect(release).not.toHaveBeenCalled();
+      });
+
+      it('reclaims stranded terminal holds before counting the allowance', async () => {
+        const prisma = {
+          checkoutSession: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 's1', paymentAttempt: { reference: 'R1', status: 'FAILED' } },
+              { id: 's2', paymentAttempt: { reference: 'R2', status: 'PROCESSING' } },
+              { id: 's3', paymentAttempt: { reference: 'R3', status: 'PAID' } },
+            ]),
+          },
+        } as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        const release = jest.spyOn(target as any, 'releaseUnifiedCheckoutAttempt').mockResolvedValue(undefined);
+
+        await expect((target as any).assertBuyerReservationAllowance('buyer-1')).resolves.toBeUndefined();
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledWith('R1', 'buyer-1', { reason: 'ATTEMPT_FAILED' });
+      });
+
+      it('never treats a hold-released attempt as still fulfillable', async () => {
+        const prisma = {} as any;
+        const target = new PaymentService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
+        await expect(
+          (target as any).canAttemptStillFulfillSafely(
+            heldAttempt({ holdReleasedAt: new Date(), status: 'EXPIRED' }),
+            new Date(),
+            { requireUnexpiredTarget: false },
+          ),
+        ).resolves.toBe(false);
+      });
     });
 
     it('REV-05: reconcileStalePaymentAttempts recovers eligible expired PAID session, flags superseded expired PAID, and sweeps unchecked terminal attempts', async () => {
@@ -3820,7 +4193,9 @@ describe('PaymentService', () => {
       };
 
       const prisma = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'attempt-recov' }, { id: 'attempt-super' }]),
         paymentAttempt: {
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
           findMany: jest
             .fn()
             .mockResolvedValueOnce([expiredRecoverable, expiredSuperseded])
