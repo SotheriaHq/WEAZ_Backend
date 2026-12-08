@@ -27,14 +27,17 @@ export type PaystackWebhookAuthentication = {
 };
 
 type Signing =
-  | { merchant: string; mode: 'MODERN'; secret: string; keyId: string }
+  | { merchant: string; mode: 'MODERN'; secret: string; keyId: string | null }
   | { merchant: string; mode: 'LEGACY' }
   | { merchant: string; mode: 'INVALID' };
 
-type ModernHeader = { timestamp: number; signatures: Array<[string, string]> };
+type ModernEntry = { keyId: string | null; signature: string };
+type ModernHeader = { timestamp: number; entries: ModernEntry[] };
 
-const SIGNATURE_PATTERN = /^[a-f0-9]{128}$/;
-const KEY_ID_PATTERN = /^whk_[^\s,:=]{1,200}$/;
+const SIGNATURE_PATTERN = /^[a-fA-F0-9]{128}$/;
+const SIGNING_SECRET_PATTERN = /^whsec_\S{1,512}$/;
+const CONFIGURED_KEY_ID_PATTERN = /^whk_[A-Za-z0-9_-]{1,200}$/;
+const HEADER_KEY_ID_PATTERN = /^[A-Za-z0-9_-]{1,200}$/;
 
 function signingFor(
   merchant: string | undefined,
@@ -45,14 +48,9 @@ function signingFor(
   const cleanSecret = secret?.trim() ?? '';
   const cleanKeyId = keyId?.trim() ?? '';
   if (!cleanSecret && !cleanKeyId) return { merchant, mode: 'LEGACY' };
-  if (
-    cleanSecret.startsWith('whsec_') &&
-    cleanSecret.length > 'whsec_'.length &&
-    KEY_ID_PATTERN.test(cleanKeyId)
-  ) {
-    return { merchant, mode: 'MODERN', secret: cleanSecret, keyId: cleanKeyId };
-  }
-  return { merchant, mode: 'INVALID' };
+  if (!SIGNING_SECRET_PATTERN.test(cleanSecret)) return { merchant, mode: 'INVALID' };
+  if (cleanKeyId && !CONFIGURED_KEY_ID_PATTERN.test(cleanKeyId)) return { merchant, mode: 'INVALID' };
+  return { merchant, mode: 'MODERN', secret: cleanSecret, keyId: cleanKeyId || null };
 }
 
 function parseModernHeader(value: unknown): ModernHeader | null {
@@ -63,22 +61,26 @@ function parseModernHeader(value: unknown): ModernHeader | null {
     .filter(Boolean);
   const times = fields.filter((field) => field.startsWith('t='));
   if (times.length !== 1 || !/^t=\d{1,12}$/.test(times[0])) return null;
-  const signatures: Array<[string, string]> = [];
+  const entries: ModernEntry[] = [];
   for (const field of fields) {
     if (!field.startsWith('v1=')) continue;
     const entry = field.slice(3);
     const split = entry.lastIndexOf(':');
-    if (split <= 0) return null;
-    signatures.push([entry.slice(0, split), entry.slice(split + 1)]);
+    const keyId = split < 0 ? null : entry.slice(0, split);
+    if (keyId !== null && !HEADER_KEY_ID_PATTERN.test(keyId)) return null;
+    entries.push({ keyId, signature: entry.slice(split + 1) });
   }
-  if (signatures.length === 0) return null;
-  return { timestamp: Number(times[0].slice(2)), signatures };
+  if (entries.length === 0) return null;
+  return { timestamp: Number(times[0].slice(2)), entries };
 }
 
-function hmacMatches(signature: unknown, key: string, prefix: string, rawBody: string) {
+function hmacDigest(key: string, prefix: string, rawBody: string) {
+  return createHmac('sha512', key).update(prefix).update(rawBody).digest();
+}
+
+function digestMatches(expected: Buffer, signature: unknown) {
   if (typeof signature !== 'string' || !SIGNATURE_PATTERN.test(signature)) return false;
-  const expected = createHmac('sha512', key).update(prefix).update(rawBody).digest();
-  return timingSafeEqual(expected, Buffer.from(signature, 'hex'));
+  return timingSafeEqual(expected, Buffer.from(signature.toLowerCase(), 'hex'));
 }
 
 function legacyWindowOpen(env: NodeJS.ProcessEnv, now: number) {
@@ -124,7 +126,7 @@ export function authenticatePaystackWebhook(
   if (
     modernSignings.length === 2 &&
     (modernSignings[0].secret === modernSignings[1].secret ||
-      modernSignings[0].keyId === modernSignings[1].keyId)
+      (modernSignings[0].keyId !== null && modernSignings[0].keyId === modernSignings[1].keyId))
   ) {
     return reject('SIGNING_CONFIGURATION_OVERLAP');
   }
@@ -132,7 +134,7 @@ export function authenticatePaystackWebhook(
   const modern = rawModern === undefined ? undefined : parseModernHeader(rawModern);
   if (modern === null) return reject('MODERN_HEADER_MALFORMED');
   if (modern) {
-    headerKeyIds = modern.signatures.map(([keyId]) => keyId.slice(0, 64));
+    headerKeyIds = modern.entries.map(({ keyId }) => (keyId ?? '-').slice(0, 64));
     skewSeconds = Math.round(now / 1000 - modern.timestamp);
   }
   const matches = new Map<string, 'MODERN' | 'LEGACY'>();
@@ -150,10 +152,10 @@ export function authenticatePaystackWebhook(
         merchantReasons[signing.merchant] = 'MODERN_TIMESTAMP_OUT_OF_RANGE';
         continue;
       }
-      const verified = modern.signatures.some(
-        ([keyId, signature]) =>
-          keyId === signing.keyId &&
-          hmacMatches(signature, signing.secret, `${modern.timestamp}.`, rawBody),
+      const expected = hmacDigest(signing.secret, `${modern.timestamp}.`, rawBody);
+      const verified = modern.entries.some(
+        ({ keyId, signature }) =>
+          (signing.keyId === null || keyId === signing.keyId) && digestMatches(expected, signature),
       );
       if (verified) matches.set(signing.merchant, 'MODERN');
       else merchantReasons[signing.merchant] = 'SIGNATURE_MISMATCH';
@@ -175,7 +177,7 @@ export function authenticatePaystackWebhook(
       merchantReasons[signing.merchant] = 'MERCHANT_CONFIGURATION_INVALID';
       continue;
     }
-    if (hmacMatches(legacy, secretKey, '', rawBody)) matches.set(signing.merchant, 'LEGACY');
+    if (digestMatches(hmacDigest(secretKey, '', rawBody), legacy)) matches.set(signing.merchant, 'LEGACY');
     else merchantReasons[signing.merchant] = 'SIGNATURE_MISMATCH';
   }
   if (matches.size === 1) {

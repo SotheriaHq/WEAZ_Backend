@@ -1336,6 +1336,53 @@ describe('PaymentService', () => {
     });
   });
 
+  it('dedupes repeated deliveries verified only by the signing secret and refuses the same event with the modern header stripped', async () => {
+    const signingSecret = ['whsec', 'd'.repeat(32)].join('_');
+    process.env.PAYSTACK_WEBHOOK_SECRET = signingSecret;
+    const processedAt = new Date('2026-04-17T08:00:00.000Z');
+    const create = jest
+      .fn()
+      .mockRejectedValue(new Error('Unique constraint failed on the fields: (`providerEventKey`)'));
+    const audit = jest.fn().mockResolvedValue({});
+    const target = new PaymentService(
+      {
+        paymentAttempt: {
+          findUnique: jest.fn().mockResolvedValue({ id: 'attempt-modern-1', ...origin, provider: 'PAYSTACK', correlationId: 'corr-modern-1' }),
+          updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        },
+        paymentEvent: {
+          create,
+          findFirst: jest.fn().mockResolvedValue({ id: 'receipt-modern-1', processedAt, correlationId: 'corr-modern-1' }),
+        },
+        webhookIngressAudit: { create: audit },
+      } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const payload = {
+      event: 'charge.success',
+      data: { reference: 'TH-UC-modern-1', status: 'success', id: 'provider-tx-m1', paid_at: '2026-04-17T07:59:00.000Z' },
+    };
+    const rawBody = JSON.stringify(payload);
+    const t = Math.floor(Date.now() / 1000);
+    const signature = createHmac('sha512', signingSecret).update(`${t}.${rawBody}`).digest('hex');
+    const delivery = (headers: Record<string, string>) =>
+      (target as any).recordWebhookReceipt('PAYSTACK', payload, { headers, rawBody, remoteAddress: '127.0.0.1', correlationId: 'corr-in' });
+    const modern = { 'paystack-signature': `t=${t},v1=whk_any:${signature}` };
+    const legacy = { 'x-paystack-signature': createHmac('sha512', testSecret).update(rawBody).digest('hex') };
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(delivery({ ...modern, ...legacy })).resolves.toMatchObject({ receiptId: 'receipt-modern-1', processedAt });
+    }
+    await expect(delivery(legacy)).rejects.toThrow('Invalid provider webhook.');
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(audit).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(audit.mock.calls)).not.toContain(signingSecret);
+  });
+
   it('fails closed for missing, null, zero, wrong amount, or wrong currency webhook settlements', () => {
     expect((service as any).webhookAmountsMatch(145, 'NGN', 145, 'NGN')).toBe(
       true,
