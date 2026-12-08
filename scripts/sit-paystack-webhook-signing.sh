@@ -13,12 +13,41 @@ case "$MODE" in
   *) echo "Usage: sit-paystack-webhook-signing.sh [set|remove|check]"; exit 2 ;;
 esac
 
-SECRET_RE='^whsec_[^[:space:]]{1,512}$'
-KEY_ID_RE='^whk_[A-Za-z0-9_-]{1,200}$'
+SECRET_RE='^whsec_[!-~]+$'
+KEY_ID_RE='^whk_[A-Za-z0-9_-]+$'
 
 stop() {
   echo "Stopped: $1"
   exit 1
+}
+
+valid_secret() {
+  local LC_ALL=C
+  [ "${#1}" -le 512 ] && [[ "$1" =~ $SECRET_RE ]]
+}
+
+valid_key_id() {
+  local LC_ALL=C
+  [ "${#1}" -le 200 ] && [[ "$1" =~ $KEY_ID_RE ]]
+}
+
+clean_input() {
+  local LC_ALL=C value="$1" mark
+  for mark in $'\e[200~' $'\e[201~' $'\xc2\xa0' $'\xe2\x80\x8b' $'\xe2\x80\x8c' $'\xe2\x80\x8d' $'\xef\xbb\xbf'; do
+    value="${value//"$mark"/}"
+  done
+  value="${value//[$'\r\n\t ']/}"
+  value="${value#[\"\']}"
+  value="${value%[\"\']}"
+  printf '%s' "$value"
+}
+
+describe_input() {
+  local LC_ALL=C value="$1" prefix=no controls nonascii
+  [[ "$value" == whsec_* ]] && prefix=yes
+  controls="${value//[^$'\001'-$'\037'$'\177']/}"
+  nonascii="${value//[$'\001'-$'\177']/}"
+  echo "Received ${#value} characters; starts with whsec_: $prefix; control characters: ${#controls}; non-ASCII bytes: ${#nonascii}."
 }
 
 run_local() {
@@ -42,12 +71,23 @@ run_local() {
     IFS= read -r -s -p "Paste the signing secret (starts with whsec_): " secret || true
     echo
     IFS= read -r -p "Key ID (starts with whk_). Optional: press Enter to skip: " key_id || true
-    secret="${secret//[$'\r\n\t ']/}"
-    key_id="${key_id//[$'\r\n\t ']/}"
-    [[ "$secret" =~ $SECRET_RE ]] || stop "the signing secret must start with whsec_."
-    if [ -n "$key_id" ]; then
-      [[ "$key_id" =~ $KEY_ID_RE ]] || stop "the key ID must look like whk_ followed by letters, digits, _ or -."
+    secret="$(clean_input "$secret")"
+    key_id="$(clean_input "$key_id")"
+    if ! valid_secret "$secret"; then
+      describe_input "$secret"
+      stop "that is not a whsec_ signing secret. Copy it again from Paystack (Test mode, Developers, API configuration) and paste with Ctrl+V or right-click."
     fi
+    echo "Signing secret received (${#secret} characters)."
+    if [ -n "$key_id" ]; then
+      valid_key_id "$key_id" || stop "the key ID must look like whk_ followed by letters, digits, _ or -. Leave it empty to skip."
+      echo "Key ID received."
+    else
+      echo "No key ID: verification will use the signing secret alone."
+    fi
+  fi
+  if [ "${ARU_LOCAL_DRY_RUN:-0}" = "1" ]; then
+    echo "Dry run: input accepted. SIT was not contacted."
+    return 0
   fi
 
   remote_file="$(ssh -i "$key" -o BatchMode=yes "$host" 'f=$(mktemp /tmp/aru-signing.XXXXXX) && cat > "$f" && echo "$f"' < "$self")"
@@ -116,9 +156,9 @@ run_remote() {
   if grep -Eq '^PAYSTACK_[A-Z_]+=["'\'']?(sk|pk|rk)_live_' .env; then stop "a live Paystack key is present."; fi
 
   if [ "$MODE" = "set" ]; then
-    [[ "$secret" =~ $SECRET_RE ]] || stop "the signing secret must start with whsec_."
+    valid_secret "$secret" || stop "the signing secret must start with whsec_."
     if [ -n "$key_id" ]; then
-      [[ "$key_id" =~ $KEY_ID_RE ]] || stop "the key ID is not a valid whk_ identifier."
+      valid_key_id "$key_id" || stop "the key ID is not a valid whk_ identifier."
       [ "$key_id" != "$(value_of PAYSTACK_HISTORICAL_WEBHOOK_KEY_ID)" ] || stop "this key ID is already set for the historical account."
     fi
     [ "$secret" != "$(value_of PAYSTACK_HISTORICAL_WEBHOOK_SECRET)" ] || stop "this secret is already set for the historical account."
