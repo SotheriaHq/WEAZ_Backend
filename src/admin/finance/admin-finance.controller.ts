@@ -277,6 +277,7 @@ export class AdminFinanceController {
 
   @Post('reconciliation-runs')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 6, ttl: 60000 } })
   createReconciliationRun(
     @Body() dto: ReconciliationRunDto,
     @Req() req: Request,
@@ -293,12 +294,33 @@ export class AdminFinanceController {
     @Query('status', new OptionalEnumPipe(ReconciliationRunStatus))
     status?: ReconciliationRunStatus,
     @Query('take') take?: string,
+    @Query('cursor') cursor?: string,
+    @Query('paged') paged?: string,
   ) {
     return this.financeService.listReconciliationRuns({
       scope,
       status,
-      take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
+      take: take ? queryLimit(take, { max: 100, name: 'take' }) : undefined,
+      cursor: cursor ? String(cursor).slice(0, 300) : undefined,
+      paged: paged === 'true' || paged === '1',
     });
+  }
+
+  @Get('reconciliation-runs/:id')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
+  getReconciliationRun(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.financeService.getReconciliationRun(id);
+  }
+
+  @Post('reconciliation-runs/:id/resume')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 6, ttl: 60000 } })
+  resumeReconciliationRun(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: Request,
+  ) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.resumeReconciliationRun(id, actorId, req);
   }
 
   @Get('reconciliation-items')
@@ -308,11 +330,15 @@ export class AdminFinanceController {
     @Query('status', new OptionalEnumPipe(ReconciliationItemStatus))
     status?: ReconciliationItemStatus,
     @Query('take') take?: string,
+    @Query('cursor') cursor?: string,
+    @Query('paged') paged?: string,
   ) {
     return this.financeService.listReconciliationItems({
       runId,
       status,
       take: take ? queryLimit(take, { max: 200, name: 'take' }) : undefined,
+      cursor: cursor ? String(cursor).slice(0, 300) : undefined,
+      paged: paged === 'true' || paged === '1',
     });
   }
 
@@ -462,10 +488,12 @@ export class AdminFinanceController {
   listAdditionalCaptures(
     @Query('status') status?: string,
     @Query('take') take?: string,
+    @Query('cursor') cursor?: string,
   ) {
     return this.financeService.listAdditionalCaptures({
       status,
       take: take ? queryLimit(take, { max: 100, name: 'take' }) : undefined,
+      cursor: cursor ? String(cursor).slice(0, 300) : undefined,
     });
   }
 
@@ -496,6 +524,17 @@ export class AdminFinanceController {
   ) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
     return this.financeService.pollAdditionalCaptureRefund(id, actorId);
+  }
+
+  @Post('additional-captures/:id/resubmit')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  resubmitAdditionalCaptureRefund(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: Request,
+  ) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.resubmitAdditionalCaptureRefund(id, actorId, req);
   }
 
   @Post('additional-captures/:id/reconcile')

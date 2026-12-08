@@ -10,6 +10,7 @@ const capture = (overrides: Partial<RefundCapture> = {}): RefundCapture => ({
   currency: 'USD',
   settlementAmount: new Prisma.Decimal('54448.00'),
   settlementCurrency: 'NGN',
+  sandboxSubjectId: 'buyer-1',
   ...overrides,
 });
 
@@ -30,7 +31,8 @@ describe('RefundProviderClient', () => {
 
   beforeEach(() => {
     process.env = { ...originalEnv, PAYSTACK_DEPLOYMENT: 'sit', PAYSTACK_MERCHANT_ID: 'business',
-      PAYSTACK_SECRET_KEY: ['sk','test','a'.repeat(40)].join('_'), PAYSTACK_EXECUTION_SUSPENDED:'false', PAYSTACK_REFUND_ENABLED:'true' };
+      PAYSTACK_SECRET_KEY: ['sk','test','a'.repeat(40)].join('_'), PAYSTACK_EXECUTION_SUSPENDED:'false', PAYSTACK_REFUND_ENABLED:'true',
+      PAYSTACK_SANDBOX_ACTOR_IDS: ' Buyer-1 ,,other ' };
     fetchMock = jest.fn();
     global.fetch = fetchMock as unknown as typeof fetch;
   });
@@ -81,6 +83,26 @@ describe('RefundProviderClient', () => {
     await expect(client.verifyCapture(capture())).rejects.toMatchObject({
       code: 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH',
     });
+  });
+
+  it.each([
+    ['an unlisted buyer', 'stranger'],
+    ['a missing buyer', null],
+    ['a blank buyer', '  '],
+  ])('refuses a SIT refund for %s before contacting Paystack', async (_label, sandboxSubjectId) => {
+    const error = await client
+      .submit(capture({ sandboxSubjectId }), { amount: new Prisma.Decimal('40.00'), currency: 'USD' }, 'n')
+      .catch((caught) => caught);
+    expect(error.code).toBe('REFUND_EXECUTION_SUSPENDED');
+    expect(error.definitelyNotSubmitted).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('applies no subject check outside the SIT deployment', async () => {
+    process.env.PAYSTACK_DEPLOYMENT = 'local';
+    fetchMock.mockResolvedValueOnce(json({ status: true, data: { id: 9, status: 'pending', amount: 4000, currency: 'USD', merchant_note: 'n', transaction: { id: 501, reference: 'TH-UC-1' } } }));
+    await client.submit(capture({ sandboxSubjectId: null }), { amount: new Prisma.Decimal('40.00'), currency: 'USD' }, 'n');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('submits the refund in the charged currency and its minor units', async () => {

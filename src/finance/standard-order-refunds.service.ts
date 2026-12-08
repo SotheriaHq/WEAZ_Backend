@@ -271,7 +271,7 @@ export class StandardOrderRefundsService {
     try {
       await this.provider.verifyCapture(row.capture);
       const refund = await this.provider.submit(
-        row.capture,
+        { ...row.capture, sandboxSubjectId: row.buyerId },
         target,
         this.note(row),
       );

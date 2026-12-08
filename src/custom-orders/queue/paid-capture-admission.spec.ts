@@ -128,6 +128,11 @@ describe('custom-order capture admission transaction', () => {
       customOrderCheckoutSession: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $executeRaw: jest.fn(async (strings: TemplateStringsArray) => {
+        if (!strings.join('').includes('UPDATE "CheckoutSessionLine"')) return 1;
+        pending.lineLinked = true;
+        return lines.length;
+      }),
       inventoryReservation: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
@@ -247,7 +252,7 @@ describe('custom-order capture admission transaction', () => {
           lane: null,
           completed: false,
         });
-        expect(h.tx.checkoutSessionLine.update).not.toHaveBeenCalled();
+        expect(h.tx.$executeRaw).not.toHaveBeenCalled();
         expect(h.tx.checkoutSession.update).not.toHaveBeenCalled();
       } else {
         await service.finalizeUnifiedCheckoutAttempt('capture', 'buyer');

@@ -236,7 +236,7 @@ export class CustomOrderQueueRefundsService {
       const target = this.providerTarget(row);
       await this.provider.verifyCapture(row.paymentAttempt);
       result = await this.provider.submit(
-        row.paymentAttempt,
+        { ...row.paymentAttempt, sandboxSubjectId: row.customOrder.buyerId },
         target,
         `Queue refund ${row.id}`,
       );

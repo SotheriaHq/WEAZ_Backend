@@ -124,7 +124,10 @@ describe('ExcessCaptureRefundsService (PAY-P06-F002)', () => {
           refund,
         })),
       },
-      paymentCaptureRefund: { findMany: jest.fn(async () => []) },
+      paymentCaptureRefund: {
+        findMany: jest.fn(async () => []),
+        findUnique: jest.fn(async () => (refund ? { ...refund } : null)),
+      },
     };
     provider = {
       verifyCapture: jest.fn(async () => undefined),
@@ -265,6 +268,60 @@ describe('ExcessCaptureRefundsService (PAY-P06-F002)', () => {
     await expect(service.requestRefund(EVIDENCE_ID, 'admin-1')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  describe('resubmitting a refund the provider failed', () => {
+    const failFirst = async () => {
+      enableRefunds();
+      provider.submit.mockResolvedValueOnce(providerRefund('FAILED', 'failed'));
+      await service.requestRefund(EVIDENCE_ID, 'admin-1');
+      expect(refund.status).toBe(CAPTURE_REFUND_STATUS.NEEDS_ATTENTION);
+      expect(refund.providerRefundId).toBe('9001');
+    };
+
+    it('confirms the failure with the provider, then submits once under a new generation note', async () => {
+      await failFirst();
+      provider.fetch.mockResolvedValueOnce(providerRefund('FAILED', 'failed'));
+      provider.submit.mockResolvedValueOnce({ ...providerRefund('PROCESSED', 'processed'), id: '9002', note: captureRefundNote('refund-1', 1) });
+
+      await service.resubmit(EVIDENCE_ID, 'admin-2');
+
+      expect(provider.fetch).toHaveBeenCalledWith(expect.objectContaining({ providerTransactionId: '777' }), '9001');
+      expect(provider.submit).toHaveBeenCalledTimes(2);
+      expect(provider.submit).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.anything(),
+        captureRefundNote('refund-1', 1),
+      );
+      expect(refund.submissionGeneration).toBe(1);
+      expect(refund.status).toBe(CAPTURE_REFUND_STATUS.SETTLED);
+      expect(ledger.postExcessCaptureRefundSettled).toHaveBeenCalledTimes(1);
+      expect(tx.adminAuditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ action: 'ADMIN_FINANCE_ADDITIONAL_CAPTURE_RESUBMIT' }),
+      }));
+    });
+
+    it('refuses while the provider still reports the original refund as in progress', async () => {
+      await failFirst();
+      provider.fetch.mockResolvedValueOnce(providerRefund('PENDING', 'pending'));
+
+      await expect(service.resubmit(EVIDENCE_ID, 'admin-2')).rejects.toThrow('REFUND_PROVIDER_NOT_FAILED_PENDING');
+      expect(provider.submit).toHaveBeenCalledTimes(1);
+      expect(refund.providerRefundId).toBe('9001');
+    });
+
+    it('refuses when the provider returns a different refund', async () => {
+      await failFirst();
+      provider.fetch.mockResolvedValueOnce({ ...providerRefund('FAILED', 'failed'), id: '9999' });
+
+      await expect(service.resubmit(EVIDENCE_ID, 'admin-2')).rejects.toThrow('REFUND_PROVIDER_RECONCILIATION_MISMATCH');
+      expect(provider.submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a refund that is not waiting for attention', async () => {
+      await expect(service.resubmit(EVIDENCE_ID, 'admin-2')).rejects.toThrow('ADDITIONAL_CAPTURE_REFUND_NOT_RESUBMITTABLE');
+      expect(provider.fetch).not.toHaveBeenCalled();
+    });
   });
 
   it('reconciles a provider refund only when it matches the exact transaction', async () => {

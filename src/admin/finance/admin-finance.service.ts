@@ -110,7 +110,11 @@ export class AdminFinanceService {
     return this.excessCaptureRefunds;
   }
 
-  listAdditionalCaptures(params?: { status?: string; take?: number }) {
+  listAdditionalCaptures(params?: {
+    status?: string;
+    take?: number;
+    cursor?: string;
+  }) {
     return this.requireExcessCaptureRefunds().list(params);
   }
 
@@ -129,6 +133,10 @@ export class AdminFinanceService {
 
   pollAdditionalCaptureRefund(id: string, actorId: string) {
     return this.requireExcessCaptureRefunds().pollRefund(id, actorId);
+  }
+
+  resubmitAdditionalCaptureRefund(id: string, actorId: string, req: Request) {
+    return this.requireExcessCaptureRefunds().resubmit(id, actorId, req);
   }
 
   reconcileAdditionalCaptureRefund(
@@ -806,10 +814,30 @@ export class AdminFinanceService {
     return run;
   }
 
+  async getReconciliationRun(runId: string) {
+    return this.reconciliationService.getRun(runId);
+  }
+
+  async resumeReconciliationRun(runId: string, actorId: string, req: Request) {
+    const run = await this.reconciliationService.resumeRun(runId);
+    await this.recordAudit(
+      req,
+      actorId,
+      AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RUN,
+      {
+        targetId: run.id,
+        newState: { resumed: true, status: run.status },
+      },
+    );
+    return run;
+  }
+
   async listReconciliationRuns(params?: {
     scope?: ReconciliationScope;
     status?: ReconciliationRunStatus;
     take?: number;
+    cursor?: string;
+    paged?: boolean;
   }) {
     return this.reconciliationService.listRuns(params);
   }
@@ -818,6 +846,8 @@ export class AdminFinanceService {
     runId?: string;
     status?: ReconciliationItemStatus;
     take?: number;
+    cursor?: string;
+    paged?: boolean;
   }) {
     return this.reconciliationService.listItems(params);
   }
@@ -828,21 +858,7 @@ export class AdminFinanceService {
     actorRole: Role,
     req: Request,
   ) {
-    const item = await this.reconciliationService.claimItem(
-      itemId,
-      actorId,
-      actorRole,
-    );
-    await this.recordAudit(
-      req,
-      actorId,
-      AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_CLAIM,
-      {
-        targetId: item.id,
-        newState: { assignedAdminId: actorId },
-      },
-    );
-    return item;
+    return this.reconciliationService.claimItem(itemId, actorId, actorRole, req);
   }
 
   async releaseReconciliationItem(
@@ -852,22 +868,13 @@ export class AdminFinanceService {
     req: Request,
     reason?: string,
   ) {
-    const item = await this.reconciliationService.releaseItem(
+    return this.reconciliationService.releaseItem(
       itemId,
       actorId,
       actorRole,
       reason,
-    );
-    await this.recordAudit(
       req,
-      actorId,
-      AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RELEASE,
-      {
-        targetId: item.id,
-        newState: { assignedAdminId: null, reason: reason ?? null },
-      },
     );
-    return item;
   }
 
   async resolveReconciliationItem(
@@ -877,22 +884,13 @@ export class AdminFinanceService {
     req: Request,
     note: string,
   ) {
-    const item = await this.reconciliationService.resolveItem(
+    return this.reconciliationService.resolveItem(
       itemId,
       actorId,
       actorRole,
       note,
-    );
-    await this.recordAudit(
       req,
-      actorId,
-      AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RESOLVE,
-      {
-        targetId: item.id,
-        newState: { status: item.status, resolutionNote: item.resolutionNote },
-      },
     );
-    return item;
   }
 
   async listDocuments(params?: {
@@ -2458,11 +2456,18 @@ export class AdminFinanceService {
   }
 
   async getCheckoutStockBalance() {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SET TRANSACTION READ ONLY`;
-      await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`;
-      return readCheckoutStockBalance(tx);
-    });
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+        await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`;
+        return readCheckoutStockBalance(tx);
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        timeout: 15_000,
+        maxWait: 5_000,
+      },
+    );
   }
 
   async redriveWebhookReceipt(receiptId: string, actorId: string, req: Request) {

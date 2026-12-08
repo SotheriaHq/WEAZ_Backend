@@ -2270,6 +2270,13 @@ export class SubscriptionsService {
           refund = await this.paystack.verifyRefund(capture.providerRefundId, capture);
         else {
           requirePaystackExecution('REFUND');
+          if (sandboxActorGateApplies()) {
+            const refundOwner = await this.prisma.brand.findUnique({
+              where: { id: capture.invoice.subscription.brandId },
+              select: { ownerId: true },
+            });
+            assertSandboxActor(refundOwner?.ownerId);
+          }
           await this.prisma.brandSubscriptionPaymentCapture.update({
             where: { id: capture.id },
             data: { status: 'REFUND_SUBMITTING', attempts: { increment: 1 } },

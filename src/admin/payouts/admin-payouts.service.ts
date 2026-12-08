@@ -48,6 +48,7 @@ import { buildPayoutSourceBreakdown } from 'src/payout/payout-detail.presenter';
 import {
   describePaystackSecretEnvKeys,
   resolvePaystackSecret, paystackMerchant, originatingPaystackSecret, paystackExecutionEnabled, requirePaystackExecution,
+  sandboxActorAllowed, sandboxActorGateApplies,
 } from 'src/common/utils/paystack-secret';
 import { minorUnitsEqual } from 'src/common/utils/money.util';
 import {
@@ -584,6 +585,7 @@ export class AdminPayoutsService {
         );
       }
       await this.assertTransferFunds(tx, current);
+      await this.assertSandboxTransferSubjects(tx, current.brandId, actorId);
       if ((current.providerTransferReference || current.providerTransferCode || current.providerRecipientCode) &&
         (current.paystackMerchantId !== paystackMerchant() || current.paystackEnvironment !== 'test')) {
         throw new ConflictException('Existing transfer requires origin reconciliation.');
@@ -711,6 +713,8 @@ export class AdminPayoutsService {
         );
       }
       await this.assertTransferFunds(tx, current);
+      await this.assertSandboxTransferSubjects(tx, current.brandId, actorId);
+      await this.assertTransferDestinationCurrent(tx, current);
       const token = await claimPayoutTransfer(tx, payoutId);
       const saved = await tx.payout.update({
         where: { id: payoutId },
@@ -770,6 +774,65 @@ export class AdminPayoutsService {
         'Paystack payout transfer execution is currently disabled',
       );
     this.getRequiredPaystackSecret();
+  }
+
+  private async assertSandboxTransferSubjects(
+    tx: Prisma.TransactionClient,
+    brandId: string,
+    actorId: string,
+  ) {
+    if (!sandboxActorGateApplies()) return;
+    const brand = await tx.brand.findUnique({
+      where: { id: brandId },
+      select: { ownerId: true },
+    });
+    if (
+      !brand ||
+      brand.ownerId === actorId ||
+      !sandboxActorAllowed(brand.ownerId) ||
+      !sandboxActorAllowed(actorId)
+    )
+      throw new ForbiddenException({
+        code: 'PAYSTACK_SANDBOX_SUBJECT_NOT_ALLOWED',
+        message: 'This payout is outside the approved test window.',
+      });
+  }
+
+  private async assertTransferDestinationCurrent(
+    tx: Prisma.TransactionClient,
+    payout: {
+      brandId: string;
+      destinationRevision?: number | null;
+      providerRecipientCode?: string | null;
+    },
+  ) {
+    await tx.$queryRaw`SELECT 1 FROM "StorePaymentAccount" WHERE "brandId"=${payout.brandId}::uuid FOR SHARE`;
+    const account = await tx.storePaymentAccount.findUnique({
+      where: { brandId: payout.brandId },
+      select: {
+        status: true,
+        destinationRevision: true,
+        transferRecipientCode: true,
+        transferRecipientActive: true,
+      },
+    });
+    if (
+      !account ||
+      account.status !== 'ACTIVE' ||
+      !account.transferRecipientActive ||
+      !payout.providerRecipientCode ||
+      account.transferRecipientCode !== payout.providerRecipientCode
+    )
+      throw new ConflictException({
+        code: 'PAYOUT_DESTINATION_CHANGED',
+        message:
+          'The payout account changed after this transfer started. Reject this payout so the brand can authorise the new account.',
+      });
+    await assertDestinationEligible(
+      tx,
+      payout.brandId,
+      payout.destinationRevision ?? null,
+    );
   }
 
   private async assertTransferFunds(tx: Prisma.TransactionClient, payout: any) {
@@ -847,9 +910,10 @@ export class AdminPayoutsService {
         message: 'This transfer request changed. Refresh its status before retrying.' });
       const current = await tx.payout.findUnique({ where: { id: payoutId }, select: {
         id: true, amount: true, currency: true, providerTransferReference: true,
-        providerTransferCode: true, providerRecipientCode: true,
+        providerTransferCode: true, providerRecipientCode: true, brandId: true, destinationRevision: true,
       } });
       if (!current) throw new NotFoundException('Payout not found');
+      if (source !== 'provider-fetch') await this.assertTransferDestinationCurrent(tx, current);
       const body = init.bodyJson;
       const minorAmount = Math.round(this.roundMoney(Number(current.amount)) * 100);
       const lookupPaths = [current.providerTransferCode ? `/transfer/${encodeURIComponent(current.providerTransferCode)}` : null,

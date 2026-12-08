@@ -1,4 +1,4 @@
-import { originatingPaystackSecret, requirePaystackExecution } from '../common/utils/paystack-secret';
+import { originatingPaystackSecret, requirePaystackExecution, sandboxActorAllowed } from '../common/utils/paystack-secret';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
@@ -40,6 +40,7 @@ export type RefundCapture = {
   settlementAmount: Prisma.Decimal | null;
   settlementCurrency: string | null;
   refundByTransactionId?: boolean;
+  sandboxSubjectId?: string | null;
 };
 
 export type RefundTarget = { amount: Prisma.Decimal; currency: string };
@@ -217,6 +218,8 @@ export class RefundProviderClient {
     if (gateway === 'PAYSTACK') {
       try { requirePaystackExecution('REFUND'); }
       catch { throw new RefundProviderError('REFUND_EXECUTION_SUSPENDED', true); }
+      if (!sandboxActorAllowed(capture.sandboxSubjectId))
+        throw new RefundProviderError('REFUND_EXECUTION_SUSPENDED', true);
     }
     const body =
       gateway === 'PAYSTACK'

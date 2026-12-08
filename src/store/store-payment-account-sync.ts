@@ -1,4 +1,4 @@
-import { paystackMerchant, requirePaystackExecution } from '../common/utils/paystack-secret';
+import { paystackMerchant, requirePaystackExecution, sandboxActorAllowed } from '../common/utils/paystack-secret';
 import {
   BadRequestException,
   ConflictException,
@@ -226,6 +226,15 @@ export class StorePaymentAccountSynchronizer {
       });
       if (!brand || !(await hasBrandOwnership(tx, command.actorId, brand)))
         throw new ForbiddenException('Brand ownership is required');
+      if (
+        !command.devBypass &&
+        (!sandboxActorAllowed(brand.ownerId) ||
+          !sandboxActorAllowed(command.actorId))
+      )
+        throw new ForbiddenException({
+          code: 'PAYSTACK_SANDBOX_SUBJECT_NOT_ALLOWED',
+          message: 'This payout account change is outside the approved test window.',
+        });
       if (
         JSON.stringify(context.operation.serverState) !==
         JSON.stringify(await payoutAccountApprovalState(tx, command.brandId))

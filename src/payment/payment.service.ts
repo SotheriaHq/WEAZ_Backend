@@ -4457,6 +4457,8 @@ export class PaymentService implements OnModuleInit {
           correlationId,
           'ADDITIONAL_CAPTURE',
         );
+      } else {
+        await this.repairMissingProviderFee(attempt, correlationId);
       }
       return;
     }
@@ -4538,6 +4540,9 @@ export class PaymentService implements OnModuleInit {
           providerWebhookVerified: true,
           providerWebhookCorrelationId: correlationId,
           providerVerificationTransactionId: verification.transactionId,
+          providerVerificationAmount: verification.amount,
+          providerVerificationCurrency: verification.currency,
+          providerVerificationFeesMinor: verification.feesMinor,
           providerVerificationVerifiedAt: new Date().toISOString(),
           ...(verification.authorization
             ? {
@@ -4553,6 +4558,99 @@ export class PaymentService implements OnModuleInit {
         providerChannel: verification.channel,
       },
     );
+  }
+
+  private async repairMissingProviderFee(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    correlationId: string,
+  ): Promise<void> {
+    if (!this.ledgerService?.postPaymentProviderFee) return;
+    if (String(attempt.provider ?? '').toUpperCase() !== 'PAYSTACK') return;
+    const feeKey = `ledger:payment-fee:${attempt.id}`;
+    const existing = await this.prisma.ledgerTransaction.findUnique({
+      where: { idempotencyKey: feeKey },
+      select: { id: true },
+    });
+    if (existing) return;
+    const recordedTransactionId = String(attempt.providerTransactionId ?? '').trim();
+    if (!recordedTransactionId) return;
+    const snapshot = this.asObject(attempt.responseSnapshot) ?? {};
+    let feesMinor: unknown =
+      snapshot.providerVerificationFeesMinor ?? snapshot.providerWebhookFeesMinor;
+    let captureAmount: unknown = snapshot.providerVerificationAmount ?? attempt.amount;
+    let captureCurrency: unknown =
+      snapshot.providerVerificationCurrency ?? attempt.currency;
+    if (feesMinor === null || feesMinor === undefined) {
+      let verification: Awaited<ReturnType<PaymentService['verifyPaystackAttempt']>>;
+      try {
+        verification = await this.verifyPaystackAttempt(attempt);
+      } catch (error) {
+        this.logger.warn(
+          `Provider fee repair skipped for ${attempt.reference}: ${this.extractErrorMessage(error)}`,
+        );
+        return;
+      }
+      if (
+        verification.status !== 'PAID' ||
+        String(verification.transactionId ?? '').trim() !== recordedTransactionId
+      ) {
+        return;
+      }
+      feesMinor = verification.feesMinor;
+      captureAmount = verification.amount ?? attempt.amount;
+      captureCurrency = verification.currency ?? attempt.currency;
+    }
+    const fee = providerFeeToPost({
+      provider: attempt.provider,
+      feesMinor,
+      captureAmount: captureAmount as Prisma.Decimal | number | string | null,
+      captureCurrency: captureCurrency as string | null,
+    });
+    if (!fee) return;
+    await this.prisma.$transaction(async (tx) => {
+      const locked = await lockPaymentAttempt(tx, attempt.reference);
+      if (
+        !locked ||
+        locked.status !== 'PAID' ||
+        String(locked.providerTransactionId ?? '').trim() !== recordedTransactionId
+      ) {
+        return;
+      }
+      const lockedSnapshot = this.asObject(locked.responseSnapshot) ?? {};
+      if (
+        lockedSnapshot.providerVerificationFeesMinor === null ||
+        lockedSnapshot.providerVerificationFeesMinor === undefined
+      ) {
+        await tx.paymentAttempt.update({
+          where: { id: locked.id },
+          data: {
+            responseSnapshot: {
+              ...lockedSnapshot,
+              providerVerificationFeesMinor: Number(fee.feeMinor),
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
+      const posted = await this.ledgerService!.postPaymentProviderFee(tx, {
+        paymentAttemptId: locked.id,
+        paymentReference: locked.reference,
+        feeAmount: providerMinorToMajorDecimal(fee.feeMinor.toString(), fee.currency),
+        currency: fee.currency,
+      });
+      await tx.paymentEvent.create({
+        data: {
+          paymentAttemptId: locked.id,
+          type: 'PROVIDER_FEE_REPAIRED',
+          source: 'webhook',
+          correlationId,
+          payload: {
+            ledgerTransactionId: (posted as { id?: string } | null)?.id ?? null,
+            feeMinor: fee.feeMinor.toString(),
+            currency: fee.currency,
+          } as Prisma.InputJsonValue,
+        },
+      });
+    });
   }
 
   private async recordProviderEvidenceDiscrepancy(
@@ -10637,6 +10735,9 @@ export class PaymentService implements OnModuleInit {
             existingOrderByIntentId.set(order.checkoutIntentId!, order.id);
           }
         }
+        const committedLineIds: string[] = [];
+        const committedLineOrderIds: string[] = [];
+        const committedIntentIds: string[] = [];
         for (const line of customPendingLines) {
           const checkoutIntentId = String(line.checkoutIntentId ?? '').trim();
           const customOrderId = existingOrderByIntentId.get(checkoutIntentId) ?? null;
@@ -10647,35 +10748,39 @@ export class PaymentService implements OnModuleInit {
             );
           }
 
-          existingOrderByIntentId.set(checkoutIntentId, customOrderId);
           if (!this.customOrderQueue)
             throw new Error('Custom-order queue module is unavailable');
           await this.customOrderQueue.admitPaid(tx, customOrderId);
-
-          await tx.checkoutSessionLine.update({
-            where: { id: line.id },
-            data: {
-              customOrderId,
-              status: CheckoutSessionLineStatus.COMMITTED,
-            },
-          });
-
-          await tx.customOrderCheckoutSession.updateMany({
-            where: {
-              checkoutIntentId,
-            },
-            data: {
-              customOrderId,
-              status: CustomOrderCheckoutStatus.PAID_CONFIRMED,
-              paidConfirmedAt: attempt.confirmedAt ?? now,
-              lastAttemptId: attempt.id,
-              lastAttemptReference: attempt.reference,
-              lastAttemptStatus: attempt.status,
-              abandonedAt: null,
-            },
-          });
-
+          committedLineIds.push(line.id);
+          committedLineOrderIds.push(customOrderId);
+          committedIntentIds.push(checkoutIntentId);
           customOrderIds.push(customOrderId);
+        }
+        if (committedLineIds.length) {
+          const lineUpdates = await tx.$executeRaw`
+            UPDATE "CheckoutSessionLine" AS l
+            SET "customOrderId" = v.order_id,
+                "status" = ${CheckoutSessionLineStatus.COMMITTED}::"CheckoutSessionLineStatus",
+                "updatedAt" = NOW()
+            FROM UNNEST(${committedLineIds}::uuid[], ${committedLineOrderIds}::uuid[]) AS v(line_id, order_id)
+            WHERE l."id" = v.line_id`;
+          if (lineUpdates !== committedLineIds.length)
+            throw new ConflictException(
+              'Unified checkout custom lines changed while the payment was being finalised.',
+            );
+          const paidConfirmedAt = attempt.confirmedAt ?? now;
+          await tx.$executeRaw`
+            UPDATE "CustomOrderCheckoutSession" AS s
+            SET "customOrderId" = v.order_id,
+                "status" = ${CustomOrderCheckoutStatus.PAID_CONFIRMED}::"CustomOrderCheckoutStatus",
+                "paidConfirmedAt" = ${paidConfirmedAt},
+                "lastAttemptId" = ${attempt.id}::uuid,
+                "lastAttemptReference" = ${attempt.reference},
+                "lastAttemptStatus" = ${String(attempt.status)},
+                "abandonedAt" = NULL,
+                "updatedAt" = NOW()
+            FROM UNNEST(${committedIntentIds}::uuid[], ${committedLineOrderIds}::uuid[]) AS v(intent_id, order_id)
+            WHERE s."checkoutIntentId" = v.intent_id`;
         }
 
         await tx.inventoryReservation.updateMany({
@@ -11675,14 +11780,28 @@ export class PaymentService implements OnModuleInit {
     dto: Pick<InitializeUnifiedCheckoutDto, 'expectedTotalMinor' | 'expectedCurrency'>,
     snapshot: { currency: string; grandTotal: number },
   ): void {
-    if (dto.expectedTotalMinor === undefined || dto.expectedTotalMinor === null) {
-      return;
-    }
     const grandTotalMinor = Number(
       toExactMinorUnits(snapshot.grandTotal, snapshot.currency, {
         allowZero: true,
       }),
     );
+    if (dto.expectedTotalMinor === undefined || dto.expectedTotalMinor === null) {
+      const requiredAfter = Date.parse(
+        String(process.env.UNIFIED_CHECKOUT_EXPECTED_TOTAL_REQUIRED_AFTER ?? ''),
+      );
+      if (!Number.isFinite(requiredAfter) || Date.now() < requiredAfter) {
+        this.logger.warn('Unified checkout initialized without a bound total.');
+        return;
+      }
+      throw new ConflictException({
+        code: 'CHECKOUT_TOTAL_CHANGED',
+        message:
+          'Confirm your total before payment. Update the app if this keeps happening.',
+        currency: snapshot.currency,
+        grandTotal: snapshot.grandTotal,
+        grandTotalMinor,
+      });
+    }
     const expectedCurrency = String(dto.expectedCurrency ?? snapshot.currency)
       .trim()
       .toUpperCase();

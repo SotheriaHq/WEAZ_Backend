@@ -9,6 +9,7 @@ import { AdminPayoutsService } from './admin-payouts.service';
 import { LedgerService } from 'src/finance/ledger.service';
 import { FinancialDocumentsService } from 'src/finance/financial-documents.service';
 import { verifyPaystackTransferForRelease } from 'src/finance/payout-reservation-release';
+import * as destinationOwnership from 'src/payout/destination-ownership/destination-ownership.store';
 
 describe('AdminPayoutsService', () => {
   const prisma = {
@@ -289,6 +290,86 @@ describe('AdminPayoutsService', () => {
       service.initiateTransfer('p_1', 'admin_1', Role.Admin, req),
     ).rejects.toBeInstanceOf(ConflictException);
     expect((global as any).fetch).not.toHaveBeenCalled();
+  });
+
+  describe('OTP finalisation re-checks the destination and test subjects (PAY-FINAL-SEC-001, ENV-001)', () => {
+    const otpPayout = {
+      id: 'p_1',
+      brandId: 'brand_1',
+      amount: 2500,
+      currency: 'NGN',
+      status: PayoutStatus.PROCESSING,
+      assignedAdminId: 'admin_1',
+      providerTransferCode: 'TRF_otp',
+      providerTransferStatus: 'otp',
+      providerRecipientCode: 'RCP_1',
+      destinationRevision: 3,
+    };
+    let payoutUpdate: jest.Mock;
+    const arrange = (account: Record<string, unknown>, ownerId = 'owner_1') => {
+      payoutUpdate = jest.fn();
+      jest.spyOn(service as any, 'assertTransferFunds').mockResolvedValue(undefined);
+      prisma.$transaction.mockImplementation(async (callback: any) =>
+        callback({
+          $queryRaw: jest.fn().mockResolvedValue([]),
+          payout: { findUnique: jest.fn().mockResolvedValue(otpPayout), update: payoutUpdate },
+          brand: { findUnique: jest.fn().mockResolvedValue({ ownerId }) },
+          storePaymentAccount: {
+            findUnique: jest.fn().mockResolvedValue({
+              status: 'ACTIVE',
+              destinationRevision: 3,
+              transferRecipientCode: 'RCP_1',
+              transferRecipientActive: true,
+              ...account,
+            }),
+          },
+          adminAuditLog: { create: jest.fn() },
+        }),
+      );
+    };
+    const finalize = () => service.finalizeTransferOtp('p_1', '123456', 'admin_1', Role.Admin, req);
+
+    beforeEach(() => {
+      process.env.PAYSTACK_SANDBOX_ACTOR_IDS = 'OWNER_1, admin_1';
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('refuses when ownership approval lapsed while Paystack waited for the OTP', async () => {
+      arrange({});
+      jest.spyOn(destinationOwnership, 'assertDestinationEligible').mockRejectedValue(
+        new BadRequestException({ code: 'PAYOUT_DESTINATION_NOT_VERIFIED' }),
+      );
+      await expect(finalize()).rejects.toMatchObject({ response: { code: 'PAYOUT_DESTINATION_NOT_VERIFIED' } });
+      expect(payoutUpdate).not.toHaveBeenCalled();
+      expect((global as any).fetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses when the brand changed its bank account after the transfer started', async () => {
+      arrange({ transferRecipientCode: 'RCP_2' });
+      const eligible = jest.spyOn(destinationOwnership, 'assertDestinationEligible').mockResolvedValue({ revision: 3, ownershipId: null });
+      await expect(finalize()).rejects.toMatchObject({ response: { code: 'PAYOUT_DESTINATION_CHANGED' } });
+      expect(eligible).not.toHaveBeenCalled();
+      expect(payoutUpdate).not.toHaveBeenCalled();
+    });
+
+    it('checks the payout revision against the current destination', async () => {
+      arrange({});
+      const eligible = jest.spyOn(destinationOwnership, 'assertDestinationEligible').mockResolvedValue({ revision: 3, ownershipId: null });
+      await expect(finalize()).rejects.toMatchObject({ response: { code: 'PAYOUT_TRANSFER_IN_PROGRESS' } });
+      expect(eligible).toHaveBeenCalledWith(expect.anything(), 'brand_1', 3);
+      expect((global as any).fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a brand owner outside the SIT test list', 'stranger', 'admin_1'],
+      ['an operator approving their own payout', 'admin_1', 'admin_1'],
+    ])('refuses %s before any provider call', async (_label, ownerId) => {
+      arrange({}, ownerId);
+      jest.spyOn(destinationOwnership, 'assertDestinationEligible').mockResolvedValue({ revision: 3, ownershipId: null });
+      await expect(finalize()).rejects.toMatchObject({ response: { code: 'PAYSTACK_SANDBOX_SUBJECT_NOT_ALLOWED' } });
+      expect(payoutUpdate).not.toHaveBeenCalled();
+      expect((global as any).fetch).not.toHaveBeenCalled();
+    });
   });
 
   it('requires a payout to remain in otp state before transfer finalization', async () => {
