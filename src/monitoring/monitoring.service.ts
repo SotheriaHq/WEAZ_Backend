@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EmailPriority, NotificationType } from '@prisma/client';
 import { createHash } from 'crypto';
@@ -23,6 +23,23 @@ import {
 
 const MAX_BUFFERED_ALERTS = 200;
 const ALERT_EMAIL_SCENARIO_KEY = 'operational.alert.critical';
+const DEFAULT_COALESCE_WINDOW_MS = 60_000;
+const MAX_COALESCE_WINDOW_MS = 60 * 60_000;
+const MAX_COALESCE_KEYS = 500;
+const COALESCED_SEVERITIES = new Set(['info', 'warning', 'error']);
+
+const MAX_NEW_KEYS_PER_EVENT_WINDOW = 100;
+const MAX_TRACKED_EVENTS = 200;
+
+type CoalesceEntry = { windowStart: number; suppressed: number };
+type EventBudget = { windowStart: number; admitted: number };
+type OverflowEntry = {
+  windowStart: number;
+  suppressed: number;
+  category: AlertCategory;
+  severity: SanitizedOperationalAlert['severity'];
+  event: string;
+};
 
 const ADMIN_NOTIFICATION_EVENTS = new Set([
   'PAYMENT_WEBHOOK_INVALID_SIGNATURE',
@@ -39,6 +56,10 @@ const ADMIN_NOTIFICATION_EVENTS = new Set([
   'market_ranking_aggregation_failed',
   'market_ranking_aggregate_read_failed',
   'content_report_high_severity',
+  'auth_login_lockout_suspended',
+  'finance_reconciliation_run_failed',
+  'scheduled_job_failed',
+  'admin_permission_denied',
 ]);
 
 type PersistedAlertRow = {
@@ -63,10 +84,14 @@ type PersistedAlertRow = {
 };
 
 @Injectable()
-export class MonitoringService {
+export class MonitoringService implements OnModuleDestroy {
   private readonly logger = new Logger(MonitoringService.name);
   private readonly bufferedAlerts: SanitizedOperationalAlert[] = [];
   private readonly pendingPersistence = new Set<Promise<void>>();
+  private readonly coalesced = new Map<string, CoalesceEntry>();
+  private readonly eventBudgets = new Map<string, EventBudget>();
+  private readonly overflow = new Map<string, OverflowEntry>();
+  private coalesceTimer: NodeJS.Timeout | null = null;
 
   constructor(
     @Optional() private readonly prisma?: PrismaService,
@@ -79,10 +104,185 @@ export class MonitoringService {
   emitAlert(alert: OperationalAlert): SanitizedOperationalAlert {
     const sanitized = this.sanitizeAlert(alert);
     this.bufferAlert(sanitized);
-    this.writeLocalLog(sanitized);
-    this.persistAlertInBackground(sanitized);
     this.forwardToTelegram(sanitized);
+    const suppressedBefore = this.admitThroughCoalescer(sanitized);
+    if (suppressedBefore === null) return sanitized;
+    this.writeLocalLog(sanitized, suppressedBefore);
+    this.persistAlertInBackground(sanitized, suppressedBefore);
     return sanitized;
+  }
+
+  onModuleDestroy(): void {
+    this.stopCoalesceTimer();
+    this.flushCoalesced(true);
+  }
+
+  flushCoalescedForTests(): void {
+    this.flushCoalesced(true);
+  }
+
+  coalescedKeyCount(): number {
+    return this.coalesced.size;
+  }
+
+  private coalesceWindowMs(): number {
+    const raw = Number(
+      this.config?.get<string>('MONITORING_ALERT_COALESCE_WINDOW_MS') ??
+        process.env.MONITORING_ALERT_COALESCE_WINDOW_MS ??
+        DEFAULT_COALESCE_WINDOW_MS,
+    );
+    if (!Number.isFinite(raw) || raw < 0) return DEFAULT_COALESCE_WINDOW_MS;
+    return Math.min(Math.floor(raw), MAX_COALESCE_WINDOW_MS);
+  }
+
+  private admitThroughCoalescer(
+    alert: SanitizedOperationalAlert,
+  ): number | null {
+    const windowMs = this.coalesceWindowMs();
+    if (windowMs === 0 || !COALESCED_SEVERITIES.has(alert.severity)) return 0;
+    const key = alert.dedupeKey ?? this.buildDedupeKey(alert);
+    const now = Date.now();
+    const entry = this.coalesced.get(key);
+    if (entry && now - entry.windowStart < windowMs) {
+      entry.suppressed += 1;
+      this.ensureCoalesceTimer(windowMs);
+      return null;
+    }
+    if (!entry && !this.consumeEventBudget(alert.event, now, windowMs)) {
+      this.recordOverflow(alert, now);
+      this.ensureCoalesceTimer(windowMs);
+      return null;
+    }
+    const suppressedBefore = entry?.suppressed ?? 0;
+    this.coalesced.delete(key);
+    this.coalesced.set(key, { windowStart: now, suppressed: 0 });
+    while (this.coalesced.size > MAX_COALESCE_KEYS) {
+      const oldest = this.coalesced.keys().next().value as string;
+      this.flushEntry(oldest, this.coalesced.get(oldest));
+      this.coalesced.delete(oldest);
+    }
+    return suppressedBefore;
+  }
+
+  private consumeEventBudget(
+    event: string,
+    now: number,
+    windowMs: number,
+  ): boolean {
+    const budget = this.eventBudgets.get(event);
+    if (!budget || now - budget.windowStart >= windowMs) {
+      this.eventBudgets.delete(event);
+      this.eventBudgets.set(event, { windowStart: now, admitted: 1 });
+      while (this.eventBudgets.size > MAX_TRACKED_EVENTS) {
+        this.eventBudgets.delete(
+          this.eventBudgets.keys().next().value as string,
+        );
+      }
+      return true;
+    }
+    if (budget.admitted >= MAX_NEW_KEYS_PER_EVENT_WINDOW) return false;
+    budget.admitted += 1;
+    return true;
+  }
+
+  private recordOverflow(alert: SanitizedOperationalAlert, now: number): void {
+    const key = `${alert.category}:${alert.event}`;
+    const entry = this.overflow.get(key);
+    if (entry) {
+      entry.suppressed += 1;
+      return;
+    }
+    if (this.overflow.size >= MAX_TRACKED_EVENTS) return;
+    this.overflow.set(key, {
+      windowStart: now,
+      suppressed: 1,
+      category: alert.category,
+      severity: alert.severity,
+      event: alert.event,
+    });
+  }
+
+  private flushOverflow(all: boolean, windowMs: number, now: number): void {
+    for (const [key, entry] of Array.from(this.overflow.entries())) {
+      if (!all && now - entry.windowStart < windowMs) continue;
+      this.overflow.delete(key);
+      const summary: SanitizedOperationalAlert = {
+        category: entry.category,
+        severity: entry.severity,
+        event: entry.event,
+        title: `${this.humanizeEvent(entry.event)} (overflow)`,
+        message: `${entry.suppressed} further distinct occurrences were aggregated to bound alert storage`,
+        entityType: 'AlertOverflow',
+        entityId: entry.event.slice(0, 120),
+        dedupeKey: this.hashValue(`overflow:${key}`),
+        metadata: { aggregatedOccurrences: entry.suppressed },
+        emittedAt: new Date(now).toISOString(),
+      };
+      this.writeLocalLog(summary);
+      this.persistAlertInBackground(summary, entry.suppressed - 1);
+    }
+  }
+
+  private ensureCoalesceTimer(windowMs: number): void {
+    if (this.coalesceTimer) return;
+    this.coalesceTimer = setInterval(() => {
+      this.flushCoalesced(false);
+      if (this.coalesced.size === 0 && this.overflow.size === 0) {
+        this.stopCoalesceTimer();
+      }
+    }, windowMs);
+    this.coalesceTimer.unref?.();
+  }
+
+  private stopCoalesceTimer(): void {
+    if (this.coalesceTimer) clearInterval(this.coalesceTimer);
+    this.coalesceTimer = null;
+  }
+
+  private flushCoalesced(all: boolean): void {
+    const windowMs = this.coalesceWindowMs();
+    const now = Date.now();
+    for (const [key, entry] of Array.from(this.coalesced.entries())) {
+      if (!all && now - entry.windowStart < windowMs) continue;
+      this.flushEntry(key, entry);
+      this.coalesced.delete(key);
+    }
+    this.flushOverflow(all, windowMs, now);
+  }
+
+  private flushEntry(key: string, entry: CoalesceEntry | undefined): void {
+    if (!entry || entry.suppressed <= 0) return;
+    const count = entry.suppressed;
+    entry.suppressed = 0;
+    const operationalAlert = (this.prisma as any)?.operationalAlert;
+    if (!operationalAlert?.updateMany) return;
+    const inFlight = Array.from(this.pendingPersistence);
+    const persistence: Promise<void> = Promise.allSettled(inFlight)
+      .then(() =>
+        operationalAlert.updateMany({
+          where: { dedupeKey: key },
+          data: {
+            occurrenceCount: { increment: count },
+            lastSeenAt: new Date(),
+          },
+        }),
+      )
+      .then((result: { count?: number } | undefined) => {
+        if (result && result.count === 0) {
+          this.logger.warn(
+            `Coalesced alert count flush matched no stored alert; ${count} occurrences recorded in logs only`,
+          );
+        }
+      })
+      .catch((error: any) => {
+        this.logger.warn(
+          `Coalesced alert count flush failed: ${error?.message ?? error}`,
+        );
+      })
+      .finally(() => {
+        this.pendingPersistence.delete(persistence);
+      });
+    this.pendingPersistence.add(persistence);
   }
 
   private forwardToTelegram(alert: SanitizedOperationalAlert): void {
@@ -161,10 +361,13 @@ export class MonitoringService {
     };
   }
 
-  private persistAlertInBackground(alert: SanitizedOperationalAlert): void {
+  private persistAlertInBackground(
+    alert: SanitizedOperationalAlert,
+    suppressedBefore = 0,
+  ): void {
     if (!this.prisma) return;
 
-    const persistence = this.persistAlert(alert)
+    const persistence = this.persistAlert(alert, suppressedBefore)
       .then(() => undefined)
       .catch((error) => {
         this.logger.warn(
@@ -180,6 +383,7 @@ export class MonitoringService {
 
   private async persistAlert(
     alert: SanitizedOperationalAlert,
+    suppressedBefore = 0,
   ): Promise<PersistedAlertRow | null> {
     const operationalAlert = (this.prisma as any).operationalAlert;
     if (!operationalAlert?.upsert || !operationalAlert?.create) {
@@ -204,10 +408,20 @@ export class MonitoringService {
       correlationId: alert.correlationId ?? null,
       metadata: alert.metadata ?? {},
       dedupeKey,
-      occurrenceCount: 1,
+      occurrenceCount: 1 + suppressedBefore,
       firstSeenAt,
       lastSeenAt: now,
     };
+
+    const previous =
+      dedupeKey && operationalAlert.findUnique
+        ? await operationalAlert.findUnique({
+            where: { dedupeKey },
+            select: { status: true },
+          })
+        : null;
+    const reopened =
+      previous?.status === 'RESOLVED' || previous?.status === 'IGNORED';
 
     const persisted = dedupeKey
       ? await operationalAlert.upsert({
@@ -224,19 +438,24 @@ export class MonitoringService {
             ignoredAt: null,
             ignoredBy: null,
             lastSeenAt: now,
-            occurrenceCount: { increment: 1 },
+            occurrenceCount: { increment: 1 + suppressedBefore },
           },
         })
       : await operationalAlert.create({ data: payload });
 
-    if (persisted?.occurrenceCount === 1) {
+    if (persisted?.occurrenceCount === 1 + suppressedBefore) {
       await this.routeAlert(persisted);
+    } else if (persisted && reopened) {
+      await this.routeAlert(persisted, `reopen:${now.getTime()}`);
     }
 
     return persisted;
   }
 
-  private async routeAlert(alert: PersistedAlertRow): Promise<void> {
+  private async routeAlert(
+    alert: PersistedAlertRow,
+    routingGeneration = 'first',
+  ): Promise<void> {
     if (!this.shouldNotifyAdmins(alert) && !this.shouldEmail(alert)) return;
 
     const recipients = await this.resolveAdminAlertRecipients();
@@ -288,7 +507,7 @@ export class MonitoringService {
                 priority: EmailPriority.P0_SECURITY,
                 idempotencyKey: `operational-alert:${alert.id}:${this.hashValue(
                   recipient.email!,
-                )}`,
+                )}${routingGeneration === 'first' ? '' : `:${routingGeneration}`}`,
               },
             ),
           ),
@@ -481,8 +700,14 @@ export class MonitoringService {
     }
   }
 
-  private writeLocalLog(alert: SanitizedOperationalAlert): void {
+  private writeLocalLog(
+    alert: SanitizedOperationalAlert,
+    suppressedBefore = 0,
+  ): void {
     const payload = JSON.stringify({
+      ...(suppressedBefore > 0
+        ? { coalescedSincePrevious: suppressedBefore }
+        : {}),
       category: alert.category,
       event: alert.event,
       correlationId: alert.correlationId,

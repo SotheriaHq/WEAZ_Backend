@@ -9,8 +9,10 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AdminAuditAction, Prisma, Role } from '@prisma/client';
+import { MonitoringService } from 'src/monitoring/monitoring.service';
 import { Request } from 'express';
 import { randomUUID } from 'node:crypto';
 import { providerMinorToMajorDecimal } from 'src/common/utils/money.util';
@@ -235,7 +237,10 @@ function exact(amount: Prisma.Decimal) {
 export class ReconciliationService {
   private readonly logger = new Logger(ReconciliationService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly monitoring?: MonitoringService,
+  ) {}
 
   async createRun(params: {
     scope: ReconciliationScope;
@@ -639,11 +644,25 @@ export class ReconciliationService {
         await this.commitPage(runId, leaseToken, next, page.items);
         progress = next;
       }
-      await this.complete(runId, leaseToken, progress, context);
+      const summary = await this.complete(runId, leaseToken, progress, context);
+      this.alertOnOutcome(context, summary);
       return true;
     } catch (error) {
       if (error instanceof RunLeaseLostError) return false;
       await this.fail(runId, leaseToken, error);
+      this.monitoring?.emitAlert({
+        category: 'PAYMENT',
+        severity: 'error',
+        event: 'finance_reconciliation_run_failed',
+        title: 'Reconciliation run failed',
+        message:
+          'A reconciliation run stopped before completing its coverage; resume it from admin finance.',
+        entityType: 'ReconciliationRun',
+        entityId: runId,
+        metadata: {
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        },
+      });
       if (rethrow) throw error;
       this.logger.warn(
         `Reconciliation run ${runId} failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -676,13 +695,39 @@ export class ReconciliationService {
     });
   }
 
+  private alertOnOutcome(
+    context: RunContext,
+    summary: {
+      discrepancyCount: number;
+      unmatchedCount: number;
+      unresolvedCount: number;
+    },
+  ): void {
+    if (summary.discrepancyCount === 0 && summary.unmatchedCount === 0) return;
+    this.monitoring?.emitAlert({
+      category: 'PAYMENT',
+      severity: 'critical',
+      event: 'finance_reconciliation_discrepancy',
+      title: 'Reconciliation found financial discrepancies',
+      message: `Reconciliation ${context.scope} found ${summary.discrepancyCount} discrepancies and ${summary.unmatchedCount} unmatched records needing investigation.`,
+      entityType: 'ReconciliationRun',
+      entityId: context.id,
+      metadata: {
+        scope: context.scope,
+        discrepancyCount: summary.discrepancyCount,
+        unmatchedCount: summary.unmatchedCount,
+        unresolvedCount: summary.unresolvedCount,
+      },
+    });
+  }
+
   private async complete(
     runId: string,
     leaseToken: string,
     progress: RunProgress,
     context: RunContext,
   ) {
-    await withSecurityTransaction(this.prisma, async (tx) => {
+    return withSecurityTransaction(this.prisma, async (tx) => {
       const grouped = await tx.reconciliationItem.groupBy({
         by: ['status'],
         where: { runId },
@@ -720,6 +765,7 @@ export class ReconciliationService {
         },
       });
       if (done.count !== 1) throw new RunLeaseLostError();
+      return summary;
     });
   }
 

@@ -5,6 +5,7 @@ import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.
 import { ReconciliationService } from 'src/finance/reconciliation.service';
 import { PaymentService } from './payment.service';
 import { PaymentRuntimeHealthService } from './payment-runtime-health.service';
+import { MonitoringService } from 'src/monitoring/monitoring.service';
 
 @Injectable()
 export class PaymentOpsCronService {
@@ -19,6 +20,8 @@ export class PaymentOpsCronService {
     private readonly excessCaptureRefunds?: ExcessCaptureRefundsService,
     @Optional()
     private readonly reconciliation?: ReconciliationService,
+    @Optional()
+    private readonly monitoring?: MonitoringService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
@@ -103,6 +106,18 @@ export class PaymentOpsCronService {
       await this.paymentRuntimeHealthService.recordCronHeartbeat(name, 'error', {
         error: error instanceof Error ? error.message : String(error),
         durationMs: Date.now() - startedAt,
+      });
+      this.monitoring?.emitAlert({
+        category: 'QUEUE',
+        severity: 'error',
+        event: 'scheduled_job_failed',
+        title: `Scheduled job failed: ${name}`,
+        message: `The ${name} scheduled job failed and will retry on its next run.`,
+        entityType: 'ScheduledJob',
+        entityId: name,
+        metadata: {
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        },
       });
     }
   }
