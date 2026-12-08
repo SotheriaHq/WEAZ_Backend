@@ -282,3 +282,45 @@ describe('ReconciliationService listing', () => {
     expect(prisma.reconciliationRun.findMany).not.toHaveBeenCalled();
   });
 });
+
+describe('ReconciliationService operational alerts', () => {
+  const context = {
+    id: RUN.id,
+    scope: 'LEDGER_INTEGRITY',
+    cutoffAt: RUN.cutoffAt,
+  };
+  it('raises a critical alert when a completed run finds discrepancies', () => {
+    const monitoring = { emitAlert: jest.fn() };
+    const service = new ReconciliationService({} as any, monitoring as any);
+    (service as any).alertOnOutcome(context, {
+      discrepancyCount: 2,
+      unmatchedCount: 1,
+      unresolvedCount: 3,
+    });
+    expect(monitoring.emitAlert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'PAYMENT',
+        severity: 'critical',
+        event: 'finance_reconciliation_discrepancy',
+        entityType: 'ReconciliationRun',
+        entityId: RUN.id,
+        metadata: {
+          scope: 'LEDGER_INTEGRITY',
+          discrepancyCount: 2,
+          unmatchedCount: 1,
+          unresolvedCount: 3,
+        },
+      }),
+    );
+  });
+  it('stays silent when every record matched', () => {
+    const monitoring = { emitAlert: jest.fn() };
+    const service = new ReconciliationService({} as any, monitoring as any);
+    (service as any).alertOnOutcome(context, {
+      discrepancyCount: 0,
+      unmatchedCount: 0,
+      unresolvedCount: 0,
+    });
+    expect(monitoring.emitAlert).not.toHaveBeenCalled();
+  });
+});

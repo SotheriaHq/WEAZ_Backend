@@ -93,6 +93,25 @@ export class TelegramMonitoringConfig {
       .filter(Boolean);
   }
 
+  get backupDir(): string {
+    return this.read('MONITORING_BACKUP_DIR');
+  }
+
+  get backupMaxAgeHours(): number {
+    const value = Number(this.read('MONITORING_BACKUP_MAX_AGE_HOURS') || 26);
+    return Number.isFinite(value) && value > 0 ? value : 26;
+  }
+
+  get tlsHost(): string {
+    const host = this.read('MONITORING_TLS_HOST').toLowerCase();
+    return /^[a-z0-9.-]{1,253}$/.test(host) ? host : '';
+  }
+
+  get tlsMinDays(): number {
+    const value = Number(this.read('MONITORING_TLS_MIN_DAYS') || 14);
+    return Number.isFinite(value) && value > 0 ? value : 14;
+  }
+
   get healthcheckUrl(): string {
     const explicit = this.read('TELEGRAM_HEALTHCHECK_URL');
     if (explicit) return explicit;

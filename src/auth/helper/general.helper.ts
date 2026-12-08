@@ -1,6 +1,14 @@
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
-import { Injectable, UnauthorizedException, ConflictException, ServiceUnavailableException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  UnauthorizedException,
+  ConflictException,
+  ServiceUnavailableException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
+import { MonitoringService } from 'src/monitoring/monitoring.service';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma, RefreshToken } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -60,6 +68,7 @@ export class TokenService {
     private readonly jwtService: JwtService,
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
+    @Optional() private readonly monitoring?: MonitoringService,
   ) {}
 
   private parsePositiveNumber(
@@ -634,6 +643,22 @@ export class TokenService {
             `sessionId=${outcome.storedToken.id} presentedGeneration=${outcome.presentedGeneration} ` +
             `currentGeneration=${outcome.storedToken.refreshGeneration} familySize=${outcome.familySize}`,
         );
+        this.monitoring?.emitAlert({
+          category: 'SECURITY',
+          severity: 'warning',
+          event: 'auth_refresh_token_reuse_detected',
+          title: 'Refresh token reuse detected',
+          message:
+            'A superseded refresh token was presented; the session family was ended.',
+          userId: outcome.storedToken.userId,
+          entityType: 'User',
+          entityId: outcome.storedToken.userId,
+          metadata: {
+            presentedGeneration: outcome.presentedGeneration,
+            currentGeneration: outcome.storedToken.refreshGeneration,
+            familySize: outcome.familySize,
+          },
+        });
         throw rejected();
       }
       const { accessToken, rotatedRefreshToken, refreshTtl } = outcome;

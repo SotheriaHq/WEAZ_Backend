@@ -75,6 +75,9 @@ export class AdminPermissionGuard implements CanActivate {
       event: 'admin_permission_denied',
       message: 'Admin permission denied',
       actorId: typeof user?.sub === 'string' ? user.sub : user?.id,
+      entityType: 'User',
+      entityId:
+        (typeof user?.sub === 'string' ? user.sub : user?.id) ?? 'anonymous',
       metadata: {
         reason,
         role: user?.role ?? null,

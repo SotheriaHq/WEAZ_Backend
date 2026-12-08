@@ -2059,10 +2059,16 @@ export class AuthService {
 
           if (attemptResult.suspended) {
             this.notifyLoginLockoutSuspension(user.id);
+            this.emitLoginLockoutAlert(user.id, 'suspended');
             throw this.loginLockout.buildSuspendedException();
           }
 
           if (attemptResult.lockSeconds) {
+            this.emitLoginLockoutAlert(
+              user.id,
+              'locked',
+              attemptResult.lockSeconds,
+            );
             throw this.loginLockout.buildJustLockedException(attemptResult);
           }
 
@@ -2137,6 +2143,33 @@ export class AuthService {
       this.logger.warn(
         `Password rehash skipped for ${userId}: ${error?.message ?? error}`,
       );
+    });
+  }
+
+  private emitLoginLockoutAlert(
+    userId: string,
+    outcome: 'locked' | 'suspended',
+    lockSeconds?: number,
+  ): void {
+    this.monitoring?.emitAlert({
+      category: outcome === 'suspended' ? 'SECURITY' : 'AUTH',
+      severity: outcome === 'suspended' ? 'error' : 'warning',
+      event:
+        outcome === 'suspended'
+          ? 'auth_login_lockout_suspended'
+          : 'auth_login_lockout_locked',
+      title:
+        outcome === 'suspended'
+          ? 'Sign-in suspended after repeated failures'
+          : 'Sign-in temporarily locked',
+      message:
+        outcome === 'suspended'
+          ? 'Repeated failed password attempts suspended password sign-in for this account.'
+          : 'Repeated failed password attempts locked password sign-in temporarily.',
+      userId,
+      entityType: 'User',
+      entityId: userId,
+      metadata: lockSeconds ? { lockSeconds } : {},
     });
   }
 

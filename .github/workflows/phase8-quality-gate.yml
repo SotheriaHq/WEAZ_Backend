@@ -104,6 +104,12 @@ jobs:
         run: |
           npm run test:adaptive-access-postgres
           npm run test:notification-settings-postgres
+      - name: Monitoring, alerting and audit integrity (Cycles K and L)
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+        run: |
+          npm test -- src/monitoring/monitoring.service.spec.ts src/telegram-monitoring/infra-watchdog.spec.ts src/finance/reconciliation.service.spec.ts src/admin/admin-phase0-permissions.spec.ts --runInBand
+          npm run test:cycle-kl-postgres
       - name: Shared deployment lock regression
         run: |
           bash scripts/verify-deploy-lock.sh

@@ -4,6 +4,9 @@ import { ModuleRef } from '@nestjs/core';
 import type { Queue } from 'bullmq';
 import { promises as fs } from 'fs';
 import * as os from 'os';
+import * as path from 'path';
+import * as tls from 'tls';
+import { PaymentRuntimeHealthService } from 'src/payment/payment-runtime-health.service';
 import { PAYMENT_QUEUE_WORKER_HEARTBEAT_KEY } from 'src/common/runtime/payment-runtime.keys';
 import { PrismaService } from 'src/prisma/prisma.service';
 import {
@@ -61,6 +64,13 @@ export type InfraSnapshot = {
   } | null;
   disk: { usedPct: number; freeGb: number } | null;
   processRssMb: number;
+  backup?: { newestAgeHours: number | null; files: number } | null;
+  certificate?: {
+    host: string;
+    daysLeft: number | null;
+    detail: string;
+  } | null;
+  scheduledJobs?: { failing: string[] } | null;
 };
 
 @Injectable()
@@ -73,16 +83,29 @@ export class InfraProbeService {
   ) {}
 
   async snapshot(): Promise<InfraSnapshot> {
-    const [database, redis, api, worker, queues, memory, disk] =
-      await Promise.all([
-        this.probeDatabase(),
-        this.probeRedis(),
-        this.probeApi(),
-        this.probeWorker(),
-        this.queueStats(),
-        this.memory(),
-        this.disk(),
-      ]);
+    const [
+      database,
+      redis,
+      api,
+      worker,
+      queues,
+      memory,
+      disk,
+      backup,
+      certificate,
+      scheduledJobs,
+    ] = await Promise.all([
+      this.probeDatabase(),
+      this.probeRedis(),
+      this.probeApi(),
+      this.probeWorker(),
+      this.queueStats(),
+      this.memory(),
+      this.disk(),
+      this.backup(),
+      this.certificate(),
+      this.scheduledJobs(),
+    ]);
     return {
       takenAt: new Date(),
       database,
@@ -93,7 +116,96 @@ export class InfraProbeService {
       memory,
       disk,
       processRssMb: Math.round(process.memoryUsage().rss / 1_048_576),
+      backup,
+      certificate,
+      scheduledJobs,
     };
+  }
+
+  async backup(): Promise<InfraSnapshot['backup']> {
+    const dir = this.config.backupDir;
+    if (!dir) return null;
+    try {
+      const names = (await fs.readdir(dir))
+        .filter((name) => name.endsWith('.dump'))
+        .sort();
+      let newest = 0;
+      for (const name of names.slice(-400)) {
+        const stats = await fs.stat(path.join(dir, name));
+        if (stats.isFile() && stats.size > 0) {
+          newest = Math.max(newest, stats.mtimeMs);
+        }
+      }
+      return {
+        newestAgeHours: newest
+          ? Math.round(((Date.now() - newest) / 3_600_000) * 10) / 10
+          : null,
+        files: names.length,
+      };
+    } catch {
+      return { newestAgeHours: null, files: 0 };
+    }
+  }
+
+  async certificate(): Promise<InfraSnapshot['certificate']> {
+    const host = this.config.tlsHost;
+    if (!host) return null;
+    try {
+      const validTo = await bounded(
+        new Promise<string>((resolve, reject) => {
+          const socket = tls.connect({
+            host,
+            port: 443,
+            servername: host,
+            timeout: PROBE_TIMEOUT_MS,
+          });
+          socket.once('secureConnect', () => {
+            const value = socket.getPeerCertificate()?.valid_to ?? '';
+            const authorized = socket.authorized;
+            socket.end();
+            if (!authorized) reject(new Error('certificate not trusted'));
+            else resolve(value);
+          });
+          socket.once('timeout', () => {
+            socket.destroy();
+            reject(new Error('tls timeout'));
+          });
+          socket.once('error', reject);
+        }),
+        'tls',
+      );
+      const expires = Date.parse(validTo);
+      if (!Number.isFinite(expires)) {
+        return { host, daysLeft: null, detail: 'expiry unreadable' };
+      }
+      const daysLeft = Math.floor((expires - Date.now()) / 86_400_000);
+      return { host, daysLeft, detail: `expires in ${daysLeft} days` };
+    } catch (error) {
+      return { host, daysLeft: null, detail: describe(error) };
+    }
+  }
+
+  async scheduledJobs(): Promise<InfraSnapshot['scheduledJobs']> {
+    try {
+      const health = this.moduleRef.get(PaymentRuntimeHealthService, {
+        strict: false,
+      });
+      if (!health) return null;
+      const runtime = await bounded(
+        health.getRuntimeHealth(),
+        'scheduled jobs',
+      );
+      return {
+        failing: runtime.crons
+          .filter(
+            (cron) => !cron.exists || cron.stale || cron.status === 'error',
+          )
+          .map((cron) => cron.name)
+          .sort(),
+      };
+    } catch {
+      return null;
+    }
   }
 
   async probeDatabase(): Promise<ProbeResult> {

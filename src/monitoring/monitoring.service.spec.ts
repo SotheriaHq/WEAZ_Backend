@@ -211,4 +211,200 @@ describe('MonitoringService', () => {
     expect(notificationsService.create).toHaveBeenCalled();
     expect(emailService.send).not.toHaveBeenCalled();
   });
+
+  it('notifies again when a resolved alert recurs, with a fresh email key', async () => {
+    const { service, prisma, emailService, notificationsService } =
+      buildPersistingService({ upsertResult: { occurrenceCount: 7 } });
+    (prisma.operationalAlert as any).findUnique = jest
+      .fn()
+      .mockResolvedValue({ status: 'RESOLVED' });
+
+    service.emitAlert({
+      category: 'PAYMENT',
+      severity: 'critical',
+      event: 'PAYMENT_WEBHOOK_AMOUNT_CURRENCY_MISMATCH',
+      message: 'Payment mismatch detected',
+    });
+    await service.flushPendingPersistenceForTests();
+
+    expect(notificationsService.create).toHaveBeenCalled();
+    expect(emailService.send).toHaveBeenCalled();
+    expect(emailService.send.mock.calls[0][4].idempotencyKey).toMatch(
+      /:reopen:\d+$/,
+    );
+  });
+
+  it('does not notify again while an alert stays acknowledged', async () => {
+    const { service, prisma, emailService, notificationsService } =
+      buildPersistingService({ upsertResult: { occurrenceCount: 7 } });
+    (prisma.operationalAlert as any).findUnique = jest
+      .fn()
+      .mockResolvedValue({ status: 'ACKNOWLEDGED' });
+
+    service.emitAlert({
+      category: 'PAYMENT',
+      severity: 'critical',
+      event: 'PAYMENT_WEBHOOK_AMOUNT_CURRENCY_MISMATCH',
+      message: 'Payment mismatch detected',
+    });
+    await service.flushPendingPersistenceForTests();
+
+    expect(notificationsService.create).not.toHaveBeenCalled();
+    expect(emailService.send).not.toHaveBeenCalled();
+  });
+
+  describe('flood coalescing', () => {
+    const flood = (service: MonitoringService, times: number) => {
+      for (let index = 0; index < times; index += 1) {
+        service.emitAlert({
+          category: 'SECURITY',
+          severity: 'warning',
+          event: 'http_auth_or_permission_failure',
+          message: 'HTTP auth or permission failure',
+          metadata: { status: 401, authorization: 'Bearer secret-token' },
+        });
+      }
+    };
+
+    it('writes one row per window for a flood and keeps an exact count', async () => {
+      const { service, prisma } = buildPersistingService({
+        upsertResult: { occurrenceCount: 2 },
+      });
+      (prisma.operationalAlert as any).updateMany = jest
+        .fn()
+        .mockResolvedValue({ count: 1 });
+
+      flood(service, 1000);
+      await service.flushPendingPersistenceForTests();
+
+      expect(prisma.operationalAlert.upsert).toHaveBeenCalledTimes(1);
+      expect(service.getBufferedAlerts()).toHaveLength(200);
+
+      service.flushCoalescedForTests();
+      await service.flushPendingPersistenceForTests();
+
+      const updateMany = (prisma.operationalAlert as any).updateMany;
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      expect(updateMany.mock.calls[0][0].data.occurrenceCount).toEqual({
+        increment: 999,
+      });
+      expect(JSON.stringify(updateMany.mock.calls)).not.toContain(
+        'secret-token',
+      );
+      expect(service.coalescedKeyCount()).toBe(0);
+      service.onModuleDestroy();
+    });
+
+    it('carries suppressed counts into the next window upsert', async () => {
+      const { service, prisma } = buildPersistingService({
+        upsertResult: { occurrenceCount: 5 },
+      });
+      const now = jest.spyOn(Date, 'now');
+      now.mockReturnValue(1_000_000);
+      flood(service, 4);
+      now.mockReturnValue(1_000_000 + 61_000);
+      flood(service, 1);
+      await service.flushPendingPersistenceForTests();
+      now.mockRestore();
+
+      const calls = prisma.operationalAlert.upsert.mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[1][0].update.occurrenceCount).toEqual({ increment: 4 });
+      service.onModuleDestroy();
+    });
+
+    it('never coalesces critical alerts', async () => {
+      const { service, prisma } = buildPersistingService({
+        upsertResult: { occurrenceCount: 2 },
+      });
+      for (let index = 0; index < 3; index += 1) {
+        service.emitAlert({
+          category: 'PAYMENT',
+          severity: 'critical',
+          event: 'PAYMENT_WEBHOOK_AMOUNT_CURRENCY_MISMATCH',
+          message: 'Payment mismatch detected',
+        });
+      }
+      await service.flushPendingPersistenceForTests();
+      expect(prisma.operationalAlert.upsert).toHaveBeenCalledTimes(3);
+      service.onModuleDestroy();
+    });
+
+    it('bounds tracked keys under a high-cardinality flood', async () => {
+      const { service, prisma } = buildPersistingService();
+      (prisma.operationalAlert as any).updateMany = jest
+        .fn()
+        .mockResolvedValue({ count: 1 });
+      for (let index = 0; index < 2000; index += 1) {
+        service.emitAlert({
+          category: 'SECURITY',
+          severity: 'warning',
+          event: 'http_auth_or_permission_failure',
+          message: 'x',
+          entityType: 'User',
+          entityId: `user-${index}`,
+        });
+      }
+      await service.flushPendingPersistenceForTests();
+      expect(service.coalescedKeyCount()).toBeLessThanOrEqual(500);
+      expect(prisma.operationalAlert.upsert).toHaveBeenCalledTimes(100);
+
+      service.flushCoalescedForTests();
+      await service.flushPendingPersistenceForTests();
+
+      const calls = prisma.operationalAlert.upsert.mock.calls;
+      expect(calls).toHaveLength(101);
+      const overflow = calls[100][0];
+      expect(overflow.create.entityType).toBe('AlertOverflow');
+      expect(overflow.create.metadata).toEqual({ aggregatedOccurrences: 1900 });
+      expect(overflow.update.occurrenceCount).toEqual({ increment: 1900 });
+      // The first writer creates the row with the full aggregated count.
+      expect(overflow.create.occurrenceCount).toBe(1900);
+      service.onModuleDestroy();
+    });
+
+    it('waits for the first write before flushing the coalesced count', async () => {
+      const order: string[] = [];
+      let releaseUpsert: () => void = () => undefined;
+      const { service, prisma } = buildPersistingService();
+      prisma.operationalAlert.upsert.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseUpsert = () => {
+              order.push('upsert');
+              resolve({
+                id: 'alert-1',
+                occurrenceCount: 2,
+                severity: 'WARNING',
+              });
+            };
+          }),
+      );
+      (prisma.operationalAlert as any).updateMany = jest.fn(async () => {
+        order.push('updateMany');
+        return { count: 1 };
+      });
+
+      flood(service, 3);
+      await new Promise((resolve) => setImmediate(resolve));
+      service.flushCoalescedForTests();
+      await new Promise((resolve) => setImmediate(resolve));
+      releaseUpsert();
+      await service.flushPendingPersistenceForTests();
+
+      expect(order).toEqual(['upsert', 'updateMany']);
+      service.onModuleDestroy();
+    });
+
+    it('can be disabled with a zero window', async () => {
+      const { prisma } = buildPersistingService();
+      const service = new MonitoringService(
+        prisma as any,
+        { get: () => '0' } as any,
+      );
+      flood(service, 3);
+      await service.flushPendingPersistenceForTests();
+      expect(prisma.operationalAlert.upsert).toHaveBeenCalledTimes(3);
+    });
+  });
 });

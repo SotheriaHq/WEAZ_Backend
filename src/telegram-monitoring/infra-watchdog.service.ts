@@ -124,6 +124,44 @@ export class InfraWatchdogService {
         detail: `${snapshot.disk.usedPct}% used, ${snapshot.disk.freeGb} GB free (threshold ${t.diskUsedPct}%)`,
       });
     }
+    if (snapshot.backup) {
+      const maxAge = this.config.backupMaxAgeHours;
+      const age = snapshot.backup.newestAgeHours;
+      conditions.push({
+        id: 'backup',
+        bad: age === null || age > maxAge,
+        title: 'Database backup is stale or missing',
+        detail:
+          age === null
+            ? `No readable backup file found (${snapshot.backup.files} files). Check the nightly backup job and its log.`
+            : `Newest backup is ${age} hours old (threshold ${maxAge} hours, ${snapshot.backup.files} files).`,
+      });
+    }
+    if (snapshot.certificate) {
+      const minDays = this.config.tlsMinDays;
+      const daysLeft = snapshot.certificate.daysLeft;
+      conditions.push({
+        id: 'certificate',
+        bad: daysLeft === null || daysLeft < minDays,
+        title: `TLS certificate needs attention: ${snapshot.certificate.host}`,
+        detail:
+          daysLeft === null
+            ? `Certificate check failed: ${snapshot.certificate.detail}`
+            : `Certificate ${snapshot.certificate.detail} (threshold ${minDays} days).`,
+      });
+    }
+    if (snapshot.scheduledJobs) {
+      const failing = snapshot.scheduledJobs.failing;
+      conditions.push({
+        id: 'scheduled-jobs',
+        bad: failing.length > 0,
+        title: 'Scheduled payment jobs stale or failing',
+        detail:
+          failing.length > 0
+            ? `Stale, missing or failing: ${failing.join(', ')}. Payment, refund and reconciliation recovery may be paused.`
+            : 'All scheduled payment jobs reported a fresh heartbeat.',
+      });
+    }
     for (const queue of snapshot.queues) {
       if ('error' in queue) continue;
       conditions.push({
