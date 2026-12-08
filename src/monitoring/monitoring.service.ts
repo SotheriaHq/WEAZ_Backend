@@ -256,8 +256,6 @@ export class MonitoringService implements OnModuleDestroy {
     entry.suppressed = 0;
     const operationalAlert = (this.prisma as any)?.operationalAlert;
     if (!operationalAlert?.updateMany) return;
-    // The first write for this key runs in the background; wait for writes
-    // already in flight so the increment never races ahead of the create.
     const inFlight = Array.from(this.pendingPersistence);
     const persistence: Promise<void> = Promise.allSettled(inFlight)
       .then(() =>
@@ -410,8 +408,6 @@ export class MonitoringService implements OnModuleDestroy {
       correlationId: alert.correlationId ?? null,
       metadata: alert.metadata ?? {},
       dedupeKey,
-      // Occurrences coalesced in memory before this write belong to the row
-      // even when this write creates it.
       occurrenceCount: 1 + suppressedBefore,
       firstSeenAt,
       lastSeenAt: now,
@@ -447,8 +443,6 @@ export class MonitoringService implements OnModuleDestroy {
         })
       : await operationalAlert.create({ data: payload });
 
-    // An update adds at least 1 + suppressedBefore to a count that is already
-    // at least 1, so this exact value only comes from the create branch.
     if (persisted?.occurrenceCount === 1 + suppressedBefore) {
       await this.routeAlert(persisted);
     } else if (persisted && reopened) {

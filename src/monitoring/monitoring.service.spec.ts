@@ -358,7 +358,6 @@ describe('MonitoringService', () => {
       expect(overflow.create.entityType).toBe('AlertOverflow');
       expect(overflow.create.metadata).toEqual({ aggregatedOccurrences: 1900 });
       expect(overflow.update.occurrenceCount).toEqual({ increment: 1900 });
-      // The first writer creates the row with the full aggregated count.
       expect(overflow.create.occurrenceCount).toBe(1900);
       service.onModuleDestroy();
     });
