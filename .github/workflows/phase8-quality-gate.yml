@@ -109,6 +109,9 @@ jobs:
           bash scripts/verify-deploy-lock.sh
           bash scripts/verify-deploy-lifecycle.sh
 
+      - name: SIT Paystack webhook signing script safety
+        run: bash scripts/verify-paystack-webhook-signing.sh
+
       - name: Destructive reset safety checks
         run: node --test scripts/reset-safety.test.cjs
 
