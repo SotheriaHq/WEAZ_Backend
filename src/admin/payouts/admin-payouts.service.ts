@@ -1,5 +1,8 @@
 import { identityEvent } from '../../brand-verification/identity-inbox';
-import { authenticatedPaystackMerchant } from '../../common/utils/paystack-webhook';
+import {
+  authenticatePaystackWebhook,
+  describePaystackWebhookRejection,
+} from '../../common/utils/paystack-webhook';
 import { UnauthorizedException } from '@nestjs/common';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { securityRequestContext } from 'src/auth/access/security-request-context';
@@ -1132,8 +1135,9 @@ export class AdminPayoutsService {
     if (identityEvent(payload?.event)) throw new BadRequestException('Use the canonical identity event ingress');
     const correlationId = this.resolveWebhookCorrelationId(context);
 
-    const merchant = this.isAllowedPaystackWebhookIp(context)
-      ? authenticatedPaystackMerchant(context.headers, context.rawBody) : null;
+    const authentication = this.isAllowedPaystackWebhookIp(context)
+      ? authenticatePaystackWebhook(context.headers, context.rawBody) : null;
+    const merchant = authentication?.merchant ?? null;
     if (!merchant) {
       await this.recordWebhookIngressRejection({
         rejectionReason: 'INVALID_SIGNATURE',
@@ -1143,7 +1147,9 @@ export class AdminPayoutsService {
         providerEventType: String(payload?.event || '').trim() || null,
       });
       this.logger.warn(
-        'Rejected payout webhook due to origin verification failure',
+        `Rejected payout webhook due to origin verification failure (${
+          authentication ? describePaystackWebhookRejection(authentication) : 'reason=SOURCE_IP_NOT_ALLOWED'
+        })`,
       );
       throw new UnauthorizedException('Invalid provider webhook.');
     }
