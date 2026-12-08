@@ -3,6 +3,30 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 script="$root/scripts/sit-paystack-webhook-signing.sh"
+
+local_out=""
+local_rc=0
+local_input() {
+  local_out="$(printf '%s' "$1" | ARU_LOCAL_DRY_RUN=1 ARU_SIT_HOST=nobody@127.0.0.1 ARU_SIT_SSH_KEY="$script" bash "$script" set 2>&1)" && local_rc=0 || local_rc=$?
+}
+local_fail() { echo "not ok - $1"; echo "$local_out"; exit 1; }
+synthetic="whsec_$(printf '%32s' '' | tr ' ' 'Z')"
+long_secret="whsec_$(printf '%300s' '' | tr ' ' 'a')"
+for input in "$synthetic"$'\n\n' "  $synthetic "$'\r\n\n' $'\e[200~'"$synthetic"$'\e[201~\n\n' $'\xc2\xa0'"$synthetic"$'\xe2\x80\x8b\n\n' "\"$synthetic\""$'\n\n' "$long_secret"$'\n\n' "$synthetic"$'\nwhk_optional_1\n'; do
+  local_input "$input"
+  [ "$local_rc" = 0 ] || local_fail "local input accepted"
+  grep -q "Dry run: input accepted" <<< "$local_out" || local_fail "local dry run reached"
+  if grep -qF -- "$synthetic" <<< "$local_out" || grep -qF -- "$long_secret" <<< "$local_out"; then local_fail "secret echoed"; fi
+done
+not_a_signing_secret="$(printf '%s_%s_%s' sk test "$(printf '%24s' '' | tr ' ' 'n')")"
+for input in "$not_a_signing_secret"$'\n\n' $'\n\n' "whsec_"$'\n\n' "$synthetic"$'\nwhk_bad:id\n' "whsec_$(printf '%520s' '' | tr ' ' 'a')"$'\n\n'; do
+  local_input "$input"
+  [ "$local_rc" = 1 ] || local_fail "bad local input refused"
+  grep -q "Stopped:" <<< "$local_out" || local_fail "bad local input reason"
+done
+echo "ok - local input accepts pasted secrets with or without a key ID, strips paste artefacts, never echoes and refuses bad input"
+if [ "${ARU_TEST_LOCAL_ONLY:-0}" = "1" ]; then exit 0; fi
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 app="$work/app"
