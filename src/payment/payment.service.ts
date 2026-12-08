@@ -1,7 +1,10 @@
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
 import { identityControls } from '../brand-verification/paystack-identity';
 import { UnauthorizedException } from '@nestjs/common';
-import { authenticatedPaystackMerchant } from '../common/utils/paystack-webhook';
+import {
+  authenticatePaystackWebhook,
+  describePaystackWebhookRejection,
+} from '../common/utils/paystack-webhook';
 import {
   resolveProductPrice,
   type ProductPriceInput,
@@ -3867,8 +3870,9 @@ export class PaymentService implements OnModuleInit {
       return null;
     }
 
-    const merchant = normalizedGateway === 'PAYSTACK' && this.isAllowedPaystackWebhookIp(context)
-      ? authenticatedPaystackMerchant(context.headers, context.rawBody) : null;
+    const paystackAuthentication = normalizedGateway === 'PAYSTACK' && this.isAllowedPaystackWebhookIp(context)
+      ? authenticatePaystackWebhook(context.headers, context.rawBody) : null;
+    const merchant = paystackAuthentication?.merchant ?? null;
     if (normalizedGateway === 'PAYSTACK' && identityEvent(payload.event)) {
       if (!merchant) throw new UnauthorizedException('Invalid provider webhook.');
       if (identityControls().execution) {
@@ -3886,7 +3890,11 @@ export class PaymentService implements OnModuleInit {
         providerEventType: this.extractWebhookEvent(normalizedGateway, payload),
       });
       this.logger.warn(
-        `Rejected ${normalizedGateway} webhook due to signature verification failure`,
+        `Rejected ${normalizedGateway} webhook due to signature verification failure${
+          normalizedGateway === 'PAYSTACK'
+            ? ` (${paystackAuthentication ? describePaystackWebhookRejection(paystackAuthentication) : 'reason=SOURCE_IP_NOT_ALLOWED'})`
+            : ''
+        }`,
       );
       throw new UnauthorizedException('Invalid provider webhook.');
     }

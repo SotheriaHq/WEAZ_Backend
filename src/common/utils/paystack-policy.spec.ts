@@ -52,14 +52,17 @@ describe('Paystack migration policy', () => {
     expect(authenticatedPaystackMerchant(previous,body+' ',sandbox,now)).toBeNull();
     expect(authenticatedPaystackMerchant(signed('whk_current',sandbox.PAYSTACK_HISTORICAL_WEBHOOK_SECRET),body,sandbox,now)).toBeNull();
   });
-  it('requires a bounded legacy window and never downgrades a malformed modern signature', () => {
+  it('accepts a legacy signature only for a merchant without a signing secret, inside a bounded window', () => {
     const signature = createHmac('sha512',key('b')).update(body).digest('hex');
     const headers = {'x-paystack-signature': signature};
-    const overlap = {...sandbox, PAYSTACK_LEGACY_WEBHOOK_UNTIL:new Date(now+3600000).toISOString()};
-    expect(authenticatedPaystackMerchant(headers,body,sandbox,now)).toBeNull();
+    const window = new Date(now+3600000).toISOString();
+    const legacyPersonal = {...sandbox, PAYSTACK_HISTORICAL_WEBHOOK_KEY_ID:'', PAYSTACK_HISTORICAL_WEBHOOK_SECRET:''};
+    const overlap = {...legacyPersonal, PAYSTACK_LEGACY_WEBHOOK_UNTIL:window};
+    expect(authenticatedPaystackMerchant(headers,body,legacyPersonal,now)).toBeNull();
     expect(authenticatedPaystackMerchant(headers,body,overlap,now)).toBe('personal');
     expect(authenticatedPaystackMerchant({...headers,'paystack-signature':'invalid'},body,overlap,now)).toBeNull();
     expect(authenticatedPaystackMerchant(headers,body,overlap,now+3600000)).toBeNull();
+    expect(authenticatedPaystackMerchant(headers,body,{...sandbox, PAYSTACK_LEGACY_WEBHOOK_UNTIL:window},now)).toBeNull();
   });
 });
 
