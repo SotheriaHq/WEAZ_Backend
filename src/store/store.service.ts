@@ -114,6 +114,7 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   assertStorePolicyConstraints,
   normalizeCustomOrderSettings,
+  resolveCustomOrderLeadTimeCap,
   sanitizeProcessingTime,
   sanitizeResponseTimeSla,
   sanitizeReturnWindow,
@@ -10158,6 +10159,56 @@ export class StoreService {
       } catch {}
     }
     return { url, presetKey: chart.presetKey ?? null, system: chart.system ?? null };
+  }
+
+  async getCustomOrderLeadTimeImpact(ownerId: string, leadTime: string) {
+    const requested = String(leadTime ?? '').trim();
+    const cap = resolveCustomOrderLeadTimeCap({
+      customOrderSettings: { leadTime: requested },
+    });
+    if (!cap || cap.leadTime !== requested) {
+      throw new BadRequestException(
+        'Choose a custom-order lead time of 1-2, 2-4 or 4-7 days.',
+      );
+    }
+    const brand = await this.resolveBrandByIdOrOwner(ownerId);
+    if (!brand) {
+      throw new NotFoundException('Brand not found');
+    }
+    const where = {
+      brandId: brand.id,
+      productionLeadDays: { gt: cap.maxDays },
+    };
+    const [bySource, affected] = await Promise.all([
+      this.prisma.customOrderConfiguration.groupBy({
+        by: ['sourceType'],
+        where,
+        _count: { _all: true },
+      }),
+      this.prisma.customOrderConfiguration.findMany({
+        where,
+        select: {
+          id: true,
+          title: true,
+          sourceType: true,
+          productionLeadDays: true,
+        },
+        orderBy: [{ productionLeadDays: 'desc' }, { title: 'asc' }],
+        take: 20,
+      }),
+    ]);
+    const countFor = (sourceType: CustomOrderSourceType) =>
+      bySource.find((row) => row.sourceType === sourceType)?._count._all ?? 0;
+    const designCount = countFor(CustomOrderSourceType.DESIGN);
+    const productCount = countFor(CustomOrderSourceType.PRODUCT);
+    return {
+      leadTime: cap.leadTime,
+      maxDays: cap.maxDays,
+      affectedCount: designCount + productCount,
+      designCount,
+      productCount,
+      affected,
+    };
   }
 
   async updateStorePolicies(ownerId: string, dto: UpdateStorePoliciesDto) {

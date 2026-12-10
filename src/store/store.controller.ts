@@ -677,6 +677,18 @@ export class StoreController {
     return this.storeService.getStorePolicies(req.user.id);
   }
 
+  @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
+  @Get('store/policies/custom-order-lead-time-impact')
+  async getCustomOrderLeadTimeImpact(
+    @Req() req: any,
+    @Query('leadTime') leadTime?: string,
+  ) {
+    return this.storeService.getCustomOrderLeadTimeImpact(
+      req.user.id,
+      leadTime ?? '',
+    );
+  }
+
   @UseGuards(
     JwtAuthGuard,
     new UserTypeGuard(UserType.BRAND),
