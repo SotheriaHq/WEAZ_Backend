@@ -55,6 +55,29 @@ export function sanitizeCustomOrderLeadTime(
   return LEGACY_LEAD_TIME_MAP[normalized] ?? fallback;
 }
 
+export function resolveCustomOrderLeadTimeCap(
+  shippingRules: unknown,
+): { leadTime: string; maxDays: number } | null {
+  if (
+    !shippingRules ||
+    typeof shippingRules !== 'object' ||
+    Array.isArray(shippingRules)
+  ) {
+    return null;
+  }
+  const settings = (shippingRules as Record<string, unknown>)
+    .customOrderSettings;
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    return null;
+  }
+  const raw = (settings as Record<string, unknown>).leadTime;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const leadTime = sanitizeCustomOrderLeadTime(raw, '');
+  const maxDays = Number(leadTime.split('-')[1]);
+  if (!leadTime || !Number.isInteger(maxDays) || maxDays < 1) return null;
+  return { leadTime, maxDays };
+}
+
 export function sanitizeProcessingTime(
   value: string | undefined | null,
   fallback = '3-5',

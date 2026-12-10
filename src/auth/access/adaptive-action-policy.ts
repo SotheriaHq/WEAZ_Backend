@@ -80,6 +80,8 @@ export function classifyAdaptiveAction(
       scope: read ? 'BRAND_PAYOUT_READ' : 'BRAND_OWNER',
       brandId: params.brandId,
     };
+  if (read && path === '/store/payment-account/banks')
+    return { sensitivity: 'ACCOUNT', action: 'account.access', scope: 'SELF' };
   if (/^\/store\/(?:wallet|payouts|payment-account)(?:\/|$)/.test(path))
     return {
       sensitivity: read ? 'SENSITIVE_READ' : 'CRITICAL_CHANGE',

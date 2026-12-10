@@ -10,6 +10,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { resolveCustomOrderLeadTimeCap } from 'src/store/store-policy-constraints';
 import { CustomOrderPricingService } from 'src/custom-order-pricing/custom-order-pricing.service';
 import {
   CreateCustomFabricRuleBasisDto,
@@ -78,6 +79,7 @@ export class CustomOrderConfigurationsService {
       dto.rules,
     );
     this.validateConfigurationGuardrails(dto, dto.rules);
+    await this.assertWithinStoreLeadTime(brand.id, dto.productionLeadDays);
 
     const created = await this.prisma.$transaction(async (tx) => {
       const resolvedFabricRuleBasisId = await this.resolveConfigurationBasisId(
@@ -266,6 +268,10 @@ export class CustomOrderConfigurationsService {
       rules: mergedRuleDtos,
     };
     this.validateConfigurationGuardrails(mergedConfiguration, mergedRuleDtos);
+    await this.assertWithinStoreLeadTime(
+      brand.id,
+      mergedConfiguration.productionLeadDays,
+    );
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const nextVersion = existing.currentVersion + 1;
@@ -832,6 +838,25 @@ export class CustomOrderConfigurationsService {
         'One or more required freeform measurement points are not accessible',
       );
     }
+  }
+
+  private async assertWithinStoreLeadTime(
+    brandId: string,
+    productionLeadDays: number,
+  ) {
+    const policy = await this.prisma.storePolicy.findUnique({
+      where: { brandId },
+      select: { shippingRules: true },
+    });
+    const cap = resolveCustomOrderLeadTimeCap(policy?.shippingRules);
+    if (!cap || productionLeadDays <= cap.maxDays) return;
+    throw new BadRequestException({
+      message: `Production timeline cannot exceed your store's custom-order lead time of ${cap.leadTime} days. Use ${cap.maxDays} days or fewer.`,
+      field: 'productionLeadDays',
+      code: 'PRODUCTION_LEAD_EXCEEDS_STORE_LEAD_TIME',
+      maxDays: cap.maxDays,
+      leadTime: cap.leadTime,
+    });
   }
 
   private validateConfigurationGuardrails(

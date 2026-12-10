@@ -40,6 +40,24 @@ describe('MFA setup authority', () => {
       ).sensitivity,
     ).toBe('ACCOUNT');
   });
+  it('serves the public settlement bank directory without step-up while payout data stays protected', () => {
+    expect(
+      classifyAdaptiveAction('GET', 'store/payment-account/banks').sensitivity,
+    ).toBe('ACCOUNT');
+    expect(
+      classifyAdaptiveAction('GET', '/store/payment-account').sensitivity,
+    ).toBe('SENSITIVE_READ');
+    expect(
+      classifyAdaptiveAction('PATCH', '/store/payment-account').sensitivity,
+    ).toBe('CRITICAL_CHANGE');
+    expect(
+      classifyAdaptiveAction('POST', '/store/payment-account/banks')
+        .sensitivity,
+    ).toBe('CRITICAL_CHANGE');
+    expect(classifyAdaptiveAction('GET', '/store/wallet').sensitivity).toBe(
+      'SENSITIVE_READ',
+    );
+  });
   it('rejects a viewing window, another action, another session, and a different enrollment method', () => {
     expect(() => requireMfaEnrollmentAction(actor, 'passkeys')).toThrow(
       'Verify the exact',

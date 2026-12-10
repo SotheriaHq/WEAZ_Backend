@@ -1,5 +1,6 @@
 import {
   assertStorePolicyConstraints,
+  resolveCustomOrderLeadTimeCap,
   sanitizeCustomOrderLeadTime,
   sanitizeResponseTimeSla,
   sanitizeReturnWindow,
@@ -31,5 +32,13 @@ describe('store-policy-constraints', () => {
     expect(sanitizeCustomOrderLeadTime('30-plus')).toBe('4-7');
     expect(sanitizeReturnWindow('30')).toBe('14');
     expect(sanitizeResponseTimeSla('48h')).toBe('24h');
+  });
+
+  it('resolves the custom-order lead time cap from shipping rules', () => {
+    expect(resolveCustomOrderLeadTimeCap({ customOrderSettings: { leadTime: '2-4' } })).toEqual({ leadTime: '2-4', maxDays: 4 });
+    expect(resolveCustomOrderLeadTimeCap({ customOrderSettings: { leadTime: '30-plus' } })).toEqual({ leadTime: '4-7', maxDays: 7 });
+    expect(resolveCustomOrderLeadTimeCap({ customOrderSettings: { leadTime: 'soon' } })).toBeNull();
+    expect(resolveCustomOrderLeadTimeCap({ customOrderSettings: {} })).toBeNull();
+    expect(resolveCustomOrderLeadTimeCap(null)).toBeNull();
   });
 });

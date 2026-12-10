@@ -110,4 +110,54 @@ describe('CustomOrderConfigurationsService delivery/rush guardrails (Phase 2B)',
       ),
     ).toThrow(BadRequestException);
   });
+
+  describe('store custom-order lead time cap', () => {
+    const withPolicy = (shippingRules: unknown) => {
+      const service = Object.create(
+        CustomOrderConfigurationsService.prototype,
+      ) as any;
+      service.prisma = {
+        storePolicy: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue(
+              shippingRules === undefined ? null : { shippingRules },
+            ),
+        },
+      };
+      return (days: number) =>
+        service.assertWithinStoreLeadTime('brand-1', days);
+    };
+
+    it('rejects a production timeline longer than the store lead time with a field-mapped error', async () => {
+      expect.assertions(2);
+      const assert = withPolicy({ customOrderSettings: { leadTime: '2-4' } });
+      await expect(assert(5)).rejects.toBeInstanceOf(BadRequestException);
+      await assert(7).catch((err: BadRequestException) => {
+        expect(err.getResponse()).toMatchObject({
+          field: 'productionLeadDays',
+          code: 'PRODUCTION_LEAD_EXCEEDS_STORE_LEAD_TIME',
+          maxDays: 4,
+          leadTime: '2-4',
+        });
+      });
+    });
+
+    it('accepts timelines within the store lead time', async () => {
+      const assert = withPolicy({ customOrderSettings: { leadTime: '2-4' } });
+      await expect(assert(4)).resolves.toBeUndefined();
+      await expect(assert(1)).resolves.toBeUndefined();
+    });
+
+    it('maps legacy lead times and skips stores without one', async () => {
+      await expect(
+        withPolicy({ customOrderSettings: { leadTime: '14-21' } })(7),
+      ).resolves.toBeUndefined();
+      await expect(
+        withPolicy({ customOrderSettings: { leadTime: '1-2' } })(3),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(withPolicy({})(7)).resolves.toBeUndefined();
+      await expect(withPolicy(undefined)(7)).resolves.toBeUndefined();
+    });
+  });
 });
