@@ -62,6 +62,7 @@
     "test:notification-settings-postgres": "node scripts/test-notification-settings-postgres.cjs",
     "test:pay-final-postgres": "node scripts/test-pay-final-reconciliation-postgres.cjs",
     "test:cycle-kl-postgres": "node scripts/test-cycle-kl-postgres.cjs",
+    "test:custom-order-lead-time-clamp-postgres": "node scripts/test-custom-order-lead-time-clamp-postgres.cjs",
     "test:market-eligibility": "jest eligibility public-featured-summary src/common/content-audience.spec.ts src/store/product-owner-financials.spec.ts --runInBand",
     "test:market-eligibility-postgres": "node scripts/test-market-eligibility-postgres.cjs",
     "test:market-schema-postgres": "node scripts/test-market-schema-postgres.cjs && node scripts/test-market-product-writers-postgres.cjs && node scripts/test-market-feature-snapshots-postgres.cjs && node scripts/test-market-affinity-exposure-postgres.cjs && node scripts/test-market-section-versions-postgres.cjs && node scripts/test-market-price-parity-postgres.cjs",

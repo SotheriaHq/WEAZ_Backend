@@ -119,6 +119,7 @@ import {
   sanitizeReturnWindow,
   sanitizeShippingRegions,
 } from './store-policy-constraints';
+import { clampCustomOrderProductionToStoreLeadTime } from 'src/custom-order-configurations/custom-order-lead-time-clamp';
 import {
   createCipheriv,
   createDecipheriv,
@@ -10267,6 +10268,13 @@ export class StoreService {
 
     await withSecurityTransaction(this.prisma, async (tx) => {
       await tx.storePolicy.upsert({ where: { brandId: brand.id }, create: createData, update: updateData });
+      if (dto.shippingRules !== undefined) {
+        await clampCustomOrderProductionToStoreLeadTime(tx, {
+          brandId: brand.id,
+          shippingRules: updateData.shippingRules,
+          actorId: ownerId,
+        });
+      }
       if (dto.sizeChart !== undefined) {
         const chart = updateData.sizeChart as Record<string, unknown> | null;
         const fileUploadId = typeof chart?.fileUploadId === 'string' ? chart.fileUploadId : null;
