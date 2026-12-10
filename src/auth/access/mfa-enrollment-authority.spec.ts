@@ -40,13 +40,28 @@ describe('MFA setup authority', () => {
       ).sensitivity,
     ).toBe('ACCOUNT');
   });
-  it('serves the public settlement bank directory without step-up while payout data stays protected', () => {
+  it('lets a brand set up payouts without verification while money leaving stays protected', () => {
     expect(
       classifyAdaptiveAction('GET', 'store/payment-account/banks').sensitivity,
     ).toBe('ACCOUNT');
     expect(
       classifyAdaptiveAction('GET', '/store/payment-account').sensitivity,
-    ).toBe('SENSITIVE_READ');
+    ).toBe('ACCOUNT');
+    expect(
+      classifyAdaptiveAction('POST', '/store/payment-account/verify')
+        .sensitivity,
+    ).toBe('ACCOUNT');
+    expect(classifyAdaptiveAction('GET', '/store/wallet').sensitivity).toBe(
+      'ACCOUNT',
+    );
+    expect(
+      classifyAdaptiveAction('GET', '/store/payouts').sensitivity,
+    ).toBe('ACCOUNT');
+    expect(
+      classifyAdaptiveAction('GET', '/brands/:brandId/payouts', {
+        brandId: 'brand-1',
+      }).sensitivity,
+    ).toBe('ACCOUNT');
     expect(
       classifyAdaptiveAction('PATCH', '/store/payment-account').sensitivity,
     ).toBe('CRITICAL_CHANGE');
@@ -54,9 +69,18 @@ describe('MFA setup authority', () => {
       classifyAdaptiveAction('POST', '/store/payment-account/banks')
         .sensitivity,
     ).toBe('CRITICAL_CHANGE');
-    expect(classifyAdaptiveAction('GET', '/store/wallet').sensitivity).toBe(
-      'SENSITIVE_READ',
-    );
+    expect(
+      classifyAdaptiveAction('POST', '/brands/:brandId/payouts/request', {
+        brandId: 'brand-1',
+      }).sensitivity,
+    ).toBe('CRITICAL_CHANGE');
+    expect(
+      classifyAdaptiveAction(
+        'POST',
+        '/brands/:brandId/payouts/request/confirm',
+        { brandId: 'brand-1' },
+      ).sensitivity,
+    ).toBe('CRITICAL_CHANGE');
   });
   it('rejects a viewing window, another action, another session, and a different enrollment method', () => {
     expect(() => requireMfaEnrollmentAction(actor, 'passkeys')).toThrow(
