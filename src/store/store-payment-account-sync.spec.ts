@@ -78,6 +78,36 @@ describe('payout-account admission boundary', () => {
     ).rejects.toMatchObject({ status: 403 });
     expect(provider).not.toHaveBeenCalled();
   });
+  it('admits a first payout-account setup that asked for no live approval', async () => {
+    const setup = operation();
+    setup.policy.action = 'brand.payout-account.setup';
+    (setup.policy as { sensitivity: string }).sensitivity = 'ACCOUNT';
+    await expect(
+      securityRequestContext.run(
+        {
+          operation: setup,
+          request: createSecurityLease(),
+          transaction: {} as any,
+          transactionLease: createSecurityLease(),
+        },
+        () => sync().synchronize(command, (value) => value),
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(provider).not.toHaveBeenCalled();
+  });
+  it('denies a first-time setup granted outside brand ownership', async () => {
+    const setup = operation();
+    setup.policy.action = 'brand.payout-account.setup';
+    (setup.policy as { sensitivity: string }).sensitivity = 'ACCOUNT';
+    (setup.policy as { scope: string }).scope = 'SELF';
+    await expect(
+      securityRequestContext.run(
+        { operation: setup, request: createSecurityLease() },
+        () => sync().synchronize(command, (value) => value),
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(provider).not.toHaveBeenCalled();
+  });
   it('rejects nested admission that would hold an outer database transaction over HTTP', async () => {
     await expect(
       securityRequestContext.run(

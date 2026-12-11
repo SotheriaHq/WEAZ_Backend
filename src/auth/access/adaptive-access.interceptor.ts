@@ -157,7 +157,8 @@ export class AdaptiveAccessInterceptor implements NestInterceptor {
           void this.risk.recordDenied(principal).catch(() => undefined);
       },
     });
-    if (policy.sensitivity === 'ACCOUNT' && state.state === 'NORMAL')
+    const payoutSetupCommand = policy.action === 'brand.payout-account.setup';
+    if (policy.sensitivity === 'ACCOUNT' && state.state === 'NORMAL' && !payoutSetupCommand)
       return readResponse(() => next.handle(), policy).pipe(observeDenials);
     const candidate = {
       actor: {

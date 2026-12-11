@@ -196,12 +196,19 @@ export class StorePaymentAccountSynchronizer {
   private async admit(command: PaymentAccountCommand) {
     assertOperationBrand(command.brandId);
     const context = getLiveSecurityContext();
+    const policy = context?.operation.policy;
+    const firstTimeSetup =
+      policy?.sensitivity === 'ACCOUNT' &&
+      policy.action === 'brand.payout-account.setup';
+    const approvedChange =
+      policy?.sensitivity === 'CRITICAL_CHANGE' &&
+      policy.action === 'brand.payout-account.change';
     if (
       !context ||
+      !policy ||
+      (!firstTimeSetup && !approvedChange) ||
       context.operation.actor.id !== command.actorId ||
-      context.operation.policy.sensitivity !== 'CRITICAL_CHANGE' ||
-      context.operation.policy.scope !== 'BRAND_OWNER' ||
-      context.operation.policy.action !== 'brand.payout-account.change' ||
+      policy.scope !== 'BRAND_OWNER' ||
       context.operation.method !== 'PATCH' ||
       context.operation.route !== '/store/payment-account'
     ) {
@@ -272,6 +279,10 @@ export class StorePaymentAccountSynchronizer {
       const current = await tx.storePaymentAccount.findUnique({
         where: { brandId: command.brandId },
       });
+      if (firstTimeSetup && current)
+        throw new ForbiddenException(
+          'A live approval for this payout-account change is required',
+        );
       requirePaystackExecution('DESTINATION');
       const merchant = paystackMerchant();
       if (current && (current.paystackMerchantId !== merchant || current.paystackEnvironment !== 'test')) {
@@ -342,7 +353,7 @@ export class StorePaymentAccountSynchronizer {
           leaseExpiresAt,
         },
       });
-    });
+    }, { isolationLevel: 'Serializable' });
   }
 
   private fenced<T>(
