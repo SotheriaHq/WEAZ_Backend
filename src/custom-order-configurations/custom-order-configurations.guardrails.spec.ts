@@ -1,4 +1,5 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { CustomOrderConfigurationsService } from './custom-order-configurations.service';
 
 describe('CustomOrderConfigurationsService delivery/rush guardrails (Phase 2B)', () => {
@@ -158,6 +159,45 @@ describe('CustomOrderConfigurationsService delivery/rush guardrails (Phase 2B)',
       ).rejects.toBeInstanceOf(BadRequestException);
       await expect(withPolicy({})(7)).resolves.toBeUndefined();
       await expect(withPolicy(undefined)(7)).resolves.toBeUndefined();
+    });
+  });
+
+  describe('second configuration for the same item', () => {
+    const creating = (failure: unknown) => {
+      const service = Object.create(
+        CustomOrderConfigurationsService.prototype,
+      ) as any;
+      service.resolveBrand = jest.fn().mockResolvedValue({ id: 'brand-1' });
+      service.assertSourceOwnership = jest.fn().mockResolvedValue(undefined);
+      service.assertFreeformPointsAccessible = jest.fn().mockResolvedValue(undefined);
+      service.resolveSourceTitleSafe = jest.fn().mockResolvedValue('floral');
+      service.validateConfigurationGuardrails = jest.fn();
+      service.assertWithinStoreLeadTime = jest.fn().mockResolvedValue(undefined);
+      service.pricingService = { validateConfigurationRules: jest.fn().mockReturnValue([]) };
+      service.prisma = { $transaction: jest.fn().mockRejectedValue(failure) };
+      return service.createConfiguration('owner-1', {
+        sourceType: 'PRODUCT',
+        sourceId: 'product-1',
+        rules: [],
+        productionLeadDays: 3,
+      });
+    };
+
+    it('answers 409 with a stable code instead of a server error', async () => {
+      const duplicate = new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: 'test',
+      });
+      const result = creating(duplicate);
+      await expect(result).rejects.toBeInstanceOf(ConflictException);
+      await creating(duplicate).catch((err: ConflictException) => {
+        expect(err.getResponse()).toMatchObject({ code: 'CUSTOM_ORDER_CONFIGURATION_EXISTS' });
+      });
+    });
+
+    it('passes any other database failure through unchanged', async () => {
+      const other = new Error('connection reset');
+      await expect(creating(other)).rejects.toBe(other);
     });
   });
 });

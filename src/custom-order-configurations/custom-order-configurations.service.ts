@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -154,6 +155,17 @@ export class CustomOrderConfigurationsService {
 
       await this.enableSourceCustomOrdering(tx, dto.sourceType, dto.sourceId);
       return configuration;
+    }).catch((error: unknown) => {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException({
+          code: 'CUSTOM_ORDER_CONFIGURATION_EXISTS',
+          message: 'Custom ordering is already set up for this item.',
+        });
+      }
+      throw error;
     });
 
     const hydrated = await this.prisma.customOrderConfiguration.findUnique({
