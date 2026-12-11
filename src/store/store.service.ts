@@ -201,9 +201,6 @@ type SupportedPaymentBank = {
 };
 
 const PAYSTACK_TEST_BANK_CODE = '001';
-const PAYSTACK_TEST_BANK_FALLBACK_UNTIL_ENV = 'PAYSTACK_TEST_BANK_001_UNTIL';
-const STORE_PAYMENT_TEST_ACCOUNT_DEV_BYPASS_ENV =
-  'STORE_PAYMENT_ALLOW_TEST_ACCOUNT_IN_DEV';
 const PRODUCT_VARIANT_SIZE_VALUES = [
   'XXS',
   'XS',
@@ -8488,22 +8485,6 @@ export class StoreService {
     };
   }
 
-  private getPaystackTestBankFallbackUntilMs(): number | null {
-    const raw = String(
-      process.env[PAYSTACK_TEST_BANK_FALLBACK_UNTIL_ENV] ?? '',
-    ).trim();
-    if (!raw) return null;
-
-    const parsed = Date.parse(raw);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-
-  private isPaystackTestBankFallbackActive() {
-    const expiresAtMs = this.getPaystackTestBankFallbackUntilMs();
-    if (!expiresAtMs) return false;
-    return Date.now() < expiresAtMs;
-  }
-
   private isPaystackTestModeKey() {
     return resolvePaystackSecret().startsWith('sk_test_');
   }
@@ -8534,7 +8515,7 @@ export class StoreService {
   private throwUnsupportedBankCode(bankCode: string): never {
     if (bankCode === PAYSTACK_TEST_BANK_CODE) {
       throw new BadRequestException(
-        `Bank code 001 (Paystack test bank) is only available while the configured Paystack key is a test key. An authorized, time-limited sandbox configuration is required.`,
+        `Bank code 001 (Paystack test bank) is only available on a sandbox deployment with a Paystack test key.`,
       );
     }
 
@@ -8544,9 +8525,7 @@ export class StoreService {
   private isTestAccountBypassEligible(bankCode: string) {
     return bankCode === PAYSTACK_TEST_BANK_CODE
       && isPaystackSandbox()
-      && process.env[STORE_PAYMENT_TEST_ACCOUNT_DEV_BYPASS_ENV] === 'true'
-      && this.isPaystackTestModeKey()
-      && this.isPaystackTestBankFallbackActive();
+      && this.isPaystackTestModeKey();
   }
 
   private shouldBypassPaystackSyncForDevTestAccount(bankCode: string) {

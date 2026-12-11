@@ -47,14 +47,9 @@ describe('Paystack account migration boundaries', () => {
     await expect(bank.callPaystack('/transferrecipient/fixture',{method:'DELETE'})).rejects.toThrow();
     expect(global.fetch).not.toHaveBeenCalled();
   });
-  it('requires an explicit test key, an approved deployment and an unexpired synthetic bank exception', () => {
-    process.env.STORE_PAYMENT_ALLOW_TEST_ACCOUNT_IN_DEV='true';
-    process.env.PAYSTACK_TEST_BANK_001_UNTIL=new Date(Date.now()+60000).toISOString();
+  it('offers the synthetic bank on every sandbox with a test key, and never elsewhere', () => {
     expect(bank.isTestAccountBypassEligible('001')).toBe(true);
-    for (const expiry of ['invalid','2000-01-01']) {
-      process.env.PAYSTACK_TEST_BANK_001_UNTIL=expiry;
-      expect(bank.isTestAccountBypassEligible('001')).toBe(false);
-    }
+    expect(bank.isTestAccountBypassEligible('058')).toBe(false);
     process.env.PAYSTACK_DEPLOYMENT='unrecognized';
     expect(bank.isTestAccountBypassEligible('001')).toBe(false);
     process.env.PAYSTACK_DEPLOYMENT='sit'; process.env.PAYSTACK_SECRET_KEY=active.replace('_test_','_live_');

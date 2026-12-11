@@ -54,7 +54,7 @@ describe('StoreService', () => {
     'PAYSTACK_SECRET',
     'PAYSTACK_SECRET_API',
     'PAYSTACK_TEST_SECRET_API',
-    'PAYSTACK_DEPLOYMENT', 'PAYSTACK_MERCHANT_ID', 'STORE_PAYMENT_ALLOW_TEST_ACCOUNT_IN_DEV', 'PAYSTACK_TEST_BANK_001_UNTIL',
+    'PAYSTACK_DEPLOYMENT', 'PAYSTACK_MERCHANT_ID',
   ];
   const originalPaystackSecrets = paystackSecretEnvKeys.map(
     (key) => process.env[key],
@@ -68,8 +68,6 @@ describe('StoreService', () => {
 
   function allowTestBank() {
     configureSandbox();
-    process.env.STORE_PAYMENT_ALLOW_TEST_ACCOUNT_IN_DEV = 'true';
-    process.env.PAYSTACK_TEST_BANK_001_UNTIL = new Date(Date.now() + 60_000).toISOString();
   }
 
   beforeEach(() => {
@@ -132,7 +130,7 @@ describe('StoreService', () => {
     expect(firstBanks).toHaveLength(2);
   });
 
-  it('offers the synthetic 001 test bank for an explicitly allowed sandbox', async () => {
+  it('always offers the synthetic 001 test bank on a sandbox with a test key', async () => {
     allowTestBank();
     jest.spyOn(service as any, 'callPaystack').mockResolvedValue([
       {
@@ -168,7 +166,7 @@ describe('StoreService', () => {
     expect(banks.some((bank: any) => bank.code === '001')).toBe(false);
   });
 
-  it('bypasses provider sync for the 001 test bank only for the approved sandbox exception', () => {
+  it('bypasses provider sync for the 001 test bank on any sandbox with a test key', () => {
     allowTestBank();
     const originalAppEnv = process.env.APP_ENV;
     process.env.APP_ENV = 'production';
