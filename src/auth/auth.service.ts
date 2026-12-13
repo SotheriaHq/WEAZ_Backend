@@ -1377,12 +1377,8 @@ export class AuthService {
       },
     });
 
-    const hasGoogleIdentity = user?.authIdentities?.some(
-      (i) => i.provider === AuthProvider.GOOGLE,
-    );
-
     if (purpose === LoginCodePurpose.DIRECT_LOGIN) {
-      if (!user || user.status !== UserStatus.ACTIVE || !hasGoogleIdentity) {
+      if (!user || user.status !== UserStatus.ACTIVE) {
         return genericResponse;
       }
     } else {
@@ -1400,7 +1396,18 @@ export class AuthService {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + EMAIL_LOGIN_CODE_TTL_MS);
 
-    const issued = await withSecurityTransaction(this.prisma, async (tx) => {
+    const emailContent = emailTemplates.emailLoginCodeEmail(
+      code,
+      this.emailService.getAppName(),
+      purpose === LoginCodePurpose.DIRECT_LOGIN
+        ? 'DIRECT_LOGIN'
+        : 'PASSWORD_SETUP',
+    );
+    const scenarioKey =
+      purpose === LoginCodePurpose.DIRECT_LOGIN
+        ? 'auth.email_login_code.direct_login'
+        : 'auth.email_login_code.password_setup';
+    const queuedEmail = await withSecurityTransaction(this.prisma, async (tx) => {
       await lockSecurityAccount(tx, user.id);
       const recentlyIssued = await tx.emailLoginCode.count({
         where: {
@@ -1412,7 +1419,7 @@ export class AuthService {
         },
       });
       if (recentlyIssued >= EMAIL_LOGIN_CODE_ISSUE_LIMIT) {
-        return false;
+        return null;
       }
 
       await tx.emailLoginCode.updateMany({
@@ -1425,46 +1432,49 @@ export class AuthService {
         data: { usedAt: now },
       });
 
+      const codeId = uuidv4();
       await tx.emailLoginCode.create({
         data: {
-          id: uuidv4(),
+          id: codeId,
           userId: user.id,
           purpose,
           codeHash,
           expiresAt,
         },
       });
-      return true;
+      const dispatchResult = await this.emailService.send(
+        user.email,
+        emailContent.subject,
+        emailContent.html,
+        emailContent.text,
+        {
+          recipientUserId: user.id,
+          scenarioKey,
+          priority: EmailPriority.P0_SECURITY,
+          idempotencyKey: `auth:email-login-code:${codeId}`,
+        },
+        tx,
+      ).catch(() => {
+        throw new ServiceUnavailableException('We could not send a code right now. Try again in a moment.');
+      });
+      if (dispatchResult.dispatchStatus !== 'QUEUED') {
+        throw new ServiceUnavailableException('We could not send a code right now. Try again in a moment.');
+      }
+      return dispatchResult;
     });
 
-    if (!issued) {
+    if (!queuedEmail) {
       this.logger.log(
         `Email login code suppressed for user ${user.id}: per-account issue budget reached`,
       );
-      return genericResponse;
+    } else {
+      this.logEmailDispatchOutcome({
+        scenarioKey,
+        userId: user.id,
+        recipientEmail: user.email,
+        result: queuedEmail,
+      });
     }
-
-    const emailContent = emailTemplates.emailLoginCodeEmail(
-      code,
-      this.emailService.getAppName(),
-      purpose === LoginCodePurpose.DIRECT_LOGIN
-        ? 'DIRECT_LOGIN'
-        : 'PASSWORD_SETUP',
-    );
-    const scenarioKey =
-      purpose === LoginCodePurpose.DIRECT_LOGIN
-        ? 'auth.email_login_code.direct_login'
-        : 'auth.email_login_code.password_setup';
-    await this.sendScenarioEmailIfAllowed({
-      userId: user.id,
-      to: user.email,
-      scenarioKey,
-      subject: emailContent.subject,
-      html: emailContent.html,
-      text: emailContent.text,
-      priority: EmailPriority.P0_SECURITY,
-      idempotencyKey: `auth:email-login-code:${user.id}:${expiresAt.getTime()}`,
-    });
 
     return genericResponse;
   }
@@ -1505,14 +1515,10 @@ export class AuthService {
     if (!user || user.status !== UserStatus.ACTIVE) {
       throw new BadRequestException('Invalid or expired verification code');
     }
-    if (purpose === LoginCodePurpose.DIRECT_LOGIN) {
-      const hasGoogle = user.authIdentities?.some(
-        (i) => i.provider === AuthProvider.GOOGLE,
-      );
-      if (!hasGoogle) {
-        throw new BadRequestException('Invalid or expired verification code');
-      }
-    } else if (!this.isGoogleOnlyPasswordSetupCandidate(user)) {
+    if (
+      purpose !== LoginCodePurpose.DIRECT_LOGIN &&
+      !this.isGoogleOnlyPasswordSetupCandidate(user)
+    ) {
       throw new BadRequestException('Invalid or expired verification code');
     }
 
