@@ -6,6 +6,21 @@ import {
   type ContentReviewCopyInput,
 } from 'src/content-integrity/content-review-copy';
 import { wiezGreeting } from './wiez-voice';
+import {
+  formatVisitWindow,
+  parseStoredWindows,
+} from 'src/brand-verification/visit-windows';
+
+const visitNoun = (mode: unknown) =>
+  mode === 'VIDEO_CALL' ? 'verification video call' : 'verification visit';
+
+const visitWhen = (payload: any): string | null =>
+  formatVisitWindow(payload?.selectedSlot, payload?.selectedSlotEnd);
+
+const visitWindowSchema = Joi.object({
+  startAt: Joi.string().required(),
+  endAt: Joi.string().allow(null).optional(),
+});
 
 function contentReviewCopyInput(n: any): ContentReviewCopyInput {
   const payload = (n?.payload ?? {}) as Record<string, unknown>;
@@ -70,6 +85,10 @@ const NT_VERIFICATION_PHYSICAL_FAILED =
   'VERIFICATION_PHYSICAL_FAILED' as NotificationType;
 const NT_VERIFICATION_VISIT_ASSIGNED =
   'VERIFICATION_VISIT_ASSIGNED' as NotificationType;
+const NT_VERIFICATION_VISIT_UNASSIGNED =
+  'VERIFICATION_VISIT_UNASSIGNED' as NotificationType;
+const NT_VERIFICATION_VISIT_WITHDRAWN =
+  'VERIFICATION_VISIT_WITHDRAWN' as NotificationType;
 const NT_VERIFICATION_VIDEO_CALL_REQUESTED =
   'VERIFICATION_VIDEO_CALL_REQUESTED' as NotificationType;
 const NT_VERIFICATION_REJECTED = 'VERIFICATION_REJECTED' as NotificationType;
@@ -1166,8 +1185,8 @@ export class NotificationRegistry {
       }),
       formatter: (n: any) =>
         n?.payload?.videoCallAllowed === true
-          ? 'Your brand documents are approved. Last step: a short physical verification visit, or a live video call if you prefer — we’ll send you times to choose from in ARU.'
-          : 'Your brand documents are approved. Last step: a short physical verification visit. We’ll send you times to choose from in ARU.',
+          ? 'Your documents are approved. Last step: a short verification visit or a live video call. Times to choose from will appear on your Verification page.'
+          : 'Your documents are approved. Last step: a short verification visit. Times to choose from will appear on your Verification page.',
       pushFormatter: (n: any) =>
         n?.payload?.videoCallAllowed === true
           ? `${wiezGreeting(n?.payload?.brandName, '🎉')} Your brand documents are approved. Last step: a short verification visit or a live video call — we’ll send you times to choose from.`
@@ -1179,23 +1198,28 @@ export class NotificationRegistry {
       schema: Joi.object({
         physicalVerificationId: Joi.string().required(),
         brandId: Joi.string().required(),
+        brandName: Joi.string().allow(null, '').optional(),
         slots: Joi.array().items(Joi.string()).optional(),
+        windows: Joi.array().items(visitWindowSchema).optional(),
         note: Joi.string().allow(null, '').optional(),
         mode: Joi.string().valid('IN_PERSON', 'VIDEO_CALL').optional(),
         meetingUrl: Joi.string().allow(null, '').optional(),
+        rescheduled: Joi.boolean().optional(),
         targetUrl: Joi.string().optional(),
       }),
       formatter: (n: any) => {
-        const count = Array.isArray(n.payload?.slots)
-          ? n.payload.slots.length
-          : 0;
-        const what =
-          n.payload?.mode === 'VIDEO_CALL'
-            ? 'your verification video call'
-            : 'your verification visit';
-        return count > 0
-          ? `Choose a time for ${what} (${count} options)`
+        const count = Array.isArray(n.payload?.windows)
+          ? n.payload.windows.length
+          : Array.isArray(n.payload?.slots)
+            ? n.payload.slots.length
+            : 0;
+        const what = `your ${visitNoun(n.payload?.mode)}`;
+        const lead = n.payload?.rescheduled
+          ? `New times were offered for ${what}`
           : `Choose a time for ${what}`;
+        return count > 0
+          ? `${lead} (${count} options). Open Verification to accept one, suggest another time or decline.`
+          : `${lead}. Open Verification to respond.`;
       },
     });
 
@@ -1205,13 +1229,26 @@ export class NotificationRegistry {
         physicalVerificationId: Joi.string().required(),
         brandId: Joi.string().required(),
         brandName: Joi.string().allow(null, '').optional(),
+        audience: Joi.string().valid('BRAND', 'AGENT').optional(),
         selectedSlot: Joi.string().optional(),
+        selectedSlotEnd: Joi.string().allow(null).optional(),
+        mode: Joi.string().valid('IN_PERSON', 'VIDEO_CALL').optional(),
+        meetingUrl: Joi.string().allow(null, '').optional(),
         targetUrl: Joi.string().optional(),
       }),
-      formatter: (n: any) =>
-        n.payload?.brandName
-          ? `${n.payload.brandName} confirmed the verification visit`
-          : 'The verification visit was confirmed',
+      formatter: (n: any) => {
+        const when = visitWhen(n.payload);
+        const noun = visitNoun(n.payload?.mode);
+        if (n.payload?.audience === 'BRAND') {
+          return when
+            ? `Your ${noun} is booked for ${when}.`
+            : `Your ${noun} is booked.`;
+        }
+        const who = n.payload?.brandName || 'The brand';
+        return when
+          ? `${who} accepted the ${noun} time: ${when}`
+          : `${who} accepted a ${noun} time`;
+      },
     });
 
     registry.register({
@@ -1221,12 +1258,23 @@ export class NotificationRegistry {
         brandId: Joi.string().required(),
         brandName: Joi.string().allow(null, '').optional(),
         selectedSlot: Joi.string().optional(),
+        alternatives: Joi.array().items(visitWindowSchema).optional(),
+        changingConfirmed: Joi.boolean().optional(),
+        note: Joi.string().allow(null, '').optional(),
+        mode: Joi.string().valid('IN_PERSON', 'VIDEO_CALL').optional(),
         targetUrl: Joi.string().optional(),
       }),
-      formatter: (n: any) =>
-        n.payload?.brandName
-          ? `${n.payload.brandName} asked for a different visit time`
-          : 'The brand asked for a different visit time',
+      formatter: (n: any) => {
+        const who = n.payload?.brandName || 'The brand';
+        const noun = visitNoun(n.payload?.mode);
+        const count = parseStoredWindows(n.payload?.alternatives).length;
+        if (count > 0) {
+          return `${who} suggested ${count === 1 ? 'another time' : `${count} other times`} for the ${noun}`;
+        }
+        return n.payload?.changingConfirmed
+          ? `${who} needs to move the booked ${noun}`
+          : `${who} could not make the offered ${noun} times`;
+      },
     });
 
     registry.register({
@@ -1235,10 +1283,19 @@ export class NotificationRegistry {
         physicalVerificationId: Joi.string().required(),
         brandId: Joi.string().required(),
         selectedSlot: Joi.string().allow(null).optional(),
+        selectedSlotEnd: Joi.string().allow(null).optional(),
+        mode: Joi.string().valid('IN_PERSON', 'VIDEO_CALL').optional(),
+        meetingUrl: Joi.string().allow(null, '').optional(),
         note: Joi.string().allow(null, '').optional(),
         targetUrl: Joi.string().optional(),
       }),
-      formatter: () => 'Your new verification visit time was accepted',
+      formatter: (n: any) => {
+        const when = visitWhen(n.payload);
+        const noun = visitNoun(n.payload?.mode);
+        return when
+          ? `Your suggested time was accepted. Your ${noun} is booked for ${when}.`
+          : `Your suggested time was accepted. Your ${noun} is booked.`;
+      },
     });
 
     registry.register({
@@ -1247,13 +1304,18 @@ export class NotificationRegistry {
         physicalVerificationId: Joi.string().required(),
         brandId: Joi.string().required(),
         selectedSlot: Joi.string().allow(null).optional(),
+        selectedSlotEnd: Joi.string().allow(null).optional(),
+        mode: Joi.string().valid('IN_PERSON', 'VIDEO_CALL').optional(),
+        meetingUrl: Joi.string().allow(null, '').optional(),
         note: Joi.string().allow(null, '').optional(),
         targetUrl: Joi.string().optional(),
       }),
-      formatter: (n: any) =>
-        n.payload?.note
-          ? `Your verification visit is postponed: ${n.payload.note}`
-          : 'Your verification visit is postponed. New times will be offered.',
+      formatter: (n: any) => {
+        const noun = visitNoun(n.payload?.mode);
+        return n.payload?.note
+          ? `Your ${noun} is postponed: ${n.payload.note}. New times will be offered on your Verification page.`
+          : `Your ${noun} is postponed. New times will be offered on your Verification page.`;
+      },
     });
 
     registry.register({
@@ -1263,6 +1325,7 @@ export class NotificationRegistry {
         brandId: Joi.string().required(),
         brandName: Joi.string().allow(null, '').optional(),
         scheduledFor: Joi.string().allow(null).optional(),
+        scheduledUntil: Joi.string().allow(null).optional(),
         when: Joi.string().allow(null, '').optional(),
         mode: Joi.string().valid('IN_PERSON', 'VIDEO_CALL').optional(),
         meetingUrl: Joi.string().allow(null, '').optional(),
@@ -1270,6 +1333,10 @@ export class NotificationRegistry {
       }),
       formatter: (n: any) => {
         const video = n.payload?.mode === 'VIDEO_CALL';
+        const at = formatVisitWindow(n.payload?.scheduledFor, n.payload?.scheduledUntil);
+        if (n.payload?.when && at) {
+          return `${video ? 'Verification video call' : 'Verification visit'} ${n.payload.when}: ${at}`;
+        }
         if (n.payload?.when) {
           return `${video ? 'Verification video call' : 'Verification visit'} ${n.payload.when}`;
         }
@@ -1312,10 +1379,15 @@ export class NotificationRegistry {
       schema: Joi.object({
         physicalVerificationId: Joi.string().required(),
         brandId: Joi.string().required(),
+        brandName: Joi.string().allow(null, '').optional(),
+        audience: Joi.string().valid('BRAND', 'AGENT').optional(),
+        note: Joi.string().allow(null, '').optional(),
         targetUrl: Joi.string().optional(),
       }),
-      formatter: () =>
-        'The verification visit was declined, so verification did not complete',
+      formatter: (n: any) =>
+        n.payload?.audience === 'AGENT'
+          ? `${n.payload?.brandName || 'A brand'} declined verification${n.payload?.note ? `: ${n.payload.note}` : ''}`
+          : 'You declined verification, so this attempt has ended. You can start a new application from your Verification page.',
     });
 
     registry.register({
@@ -1351,12 +1423,47 @@ export class NotificationRegistry {
         physicalVerificationId: Joi.string().required(),
         brandId: Joi.string().required(),
         brandName: Joi.string().allow(null, '').optional(),
+        reassigned: Joi.boolean().optional(),
         targetUrl: Joi.string().optional(),
       }),
       formatter: (n: any) =>
         n.payload?.brandName
-          ? `A verification visit for ${n.payload.brandName} is yours`
+          ? `A verification visit for ${n.payload.brandName} is now yours`
           : 'A verification visit was assigned to you',
+    });
+
+    registry.register({
+      type: NT_VERIFICATION_VISIT_UNASSIGNED,
+      schema: Joi.object({
+        physicalVerificationId: Joi.string().required(),
+        brandId: Joi.string().required(),
+        brandName: Joi.string().allow(null, '').optional(),
+        targetUrl: Joi.string().optional(),
+      }),
+      formatter: (n: any) =>
+        n.payload?.brandName
+          ? `The verification visit for ${n.payload.brandName} is no longer assigned to you`
+          : 'A verification visit is no longer assigned to you',
+    });
+
+    registry.register({
+      type: NT_VERIFICATION_VISIT_WITHDRAWN,
+      schema: Joi.object({
+        physicalVerificationId: Joi.string().required(),
+        brandId: Joi.string().required(),
+        mode: Joi.string().valid('IN_PERSON', 'VIDEO_CALL').optional(),
+        wasConfirmed: Joi.boolean().optional(),
+        note: Joi.string().allow(null, '').optional(),
+        targetUrl: Joi.string().optional(),
+      }),
+      formatter: (n: any) => {
+        const noun = visitNoun(n.payload?.mode);
+        const lead = n.payload?.wasConfirmed
+          ? `Your booked ${noun} time was cancelled`
+          : `The offered ${noun} times were withdrawn`;
+        const reason = n.payload?.note ? `: ${n.payload.note}` : '';
+        return `${lead}${reason}. New times will be offered on your Verification page.`;
+      },
     });
 
     registry.register({

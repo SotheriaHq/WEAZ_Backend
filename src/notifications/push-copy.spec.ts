@@ -156,7 +156,7 @@ describe('brand verification pushes say what happened and what is next', () => {
       "Aru Ebi's Lines 🎉 Your brand documents are approved. Last step: a short verification visit — we’ll send you times to choose from.",
     );
     expect(config.formatter(notification)).toMatch(
-      /approved\. Last step: a short physical verification visit\. We’ll send you times/,
+      /approved\. Last step: a short verification visit\. Times to choose from will appear on your Verification page\./,
     );
   });
 
@@ -195,7 +195,7 @@ describe('brand verification pushes say what happened and what is next', () => {
       'a short verification visit or a live video call',
     );
     expect(config.formatter(notification)).toContain(
-      'or a live video call if you prefer',
+      'a short verification visit or a live video call. Times to choose from',
     );
   });
 
@@ -206,7 +206,9 @@ describe('brand verification pushes say what happened and what is next', () => {
     )!;
     expect(
       proposed.formatter({ payload: { slots: ['a', 'b'], mode: 'VIDEO_CALL' } }),
-    ).toBe('Choose a time for your verification video call (2 options)');
+    ).toBe(
+      'Choose a time for your verification video call (2 options). Open Verification to accept one, suggest another time or decline.',
+    );
     const reminder = registry.getConfig(
       NotificationType.VERIFICATION_VISIT_REMINDER,
     )!;

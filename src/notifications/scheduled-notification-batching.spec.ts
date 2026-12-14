@@ -10,6 +10,7 @@ import { StoreService } from '../store/store.service';
 describe('scheduled event notification batching', () => {
   const notifications = () => ({
     create: jest.fn(),
+    stageVerificationVisitEvents: jest.fn().mockResolvedValue(1),
     createEvents: jest
       .fn()
       .mockImplementation(async (events) =>
@@ -257,6 +258,10 @@ describe('scheduled event notification batching', () => {
         findMany: jest.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
         updateMany: jest.fn(),
       },
+      $transaction: jest.fn(async (work) => work(prisma)),
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValue([{ id: 'visit1' }, { id: 'visit2' }]),
     };
     const notify = notifications();
     const service = new PhysicalVerificationCronService(
@@ -265,8 +270,8 @@ describe('scheduled event notification batching', () => {
     );
     await (service as any).remindBeforeVisit();
     expect(notify.create).not.toHaveBeenCalled();
-    expect(notify.createEvents).toHaveBeenCalledTimes(1);
-    const events = notify.createEvents.mock.calls[0][0];
+    expect(notify.stageVerificationVisitEvents).toHaveBeenCalledTimes(1);
+    const events = notify.stageVerificationVisitEvents.mock.calls[0][1];
     expect(events.map((event) => event.recipientId)).toEqual([
       'owner1',
       'agent',
@@ -276,10 +281,71 @@ describe('scheduled event notification batching', () => {
       '/admin/verification/visits/visit1',
     );
     expect(events[2].opts.payload.brandId).toBe('brand2');
-    expect(prisma.brandPhysicalVerification.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ['visit1', 'visit2'] } },
-      data: { reminderDayBeforeAt: expect.any(Date) },
-    });
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.brandPhysicalVerification.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('sends a visit reminder only for rows this worker claimed', async () => {
+    const rows = [
+      {
+        id: 'mine',
+        brandId: 'brand1',
+        brand: { name: 'One', ownerId: 'owner1' },
+        assignedAgentId: null,
+        selectedSlotAt: new Date(),
+        reminderDayBeforeAt: null,
+      },
+      {
+        id: 'taken',
+        brandId: 'brand2',
+        brand: { name: 'Two', ownerId: 'owner2' },
+        assignedAgentId: null,
+        selectedSlotAt: new Date(),
+        reminderDayBeforeAt: null,
+      },
+    ];
+    const prisma = {
+      brandPhysicalVerification: {
+        findMany: jest.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
+        updateMany: jest.fn(),
+      },
+      $transaction: jest.fn(async (work) => work(prisma)),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'mine' }]),
+    };
+    const notify = notifications();
+    await (
+      new PhysicalVerificationCronService(prisma as any, notify as any) as any
+    ).remindBeforeVisit();
+    const events = notify.stageVerificationVisitEvents.mock.calls[0][1];
+    expect(events.map((event) => event.recipientId)).toEqual(['owner1']);
+  });
+
+  it('releases a claimed reminder when its notification could not be created', async () => {
+    const rows = [
+      {
+        id: 'visit1',
+        brandId: 'brand1',
+        brand: { name: 'One', ownerId: 'owner1' },
+        assignedAgentId: null,
+        selectedSlotAt: new Date(),
+        reminderDayBeforeAt: null,
+      },
+    ];
+    const prisma = {
+      brandPhysicalVerification: {
+        findMany: jest.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
+        updateMany: jest.fn(),
+      },
+      $transaction: jest.fn(async (work) => work(prisma)),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'visit1' }]),
+    };
+    const notify = notifications();
+    notify.stageVerificationVisitEvents.mockRejectedValueOnce(new Error('down'));
+    const service = new PhysicalVerificationCronService(prisma as any, notify as any) as any;
+    await expect(service.remindBeforeVisit()).rejects.toThrow('down');
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(notify.stageVerificationVisitEvents).toHaveBeenCalledWith(prisma, expect.any(Array));
+    expect(prisma.brandPhysicalVerification.updateMany).not.toHaveBeenCalled();
   });
 
   it('keeps response-due routing for the brand and assigned agent separate', async () => {
@@ -302,16 +368,21 @@ describe('scheduled event notification batching', () => {
           .mockResolvedValueOnce([agent]),
         updateMany: jest.fn(),
       },
+      $transaction: jest.fn(async (work) => work(prisma)),
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([{ id: 'brandVisit' }])
+        .mockResolvedValueOnce([{ id: 'agentVisit' }]),
     };
     const notify = notifications();
     await (
       new PhysicalVerificationCronService(prisma as any, notify as any) as any
     ).nudgeAwaitingReply();
-    expect(notify.createEvents.mock.calls[0][0][0]).toMatchObject({
+    expect(notify.stageVerificationVisitEvents.mock.calls[0][1][0]).toMatchObject({
       recipientId: 'owner',
       opts: { payload: { owes: 'BRAND', targetUrl: '/studio/verification' } },
     });
-    expect(notify.createEvents.mock.calls[1][0][0]).toMatchObject({
+    expect(notify.stageVerificationVisitEvents.mock.calls[1][1][0]).toMatchObject({
       recipientId: 'agent',
       opts: {
         payload: {
@@ -320,31 +391,19 @@ describe('scheduled event notification batching', () => {
         },
       },
     });
-    expect(prisma.brandPhysicalVerification.updateMany).toHaveBeenCalledTimes(
-      2,
-    );
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
   });
 
-  it('preserves failed-recipient handling for physical reminders without losing the rest', async () => {
+  it('does not enqueue reminders after a competing worker or schedule change won', async () => {
+    const tx = { $queryRaw: jest.fn().mockResolvedValue([]) };
+    const prisma = { $transaction: jest.fn(async work => work(tx)) };
     const notify = notifications();
-    notify.createEvents.mockResolvedValue([
-      { status: 'rejected', reason: new Error('recipient unavailable') },
-      { status: 'fulfilled', value: {} },
-    ]);
-    const service = new PhysicalVerificationCronService(
-      {} as any,
-      notify as any,
-    );
-    const warn = jest
-      .spyOn((service as any).logger, 'warn')
-      .mockImplementation(() => undefined);
-    await expect(
-      (service as any).sendEvents([
-        { recipientId: 'a', type: 'VERIFICATION_VISIT_OVERDUE' },
-        { recipientId: 'b', type: 'VERIFICATION_VISIT_OVERDUE' },
-      ]),
-    ).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalledTimes(1);
+    const service = new PhysicalVerificationCronService(prisma as any, notify as any) as any;
+    await service.sendClaimed([{ recipientId: 'owner', type: 'VERIFICATION_VISIT_OVERDUE' }], ['visit'],
+      [{ id: 'visit', updatedAt: new Date(), overdueNudgedAt: null }], 'overdueNudgedAt', new Date());
+    expect(notify.stageVerificationVisitEvents).not.toHaveBeenCalled();
+    const query = tx.$queryRaw.mock.calls[0][0];
+    expect(query.sql).toContain('IS NOT DISTINCT FROM candidate.version');
   });
 
   it('does not advance a verification nudge counter after its notification fails', async () => {

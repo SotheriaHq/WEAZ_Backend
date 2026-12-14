@@ -11,6 +11,10 @@ import {
   toEmailHref,
 } from '../email/email.branding';
 import { collectionPublishedEmail } from '../email/email.templates';
+import {
+  VERIFICATION_VISIT_EMAIL_TYPES,
+  buildVerificationVisitEmailDetails,
+} from './verification-visit-email';
 
 const NT_BAG_ITEM_ADDED = 'BAG_ITEM_ADDED' as NotificationType;
 const NT_BAG_CHECKOUT_REMINDER = 'BAG_CHECKOUT_REMINDER' as NotificationType;
@@ -51,6 +55,7 @@ const MVP_DEFAULT_EMAIL_NOTIFICATION_TYPES = new Set<NotificationType>([
   NotificationType.VERIFICATION_SLA_WARNING,
   NotificationType.VERIFICATION_SLA_BREACH,
   NotificationType.VERIFICATION_REVIEW_DELAYED,
+  ...([...VERIFICATION_VISIT_EMAIL_TYPES] as NotificationType[]),
   NotificationType.REVIEW_HIDDEN_BY_ADMIN,
   NotificationType.ADMIN_ACTION,
   NotificationType.CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED,
@@ -451,6 +456,8 @@ function getNotificationSubjectPrefix(
     case NotificationType.VERIFICATION_SLA_BREACH:
     case NotificationType.VERIFICATION_REVIEW_DELAYED:
       return '🏷️';
+    case NotificationType.VERIFICATION_PHYSICAL_PASSED:
+      return '✅';
     case NotificationType.COLLECTION_UPLOAD:
     case NotificationType.PRODUCT_UPLOAD:
     case NotificationType.CONTENT_SUBMITTED_FOR_REVIEW:
@@ -634,7 +641,10 @@ export function renderNotificationEmail(input: {
     args.notificationType as NotificationType,
   )
     ? buildCustomOrderEmailDetails(args.payload, args.targetUrl)
-    : [];
+    : buildVerificationVisitEmailDetails(
+        args.notificationType,
+        args.payload as Record<string, unknown> | null | undefined,
+      );
   const detailTable = renderNotificationDetailsTable(detailRows);
   const subjectPrefix = getNotificationSubjectPrefix(args.notificationType);
   const displayHeading = subjectPrefix
