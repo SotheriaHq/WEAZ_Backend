@@ -578,4 +578,74 @@ describe('MessagingService', () => {
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
+
+  describe('inbox last message', () => {
+    const at = new Date('2026-12-14T10:00:00.000Z');
+    const thread = (id: string, lastMessageId: string | null) => ({
+      id,
+      contextType: MessageContextType.DIRECT,
+      orderId: null,
+      customOrderId: null,
+      brandId: null,
+      subjectSnapshotJson: null,
+      lastMessageId,
+      lastMessageAt: at,
+      lastMessagePreview: 'hello',
+      createdAt: at,
+      participants: [
+        { userId: 'me', role: MessageParticipantRole.BUYER, mutedUntil: null, archivedAt: null, user: { id: 'me' } },
+        { userId: 'them', role: MessageParticipantRole.BRAND_OWNER, mutedUntil: null, archivedAt: null, user: { id: 'them' } },
+      ],
+    });
+
+    it('returns the last message sender and status for the whole page in batched queries', async () => {
+      const { service, prisma, query } = buildService();
+      prisma.messageThread.findMany.mockResolvedValue([
+        thread('t-mine-read', 'm1'),
+        thread('t-mine-sent', 'm2'),
+        thread('t-theirs', 'm3'),
+        thread('t-empty', null),
+      ]);
+      prisma.messageThreadParticipant.findMany.mockResolvedValue([]);
+      prisma.message.findMany = jest.fn().mockResolvedValue([
+        { id: 'm1', threadId: 't-mine-read', senderUserId: 'me', kind: 'USER', visibilityState: 'VISIBLE', deliveryReceipts: [{ recipientId: 'them', deliveredAt: at, readAt: at }] },
+        { id: 'm2', threadId: 't-mine-sent', senderUserId: 'me', kind: 'USER', visibilityState: 'VISIBLE', deliveryReceipts: [] },
+        { id: 'm3', threadId: 't-theirs', senderUserId: 'them', kind: 'USER', visibilityState: 'VISIBLE', deliveryReceipts: [] },
+      ]);
+      query.getSummariesForActor.mockResolvedValue({});
+      query.getMessagingPrivacy = jest.fn().mockResolvedValue(new Map());
+
+      const result = await service.getInboxForActor('me', {} as any);
+      const byThread = new Map(result.items.map((item: any) => [item.threadId, item.lastMessage]));
+
+      expect(byThread.get('t-mine-read')).toEqual({ id: 'm1', senderUserId: 'me', isMine: true, deliveryStatus: 'READ' });
+      expect(byThread.get('t-mine-sent')).toEqual({ id: 'm2', senderUserId: 'me', isMine: true, deliveryStatus: 'SENT' });
+      expect(byThread.get('t-theirs')).toEqual({ id: 'm3', senderUserId: 'them', isMine: false, deliveryStatus: null });
+      expect(byThread.get('t-empty')).toBeNull();
+      expect(prisma.message.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.message.findMany.mock.calls[0][0].where).toEqual({ id: { in: ['m1', 'm2', 'm3'] } });
+      expect(query.getMessagingPrivacy).toHaveBeenCalledTimes(1);
+      expect(query.getMessagingPrivacy).toHaveBeenCalledWith(['me', 'them']);
+    });
+
+    it('shows no tick on a system or moderated last message', async () => {
+      const { service, prisma, query } = buildService();
+      prisma.messageThread.findMany.mockResolvedValue([thread('t-system', 's1'), thread('t-hidden', 'h1')]);
+      prisma.messageThreadParticipant.findMany.mockResolvedValue([]);
+      prisma.message.findMany = jest.fn().mockResolvedValue([
+        { id: 's1', threadId: 't-system', senderUserId: 'me', kind: 'SYSTEM', visibilityState: 'VISIBLE', deliveryReceipts: [] },
+        { id: 'h1', threadId: 't-hidden', senderUserId: 'me', kind: 'USER', visibilityState: 'HIDDEN', deliveryReceipts: [] },
+      ]);
+      query.getSummariesForActor.mockResolvedValue({});
+      query.getMessagingPrivacy = jest.fn().mockResolvedValue(new Map());
+
+      const result = await service.getInboxForActor('me', {} as any);
+
+      expect(result.items.map((item: any) => item.lastMessage)).toEqual([
+        { id: 's1', senderUserId: null, isMine: false, deliveryStatus: null },
+        { id: 'h1', senderUserId: null, isMine: false, deliveryStatus: null },
+      ]);
+      expect(query.getMessagingPrivacy).not.toHaveBeenCalled();
+    });
+  });
 });

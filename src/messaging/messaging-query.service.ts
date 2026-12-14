@@ -12,6 +12,7 @@ import {
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
 import { resolveDisplayName } from 'src/common/display-name.helper';
+import { resolveOutgoingDeliveryStatus } from './message-delivery-status';
 
 @Injectable()
 export class MessagingQueryService {
@@ -134,12 +135,6 @@ export class MessagingQueryService {
     const privacyMap = actorId
       ? await this.getMessagingPrivacy(participantIds)
       : new Map<string, { readReceipts: boolean; deliveryReceipts: boolean }>();
-    const actorPrivacy = actorId
-      ? (privacyMap.get(actorId) ?? {
-          readReceipts: true,
-          deliveryReceipts: true,
-        })
-      : { readReceipts: true, deliveryReceipts: true };
 
     const items = rawItems.map((message) => {
       if (
@@ -162,43 +157,13 @@ export class MessagingQueryService {
         };
       }
 
-      let deliveryStatus: 'SENT' | 'DELIVERED' | 'READ' = 'SENT';
-      if (actorId && message.senderUserId === actorId) {
-        const otherParticipants = participantIds.filter((id) => id !== actorId);
-        if (otherParticipants.length > 0) {
-          const receipts = message.deliveryReceipts.filter((r) =>
-            otherParticipants.includes(r.recipientId),
-          );
-
-          const allRecipientsAllowDelivery = otherParticipants.every((pid) => {
-            const pp = privacyMap.get(pid);
-            return pp ? pp.deliveryReceipts : true;
-          });
-
-          if (actorPrivacy.deliveryReceipts && allRecipientsAllowDelivery) {
-            const allDelivered = otherParticipants.every((pid) =>
-              receipts.some((r) => r.recipientId === pid && r.deliveredAt),
-            );
-            if (allDelivered) deliveryStatus = 'DELIVERED';
-
-            const allRecipientsAllowRead = otherParticipants.every((pid) => {
-              const pp = privacyMap.get(pid);
-              return pp ? pp.readReceipts : true;
-            });
-
-            if (
-              allDelivered &&
-              actorPrivacy.readReceipts &&
-              allRecipientsAllowRead
-            ) {
-              const allRead = otherParticipants.every((pid) =>
-                receipts.some((r) => r.recipientId === pid && r.readAt),
-              );
-              if (allRead) deliveryStatus = 'READ';
-            }
-          }
-        }
-      }
+      const deliveryStatus = resolveOutgoingDeliveryStatus({
+        actorId,
+        senderUserId: message.senderUserId,
+        participantIds,
+        receipts: message.deliveryReceipts,
+        privacy: privacyMap,
+      });
 
       const replyToRaw = (message as any).replyTo as {
         id: string;
@@ -356,7 +321,12 @@ export class MessagingQueryService {
   ) {
     const participant = await this.prisma.messageThreadParticipant.findUnique({
       where: { threadId_userId: { threadId, userId: actorId } },
-      select: { lastReadAt: true, lastReadMessageId: true, mutedUntil: true, archivedAt: true },
+      select: {
+        lastReadAt: true,
+        lastReadMessageId: true,
+        mutedUntil: true,
+        archivedAt: true,
+      },
     });
 
     const thread = await this.prisma.messageThread.findUnique({
@@ -380,10 +350,17 @@ export class MessagingQueryService {
       threadId,
       visibilityState: 'VISIBLE' as const,
       ...(participant?.lastReadAt
-        ? { OR: [
-            { createdAt: { gt: participant.lastReadAt } },
-            { createdAt: participant.lastReadAt, ...(participant.lastReadMessageId ? { id: { gt: participant.lastReadMessageId } } : {}) },
-          ] }
+        ? {
+            OR: [
+              { createdAt: { gt: participant.lastReadAt } },
+              {
+                createdAt: participant.lastReadAt,
+                ...(participant.lastReadMessageId
+                  ? { id: { gt: participant.lastReadMessageId } }
+                  : {}),
+              },
+            ],
+          }
         : {}),
       senderUserId: { not: actorId },
     };
