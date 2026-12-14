@@ -22,6 +22,7 @@ import {
   MessageParticipantRole,
   MessageThread,
   MessageThreadStatus,
+  MessageVisibilityState,
   NotificationType,
   OrderStatus,
   Prisma,
@@ -71,6 +72,17 @@ import {
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
 import { resolveDisplayName } from 'src/common/display-name.helper';
+import {
+  resolveOutgoingDeliveryStatus,
+  type OutgoingDeliveryStatus,
+} from './message-delivery-status';
+
+type InboxLastMessageState = {
+  id: string;
+  senderUserId: string | null;
+  isMine: boolean;
+  deliveryStatus: OutgoingDeliveryStatus | null;
+};
 
 const ACTIVE_DISPUTE_STATUSES: ReadonlySet<AdminDisputeStatus> = new Set([
   AdminDisputeStatus.OPEN,
@@ -849,6 +861,92 @@ export class MessagingService {
     };
   }
 
+  private async resolveInboxLastMessages(
+    threads: ReadonlyArray<{
+      id: string;
+      lastMessageId: string | null;
+      participants: ReadonlyArray<{ userId: string }>;
+    }>,
+    actorId: string,
+  ): Promise<Map<string, InboxLastMessageState>> {
+    const result = new Map<string, InboxLastMessageState>();
+    const lastMessageIds = Array.from(
+      new Set(
+        threads
+          .map((thread) => thread.lastMessageId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    if (lastMessageIds.length === 0) return result;
+
+    const messages = await this.prisma.message.findMany({
+      where: { id: { in: lastMessageIds } },
+      select: {
+        id: true,
+        threadId: true,
+        senderUserId: true,
+        kind: true,
+        visibilityState: true,
+        deliveryReceipts: {
+          select: { recipientId: true, deliveredAt: true, readAt: true },
+        },
+      },
+    });
+    const messageById = new Map(messages.map((message) => [message.id, message]));
+    const isOwnVisibleUserMessage = (
+      message: (typeof messages)[number] | undefined,
+    ) =>
+      Boolean(
+        message &&
+          message.senderUserId === actorId &&
+          message.kind === MessageKind.USER &&
+          message.visibilityState === MessageVisibilityState.VISIBLE,
+      );
+
+    const privacyUserIds = new Set<string>();
+    for (const thread of threads) {
+      const message = thread.lastMessageId
+        ? messageById.get(thread.lastMessageId)
+        : undefined;
+      if (message?.threadId !== thread.id || !isOwnVisibleUserMessage(message)) {
+        continue;
+      }
+      for (const participant of thread.participants) {
+        privacyUserIds.add(participant.userId);
+      }
+    }
+    const privacy =
+      privacyUserIds.size > 0
+        ? await this.query.getMessagingPrivacy(Array.from(privacyUserIds))
+        : new Map<string, { readReceipts: boolean; deliveryReceipts: boolean }>();
+
+    for (const thread of threads) {
+      const message = thread.lastMessageId
+        ? messageById.get(thread.lastMessageId)
+        : undefined;
+      if (!message || message.threadId !== thread.id) continue;
+      const visibleUserMessage =
+        message.kind === MessageKind.USER &&
+        message.visibilityState === MessageVisibilityState.VISIBLE;
+      const isMine = isOwnVisibleUserMessage(message);
+      result.set(thread.id, {
+        id: message.id,
+        senderUserId: visibleUserMessage ? message.senderUserId : null,
+        isMine,
+        deliveryStatus: isMine
+          ? resolveOutgoingDeliveryStatus({
+              actorId,
+              senderUserId: message.senderUserId,
+              participantIds: thread.participants.map((p) => p.userId),
+              receipts: message.deliveryReceipts,
+              privacy,
+            })
+          : null,
+      });
+    }
+    return result;
+  }
+
   async getInboxForActor(actorId: string, queryDto: QueryInboxDto) {
     const limit = Math.min(Math.max(queryDto.limit ?? 20, 1), 100);
     const filter = queryDto.filter ?? 'all';
@@ -971,15 +1069,16 @@ export class MessagingService {
     const hasNextPage = threads.length > limit;
     const sliced = hasNextPage ? threads.slice(0, -1) : threads;
     const threadIds = sliced.map((thread) => thread.id);
-    const summaries =
+    const [summaries, meRole, lastMessageByThread] = await Promise.all([
       threadIds.length > 0
-        ? await this.query.getSummariesForActor(threadIds, actorId, true)
-        : {};
-
-    const meRole = await this.prisma.messageThreadParticipant.findMany({
-      where: { threadId: { in: threadIds }, userId: actorId },
-      select: { threadId: true, role: true },
-    });
+        ? this.query.getSummariesForActor(threadIds, actorId, true)
+        : Promise.resolve({}),
+      this.prisma.messageThreadParticipant.findMany({
+        where: { threadId: { in: threadIds }, userId: actorId },
+        select: { threadId: true, role: true },
+      }),
+      this.resolveInboxLastMessages(sliced, actorId),
+    ]);
     const roleByThread = new Map(meRole.map((r) => [r.threadId, r.role]));
 
     const items = sliced
@@ -1056,6 +1155,7 @@ export class MessagingService {
             ? this.mapUserDisplay(counterpart.user)
             : null,
           lastMessageAt: thread.lastMessageAt,
+          lastMessage: lastMessageByThread.get(thread.id) ?? null,
           createdAt: thread.createdAt,
           unreadCount: Number(summary?.unreadCount ?? 0),
           hasUnread: Boolean(summary?.hasUnread),
