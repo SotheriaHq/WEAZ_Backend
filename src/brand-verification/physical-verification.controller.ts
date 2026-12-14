@@ -1,3 +1,4 @@
+import { Throttle } from '@nestjs/throttler';
 import {
   Body,
   Controller,
@@ -175,6 +176,7 @@ export class PhysicalVerificationAdminController {
   }
 
   @Post(':id/proofs/uploads/presign')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_DECIDE)
   @ApiOperation({ summary: 'Start an evidence file upload for this visit' })
   async presignProofUpload(
@@ -186,6 +188,7 @@ export class PhysicalVerificationAdminController {
   }
 
   @Post(':id/proofs/uploads/finalize')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_DECIDE)
   @ApiOperation({ summary: 'Finish an evidence file upload for this visit' })
   async finalizeProofUpload(

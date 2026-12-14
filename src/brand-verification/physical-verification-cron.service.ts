@@ -1,5 +1,5 @@
 import type { NotificationEvent } from '../notifications/notification-batch-query';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
   NotificationType,
@@ -25,11 +25,10 @@ type ClaimField =
   | 'awaitingReplyNudgedAt'
   | 'overdueNudgedAt';
 
-type ClaimableRow = { id: string } & Partial<Record<ClaimField, Date | null>>;
+type ClaimableRow = { id: string; updatedAt?: Date } & Partial<Record<ClaimField, Date | null>>;
 
 @Injectable()
 export class PhysicalVerificationCronService {
-  private readonly logger = new Logger(PhysicalVerificationCronService.name);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -71,7 +70,7 @@ export class PhysicalVerificationCronService {
         include: { brand: { select: { id: true, name: true, ownerId: true } } },
       });
 
-      const claimed = await this.claim(rows, window.field, now);
+      const claimed = rows;
       const events: NotificationEvent[] = [];
       const owners: string[] = [];
       for (const row of claimed) {
@@ -128,12 +127,7 @@ export class PhysicalVerificationCronService {
       include: { brand: { select: { id: true, name: true, ownerId: true } } },
     });
 
-    const brandClaimed = await this.claim(
-      awaitingBrand,
-      'awaitingReplyNudgedAt',
-      now,
-      renudgeBefore,
-    );
+    const brandClaimed = awaitingBrand;
     await this.sendClaimed(
       brandClaimed.map((row) => ({
         recipientId: row.brand.ownerId,
@@ -169,12 +163,7 @@ export class PhysicalVerificationCronService {
       include: { brand: { select: { id: true, name: true, ownerId: true } } },
     });
 
-    const assigned = await this.claim(
-      awaitingAgent.filter((row) => row.assignedAgentId),
-      'awaitingReplyNudgedAt',
-      now,
-      renudgeBefore,
-    );
+    const assigned = awaitingAgent.filter((row) => row.assignedAgentId);
     await this.sendClaimed(
       assigned.map((row) => ({
         recipientId: row.assignedAgentId!,
@@ -208,11 +197,7 @@ export class PhysicalVerificationCronService {
       include: { brand: { select: { id: true, name: true, ownerId: true } } },
     });
 
-    const claimed = await this.claim(
-      rows.filter((row) => row.assignedAgentId),
-      'overdueNudgedAt',
-      now,
-    );
+    const claimed = rows.filter((row) => row.assignedAgentId);
     await this.sendClaimed(
       claimed.map((row) => ({
           recipientId: row.assignedAgentId!,
@@ -234,28 +219,6 @@ export class PhysicalVerificationCronService {
     );
   }
 
-  private async claim<T extends ClaimableRow>(
-    rows: T[],
-    field: ClaimField,
-    now: Date,
-    staleBefore?: Date,
-  ): Promise<T[]> {
-    if (!rows.length) return [];
-    const column = Prisma.raw(`"${field}"`);
-    const stale = staleBefore
-      ? Prisma.sql` OR ${column} <= ${staleBefore}`
-      : Prisma.empty;
-    const won = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      UPDATE "BrandPhysicalVerification"
-      SET ${column} = ${now}
-      WHERE "_id" IN (${Prisma.join(rows.map((row) => Prisma.sql`${row.id}::uuid`))})
-        AND (${column} IS NULL${stale})
-      RETURNING "_id" AS id
-    `);
-    const ids = new Set(won.map((row) => row.id));
-    return rows.filter((row) => ids.has(row.id));
-  }
-
   private async sendClaimed(
     events: NotificationEvent[],
     owners: string[],
@@ -263,28 +226,24 @@ export class PhysicalVerificationCronService {
     field: ClaimField,
     now: Date,
   ): Promise<void> {
-    if (!events.length) return;
-    const results = await this.notifications.createEvents(events);
-    const delivered = new Set<string>();
-    const failed = new Set<string>();
-    results.forEach((result, index) => {
-      if (result.status === 'rejected') {
-        failed.add(owners[index]);
-        this.logger.warn(
-          `Physical verification notification failed type=${events[index].type} user=${events[index].recipientId}: ${String(result.reason)}`,
-        );
-      } else {
-        delivered.add(owners[index]);
+    if (!events.length || !claimed.length) return;
+    await this.prisma.$transaction(async (tx) => {
+      const column = Prisma.raw(`"${field}"`);
+      const candidates = Prisma.join(claimed.map((row) => Prisma.sql`(${row.id}::uuid, ${row[field] ?? null}::timestamp, ${row.updatedAt ?? null}::timestamp)`));
+      const won = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        UPDATE "BrandPhysicalVerification" AS visit
+        SET ${column} = ${now}
+        FROM (VALUES ${candidates}) AS candidate(id, previous, version)
+        WHERE visit."_id" = candidate.id
+          AND visit.${column} IS NOT DISTINCT FROM candidate.previous
+          AND visit."updatedAt" IS NOT DISTINCT FROM candidate.version
+        RETURNING visit."_id" AS id
+      `);
+      const ids = new Set(won.map((row) => row.id));
+      const pending = events.filter((_, index) => ids.has(owners[index]));
+      for (let offset = 0; offset < pending.length; offset += 25) {
+        await this.notifications.stageVerificationVisitEvents(tx, pending.slice(offset, offset + 25));
       }
-    });
-    const release = claimed.filter(
-      (row) => failed.has(row.id) && !delivered.has(row.id),
-    );
-    for (const row of release) {
-      await this.prisma.brandPhysicalVerification.updateMany({
-        where: { id: row.id, [field]: now },
-        data: { [field]: row[field] ?? null },
-      });
-    }
+    }, { timeout: 30_000 });
   }
 }

@@ -1856,6 +1856,14 @@ export class NotificationsService {
     return results;
   }
 
+  async stageVerificationVisitEvents(tx: Prisma.TransactionClient, events: NotificationEvent[]): Promise<number> {
+    return this.stageSystemDecisionEvents(tx, events, [
+      NotificationType.VERIFICATION_VISIT_REMINDER,
+      NotificationType.VERIFICATION_VISIT_RESPONSE_DUE,
+      NotificationType.VERIFICATION_VISIT_OVERDUE,
+    ]);
+  }
+
   async stageCategoryDecisionEvents(
     tx: Prisma.TransactionClient,
     events: NotificationEvent[],
