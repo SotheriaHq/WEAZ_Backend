@@ -71,6 +71,10 @@ import {
   reapExhaustedNotificationChannels,
 } from './notification-channel-query';
 import { loadCurrentNotificationDuplicates } from './notification-dedupe-query';
+import {
+  presentableNotificationActor,
+  withPresentableActor,
+} from './notification-actor-visibility';
 
 type NotificationEmailPolicy = Pick<
   NotificationBatchPolicy,
@@ -91,6 +95,7 @@ type EmailSettingsResponse = {
 const NOTIFICATION_ACTOR_SELECT = {
   id: true,
   username: true,
+  role: true,
   userProfile: { select: canonicalUserProfileSelect },
   brand: { select: canonicalBrandProfileSelect },
 } as const;
@@ -174,7 +179,8 @@ export class NotificationsService {
     }
   }
 
-  private mapActorDisplay(actor: any) {
+  private mapActorDisplay(rawActor: any) {
+    const actor = presentableNotificationActor(rawActor);
     if (!actor) return null;
     return {
       id: actor.id,
@@ -250,7 +256,7 @@ export class NotificationsService {
     try {
       const config = this.registry.getConfig(n.type);
       if (config) {
-        return config.formatter(n);
+        return config.formatter(withPresentableActor(n));
       }
       return 'You have a new notification';
     } catch (error) {
@@ -1523,7 +1529,7 @@ export class NotificationsService {
       pushPayloadJson: opts?.suppressPush
         ? Prisma.DbNull
         : (this.pushNotifications.buildPushPayload({
-            notification: created,
+            notification: withPresentableActor(created),
             settings,
           }) as unknown as Prisma.InputJsonValue),
     };

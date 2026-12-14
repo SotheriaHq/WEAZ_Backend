@@ -50,12 +50,18 @@ describe('PhysicalVerificationService', () => {
           status: 'ACTIVE',
           role: 'Admin',
         })),
+        findFirst: jest.fn(async () => ({ id: 'agent_2' })),
+        findMany: jest.fn(async () => []),
       },
+      adminAuditLog: { create: jest.fn() },
       $queryRaw: jest.fn(async () => []),
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
       ...overrides,
     };
-    const notifications = { create: jest.fn() };
+    const notifications = {
+      create: jest.fn(),
+      createForRecipients: jest.fn(),
+    };
     const service = new PhysicalVerificationService(
       prisma as any,
       notifications as any,
@@ -170,11 +176,21 @@ describe('PhysicalVerificationService', () => {
 
     const data = prisma.brandPhysicalVerification.update.mock.calls[0][0].data;
     expect(data.status).toBe(PhysicalVerificationStatus.SCHEDULE_CONFIRMED);
-    expect(notifications.create).toHaveBeenCalledWith(
-      'agent_1',
+    expect(notifications.createForRecipients).toHaveBeenCalledWith(
+      ['agent_1'],
       NotificationType.VERIFICATION_VISIT_CONFIRMED,
-      expect.anything(),
+      expect.objectContaining({
+        payload: expect.objectContaining({ audience: 'AGENT' }),
+      }),
     );
+    expect(notifications.create).toHaveBeenCalledWith(
+      'owner_1',
+      NotificationType.VERIFICATION_VISIT_CONFIRMED,
+      expect.objectContaining({
+        payload: expect.objectContaining({ audience: 'BRAND' }),
+      }),
+    );
+    expect(notifications.create.mock.calls[0][2].actorId).toBeUndefined();
   });
 
   it('returns the canonical brand projection without agent identity or private evidence after a reply', async () => {
@@ -309,15 +325,17 @@ describe('PhysicalVerificationService', () => {
 
   it('two agents cannot both claim the same visit', async () => {
     const { service, prisma } = buildService();
-    prisma.brandPhysicalVerification.updateMany.mockResolvedValue({ count: 0 });
+    prisma.brandPhysicalVerification.findUnique.mockResolvedValue({
+      status: PhysicalVerificationStatus.ASSIGNED,
+      assignedAgentId: 'agent_1',
+    });
 
     await expect(service.claim('pv_1', 'agent_2')).rejects.toBeInstanceOf(
       ConflictException,
     );
 
-    const where = prisma.brandPhysicalVerification.updateMany.mock.calls[0][0]
-      .where;
-    expect(where.status).toBe(PhysicalVerificationStatus.PENDING_ASSIGNMENT);
+    expect(prisma.$queryRaw).toHaveBeenCalled();
+    expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
   });
 
   describe('answering a reschedule request', () => {
@@ -449,8 +467,8 @@ describe('PhysicalVerificationService', () => {
         status: PhysicalVerificationStatus.ASSIGNED,
       });
       expect(data.videoCallRequestedAt).toBeInstanceOf(Date);
-      expect(notifications.create).toHaveBeenCalledWith(
-        'agent_1',
+      expect(notifications.createForRecipients).toHaveBeenCalledWith(
+        ['agent_1'],
         'VERIFICATION_VIDEO_CALL_REQUESTED',
         expect.objectContaining({
           payload: expect.objectContaining({
@@ -557,6 +575,489 @@ describe('PhysicalVerificationService', () => {
       await expect(
         service.decide('pv_1', 'agent_1', { outcome: 'PASSED' }),
       ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('Super Admin assignment', () => {
+    const openRow = (extra: Record<string, any> = {}) => ({
+      id: 'pv_1',
+      brandId: 'brand_1',
+      status: PhysicalVerificationStatus.PENDING_ASSIGNMENT,
+      assignedAgentId: null,
+      ...extra,
+    });
+
+    it('assigns an eligible administrator, audits it and tells them', async () => {
+      const { service, prisma, notifications } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(openRow());
+
+      await service.assign('pv_1', 'agent_2', 'super_1', {
+        context: { ipAddress: '10.0.0.1', userAgent: 'jest' },
+      });
+
+      const update = prisma.brandPhysicalVerification.update.mock.calls[0][0];
+      expect(update.data).toMatchObject({
+        assignedAgentId: 'agent_2',
+        assignedById: 'super_1',
+        status: PhysicalVerificationStatus.ASSIGNED,
+      });
+      const audit = prisma.adminAuditLog.create.mock.calls[0][0].data;
+      expect(audit).toMatchObject({
+        actorUserId: 'super_1',
+        action: 'ADMIN_VERIFICATION_VISIT_ASSIGN',
+        targetType: 'BrandPhysicalVerification',
+        targetId: 'pv_1',
+        ipAddress: '10.0.0.1',
+      });
+      expect(notifications.create).toHaveBeenCalledWith(
+        'agent_2',
+        NotificationType.VERIFICATION_VISIT_ASSIGNED,
+        expect.anything(),
+      );
+    });
+
+    it('reassigning keeps the schedule state and tells the previous administrator', async () => {
+      const { service, prisma, notifications } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        openRow({
+          status: PhysicalVerificationStatus.SCHEDULE_CONFIRMED,
+          assignedAgentId: 'agent_1',
+        }),
+      );
+
+      await service.assign('pv_1', 'agent_2', 'super_1', {
+        expectedAgentId: 'agent_1',
+      });
+
+      const update = prisma.brandPhysicalVerification.update.mock.calls[0][0];
+      expect(update.data.status).toBe(
+        PhysicalVerificationStatus.SCHEDULE_CONFIRMED,
+      );
+      expect(prisma.adminAuditLog.create.mock.calls[0][0].data.action).toBe(
+        'ADMIN_VERIFICATION_VISIT_REASSIGN',
+      );
+      expect(notifications.create).toHaveBeenCalledWith(
+        'agent_1',
+        'VERIFICATION_VISIT_UNASSIGNED',
+        expect.anything(),
+      );
+    });
+
+    it('refuses an inactive or ineligible administrator', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(openRow());
+      prisma.user.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.assign('pv_1', 'buyer_1', 'super_1'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
+      expect(prisma.adminAuditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale assignment made against an outdated view', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        openRow({
+          status: PhysicalVerificationStatus.ASSIGNED,
+          assignedAgentId: 'agent_3',
+        }),
+      );
+
+      await expect(
+        service.assign('pv_1', 'agent_2', 'super_1', { expectedAgentId: null }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
+    });
+
+    it('does not reassign a finished visit', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        openRow({
+          status: PhysicalVerificationStatus.PASSED,
+          assignedAgentId: 'agent_1',
+        }),
+      );
+
+      await expect(
+        service.assign('pv_1', 'agent_2', 'super_1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('assigning the current administrator again changes nothing', async () => {
+      const { service, prisma, notifications } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        openRow({
+          status: PhysicalVerificationStatus.ASSIGNED,
+          assignedAgentId: 'agent_2',
+        }),
+      );
+
+      await service.assign('pv_1', 'agent_2', 'super_1');
+
+      expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
+      expect(notifications.create).not.toHaveBeenCalled();
+    });
+
+    it('unassigning returns the visit to the queue and audits it', async () => {
+      const { service, prisma, notifications } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        openRow({
+          status: PhysicalVerificationStatus.ASSIGNED,
+          assignedAgentId: 'agent_1',
+        }),
+      );
+
+      await service.unassign('pv_1', 'super_1');
+
+      const update = prisma.brandPhysicalVerification.update.mock.calls[0][0];
+      expect(update.data).toMatchObject({
+        assignedAgentId: null,
+        status: PhysicalVerificationStatus.PENDING_ASSIGNMENT,
+      });
+      expect(prisma.adminAuditLog.create.mock.calls[0][0].data.action).toBe(
+        'ADMIN_VERIFICATION_VISIT_UNASSIGN',
+      );
+      expect(notifications.create).toHaveBeenCalledWith(
+        'agent_1',
+        'VERIFICATION_VISIT_UNASSIGNED',
+        expect.anything(),
+      );
+    });
+
+    it('unassigning an unassigned visit is refused', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(openRow());
+
+      await expect(service.unassign('pv_1', 'super_1')).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+    });
+
+    it('lists eligible administrators with their open workload in one grouped query', async () => {
+      const { service, prisma } = buildService();
+      prisma.user.findMany.mockResolvedValue([
+        { id: 'agent_1', username: 'ada', email: null, role: 'Admin', firstName: 'Ada', lastName: 'Obi' },
+        { id: 'super_1', username: 'chief', email: null, role: 'SuperAdmin' },
+      ]);
+      prisma.brandPhysicalVerification.groupBy = jest.fn(async () => [
+        { assignedAgentId: 'agent_1', _count: { _all: 4 } },
+      ]);
+
+      const agents = await service.listEligibleAgents();
+
+      expect(prisma.brandPhysicalVerification.groupBy).toHaveBeenCalledTimes(1);
+      const where = prisma.user.findMany.mock.calls[0][0].where;
+      expect(where.status).toBe('ACTIVE');
+      expect(agents.find((agent) => agent.id === 'agent_1')?.openVisits).toBe(4);
+      expect(agents.find((agent) => agent.id === 'super_1')?.openVisits).toBe(0);
+    });
+  });
+
+  describe('scheduling lifecycle', () => {
+    const at = (hours: number) =>
+      new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+
+    it('a video call offer needs an end time on every option', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue({
+        id: 'pv_1',
+        brandId: 'brand_1',
+        status: PhysicalVerificationStatus.ASSIGNED,
+        assignedAgentId: 'agent_1',
+        mode: 'VIDEO_CALL',
+      });
+
+      await expect(
+        service.proposeVisit('pv_1', 'agent_1', {
+          mode: 'VIDEO_CALL',
+          meetingUrl: 'https://meet.example.com/abc',
+          windows: [{ startAt: at(30) }, { startAt: at(50), endAt: at(51) }],
+        }),
+      ).rejects.toThrow('Option 1: add an end time for the call.');
+    });
+
+    it('an end time before the start time is refused with the option number', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue({
+        id: 'pv_1',
+        brandId: 'brand_1',
+        status: PhysicalVerificationStatus.ASSIGNED,
+        assignedAgentId: 'agent_1',
+        mode: 'VIDEO_CALL',
+      });
+
+      await expect(
+        service.proposeVisit('pv_1', 'agent_1', {
+          mode: 'VIDEO_CALL',
+          meetingUrl: 'https://meet.example.com/abc',
+          windows: [
+            { startAt: at(30), endAt: at(31) },
+            { startAt: at(50), endAt: at(49) },
+          ],
+        }),
+      ).rejects.toThrow('Option 2: the end time must be later than the start time.');
+    });
+
+    it('a valid offer stores windows, resets reminders and hides the admin from the brand', async () => {
+      const { service, prisma, notifications } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue({
+        id: 'pv_1',
+        brandId: 'brand_1',
+        status: PhysicalVerificationStatus.ASSIGNED,
+        assignedAgentId: 'agent_1',
+        mode: 'VIDEO_CALL',
+      });
+
+      await service.proposeVisit('pv_1', 'agent_1', {
+        mode: 'VIDEO_CALL',
+        meetingUrl: 'https://meet.example.com/abc',
+        windows: [
+          { startAt: at(50), endAt: at(51) },
+          { startAt: at(30), endAt: at(31) },
+        ],
+      });
+
+      const data = prisma.brandPhysicalVerification.update.mock.calls[0][0].data;
+      expect(data.proposedSlots).toHaveLength(2);
+      expect(new Date(data.proposedSlots[0].startAt).getTime()).toBeLessThan(
+        new Date(data.proposedSlots[1].startAt).getTime(),
+      );
+      expect(data.reminderDayBeforeAt).toBeNull();
+      expect(data.reminderHourBeforeAt).toBeNull();
+      const options = notifications.create.mock.calls[0][2];
+      expect(options.actorId).toBeUndefined();
+      expect(options.payload.windows).toHaveLength(2);
+    });
+
+    it('withdrawing a booked time puts the visit on hold and tells the brand', async () => {
+      const { service, prisma, notifications } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue({
+        id: 'pv_1',
+        brandId: 'brand_1',
+        status: PhysicalVerificationStatus.SCHEDULE_CONFIRMED,
+        assignedAgentId: 'agent_1',
+        decisionNotes: null,
+      });
+
+      await service.withdrawSchedule('pv_1', 'agent_1', 'Agent is unwell');
+
+      const data = prisma.brandPhysicalVerification.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        status: PhysicalVerificationStatus.ON_HOLD,
+        selectedSlotAt: null,
+        reminderHourBeforeAt: null,
+      });
+      expect(notifications.create).toHaveBeenCalledWith(
+        'owner_1',
+        'VERIFICATION_VISIT_WITHDRAWN',
+        expect.objectContaining({
+          payload: expect.objectContaining({ wasConfirmed: true }),
+        }),
+      );
+    });
+
+    it('a reply to times that were replaced is refused', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        proposedRow({ scheduleProposedAt: new Date('2026-12-14T10:00:00Z') }),
+      );
+
+      await expect(
+        service.submitBrandReply('owner_1', 'pv_1', {
+          response: PhysicalVerificationBrandResponse.AGREED,
+          selectedSlot: (proposedRow().proposedSlots as string[])[0],
+          offerVersion: '2026-12-13T10:00:00.000Z',
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
+    });
+
+    it('accepting the same booked time twice is harmless', async () => {
+      const { service, prisma, notifications } = buildService();
+      const slot = futureSlot(3);
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        proposedRow({
+          status: PhysicalVerificationStatus.SCHEDULE_CONFIRMED,
+          selectedSlotAt: new Date(slot),
+        }),
+      );
+      jest.spyOn(service, 'getForBrandOwner').mockResolvedValue({ id: 'pv_1' } as any);
+
+      await service.submitBrandReply('owner_1', 'pv_1', {
+        response: PhysicalVerificationBrandResponse.AGREED,
+        selectedSlot: slot,
+      });
+
+      expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
+      expect(notifications.create).not.toHaveBeenCalled();
+    });
+
+    it('a brand can suggest its own times, which reach the assigned administrator', async () => {
+      const { service, prisma, notifications } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(proposedRow());
+      jest.spyOn(service, 'getForBrandOwner').mockResolvedValue({ id: 'pv_1' } as any);
+
+      await service.submitBrandReply('owner_1', 'pv_1', {
+        response: PhysicalVerificationBrandResponse.RESCHEDULE_REQUESTED,
+        alternatives: [{ startAt: at(100) }, { startAt: at(130) }],
+        note: 'Mornings are best',
+      });
+
+      const data = prisma.brandPhysicalVerification.update.mock.calls[0][0].data;
+      expect(data.status).toBe(PhysicalVerificationStatus.RESCHEDULE_REQUESTED);
+      expect(data.brandProposedSlots).toHaveLength(2);
+      expect(data.rescheduleCount).toEqual({ increment: 1 });
+      expect(notifications.createForRecipients).toHaveBeenCalledWith(
+        ['agent_1'],
+        NotificationType.VERIFICATION_VISIT_RESCHEDULE_REQUESTED,
+        expect.objectContaining({
+          payload: expect.objectContaining({ note: 'Mornings are best' }),
+        }),
+      );
+    });
+
+    it('a suggested time in the past is refused', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(proposedRow());
+
+      await expect(
+        service.submitBrandReply('owner_1', 'pv_1', {
+          response: PhysicalVerificationBrandResponse.RESCHEDULE_REQUESTED,
+          alternatives: [{ startAt: at(-2) }],
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('a brand can ask to move an appointment that is already booked', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        proposedRow({
+          status: PhysicalVerificationStatus.SCHEDULE_CONFIRMED,
+          selectedSlotAt: new Date(futureSlot(2)),
+        }),
+      );
+      jest.spyOn(service, 'getForBrandOwner').mockResolvedValue({ id: 'pv_1' } as any);
+
+      await service.submitBrandReply('owner_1', 'pv_1', {
+        response: PhysicalVerificationBrandResponse.RESCHEDULE_REQUESTED,
+        alternatives: [],
+      });
+
+      const data = prisma.brandPhysicalVerification.update.mock.calls[0][0].data;
+      expect(data.status).toBe(PhysicalVerificationStatus.RESCHEDULE_REQUESTED);
+      expect(data.selectedSlotAt).toBeNull();
+    });
+
+    it('declining verification tells the administrators, not only the brand', async () => {
+      const { service, prisma, notifications } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(proposedRow());
+      jest.spyOn(service, 'getForBrandOwner').mockResolvedValue(null as any);
+
+      await service.submitBrandReply('owner_1', 'pv_1', {
+        response: PhysicalVerificationBrandResponse.DECLINED,
+        note: 'Not ready',
+      });
+
+      expect(notifications.createForRecipients).toHaveBeenCalledWith(
+        ['agent_1'],
+        NotificationType.VERIFICATION_VISIT_DECLINED,
+        expect.objectContaining({
+          payload: expect.objectContaining({ audience: 'AGENT' }),
+        }),
+      );
+    });
+
+    it('an unassigned visit routes brand answers to active Super Admins', async () => {
+      const { service, prisma, notifications } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        proposedRow({ assignedAgentId: null }),
+      );
+      prisma.user.findMany.mockResolvedValue([{ id: 'super_1' }]);
+      jest.spyOn(service, 'getForBrandOwner').mockResolvedValue(null as any);
+
+      await service.submitBrandReply('owner_1', 'pv_1', {
+        response: PhysicalVerificationBrandResponse.DECLINED,
+      });
+
+      expect(prisma.user.findMany.mock.calls[0][0].where).toMatchObject({
+        role: 'SuperAdmin',
+        status: 'ACTIVE',
+      });
+      expect(notifications.createForRecipients).toHaveBeenCalledWith(
+        ['super_1'],
+        NotificationType.VERIFICATION_VISIT_DECLINED,
+        expect.anything(),
+      );
+    });
+
+    it('the administrator can accept one of the brand’s suggested times', async () => {
+      const { service, prisma, notifications } = buildService();
+      const suggestion = { startAt: at(80), endAt: at(81) };
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue({
+        id: 'pv_1',
+        brandId: 'brand_1',
+        status: PhysicalVerificationStatus.RESCHEDULE_REQUESTED,
+        assignedAgentId: 'agent_1',
+        mode: 'VIDEO_CALL',
+        meetingUrl: 'https://meet.example.com/abc',
+        brandProposedSlots: [suggestion, { startAt: at(120), endAt: at(121) }],
+      });
+
+      await service.respondToReschedule('pv_1', 'agent_1', {
+        decision: 'ACCEPTED',
+        selectedSlot: suggestion.startAt,
+      });
+
+      const data = prisma.brandPhysicalVerification.update.mock.calls[0][0].data;
+      expect(data.status).toBe(PhysicalVerificationStatus.SCHEDULE_CONFIRMED);
+      expect(data.selectedSlotAt.toISOString()).toBe(suggestion.startAt);
+      expect(data.selectedSlotEndAt.toISOString()).toBe(suggestion.endAt);
+      expect(notifications.create).toHaveBeenCalledWith(
+        'owner_1',
+        NotificationType.VERIFICATION_VISIT_RESCHEDULE_ACCEPTED,
+        expect.anything(),
+      );
+    });
+
+    it('with several suggestions the administrator must say which one', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue({
+        id: 'pv_1',
+        brandId: 'brand_1',
+        status: PhysicalVerificationStatus.RESCHEDULE_REQUESTED,
+        assignedAgentId: 'agent_1',
+        mode: 'IN_PERSON',
+        brandProposedSlots: [{ startAt: at(80) }, { startAt: at(120) }],
+      });
+
+      await expect(
+        service.respondToReschedule('pv_1', 'agent_1', { decision: 'ACCEPTED' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('the brand view shows only upcoming offered times and what it may do', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findFirst.mockResolvedValue({
+        ...proposedRow({
+          proposedSlots: [
+            { startAt: at(-5), endAt: null },
+            { startAt: at(40), endAt: null },
+          ],
+          scheduleProposedAt: new Date(),
+          mode: 'IN_PERSON',
+        }),
+        createdAt: new Date(),
+        _count: { proofs: 0 },
+      });
+
+      const view: any = await service.getForBrandOwner('owner_1');
+
+      expect(view.proposedWindows).toHaveLength(1);
+      expect(view.canRespond).toBe(true);
+      expect(view.canDecline).toBe(true);
+      expect(view.assignedAgentId).toBeUndefined();
+      expect(view.assignedAgent).toBeUndefined();
     });
   });
 });

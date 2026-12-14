@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Post,
   Query,
   Req,
@@ -28,12 +29,22 @@ import {
   ProposeVisitDto,
   RequestVideoCallDto,
   RescheduleResponseDto,
+  UnassignPhysicalVerificationDto,
+  WithdrawVisitDto,
 } from './dto/physical-verification.dto';
 import { OptionalEnumPipe } from '../common/pipes/optional-enum.pipe';
 
 type AuthedRequest = Request & { user?: { id?: string } };
 
 const actorId = (req: AuthedRequest): string => String(req.user?.id ?? '');
+
+const actionContext = (req: AuthedRequest) => ({
+  ipAddress: req.ip || req.socket?.remoteAddress || null,
+  userAgent:
+    typeof req.headers?.['user-agent'] === 'string'
+      ? req.headers['user-agent'].slice(0, 512)
+      : null,
+});
 
 @ApiTags('verification/physical')
 @ApiBearerAuth()
@@ -59,6 +70,18 @@ export class PhysicalVerificationAdminController {
     });
   }
 
+  @Get('agents')
+  @RequirePermissions(
+    ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_READ,
+    ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_ASSIGN,
+  )
+  @ApiOperation({
+    summary: 'Administrators who can be given a verification visit',
+  })
+  async agents() {
+    return this.service.listEligibleAgents();
+  }
+
   @Get(':id')
   @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_READ)
   async detail(@Param('id') id: string) {
@@ -66,14 +89,33 @@ export class PhysicalVerificationAdminController {
   }
 
   @Post(':id/assign')
+  @Roles(Role.SuperAdmin)
   @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_ASSIGN)
-  @ApiOperation({ summary: 'Assign a visit to an agent' })
+  @ApiOperation({ summary: 'Assign or reassign a visit to an administrator' })
   async assign(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: AssignPhysicalVerificationDto,
     @Req() req: AuthedRequest,
   ) {
-    return this.service.assign(id, dto.agentId, actorId(req));
+    return this.service.assign(id, dto.agentId, actorId(req), {
+      expectedAgentId: dto.expectedAgentId,
+      context: actionContext(req),
+    });
+  }
+
+  @Post(':id/unassign')
+  @Roles(Role.SuperAdmin)
+  @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_ASSIGN)
+  @ApiOperation({ summary: 'Remove the administrator from a visit' })
+  async unassign(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UnassignPhysicalVerificationDto,
+    @Req() req: AuthedRequest,
+  ) {
+    return this.service.unassign(id, actorId(req), {
+      expectedAgentId: dto.expectedAgentId,
+      context: actionContext(req),
+    });
   }
 
   @Post(':id/claim')
@@ -93,10 +135,24 @@ export class PhysicalVerificationAdminController {
   ) {
     return this.service.proposeVisit(id, actorId(req), {
       slots: dto.slots,
+      windows: dto.windows,
       note: dto.note,
       mode: dto.mode,
       meetingUrl: dto.meetingUrl,
     });
+  }
+
+  @Post(':id/withdraw')
+  @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_SCHEDULE)
+  @ApiOperation({
+    summary: 'Withdraw the offered or booked time; the visit waits for new times',
+  })
+  async withdraw(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: WithdrawVisitDto,
+    @Req() req: AuthedRequest,
+  ) {
+    return this.service.withdrawSchedule(id, actorId(req), dto.note);
   }
 
   @Post(':id/reschedule-response')
@@ -111,6 +167,7 @@ export class PhysicalVerificationAdminController {
   ) {
     return this.service.respondToReschedule(id, actorId(req), {
       decision: dto.decision,
+      selectedSlot: dto.selectedSlot,
       note: dto.note,
     });
   }
@@ -171,6 +228,8 @@ export class PhysicalVerificationBrandController {
     return this.service.submitBrandReply(actorId(req), id, {
       response: dto.response,
       selectedSlot: dto.selectedSlot,
+      alternatives: dto.alternatives,
+      offerVersion: dto.offerVersion,
       note: dto.note,
     });
   }

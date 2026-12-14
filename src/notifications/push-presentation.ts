@@ -115,13 +115,14 @@ const VERIFICATION_PRESENTATION: Record<
       'Aru 👋 Times for your verification are ready. Open ARU to choose one.',
   },
   VERIFICATION_VISIT_CONFIRMED: {
-    title: 'Visit confirmed 📅',
-    hiddenBody: 'Aru 👋 A brand confirmed its verification visit time.',
+    title: 'Verification booked 📅',
+    hiddenBody:
+      'Aru 👋 A verification appointment is booked. Open ARU for the time.',
   },
   VERIFICATION_VISIT_RESCHEDULE_REQUESTED: {
-    title: 'New visit time requested 📅',
+    title: 'New time requested 📅',
     hiddenBody:
-      'Aru 👋 A brand asked for a different verification visit time.',
+      'Aru 👋 A brand could not make the offered verification times.',
   },
   VERIFICATION_VISIT_RESCHEDULE_ACCEPTED: {
     title: 'Visit time confirmed 📅',
@@ -133,9 +134,9 @@ const VERIFICATION_PRESENTATION: Record<
       'Aru 👋 Your verification visit is postponed. New times will be offered.',
   },
   VERIFICATION_VISIT_DECLINED: {
-    title: 'Visit declined',
+    title: 'Verification declined',
     hiddenBody:
-      'Aru 👋 The verification visit was declined, so verification didn’t complete.',
+      'Aru 👋 A verification was declined, so this attempt has ended.',
   },
   VERIFICATION_VISIT_REMINDER: {
     title: 'Verification coming up 📅',
@@ -154,6 +155,15 @@ const VERIFICATION_PRESENTATION: Record<
   VERIFICATION_VISIT_ASSIGNED: {
     title: 'Visit assigned 🧭',
     hiddenBody: 'Aru 👋 A verification visit was assigned to you.',
+  },
+  VERIFICATION_VISIT_UNASSIGNED: {
+    title: 'Visit reassigned 🧭',
+    hiddenBody: 'Aru 👋 A verification visit is no longer assigned to you.',
+  },
+  VERIFICATION_VISIT_WITHDRAWN: {
+    title: 'Verification time withdrawn 📅',
+    hiddenBody:
+      'Aru 👋 Your verification time was withdrawn. New times will be offered in ARU.',
   },
   VERIFICATION_VIDEO_CALL_REQUESTED: {
     title: 'Video call requested 🎥',

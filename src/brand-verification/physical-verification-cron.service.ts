@@ -66,6 +66,7 @@ export class PhysicalVerificationCronService {
           brandId: row.brandId,
           brandName: row.brand.name,
           scheduledFor: row.selectedSlotAt?.toISOString() ?? null,
+          scheduledUntil: row.selectedSlotEndAt?.toISOString() ?? null,
           when: window.label,
           mode: row.mode,
           meetingUrl: row.meetingUrl ?? null,
