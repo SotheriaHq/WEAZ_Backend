@@ -9,7 +9,7 @@ module.exports = async function verifyPhysicalCommands({ prisma, makeUser, recor
   try {
   const agent = await makeUser('Admin'), brand = await makeUser(), otherAgent = await makeUser('Admin');
   const events = [];
-  const notifications = { create: async (...args) => { events.push(args); } };
+  const notifications = { create: async (...args) => { events.push(args); }, createForRecipients: async (...args) => { events.push(args); } };
   const service = new PhysicalVerificationService(prisma, notifications);
   let attemptNumber = 0;
   async function visit(status = 'VISIT_COMPLETED', proofCount = 3) {
@@ -185,8 +185,8 @@ module.exports = async function verifyPhysicalCommands({ prisma, makeUser, recor
   } finally { releaseReply.resolve(); }
   assert.equal((await answering).error, undefined);
   assert.equal((await secondAnswer).error?.getStatus(), 409);
-  assert.equal(events.length - before, 1);
+  assert.equal(events.length - before, 2);
   assert.equal((await service.getDetail(offered.id)).status, 'SCHEDULE_CONFIRMED');
-  record('concurrent brand replies make one visit transition and one notification; the losing reply receives a conflict');
+  record('concurrent brand replies make one visit transition and one brand and staff confirmation; the losing reply receives a conflict and sends nothing');
   } finally { await risk.onModuleDestroy(); }
 };
