@@ -1,11 +1,13 @@
 import {
   BadRequestException,
   ConflictException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
   AuthProvider,
   EmailPriority,
+  LoginCodePurpose,
   NotificationType,
   PasswordCredentialStatus,
   Role,
@@ -73,6 +75,7 @@ describe('AuthService Google auth foundation', () => {
       $queryRaw: jest.fn().mockResolvedValue([]),
       user: {
         findUnique: jest.fn(),
+        findUniqueOrThrow: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
       },
@@ -433,6 +436,7 @@ describe('AuthService Google auth foundation', () => {
       authIdentities: [{ provider: AuthProvider.GOOGLE }],
     });
     mockPasswordService.hashPassword.mockResolvedValue('hashed-code');
+    mockEmailService.send.mockResolvedValue({ dispatchStatus: 'QUEUED' });
 
     await expect(
       service.requestEmailLoginCode('ada@example.com'),
@@ -462,6 +466,7 @@ describe('AuthService Google auth foundation', () => {
         scenarioKey: 'auth.email_login_code.password_setup',
         priority: EmailPriority.P0_SECURITY,
       }),
+      mockPrisma,
     );
   });
 
@@ -494,6 +499,124 @@ describe('AuthService Google auth foundation', () => {
     expect(mockPrisma.emailLoginCode.create).not.toHaveBeenCalled();
     expect(mockPrisma.emailLoginCode.updateMany).not.toHaveBeenCalled();
     expect(mockEmailService.send).not.toHaveBeenCalled();
+  });
+
+  it('issues and emails a direct sign-in code to a password-only account', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      id: 'user-1',
+      email: 'ada@example.com',
+      status: UserStatus.ACTIVE,
+      password: 'password-hash',
+      passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+      authIdentities: [],
+    });
+    mockPasswordService.hashPassword.mockResolvedValue('hashed-code');
+    mockEmailService.send.mockResolvedValue({ dispatchStatus: 'QUEUED' });
+    mockNotifications.canSendScenarioEmail.mockResolvedValue(false);
+
+    await expect(
+      service.requestEmailLoginCode(
+        'ada@example.com',
+        LoginCodePurpose.DIRECT_LOGIN,
+      ),
+    ).resolves.toEqual({
+      message: 'If this account exists, a sign-in code has been sent.',
+    });
+
+    expect(mockPrisma.emailLoginCode.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: 'user-1',
+          purpose: LoginCodePurpose.DIRECT_LOGIN,
+        }),
+      }),
+    );
+    expect(mockEmailService.send).toHaveBeenCalledWith(
+      'ada@example.com',
+      expect.any(String),
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({
+        recipientUserId: 'user-1',
+        scenarioKey: 'auth.email_login_code.direct_login',
+        priority: EmailPriority.P0_SECURITY,
+      }),
+      mockPrisma,
+    );
+  });
+
+  it('does not claim a direct sign-in code was sent when the email cannot be queued', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      id: 'user-1',
+      email: 'ada@example.com',
+      status: UserStatus.ACTIVE,
+      password: 'password-hash',
+      passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+      authIdentities: [],
+    });
+    mockPasswordService.hashPassword.mockResolvedValue('hashed-code');
+    mockPrisma.emailLoginCode.updateMany.mockResolvedValue({ count: 1 });
+    mockEmailService.send.mockResolvedValue({
+      outboxId: null,
+      dispatchStatus: 'FAILED',
+      providerMessageId: null,
+      errorMessage: 'database unavailable',
+    });
+
+    await expect(
+      service.requestEmailLoginCode(
+        'ada@example.com',
+        LoginCodePurpose.DIRECT_LOGIN,
+      ),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+    expect(mockEmailService.send.mock.calls[0][5]).toBe(mockPrisma);
+    await expect(mockPrisma.$transaction.mock.results[0].value).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it('keeps the generic direct sign-in reply for an unknown email without sending', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.requestEmailLoginCode(
+        'nobody@example.com',
+        LoginCodePurpose.DIRECT_LOGIN,
+      ),
+    ).resolves.toEqual({
+      message: 'If this account exists, a sign-in code has been sent.',
+    });
+    expect(mockPrisma.emailLoginCode.create).not.toHaveBeenCalled();
+    expect(mockEmailService.send).not.toHaveBeenCalled();
+  });
+
+  it('signs a password-only account in with a valid direct sign-in code', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      id: 'user-1',
+      status: UserStatus.ACTIVE,
+      password: 'password-hash',
+      passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+      authIdentities: [],
+    });
+    mockPrisma.user.findUniqueOrThrow.mockResolvedValue(baseAuthUser);
+    mockPrisma.emailLoginCode.findFirst.mockResolvedValue({
+      id: 'code-1',
+      codeHash: 'hashed-code',
+      attempts: 0,
+    });
+    mockPasswordService.verifyPassword.mockResolvedValue(true);
+    mockPrisma.emailLoginCode.updateMany.mockResolvedValue({ count: 1 });
+
+    const result: any = await service.confirmEmailLoginCode(
+      'ada@example.com',
+      '12345678',
+      LoginCodePurpose.DIRECT_LOGIN,
+      { headers: {}, socket: {} } as any,
+      {} as any,
+    );
+
+    expect(mockTokenService.generateTokens).toHaveBeenCalled();
+    expect(result.accessToken).toBeDefined();
+    expect(mockPrisma.passwordSetupToken.create).not.toHaveBeenCalled();
   });
 
   it('confirms an email code, marks it used, and returns a setup token without logging in', async () => {
