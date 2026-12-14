@@ -42,7 +42,7 @@ describe('PhysicalVerificationService', () => {
         deleteMany: jest.fn(),
       },
       brand: { update: jest.fn() },
-      brandVerificationAttempt: { update: jest.fn() },
+      brandVerificationAttempt: { update: jest.fn(), updateMany: jest.fn() },
       brandSubscription: { count: jest.fn(async () => 0) },
       user: {
         findUnique: jest.fn(async () => ({
@@ -237,6 +237,16 @@ describe('PhysicalVerificationService', () => {
     expect(brandUpdate.data.verificationStatus).toBe(
       BrandVerificationStatus.REJECTED,
     );
+    expect(prisma.brandVerificationAttempt.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: proposedRow().attemptId,
+        status: BrandVerificationStatus.PHYSICAL_PENDING,
+      },
+      data: {
+        status: BrandVerificationStatus.REJECTED,
+        reviewedAt: expect.any(Date),
+      },
+    });
   });
 
   it('refuses a reply from another brand’s owner', async () => {
@@ -873,7 +883,7 @@ describe('PhysicalVerificationService', () => {
       expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
     });
 
-    it('accepting the same booked time twice is harmless', async () => {
+    it('a second accept of a booked time is a conflict and changes nothing', async () => {
       const { service, prisma, notifications } = buildService();
       const slot = futureSlot(3);
       prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
@@ -882,15 +892,105 @@ describe('PhysicalVerificationService', () => {
           selectedSlotAt: new Date(slot),
         }),
       );
-      jest.spyOn(service, 'getForBrandOwner').mockResolvedValue({ id: 'pv_1' } as any);
 
-      await service.submitBrandReply('owner_1', 'pv_1', {
-        response: PhysicalVerificationBrandResponse.AGREED,
-        selectedSlot: slot,
-      });
-
+      await expect(
+        service.submitBrandReply('owner_1', 'pv_1', {
+          response: PhysicalVerificationBrandResponse.AGREED,
+          selectedSlot: slot,
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
       expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
       expect(notifications.create).not.toHaveBeenCalled();
+    });
+
+    it('a visit already completed by its agent cannot be reassigned or unassigned', async () => {
+      const { service, prisma } = buildService();
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        proposedRow({
+          status: PhysicalVerificationStatus.VISIT_COMPLETED,
+          assignedAgentId: 'agent_1',
+        }),
+      );
+
+      await expect(
+        service.assign('pv_1', 'agent_2', 'super_1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      await expect(
+        service.unassign('pv_1', 'super_1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
+    });
+
+    it('evidence uploads are limited to the assigned agent of a workable visit', async () => {
+      const uploads = {
+        createPresignedUpload: jest.fn().mockResolvedValue({
+          fileId: 'file_1',
+          key: 'k/visit-evidence.jpg',
+          url: 'https://upload.invalid',
+          method: 'PUT',
+          expiresIn: 300,
+        }),
+        createFileRecordFromPresign: jest.fn().mockResolvedValue({
+          id: 'file_1',
+          s3Key: 'k/visit-evidence.jpg',
+          originalName: 'visit.jpg',
+          mimeType: 'image/jpeg',
+          size: 10,
+        }),
+      };
+      const { prisma, notifications } = buildService();
+      const service = new PhysicalVerificationService(
+        prisma as any,
+        notifications as any,
+        undefined,
+        uploads as any,
+      );
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        proposedRow({
+          status: PhysicalVerificationStatus.SCHEDULE_CONFIRMED,
+          assignedAgentId: 'agent_1',
+        }),
+      );
+
+      const presign = await service.presignProofUpload('pv_1', 'agent_1', {
+        fileName: 'visit.jpg',
+        contentType: 'image/jpeg',
+      });
+      expect(presign.expectedKey).toBe('k/visit-evidence.jpg');
+      expect(uploads.createPresignedUpload).toHaveBeenCalledWith(
+        'agent_1',
+        'visit-evidence-visit.jpg',
+        'BRAND_VERIFICATION',
+        'image/jpeg',
+      );
+      const done = await service.finalizeProofUpload('pv_1', 'agent_1', {
+        fileId: 'file_1',
+        key: 'k/visit-evidence.jpg',
+        actualMimeType: 'image/jpeg',
+        actualSize: 10,
+      });
+      expect(done.s3Key).toBe('k/visit-evidence.jpg');
+
+      await expect(
+        service.presignProofUpload('pv_1', 'agent_2', {
+          fileName: 'visit.jpg',
+          contentType: 'image/jpeg',
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
+        proposedRow({
+          status: PhysicalVerificationStatus.PASSED,
+          assignedAgentId: 'agent_1',
+        }),
+      );
+      await expect(
+        service.presignProofUpload('pv_1', 'agent_1', {
+          fileName: 'visit.jpg',
+          contentType: 'image/jpeg',
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(uploads.createPresignedUpload).toHaveBeenCalledTimes(1);
     });
 
     it('a brand can suggest its own times, which reach the assigned administrator', async () => {

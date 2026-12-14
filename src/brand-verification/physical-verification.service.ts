@@ -6,6 +6,7 @@ import {
   Injectable,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { TelegramEventsService } from '../telegram-monitoring/telegram-events.service';
@@ -24,6 +25,8 @@ import {
 
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { UploadService } from '../upload/upload.service';
+import { FileType } from '../upload/upload.enums';
 import { withSecurityTransaction } from '../auth/access/transactional-enforcement';
 import { ADMIN_PERMISSIONS } from '../admin/constants/permissions';
 import {
@@ -44,6 +47,25 @@ import {
 } from './visit-windows';
 
 export const MIN_PROOFS_FOR_DECISION = 3;
+
+const PROOF_WRITABLE_STATUSES: PhysicalVerificationStatus[] = [
+  PhysicalVerificationStatus.SCHEDULE_CONFIRMED,
+  PhysicalVerificationStatus.RESCHEDULE_REQUESTED,
+  PhysicalVerificationStatus.ASSIGNED,
+  PhysicalVerificationStatus.VISIT_COMPLETED,
+];
+
+export interface ProofUploadPresignInput {
+  fileName: string;
+  contentType: string;
+}
+
+export interface ProofUploadFinalizeInput {
+  fileId: string;
+  key: string;
+  actualMimeType: string;
+  actualSize: number;
+}
 export const MAX_RESCHEDULES = 2;
 
 export const VIDEO_CALL_REQUEST_STATUSES: PhysicalVerificationStatus[] = [
@@ -61,6 +83,9 @@ export const OPEN_VISIT_STATUSES: PhysicalVerificationStatus[] = [
   ...VIDEO_CALL_REQUEST_STATUSES,
   PhysicalVerificationStatus.VISIT_COMPLETED,
 ];
+
+export const ASSIGNABLE_VISIT_STATUSES: PhysicalVerificationStatus[] =
+  VIDEO_CALL_REQUEST_STATUSES;
 
 export const VISIT_AGENT_PERMISSIONS = [
   ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_READ,
@@ -167,6 +192,7 @@ export class PhysicalVerificationService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
     @Optional() private readonly telegramEvents?: TelegramEventsService,
+    @Optional() private readonly uploads?: UploadService,
   ) {}
 
   async openForAttempt(
@@ -338,7 +364,11 @@ export class PhysicalVerificationService {
     } = {},
   ) {
     const result = await this.visitTransaction(id, async (tx) => {
-      const current = await this.mustBeInStatus(id, OPEN_VISIT_STATUSES, tx);
+      const current = await this.mustBeInStatus(
+        id,
+        ASSIGNABLE_VISIT_STATUSES,
+        tx,
+      );
       this.mustMatchExpectedAgent(
         current.assignedAgentId,
         options.expectedAgentId,
@@ -430,7 +460,11 @@ export class PhysicalVerificationService {
     } = {},
   ) {
     const result = await this.visitTransaction(id, async (tx) => {
-      const current = await this.mustBeInStatus(id, OPEN_VISIT_STATUSES, tx);
+      const current = await this.mustBeInStatus(
+        id,
+        ASSIGNABLE_VISIT_STATUSES,
+        tx,
+      );
       this.mustMatchExpectedAgent(
         current.assignedAgentId,
         options.expectedAgentId,
@@ -707,6 +741,16 @@ export class PhysicalVerificationService {
             verificationRejectionCount: { increment: 1 },
           },
         });
+        await tx.brandVerificationAttempt.updateMany({
+          where: {
+            id: row.attemptId,
+            status: BrandVerificationStatus.PHYSICAL_PENDING,
+          },
+          data: {
+            status: BrandVerificationStatus.REJECTED,
+            reviewedAt: now,
+          },
+        });
         return { kind: 'declined' as const, row };
       }
 
@@ -726,15 +770,11 @@ export class PhysicalVerificationService {
       const offered = parseStoredWindows(row.proposedSlots);
 
       if (input.response === PhysicalVerificationBrandResponse.AGREED) {
-        if (
-          row.status === PhysicalVerificationStatus.SCHEDULE_CONFIRMED &&
-          sameInstant(row.selectedSlotAt, input.selectedSlot)
-        ) {
-          return { kind: 'unchanged' as const };
-        }
         if (row.status !== PhysicalVerificationStatus.SCHEDULE_PROPOSED) {
           throw new ConflictException(
-            'There is no visit request waiting for an answer right now',
+            row.status === PhysicalVerificationStatus.SCHEDULE_CONFIRMED
+              ? 'This time is already booked'
+              : 'There is no visit request waiting for an answer right now',
           );
         }
         if (!String(input.selectedSlot ?? '').trim()) {
@@ -1082,6 +1122,62 @@ export class PhysicalVerificationService {
     return this.getDetail(id);
   }
 
+  async presignProofUpload(
+    id: string,
+    agentId: string,
+    input: ProofUploadPresignInput,
+  ) {
+    const uploads = this.requireUploads();
+    const current = await this.mustBeInStatus(id, PROOF_WRITABLE_STATUSES);
+    this.mustOwnVisit(current, agentId);
+    const presign = await uploads.createPresignedUpload(
+      agentId,
+      `visit-evidence-${input.fileName}`,
+      FileType.BRAND_VERIFICATION,
+      input.contentType,
+    );
+    return {
+      fileId: presign.fileId,
+      expectedKey: presign.key,
+      uploadUrl: presign.url,
+      uploadFields: presign.fields ?? null,
+      method: presign.method,
+      uploadHeaders: presign.uploadHeaders ?? null,
+      expiresIn: presign.expiresIn,
+    };
+  }
+
+  async finalizeProofUpload(
+    id: string,
+    agentId: string,
+    input: ProofUploadFinalizeInput,
+  ) {
+    const uploads = this.requireUploads();
+    const current = await this.mustBeInStatus(id, PROOF_WRITABLE_STATUSES);
+    this.mustOwnVisit(current, agentId);
+    const file = await uploads.createFileRecordFromPresign(
+      input.fileId,
+      agentId,
+      input.key,
+      input.actualMimeType,
+      input.actualSize,
+    );
+    return {
+      fileId: file.id,
+      s3Key: file.s3Key,
+      fileName: file.originalName,
+      mimeType: file.mimeType,
+      size: file.size,
+    };
+  }
+
+  private requireUploads(): UploadService {
+    if (!this.uploads) {
+      throw new ServiceUnavailableException('Evidence uploads are unavailable');
+    }
+    return this.uploads;
+  }
+
   async addProof(id: string, agentId: string, input: RecordProofInput) {
     const fileKey = String(input.fileKey ?? '').trim();
     if (!fileKey) throw new BadRequestException('A file is required');
@@ -1093,12 +1189,7 @@ export class PhysicalVerificationService {
       `);
       const current = await this.mustBeInStatus(
         id,
-        [
-          PhysicalVerificationStatus.SCHEDULE_CONFIRMED,
-          PhysicalVerificationStatus.RESCHEDULE_REQUESTED,
-          PhysicalVerificationStatus.ASSIGNED,
-          PhysicalVerificationStatus.VISIT_COMPLETED,
-        ],
+        PROOF_WRITABLE_STATUSES,
         tx,
       );
       this.mustOwnVisit(current, agentId);

@@ -139,6 +139,33 @@ export class RescheduleResponseDto {
   note?: string;
 }
 
+export class PresignProofUploadDto {
+  @IsString()
+  @MaxLength(255)
+  fileName!: string;
+
+  @IsString()
+  @MaxLength(128)
+  contentType!: string;
+}
+
+export class FinalizeProofUploadDto {
+  @IsUUID()
+  fileId!: string;
+
+  @IsString()
+  @MaxLength(512)
+  key!: string;
+
+  @IsString()
+  @MaxLength(128)
+  actualMimeType!: string;
+
+  @IsInt()
+  @Min(1)
+  actualSize!: number;
+}
+
 export class AddPhysicalVerificationProofDto {
   @IsOptional()
   @IsEnum(PhysicalVerificationProofKind)

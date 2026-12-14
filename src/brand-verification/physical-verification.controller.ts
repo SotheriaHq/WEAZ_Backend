@@ -23,6 +23,8 @@ import { ADMIN_PERMISSIONS } from '../admin/constants/permissions';
 import { PhysicalVerificationService } from './physical-verification.service';
 import {
   AddPhysicalVerificationProofDto,
+  FinalizeProofUploadDto,
+  PresignProofUploadDto,
   AssignPhysicalVerificationDto,
   BrandVisitReplyDto,
   DecidePhysicalVerificationDto,
@@ -170,6 +172,28 @@ export class PhysicalVerificationAdminController {
       selectedSlot: dto.selectedSlot,
       note: dto.note,
     });
+  }
+
+  @Post(':id/proofs/uploads/presign')
+  @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_DECIDE)
+  @ApiOperation({ summary: 'Start an evidence file upload for this visit' })
+  async presignProofUpload(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: PresignProofUploadDto,
+    @Req() req: AuthedRequest,
+  ) {
+    return this.service.presignProofUpload(id, actorId(req), dto);
+  }
+
+  @Post(':id/proofs/uploads/finalize')
+  @RequirePermissions(ADMIN_PERMISSIONS.VERIFICATION_PHYSICAL_DECIDE)
+  @ApiOperation({ summary: 'Finish an evidence file upload for this visit' })
+  async finalizeProofUpload(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: FinalizeProofUploadDto,
+    @Req() req: AuthedRequest,
+  ) {
+    return this.service.finalizeProofUpload(id, actorId(req), dto);
   }
 
   @Post(':id/proofs')

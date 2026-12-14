@@ -257,6 +257,9 @@ describe('scheduled event notification batching', () => {
         findMany: jest.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
         updateMany: jest.fn(),
       },
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValue([{ id: 'visit1' }, { id: 'visit2' }]),
     };
     const notify = notifications();
     const service = new PhysicalVerificationCronService(
@@ -276,9 +279,75 @@ describe('scheduled event notification batching', () => {
       '/admin/verification/visits/visit1',
     );
     expect(events[2].opts.payload.brandId).toBe('brand2');
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.brandPhysicalVerification.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('sends a visit reminder only for rows this worker claimed', async () => {
+    const rows = [
+      {
+        id: 'mine',
+        brandId: 'brand1',
+        brand: { name: 'One', ownerId: 'owner1' },
+        assignedAgentId: null,
+        selectedSlotAt: new Date(),
+        reminderDayBeforeAt: null,
+      },
+      {
+        id: 'taken',
+        brandId: 'brand2',
+        brand: { name: 'Two', ownerId: 'owner2' },
+        assignedAgentId: null,
+        selectedSlotAt: new Date(),
+        reminderDayBeforeAt: null,
+      },
+    ];
+    const prisma = {
+      brandPhysicalVerification: {
+        findMany: jest.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
+        updateMany: jest.fn(),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'mine' }]),
+    };
+    const notify = notifications();
+    await (
+      new PhysicalVerificationCronService(prisma as any, notify as any) as any
+    ).remindBeforeVisit();
+    const events = notify.createEvents.mock.calls[0][0];
+    expect(events.map((event) => event.recipientId)).toEqual(['owner1']);
+  });
+
+  it('releases a claimed reminder when its notification could not be created', async () => {
+    const rows = [
+      {
+        id: 'visit1',
+        brandId: 'brand1',
+        brand: { name: 'One', ownerId: 'owner1' },
+        assignedAgentId: null,
+        selectedSlotAt: new Date(),
+        reminderDayBeforeAt: null,
+      },
+    ];
+    const prisma = {
+      brandPhysicalVerification: {
+        findMany: jest.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
+        updateMany: jest.fn(),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'visit1' }]),
+    };
+    const notify = notifications();
+    notify.createEvents.mockResolvedValueOnce([
+      { status: 'rejected', reason: new Error('down') },
+    ]);
+    const service = new PhysicalVerificationCronService(
+      prisma as any,
+      notify as any,
+    ) as any;
+    jest.spyOn(service.logger, 'warn').mockImplementation(() => undefined);
+    await service.remindBeforeVisit();
     expect(prisma.brandPhysicalVerification.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ['visit1', 'visit2'] } },
-      data: { reminderDayBeforeAt: expect.any(Date) },
+      where: { id: 'visit1', reminderDayBeforeAt: expect.any(Date) },
+      data: { reminderDayBeforeAt: null },
     });
   });
 
@@ -302,6 +371,10 @@ describe('scheduled event notification batching', () => {
           .mockResolvedValueOnce([agent]),
         updateMany: jest.fn(),
       },
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([{ id: 'brandVisit' }])
+        .mockResolvedValueOnce([{ id: 'agentVisit' }]),
     };
     const notify = notifications();
     await (
@@ -320,9 +393,7 @@ describe('scheduled event notification batching', () => {
         },
       },
     });
-    expect(prisma.brandPhysicalVerification.updateMany).toHaveBeenCalledTimes(
-      2,
-    );
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
   });
 
   it('preserves failed-recipient handling for physical reminders without losing the rest', async () => {
@@ -339,10 +410,16 @@ describe('scheduled event notification batching', () => {
       .spyOn((service as any).logger, 'warn')
       .mockImplementation(() => undefined);
     await expect(
-      (service as any).sendEvents([
-        { recipientId: 'a', type: 'VERIFICATION_VISIT_OVERDUE' },
-        { recipientId: 'b', type: 'VERIFICATION_VISIT_OVERDUE' },
-      ]),
+      (service as any).sendClaimed(
+        [
+          { recipientId: 'a', type: 'VERIFICATION_VISIT_OVERDUE' },
+          { recipientId: 'b', type: 'VERIFICATION_VISIT_OVERDUE' },
+        ],
+        ['visit', 'visit'],
+        [{ id: 'visit', overdueNudgedAt: null }],
+        'overdueNudgedAt',
+        new Date(),
+      ),
     ).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
   });
