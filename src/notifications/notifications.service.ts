@@ -51,7 +51,7 @@ import {
   resolveProfileImage,
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
-import { canonicalBrandProfileSelect } from 'src/common/brand-profile-source.helper';
+import { publicBrandProfileSelect } from 'src/common/brand-profile-source.helper';
 import {
   PushNotificationsService,
   PushOutboxPayload,
@@ -97,7 +97,7 @@ const NOTIFICATION_ACTOR_SELECT = {
   username: true,
   role: true,
   userProfile: { select: canonicalUserProfileSelect },
-  brand: { select: canonicalBrandProfileSelect },
+  brand: { select: publicBrandProfileSelect },
 } as const;
 
 type UpdateEmailSettingsPayload = {
