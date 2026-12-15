@@ -61,6 +61,7 @@ function product(id = first, overrides: Partial<Product> = {}): Product {
       logo: null,
       createdAt: new Date(instant),
       isStoreOpen: true,
+      verificationStatus: 'APPROVED',
       owner: { id: second, status: 'ACTIVE', adminSuspendedReason: null },
     },
     category: {
@@ -427,6 +428,29 @@ describe('catalogue public card signing after capture', () => {
     expect(items.map((item) => item.id)).toEqual([second, first]);
     expect(items[0].brand?.logoUrl).toBe('https://public.example/logo');
   });
+  it.each([
+    ['APPROVED', true],
+    ['NOT_SUBMITTED', false],
+    ['PENDING', false],
+    ['REJECTED', false],
+  ] as const)(
+    'tells the card whether a %s brand can take orders',
+    async (verificationStatus, acceptsOrders) => {
+      const base = product();
+      const { tx } = fixture([
+        {
+          ...base,
+          brand: { ...base.brand, verificationStatus },
+        } as Product,
+      ]);
+      const cards = await capture(tx);
+      const [item] = await hydrateMarketCatalogCards(cards, uploads(
+        new Map([[fileId, 'https://cdn.example/original']]),
+      ).service);
+      expect(item.brand?.acceptsOrders).toBe(acceptsOrders);
+      expect(item.brand).not.toHaveProperty('verificationStatus');
+    },
+  );
   it('makes no signing calls for empty input and rejects excess card counts', async () => {
     const urls = uploads();
     await expect(hydrateMarketCatalogCards([], urls.service)).resolves.toEqual(

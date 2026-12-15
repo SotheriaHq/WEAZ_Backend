@@ -11,6 +11,7 @@ import {
   PRODUCT_ELIGIBILITY_BRAND_FIELDS,
 } from '../eligibility/market-eligibility';
 import { OWNER_STANDING_SELECT } from '../../brands/permissions/owner-standing';
+import { isBrandStoreVerified } from '../../brand-verification/verification-truth.util';
 import { MarketOrderedRow } from './market-ordered-reader';
 
 export const MARKET_CARD_CAPTURE_DEFAULT = 61;
@@ -59,6 +60,7 @@ export const MARKET_CATALOG_CARD_SELECT = {
       id: true,
       name: true,
       logo: true,
+      verificationStatus: true,
       createdAt: true,
       owner: { select: { id: true, ...OWNER_STANDING_SELECT } },
     },
@@ -286,6 +288,7 @@ export async function hydrateMarketCatalogCards(
         createdAt: product.brand.createdAt.toISOString(),
         isNew:
           asOf.getTime() - product.brand.createdAt.getTime() <= 180 * 86400000,
+        acceptsOrders: isBrandStoreVerified(product.brand.verificationStatus),
       },
       media: {
         url,

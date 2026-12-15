@@ -44,6 +44,7 @@ export interface MarketSectionBrandDto {
   logoUrl: string | null;
   createdAt?: string | null;
   isNew?: boolean;
+  acceptsOrders?: boolean;
 }
 
 export interface MarketSectionPriceDto {

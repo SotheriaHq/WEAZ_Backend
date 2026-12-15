@@ -4833,6 +4833,7 @@ export class StoreService {
             logo: true,
             currency: true,
             ownerId: true,
+            verificationStatus: true,
             ...PRODUCT_ELIGIBILITY_BRAND_FIELDS,
           },
         },
@@ -5575,6 +5576,7 @@ export class StoreService {
           brand: {
             select: {
               ...PRODUCT_ELIGIBILITY_BRAND_FIELDS,
+              verificationStatus: true,
               id: true,
               name: true,
               logo: true,
@@ -6719,6 +6721,7 @@ export class StoreService {
                   currency: true,
                   isStoreOpen: true,
                   ownerId: true,
+                  verificationStatus: true,
                   ...PRODUCT_ELIGIBILITY_BRAND_FIELDS,
                 },
               },
@@ -6999,12 +7002,23 @@ export class StoreService {
                 typeof link.collection?.title === 'string',
             )?.collection ?? null),
       brand: product.brand
-        ? Object.fromEntries(
-            Object.entries(product.brand).filter(
-              ([key]) =>
-                key !== 'owner' && !PRIVATE_BRAND_IDENTITY_FIELDS.has(key),
+        ? {
+            ...Object.fromEntries(
+              Object.entries(product.brand).filter(
+                ([key]) =>
+                  key !== 'owner' &&
+                  key !== 'verificationStatus' &&
+                  !PRIVATE_BRAND_IDENTITY_FIELDS.has(key),
+              ),
             ),
-          )
+            ...('verificationStatus' in product.brand
+              ? {
+                  acceptsOrders: isBrandStoreVerified(
+                    product.brand.verificationStatus,
+                  ),
+                }
+              : {}),
+          }
         : product.brand,
     };
   }
