@@ -11,6 +11,7 @@ import {
 } from './eligibility/market-eligibility';
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { ownerInGoodStandingWhere } from 'src/brands/permissions/owner-standing';
+import { isBrandStoreVerified } from 'src/brand-verification/verification-truth.util';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import {
@@ -965,6 +966,7 @@ export class MarketSuggestionService {
       brand: {
         select: {
           ...PRODUCT_ELIGIBILITY_BRAND_FIELDS,
+          verificationStatus: true,
           id: true,
           name: true,
           logo: true,
@@ -1099,6 +1101,7 @@ export class MarketSuggestionService {
         id: product.brand?.id ?? product.brandId ?? null,
         name: product.brand?.name ?? null,
         logoUrl: this.cleanString(product.brand?.logo),
+        acceptsOrders: isBrandStoreVerified(product.brand?.verificationStatus),
       },
       media: {
         url: image,

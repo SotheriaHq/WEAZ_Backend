@@ -23,6 +23,48 @@ const product = {
   collections: [],
 };
 
+describe('product order availability', () => {
+  it.each([
+    ['APPROVED', true],
+    ['NOT_SUBMITTED', false],
+  ])('reports whether a %s brand takes orders', (verificationStatus, expected) => {
+    const view = transform({
+      ...product,
+      brand: { id: 'brand-1', name: 'Brand', verificationStatus, owner: {} },
+    });
+    expect(view.brand).toEqual({
+      id: 'brand-1',
+      name: 'Brand',
+      acceptsOrders: expected,
+    });
+  });
+
+  it('returns only public brand fields with a product', () => {
+    const view = transform(
+      {
+        ...product,
+        brand: {
+          id: 'brand-1',
+          name: 'Brand',
+          cacNumber: 'cac',
+          tin: 'tin',
+          ceoNin: 'nin',
+          ceoFirstName: 'first',
+          ceoLastName: 'last',
+          industriNumber: 'industri',
+        },
+      },
+      { includeOwnerFinancials: true },
+    );
+    expect(view.brand).toEqual({ id: 'brand-1', name: 'Brand' });
+  });
+
+  it('stays silent when the verification status was not loaded', () => {
+    const view = transform({ ...product, brand: { id: 'brand-1' } });
+    expect(view.brand).toEqual({ id: 'brand-1' });
+  });
+});
+
 describe('product owner financials', () => {
   it.each([
     ['0', 100, false],

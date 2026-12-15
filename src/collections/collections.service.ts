@@ -9,6 +9,7 @@ import {
 } from 'src/market/eligibility/market-eligibility';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
 import { ownerInGoodStandingWhere } from 'src/brands/permissions/owner-standing';
+import { isBrandStoreVerified } from 'src/brand-verification/verification-truth.util';
 import { draftListPage, draftListCursor, type DraftListOptions } from './draft-list-query';
 import { canViewContent, canViewStoreContent } from 'src/common/content-audience';
 import { rememberReadResource, type AuthorizedDisplayFile } from 'src/auth/access/read-resource-context';
@@ -261,6 +262,9 @@ export class CollectionsService {
       profileImageId: profileImage.fileId,
       profileImageFile: profileImage.file,
       brand: toPublicBrandProfile(owner.brand),
+      acceptsOrders: owner.brand?.verificationStatus
+        ? isBrandStoreVerified(owner.brand.verificationStatus)
+        : undefined,
     };
   }
 
@@ -3339,6 +3343,7 @@ export class CollectionsService {
               name: owner.brandFullName ?? owner.username ?? '',
               username: owner.username ?? null,
               avatar,
+              acceptsOrders: owner.acceptsOrders,
             },
             primaryMedia,
             mediaItems,
@@ -3374,6 +3379,7 @@ export class CollectionsService {
             sizingMode: collection.sizingMode,
             customMeasurementKeys: collection.customMeasurementKeys ?? [],
             customAvailable: collection.customOrderEnabled === true,
+            acceptsOrders: owner.acceptsOrders,
             threadsCount: media.threadsCount,
             commentsCount: media.commentsCount,
             collectionCollabCount: collection.collectionCollabsCount,
