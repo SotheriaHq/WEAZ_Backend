@@ -40,6 +40,17 @@ export const canonicalUserProfileSelect =
     gender: true,
   });
 
+export const publicUserProfileSelect =
+  Prisma.validator<Prisma.UserProfileSelect>()({
+    firstName: true,
+    lastName: true,
+    profileImage: true,
+    profileImageId: true,
+    profileImageFile: {
+      select: canonicalUserProfileFileSelect,
+    },
+  });
+
 export type CanonicalUserProfile = Prisma.UserProfileGetPayload<{
   select: typeof canonicalUserProfileSelect;
 }>;

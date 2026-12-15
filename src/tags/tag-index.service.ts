@@ -25,7 +25,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { sanitizeTags, normalizeTag } from 'src/common/utils/tag-validator';
 import { TAG_ENTITY_TYPE, TagEntityTypeValue } from './tag-entity-type';
 import {
-  canonicalBrandProfileSelect,
+  publicBrandProfileSelect,
   resolveRequiredBrandField,
 } from 'src/common/brand-profile-source.helper';
 
@@ -671,7 +671,7 @@ export class TagIndexService {
           id: true,
           type: true,
           username: true,
-          brand: { select: canonicalBrandProfileSelect },
+          brand: { select: publicBrandProfileSelect },
         },
       });
       if (!user || user.type !== 'BRAND') return null;

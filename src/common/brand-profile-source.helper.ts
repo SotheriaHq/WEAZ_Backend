@@ -45,6 +45,61 @@ export type CanonicalBrandProfile = Prisma.BrandGetPayload<{
   select: typeof canonicalBrandProfileSelect;
 }>;
 
+export const publicBrandProfileSelect =
+  Prisma.validator<Prisma.BrandSelect>()({
+    id: true,
+    name: true,
+    description: true,
+    logo: true,
+    banner: true,
+    tags: true,
+    country: true,
+    state: true,
+    city: true,
+    businessType: true,
+    socialInstagram: true,
+    socialFacebook: true,
+    socialTwitter: true,
+    socialWebsite: true,
+    isStoreOpen: true,
+    verificationStatus: true,
+    avgRating: true,
+    totalReviews: true,
+  });
+
+type PublicBrandProfileRow = Prisma.BrandGetPayload<{
+  select: typeof publicBrandProfileSelect;
+}>;
+
+export type PublicBrandProfile = Omit<
+  PublicBrandProfileRow,
+  'verificationStatus'
+>;
+
+const publicBrandProfileFields = (
+  Object.keys(publicBrandProfileSelect) as Array<keyof PublicBrandProfileRow>
+).filter((field) => field !== 'verificationStatus');
+
+export function toPublicBrandProfile(
+  brand: Partial<PublicBrandProfileRow> | null | undefined,
+): PublicBrandProfile | null {
+  if (!brand) return null;
+  return Object.fromEntries(
+    publicBrandProfileFields
+      .filter((field) => brand[field] !== undefined)
+      .map((field) => [field, brand[field]]),
+  ) as PublicBrandProfile;
+}
+
+export const PRIVATE_BRAND_IDENTITY_FIELDS: ReadonlySet<string> = new Set([
+  'cacNumber',
+  'tin',
+  'ceoNin',
+  'ceoFirstName',
+  'ceoLastName',
+  'industriNumber',
+]);
+
 type LegacyBrandProfileSource = {
   brandFullName?: string | null;
   brandDescription?: string | null;

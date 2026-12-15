@@ -23,7 +23,7 @@ import {
   resolveProfileImage,
 } from 'src/common/user-profile-source.helper';
 import {
-  canonicalBrandProfileSelect,
+  publicBrandProfileSelect,
   resolveRequiredBrandField,
   resolveBrandTags,
 } from 'src/common/brand-profile-source.helper';
@@ -367,7 +367,7 @@ export class TagsService {
             id: true,
             username: true,
             userProfile: { select: canonicalUserProfileSelect },
-            brand: { select: canonicalBrandProfileSelect },
+            brand: { select: publicBrandProfileSelect },
           },
         },
         createdAt: true,
@@ -748,7 +748,7 @@ export class TagsService {
             id: true,
             username: true,
             userProfile: { select: canonicalUserProfileSelect },
-            brand: { select: canonicalBrandProfileSelect },
+            brand: { select: publicBrandProfileSelect },
           },
         },
         isBanned: true,
@@ -869,7 +869,7 @@ export class TagsService {
             select: {
               id: true,
               username: true,
-              brand: { select: canonicalBrandProfileSelect },
+              brand: { select: publicBrandProfileSelect },
             },
           })
         : Promise.resolve([]),
@@ -956,7 +956,7 @@ export class TagsService {
             id: true,
             username: true,
             userProfile: { select: canonicalUserProfileSelect },
-            brand: { select: canonicalBrandProfileSelect },
+            brand: { select: publicBrandProfileSelect },
           },
         })
       : [];
@@ -1226,7 +1226,7 @@ export class TagsService {
                   id: true,
                   username: true,
                   userProfile: { select: canonicalUserProfileSelect },
-                  brand: { select: canonicalBrandProfileSelect },
+                  brand: { select: publicBrandProfileSelect },
                 },
               },
             },
@@ -1282,7 +1282,7 @@ export class TagsService {
               id: true,
               username: true,
               userProfile: { select: canonicalUserProfileSelect },
-              brand: { select: canonicalBrandProfileSelect },
+              brand: { select: publicBrandProfileSelect },
             },
           })
         : Promise.resolve([]),

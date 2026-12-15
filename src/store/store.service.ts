@@ -184,6 +184,7 @@ import {
   BrandPermissionCode,
 } from 'src/brands/permissions/brand-permissions';
 import { canonicalUserProfileSelect } from 'src/common/user-profile-source.helper';
+import { PRIVATE_BRAND_IDENTITY_FIELDS } from 'src/common/brand-profile-source.helper';
 import { BagEligibilityService } from 'src/bagging/bag-eligibility.service';
 import { FittingFreshnessPolicy } from 'src/bagging/fitting-freshness.policy';
 import { SizeComputationService } from 'src/sizing/size-computation.service';
@@ -6999,7 +7000,10 @@ export class StoreService {
             )?.collection ?? null),
       brand: product.brand
         ? Object.fromEntries(
-            Object.entries(product.brand).filter(([key]) => key !== 'owner'),
+            Object.entries(product.brand).filter(
+              ([key]) =>
+                key !== 'owner' && !PRIVATE_BRAND_IDENTITY_FIELDS.has(key),
+            ),
           )
         : product.brand,
     };

@@ -25,22 +25,18 @@ import {
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
 import {
-  canonicalBrandProfileSelect,
+  publicBrandProfileSelect,
   resolveRequiredBrandField,
 } from 'src/common/brand-profile-source.helper';
 
 const postUserDisplaySelect = {
   id: true,
   username: true,
-  email: true,
-  role: true,
   type: true,
-  status: true,
-  isEmailVerified: true,
   createdAt: true,
   updatedAt: true,
   userProfile: { select: canonicalUserProfileSelect },
-  brand: { select: canonicalBrandProfileSelect },
+  brand: { select: publicBrandProfileSelect },
 } as const;
 
 @Injectable()
@@ -297,7 +293,7 @@ export class PostsService {
           select: {
             type: true,
             username: true,
-            brand: { select: canonicalBrandProfileSelect },
+            brand: { select: publicBrandProfileSelect },
           },
         },
       },
@@ -411,7 +407,7 @@ export class PostsService {
               id: true,
               username: true,
               userProfile: { select: canonicalUserProfileSelect },
-              brand: { select: canonicalBrandProfileSelect },
+              brand: { select: publicBrandProfileSelect },
             },
           },
         },

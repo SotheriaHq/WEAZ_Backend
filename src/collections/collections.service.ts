@@ -128,13 +128,14 @@ import {
   BrandPermissionCode,
 } from 'src/brands/permissions/brand-permissions';
 import {
-  canonicalUserProfileSelect,
+  publicUserProfileSelect,
   resolveProfileImage,
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
 import {
-  canonicalBrandProfileSelect,
+  publicBrandProfileSelect,
   resolveRequiredBrandField,
+  toPublicBrandProfile,
 } from 'src/common/brand-profile-source.helper';
 import { ContentIntegrityService } from 'src/content-integrity/content-integrity.service';
 import { SearchCoreService } from 'src/search/core/search-core.service';
@@ -259,7 +260,7 @@ export class CollectionsService {
       profileImage: owner.brand?.logo ?? profileImage.url,
       profileImageId: profileImage.fileId,
       profileImageFile: profileImage.file,
-      brand: owner.brand ?? null,
+      brand: toPublicBrandProfile(owner.brand),
     };
   }
 
@@ -268,8 +269,8 @@ export class CollectionsService {
       id: true,
       username: true,
       type: true,
-      userProfile: { select: canonicalUserProfileSelect },
-      brand: { select: canonicalBrandProfileSelect },
+      userProfile: { select: publicUserProfileSelect },
+      brand: { select: publicBrandProfileSelect },
     } as const;
   }
 
@@ -1629,7 +1630,10 @@ export class CollectionsService {
     const hasNext = rows.length > limit;
     const data = hasNext ? rows.slice(0, -1) : rows;
     return {
-      items: data,
+      items: data.map((row: any) => ({
+        ...row,
+        viewer: this.mapCollectionOwner(row.viewer),
+      })),
       hasNextPage: hasNext,
       endCursor: data.length ? data[data.length - 1].id : null,
     };
@@ -1654,7 +1658,10 @@ export class CollectionsService {
     const hasNext = rows.length > limit;
     const data = hasNext ? rows.slice(0, -1) : rows;
     return {
-      items: data,
+      items: data.map((row: any) => ({
+        ...row,
+        viewer: this.mapCollectionOwner(row.viewer),
+      })),
       hasNextPage: hasNext,
       endCursor: data.length ? data[data.length - 1].id : null,
     };
@@ -6587,7 +6594,7 @@ export class CollectionsService {
                 ? Math.max(...prices)
                 : (collection.maxPrice ?? null),
               currency:
-                products[0]?.currency ?? owner?.brand?.currency ?? 'NGN',
+                products[0]?.currency ?? 'NGN',
             },
             products: visibleLinks.map((link: any) =>
               this.storeCollectionProductProjection(link, false),
@@ -7754,6 +7761,7 @@ export class CollectionsService {
         const { collectionCollabsCount, threadsCount, ...rest } = c as any;
         return {
           ...rest,
+          owner: this.mapCollectionOwner(rest.owner),
           coverMediaId: c.coverMediaId ?? coverMedias[0]?.id ?? null,
           medias: coverMedias,
           collectionCollabCount: collectionCollabsCount,
@@ -8115,7 +8123,7 @@ export class CollectionsService {
 
   async getContributionRequests(collectionId: string, ownerId: string) {
     await this.assertOwner(collectionId, ownerId);
-    return this.prisma.contributionRequest.findMany({
+    const requests = await this.prisma.contributionRequest.findMany({
       where: { collectionId, status: PatchStatus.PENDING },
       include: {
         requester: {
@@ -8124,6 +8132,10 @@ export class CollectionsService {
       },
       orderBy: { createdAt: 'desc' },
     });
+    return requests.map((request) => ({
+      ...request,
+      requester: this.mapCollectionOwner(request.requester),
+    }));
   }
 
 
@@ -8225,7 +8237,10 @@ export class CollectionsService {
       } catch {}
     }
 
-    return collab;
+    return {
+      ...collab,
+      patchingBrand: this.mapCollectionOwner(collab.patchingBrand),
+    };
   }
 
   async getCollectionCollabs(
@@ -8254,7 +8269,10 @@ export class CollectionsService {
     const data = hasNext ? collabs.slice(0, -1) : collabs;
 
     return {
-      collabs: data,
+      collabs: data.map((collab) => ({
+        ...collab,
+        patchingBrand: this.mapCollectionOwner(collab.patchingBrand),
+      })),
       hasNextPage: hasNext,
       endCursor: data.length ? data[data.length - 1].id : null,
     };
@@ -8317,6 +8335,7 @@ export class CollectionsService {
         ...row,
         collection: {
           ...row.collection,
+          owner: this.mapCollectionOwner(row.collection.owner),
           coverMediaId:
             row.collection.coverMediaId ?? coverMedias[0]?.id ?? null,
           medias: coverMedias,
@@ -8383,7 +8402,7 @@ export class CollectionsService {
     ]);
 
     return {
-      users: reactions.map((r) => r.user),
+      users: reactions.map((r) => this.mapCollectionOwner(r.user)),
       totalThreads,
       totalDislikes,
     };
@@ -8573,7 +8592,10 @@ export class CollectionsService {
     const total = await this.prisma.collectionMediaReaction.count({
       where: { collectionMediaId: mediaId, type: ReactionType.THREAD },
     });
-    return { users: rows.map((r) => r.user), totalThreads: total };
+    return {
+      users: rows.map((r) => this.mapCollectionOwner(r.user)),
+      totalThreads: total,
+    };
   }
 
   async isMediaThreadedByUser(mediaId: string, userId: string | undefined) {
@@ -9107,7 +9129,12 @@ export class CollectionsService {
           validatedStoreFilterValueIds ?? [],
         );
       }
-      return { ...updated, domain: 'STORE', isAvailableInStore: true };
+      return {
+        ...updated,
+        owner: this.mapCollectionOwner(updated.owner),
+        domain: 'STORE',
+        isAvailableInStore: true,
+      };
     }
 
     await this.assertOwner(collectionId, ownerId, expectedDomain ?? undefined);
@@ -9441,7 +9468,7 @@ export class CollectionsService {
       );
     }
 
-    return updated;
+    return { ...updated, owner: this.mapCollectionOwner(updated.owner) };
   }
 
   async getCollectionCartPreview(collectionId: string, requesterId?: string) {

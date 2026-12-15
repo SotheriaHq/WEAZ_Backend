@@ -29,7 +29,7 @@ import {
   resolveProfileImage,
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
-import { canonicalBrandProfileSelect } from 'src/common/brand-profile-source.helper';
+import { publicBrandProfileSelect } from 'src/common/brand-profile-source.helper';
 import { canViewContent } from 'src/common/content-audience';
 
 function escapeHtml(input: string): string {
@@ -330,7 +330,7 @@ export class CommentsV2Service {
           select: {
             id: true,
             type: true,
-            brand: { select: canonicalBrandProfileSelect },
+            brand: { select: publicBrandProfileSelect },
             username: true,
           },
         });

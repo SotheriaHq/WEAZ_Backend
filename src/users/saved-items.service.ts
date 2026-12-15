@@ -18,7 +18,7 @@ import {
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
 import {
-  canonicalBrandProfileSelect,
+  publicBrandProfileSelect,
   resolveRequiredBrandField,
 } from 'src/common/brand-profile-source.helper';
 
@@ -159,7 +159,7 @@ export class SavedItemsService {
                   id: true,
                   username: true,
                   userProfile: { select: canonicalUserProfileSelect },
-                  brand: { select: canonicalBrandProfileSelect },
+                  brand: { select: publicBrandProfileSelect },
                 },
               },
               medias: {
@@ -181,7 +181,7 @@ export class SavedItemsService {
                       id: true,
                       username: true,
                       userProfile: { select: canonicalUserProfileSelect },
-                      brand: { select: canonicalBrandProfileSelect },
+                      brand: { select: publicBrandProfileSelect },
                     },
                   },
                 },
@@ -196,7 +196,7 @@ export class SavedItemsService {
                   id: true,
                   username: true,
                   userProfile: { select: canonicalUserProfileSelect },
-                  brand: { select: canonicalBrandProfileSelect },
+                  brand: { select: publicBrandProfileSelect },
                 },
               },
               medias: {
@@ -216,7 +216,7 @@ export class SavedItemsService {
                       id: true,
                       username: true,
                       userProfile: { select: canonicalUserProfileSelect },
-                      brand: { select: canonicalBrandProfileSelect },
+                      brand: { select: publicBrandProfileSelect },
                     },
                   },
                 },
