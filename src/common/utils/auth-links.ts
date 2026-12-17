@@ -127,7 +127,7 @@ export function buildEmailVerificationLink(
   const next = sanitizedNextPath
     ? `&next=${encodeURIComponent(sanitizedNextPath)}`
     : '';
-  // Keep new links outside the legacy /verify-email Android intent filter.
+  // This exact HTTPS route is an Android App Link and the Web fallback.
   // The fragment stays in the browser and out of HTTP requests and referrers.
   return `${resolveAuthLinkBaseUrl()}/email/verify#token=${encodeToken(token)}${next}`;
 }

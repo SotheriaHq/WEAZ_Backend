@@ -9,6 +9,7 @@ import {
   Patch,
   Param,
   Header,
+  Headers,
   UseInterceptors,
   ValidationPipe,
   Req,
@@ -71,6 +72,7 @@ import {
 import { StudioHandoffService } from './studio-handoff.service';
 import { ThrottleByClientAddress } from './decorator/throttle-by-client-address.decorator';
 import { VerifyEmailCodeDto } from './dto/verify-email-code.dto';
+import { ConfirmEmailVerificationDto } from './dto/confirm-email-verification.dto';
 import {
   ConfirmEmailLoginCodeDto,
   GoogleAuthDto,
@@ -626,6 +628,32 @@ export class AuthController {
     throw new BadRequestException(
       'Verification token is required. Use the verification link sent to your email.',
     );
+  }
+
+  @IsPublic()
+  @Post('verify-email/confirm')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Confirm email ownership without signing in' })
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async confirmEmailVerification(
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
+    body: ConfirmEmailVerificationDto,
+    @Headers('x-aru-verification-account') expectedAccountId?: string,
+  ) {
+    // The optional ID only compares the current UI account to the owner of
+    // the token. It never identifies what to verify or grants a session.
+    const expected = typeof expectedAccountId === 'string' && expectedAccountId.length <= 128
+      ? expectedAccountId.trim()
+      : '';
+    const result = expected
+      ? await this.authService.verifyEmailByToken(body.token, expected)
+      : await this.authService.verifyEmailByToken(body.token);
+    return {
+      verified: true,
+      message: result.message,
+      ...(typeof result.accountMatches === 'boolean' ? { accountMatches: result.accountMatches } : {}),
+    };
   }
 
   @IsPublic()

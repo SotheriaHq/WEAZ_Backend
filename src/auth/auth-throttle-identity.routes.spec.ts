@@ -27,6 +27,7 @@ describe('AuthController rate-limit identity per route', () => {
     'studio-handoff/exchange',
     'change-email/confirm',
     'verify-email',
+    'verify-email/confirm',
     'app-link/verify-email',
     'app-link/reset-password',
   ];

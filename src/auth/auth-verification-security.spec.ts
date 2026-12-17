@@ -179,6 +179,25 @@ describe('Email verification boundary', () => {
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
+  it.each([['shopper', true], ['different-account', false]])(
+    'compares account %s without choosing which account to verify',
+    async (expectedAccountId, accountMatches) => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'shopper',
+        isEmailVerified: false,
+        emailVerificationCode: issued.stored,
+      });
+      await expect(service.verifyEmailByToken(token, expectedAccountId)).resolves.toEqual({
+        message: 'Email verified successfully',
+        accountMatches,
+      });
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'shopper' },
+        data: { isEmailVerified: true },
+      });
+    },
+  );
+
   it('treats tokens issued before expiry existed as expired', () => {
     expect(emailTokenExpired('a'.repeat(48))).toBe(true);
     expect(emailTokenExpired(token)).toBe(false);

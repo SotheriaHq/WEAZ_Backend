@@ -29,6 +29,7 @@ describe('AuthController', () => {
             login: jest.fn(),
             CreateUser: jest.fn(),
             getProfile: jest.fn(),
+            verifyEmailByToken: jest.fn(),
           },
         },
         { provide: TokenService, useValue: { rotateTokens: jest.fn() } },
@@ -50,6 +51,26 @@ describe('AuthController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
+  });
+
+  it('confirms email with the token only and never issues a sign-in session', async () => {
+    const service = (controller as any).authService;
+    service.verifyEmailByToken.mockResolvedValue({ message: 'Email verified successfully' });
+
+    await expect(controller.confirmEmailVerification({ token: 'synthetic-email-token' }))
+      .resolves.toEqual({ verified: true, message: 'Email verified successfully' });
+    expect(service.verifyEmailByToken).toHaveBeenCalledWith('synthetic-email-token');
+    expect(service.login).not.toHaveBeenCalled();
+  });
+
+  it('reports only whether the supplied account matches; it does not issue a session', async () => {
+    const service = (controller as any).authService;
+    service.verifyEmailByToken.mockResolvedValue({ message: 'Email verified successfully', accountMatches: false });
+
+    await expect(controller.confirmEmailVerification({ token: 'synthetic-email-token' }, 'different-account'))
+      .resolves.toEqual({ verified: true, message: 'Email verified successfully', accountMatches: false });
+    expect(service.verifyEmailByToken).toHaveBeenCalledWith('synthetic-email-token', 'different-account');
+    expect(service.login).not.toHaveBeenCalled();
   });
 
   it('login response preserves themePreference from AuthService', async () => {
