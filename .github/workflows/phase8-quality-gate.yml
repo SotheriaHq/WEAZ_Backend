@@ -58,7 +58,7 @@ jobs:
       - name: Design upload preflight regression
         run: npm test -- src/collections/design-upload-preflight.spec.ts src/collections/collection-public-profile-fields.spec.ts src/store/product-owner-financials.spec.ts src/market/catalog/market-catalog-cards.spec.ts src/collections/design-custom-by-default.spec.ts src/content-integrity/review-outcome-message.spec.ts src/admin/system-config/system-config.service.spec.ts --runInBand
       - name: Sign-in and email-link security
-        run: npm test -- src/auth/auth-google-foundation.spec.ts src/common/utils/auth-links.spec.ts src/email/email-links.spec.ts --runInBand
+        run: npm test -- src/admin/users/admin-reactivation-review.spec.ts src/email/email.templates.spec.ts src/auth/auth-google-foundation.spec.ts src/common/utils/auth-links.spec.ts src/email/email-links.spec.ts --runInBand
 
       - name: Endpoint authentication and rate limiting
         env:
