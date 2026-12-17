@@ -44,6 +44,7 @@ import { AdminProductsController } from './products/admin-products.controller';
 import { AdminCollectionsController } from './collections/admin-collections.controller';
 import { AdminDesignsController } from './designs/admin-designs.controller';
 import { AdminDashboardController } from './dashboard/admin-dashboard.controller';
+import { AdminSignupTrendService } from './dashboard/admin-signup-trend.service';
 import { AdminDashboardService } from './dashboard/admin-dashboard.service';
 import { AdminFeaturedController } from './featured/admin-featured.controller';
 import { AdminContentReviewController } from './content-review/admin-content-review.controller';
@@ -121,6 +122,7 @@ import { PaymentModule } from 'src/payment/payment.module';
     AdminCollectionsService,
     AdminDesignsService,
     AdminDashboardService,
+    AdminSignupTrendService,
     AdminFeaturedService,
     AdminContentReviewService,
     AdminLedgerService,

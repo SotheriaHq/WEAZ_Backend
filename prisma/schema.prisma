@@ -7419,3 +7419,11 @@ model StoreSizeChartAsset {
   @@id([brandId, fileUploadId])
   @@index([fileUploadId])
 }
+
+
+model AdminSignupTrendSnapshot {
+  id               Int      @id
+  endDateExclusive String
+  asOf             DateTime @db.Timestamptz(3)
+  counts           Json
+}
