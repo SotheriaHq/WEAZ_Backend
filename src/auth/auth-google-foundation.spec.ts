@@ -16,6 +16,7 @@ import {
 } from '@prisma/client';
 
 import { AuthService } from './auth.service';
+import { classifyAdaptiveAction } from './access/adaptive-action-policy';
 
 describe('AuthService Google auth foundation', () => {
   let service: AuthService;
@@ -271,7 +272,7 @@ describe('AuthService Google auth foundation', () => {
       mockPrisma.user.findUnique.mockResolvedValue({ ...baseAuthUser, isEmailVerified });
 
       await expect(service.googleAuth({ idToken: 'id-token' }, {} as any, {} as any))
-        .rejects.toMatchObject({ response: { code: 'GOOGLE_LINK_REQUIRED' } });
+        .rejects.toMatchObject({ status: 409, response: { code: 'GOOGLE_LINK_REQUIRED' } });
 
       expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
       expect(mockPrisma.authIdentity.create).not.toHaveBeenCalled();
@@ -291,6 +292,14 @@ describe('AuthService Google auth foundation', () => {
     await expect(service.googleAuth({ idToken: 'id-token' }, { headers: {} } as any, {} as any))
       .resolves.toMatchObject({ user: { id: baseAuthUser.id }, accessToken: 'access-token' });
     expect(mockPrisma.authIdentity.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps explicit Google linking in the existing exact-action step-up policy', () => {
+    expect(classifyAdaptiveAction('POST', '/auth/google/link')).toEqual({
+      sensitivity: 'CRITICAL_CHANGE',
+      action: 'account.security.change',
+      scope: 'SELF',
+    });
   });
 
   it('only attaches a Google identity to an active, verified account with current authentication', async () => {

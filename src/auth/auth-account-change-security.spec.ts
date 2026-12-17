@@ -257,6 +257,7 @@ describe('AuthService account-change security', () => {
             email: 'new@example.com',
             pendingEmail: null,
             pendingEmailTokenHash: null,
+            emailVerificationCode: null,
           }),
         }),
       );

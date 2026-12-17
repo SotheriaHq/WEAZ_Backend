@@ -980,7 +980,7 @@ export class AuthService {
         }
 
         if (intent === 'LOGIN') {
-          throw new UnauthorizedException({
+          throw new ConflictException({
             code: 'GOOGLE_LINK_REQUIRED',
             message:
               'Google sign-in is not connected. Sign in with your existing method first, or start from Sign up to create an account.',
