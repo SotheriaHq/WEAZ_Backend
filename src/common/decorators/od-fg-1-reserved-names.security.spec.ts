@@ -31,7 +31,7 @@ describe('OD-FG-1: reserved platform names', () => {
     'aru nigeria',
     'Arú Support', // accent folded
     'ＡＲＵ Ｓｕｐｐｏｒｔ', // full-width letters folded
-    '\u0410R\u03A5 Support',
+    '\u0410R\u03C5 Support',
   ];
   const ALLOWED = [
     'Aru Couture',
