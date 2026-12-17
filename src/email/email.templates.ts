@@ -484,6 +484,26 @@ export function verificationNudgeEmail(
 }
 
 
+export function automaticLoginLockoutEmail(
+  firstName: string,
+  appName: string,
+): EmailContent {
+  const companyName = normalizeCompanyName(appName);
+  const recoveryUrl = resolveAppUrl('/forgot-password');
+  const help = "If this was you, use Forgot password to request a secure reset link. If you didn't try to sign in, reset your password to protect your account.";
+  return {
+    subject: `Security alert: Sign-in paused on your ${companyName} account`,
+    html: wrap(
+      'Sign-in paused',
+      `${p(`Hi ${escapeHtml(firstName)}, we paused sign-in after several failed attempts.`)}
+      ${p(help)}
+      <div style="text-align:center;margin:24px 0">${btn(recoveryUrl, 'Forgot password')}</div>`,
+      companyName,
+    ),
+    text: `Hi ${firstName}, we paused sign-in after several failed attempts.\n\n${help}\n\nForgot password: ${recoveryUrl}`,
+  };
+}
+
 export function accountSuspendedEmail(
   firstName: string,
   reason: string,
