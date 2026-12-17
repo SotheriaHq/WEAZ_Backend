@@ -149,7 +149,10 @@ export class UploadReadAccess {
       SELECT file."_id" AS id FROM "FileUpload" file
       WHERE file."_id" IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))})
         AND file."scanStatus" <> 'REJECTED'
-        AND (${malwareScanMode() !== 'enforce'} OR file."mimeType" NOT IN ('application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') OR file."scanStatus" = 'CLEAN')
+        AND (${malwareScanMode() !== 'enforce'} OR (
+          COALESCE(file."fileType"::text, '') NOT IN ('DOCUMENT', 'MESSAGE_DOCUMENT')
+          AND COALESCE(file."mimeType", '') !~* '^application/(pdf|msword|vnd[.]openxmlformats-officedocument[.]wordprocessingml[.]document)'
+        ) OR file."scanStatus" = 'CLEAN' )
         AND (
           (${this.privateCollectionsEnabled} AND EXISTS (
             SELECT 1 FROM "CollectionMedia" media
