@@ -64,16 +64,10 @@ function encodeToken(token: string): string {
 const ANDROID_APP_PACKAGE = 'com.wiez.wiez';
 
 export function buildMobileSchemeAuthLink(
-  route: 'verify-email' | 'reset-password',
+  route: 'reset-password',
   token: string,
-  nextPath?: string | null,
 ): string {
-  const sanitizedNextPath =
-    route === 'verify-email' ? sanitizeAuthNextPath(nextPath) : null;
-  const nextQuery = sanitizedNextPath
-    ? `&next=${encodeURIComponent(sanitizedNextPath)}`
-    : '';
-  const query = `token=${encodeToken(token)}${nextQuery}`;
+  const query = `token=${encodeToken(token)}`;
   const base = resolveMobileAuthLinkBaseUrl();
   if (!/^https?:\/\//i.test(base)) {
     return `${base}${route}/${encodeToken(token)}?${query}`;
@@ -128,31 +122,14 @@ export function buildAdminPasswordResetLink(token: string): string {
 export function buildEmailVerificationLink(
   token: string,
   nextPath?: string | null,
-  options?: { mobile?: boolean; bridgeBaseUrl?: string | null },
 ): string {
   const sanitizedNextPath = sanitizeAuthNextPath(nextPath);
-  const nextQuery = sanitizedNextPath
+  const next = sanitizedNextPath
     ? `&next=${encodeURIComponent(sanitizedNextPath)}`
     : '';
-  const query = `token=${encodeToken(token)}${nextQuery}`;
-
-  if (options?.mobile) {
-    const bridgeBase = readAbsoluteHttpUrl(
-      options.bridgeBaseUrl ?? undefined,
-      'bridgeBaseUrl',
-    );
-    if (bridgeBase) {
-      return `${bridgeBase}/auth/app-link/verify-email?${query}`;
-    }
-
-    const configuredMobileBase = String(process.env.MOBILE_APP_URL ?? '').trim();
-    if (/^https?:\/\//i.test(configuredMobileBase)) {
-      return `${resolveMobileAuthLinkBaseUrl()}verify-email?${query}`;
-    }
-    return `${resolveAuthLinkBaseUrl()}/verify-email?${query}`;
-  }
-
-  return `${resolveAuthLinkBaseUrl()}/verify-email?${query}`;
+  // Keep new links outside the legacy /verify-email Android intent filter.
+  // The fragment stays in the browser and out of HTTP requests and referrers.
+  return `${resolveAuthLinkBaseUrl()}/email/verify#token=${encodeToken(token)}${next}`;
 }
 
 export function buildEmailChangeConfirmationLink(token: string): string {
@@ -178,18 +155,13 @@ function buildAndroidIntentUrl(schemeUrl: string, fallbackUrl: string): string {
 }
 
 export function buildAppLinkBridgeHtml(
-  route: 'verify-email' | 'reset-password',
-  params: { token: string; next?: string | null },
+  route: 'reset-password',
+  params: { token: string },
 ): string {
-  const schemeUrl = buildMobileSchemeAuthLink(route, params.token, params.next);
-  const webUrl =
-    route === 'verify-email'
-      ? buildEmailVerificationLink(params.token, params.next)
-      : buildPasswordResetLink(params.token);
-  const title =
-    route === 'verify-email' ? 'Confirm your email' : 'Reset your password';
-  const primaryLabel =
-    route === 'verify-email' ? 'Confirm my email' : 'Reset my password';
+  const schemeUrl = buildMobileSchemeAuthLink(route, params.token);
+  const webUrl = buildPasswordResetLink(params.token);
+  const title = 'Reset your password';
+  const primaryLabel = 'Reset my password';
   const intentUrl = buildAndroidIntentUrl(schemeUrl, webUrl);
   const webAttr = escapeHtmlAttr(webUrl);
   const schemeJson = JSON.stringify(schemeUrl);

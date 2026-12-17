@@ -75,7 +75,6 @@ import {
   buildAdminPasswordResetLink,
   buildEmailChangeConfirmationLink,
   buildPasswordResetLink,
-  resolveMobileAppBridgeBaseUrl,
 } from 'src/common/utils/auth-links';
 import { maskEmailForLog } from 'src/common/utils/sensitive-log';
 import {
@@ -730,24 +729,10 @@ export class AuthService {
         user.type,
       );
 
-      const isMobileSignup = String(req.headers['x-client-platform'] ?? '')
-        .toLowerCase()
-        .includes('mobile');
-      const bridgeBaseUrl = isMobileSignup
-        ? resolveMobileAppBridgeBaseUrl({
-            host:
-              req.get?.('host') ?? (req.headers['host'] as string | undefined),
-            protocol: req.protocol,
-            forwardedProto: req.headers['x-forwarded-proto'] as
-              | string
-              | undefined,
-          })
-        : undefined;
       const verificationLink =
         this.emailVerificationHelper.generateVerificationLink(
           verificationToken,
           postVerificationNextPath,
-          { mobile: isMobileSignup, bridgeBaseUrl },
         );
       const verificationEmail = emailTemplates.emailVerificationEmail(
         verificationLink,
@@ -1205,24 +1190,10 @@ export class AuthService {
       const postVerificationNextPath = this.resolvePostVerificationNextPath(
         user.type,
       );
-      const isMobileSignup = String(req.headers['x-client-platform'] ?? '')
-        .toLowerCase()
-        .includes('mobile');
-      const bridgeBaseUrl = isMobileSignup
-        ? resolveMobileAppBridgeBaseUrl({
-            host:
-              req.get?.('host') ?? (req.headers['host'] as string | undefined),
-            protocol: req.protocol,
-            forwardedProto: req.headers['x-forwarded-proto'] as
-              | string
-              | undefined,
-          })
-        : undefined;
       const verificationLink =
         this.emailVerificationHelper.generateVerificationLink(
           verificationToken,
           postVerificationNextPath,
-          { mobile: isMobileSignup, bridgeBaseUrl },
         );
       const verificationEmail = emailTemplates.emailVerificationEmail(
         verificationLink,
@@ -2506,10 +2477,7 @@ export class AuthService {
     return { message: 'Email verified successfully' };
   }
 
-  async resendVerificationEmail(
-    userId: string,
-    options?: { mobile?: boolean; bridgeBaseUrl?: string | null },
-  ) {
+  async resendVerificationEmail(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -2539,10 +2507,6 @@ export class AuthService {
       this.emailVerificationHelper.generateVerificationLink(
         verificationToken,
         this.resolvePostVerificationNextPath(user.type),
-        {
-          mobile: options?.mobile ?? false,
-          bridgeBaseUrl: options?.bridgeBaseUrl ?? null,
-        },
       );
     const verificationEmail = emailTemplates.emailVerificationEmail(
       verificationLink,
