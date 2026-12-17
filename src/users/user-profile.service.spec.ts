@@ -53,7 +53,7 @@ describe('UserProfileService theme preferences', () => {
     );
   });
 
-  it('returns the default system themePreference on own profile', async () => {
+  it('preserves explicitly stored System on own profile', async () => {
     (mockPrisma.user.findUnique as jest.Mock).mockResolvedValue({
       id: 'user-1',
       username: 'alex',
