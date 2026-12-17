@@ -10,7 +10,7 @@ export function isThemePreference(value: unknown): value is ThemePreference {
 
 export function normalizeThemePreference(
   value: unknown,
-  fallback: ThemePreference = 'system',
+  fallback: ThemePreference = 'light',
 ): ThemePreference {
   return isThemePreference(value) ? value : fallback;
 }

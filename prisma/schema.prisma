@@ -52,7 +52,7 @@ model User {
   pendingEmailExpiresAt    DateTime?
   isActive                 String                        @default("Active")
   notificationSettings     Json?
-  themePreference          String                        @default("system")
+  themePreference          String                        @default("light")
   emailPreference          UserEmailPreference?
   emailScenarioPreferences UserEmailScenarioPreference[]
   trustedDevices           TrustedDevice[]

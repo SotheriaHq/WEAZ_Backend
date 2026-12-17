@@ -810,7 +810,7 @@ describe('AuthService', () => {
     expect(result).not.toHaveProperty('resolvedTheme');
   });
 
-  it('auth responses normalize legacy themePreference values to system', () => {
+  it('auth responses normalize legacy themePreference values to light', () => {
     const result = toAuthUserResponse({
       id: 'user-1',
       username: 'alex',
@@ -854,7 +854,7 @@ describe('AuthService', () => {
       updatedAt: new Date('2026-05-05T00:00:00.000Z'),
     } as any);
 
-    expect(result.themePreference).toBe('system');
+    expect(result.themePreference).toBe('light');
     expect(result).not.toHaveProperty('resolvedTheme');
   });
 
