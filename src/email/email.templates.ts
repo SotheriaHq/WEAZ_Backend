@@ -524,6 +524,19 @@ export function accountSuspendedEmail(
   };
 }
 
+export function accountReactivationRejectedEmail(
+  firstName: string,
+  appName: string,
+): EmailContent {
+  const companyName = normalizeCompanyName(appName);
+  const message = 'We reviewed your account reactivation request and could not approve it. Your account status has not changed.';
+  return {
+    subject: `Update on your ${companyName} account request`,
+    html: wrap('Account request update', p(`Hi ${escapeHtml(firstName)}, ${message}`), companyName),
+    text: `Hi ${firstName}, ${message}`,
+  };
+}
+
 export function accountReactivatedEmail(
   firstName: string,
   appName: string,
