@@ -2440,7 +2440,7 @@ export class AuthService {
     }
   }
 
-  async verifyEmailByToken(token: string, expectedAccountId?: string) {
+  async verifyEmailByToken(token: string) {
     const verificationToken = typeof token === 'string' ? token.trim() : '';
     if (!verificationToken) {
       throw new BadRequestException('Verification token is required');
@@ -2452,9 +2452,8 @@ export class AuthService {
     if (!user) {
       throw new BadRequestException('Invalid or expired verification link');
     }
-    const accountMatch = expectedAccountId === undefined ? {} : { accountMatches: user.id === expectedAccountId };
     if (user.isEmailVerified) {
-      return { message: 'Email already verified', ...accountMatch };
+      return { message: 'Email already verified' };
     }
     if (emailTokenExpired(verificationToken)) {
       throw new BadRequestException(
@@ -2475,7 +2474,7 @@ export class AuthService {
       // best-effort notification
     }
 
-    return { message: 'Email verified successfully', ...accountMatch };
+    return { message: 'Email verified successfully' };
   }
 
   async resendVerificationEmail(userId: string) {

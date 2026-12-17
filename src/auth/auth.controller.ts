@@ -9,7 +9,6 @@ import {
   Patch,
   Param,
   Header,
-  Headers,
   UseInterceptors,
   ValidationPipe,
   Req,
@@ -639,21 +638,9 @@ export class AuthController {
   async confirmEmailVerification(
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
     body: ConfirmEmailVerificationDto,
-    @Headers('x-aru-verification-account') expectedAccountId?: string,
   ) {
-    // The optional ID only compares the current UI account to the owner of
-    // the token. It never identifies what to verify or grants a session.
-    const expected = typeof expectedAccountId === 'string' && expectedAccountId.length <= 128
-      ? expectedAccountId.trim()
-      : '';
-    const result = expected
-      ? await this.authService.verifyEmailByToken(body.token, expected)
-      : await this.authService.verifyEmailByToken(body.token);
-    return {
-      verified: true,
-      message: result.message,
-      ...(typeof result.accountMatches === 'boolean' ? { accountMatches: result.accountMatches } : {}),
-    };
+    const result = await this.authService.verifyEmailByToken(body.token);
+    return { verified: true, message: result.message };
   }
 
   @IsPublic()
