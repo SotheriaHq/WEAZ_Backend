@@ -201,6 +201,11 @@ jobs:
           THREADLY_PRISMA_SKIP_SEED: "true"
         run: npm run test:pay-final-postgres
 
+      - name: Admin signup trend disposable PostgreSQL verification
+        env:
+          ADMIN_SIGNUP_TREND_TEST_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+        run: node scripts/test-admin-signup-trend-postgres.cjs
+
       - name: Database-gated financial integration suites (real PostgreSQL)
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
