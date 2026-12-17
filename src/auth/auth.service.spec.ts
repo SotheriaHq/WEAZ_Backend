@@ -346,6 +346,32 @@ describe('AuthService', () => {
     });
   });
 
+  it('acknowledges reactivation uniformly without duplicating a staff review', async () => {
+    const old = mockPrisma.accountReactivationRequest;
+    const findFirst = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'pending' });
+    const create = jest.fn().mockResolvedValue({ id: 'pending' });
+    mockPrisma.accountReactivationRequest = { findFirst, create };
+    const email = 'shopper@example.com';
+    const reason = 'Please review my account status.';
+    mockPrisma.user.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'active', status: UserStatus.ACTIVE, email })
+      .mockResolvedValueOnce({ id: 'review', status: UserStatus.SUSPENDED, email })
+      .mockResolvedValueOnce({ id: 'review', status: UserStatus.SUSPENDED, email });
+    try {
+      const acknowledgements = [];
+      for (let i = 0; i < 4; i++) {
+        acknowledgements.push(await service.requestAccountReactivation(email, reason));
+      }
+      expect(acknowledgements).toHaveLength(4);
+      expect(acknowledgements.every(({ message }) => message === acknowledgements[0].message)).toBe(true);
+      expect(findFirst).toHaveBeenCalledTimes(2);
+      expect(create).toHaveBeenCalledTimes(1);
+    } finally {
+      mockPrisma.accountReactivationRequest = old;
+    }
+  });
+
   describe('account existence is not disclosed by password sign-in (C04-03)', () => {
     const realAccount = (failedLoginAttempts: number) => ({
       id: 'user-1',
@@ -401,8 +427,8 @@ describe('AuthService', () => {
         expect(outcome(unknown[attempt - 1])).toEqual(outcome(real));
       }
       expect(outcome(unknown[0]).status).toBe(401);
-      expect(outcome(unknown[2]).status).toBe(429);
-      expect(outcome(unknown[6]).status).toBe(403);
+      expect(outcome(unknown[2])).toEqual(outcome(unknown[0]));
+      expect(outcome(unknown[6])).toEqual(outcome(unknown[0]));
     });
 
     it('keeps an unknown address locked without spending password work on it', async () => {
@@ -410,8 +436,8 @@ describe('AuthService', () => {
       mockPasswordService.verifyPassword.mockClear();
 
       const locked = await failUnknown();
-      expect(outcome(locked).status).toBe(429);
-      expect(outcome(locked).body.errors.code).toBe('LOGIN_TEMPORARILY_LOCKED');
+      expect(outcome(locked).status).toBe(401);
+      expect(outcome(locked).body.errors.code).toBe('INVALID_CREDENTIALS');
       expect(mockPasswordService.verifyPassword).not.toHaveBeenCalled();
     });
 
