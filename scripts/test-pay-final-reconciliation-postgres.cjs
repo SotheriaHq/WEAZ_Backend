@@ -148,14 +148,14 @@ async function main() {
     const brand = (index, createdAt = fixtureDate) => ({
       id: brandId(index), ownerId: ownerId(index), name: 'PFR Brand ' + index, createdAt,
     });
-    const owner = (index) => ({ id: ownerId(index), username: 'pfr_brand_' + index, email: 'pfr_brand_' + index + '@example.test' });
+    const fixtureOwner = (index) => ({ id: ownerId(index), username: 'pfr_brand_' + index, email: 'pfr_brand_' + index + '@example.test' });
     const wallet = (index, createdAt = fixtureDate) => ({
       code: 'BRAND_WALLET:' + brandId(index), name: 'PFR Wallet ' + index, type: 'LIABILITY', subType: 'BRAND_WALLET',
       currency: 'NGN', createdAt,
     });
     const indices = Array.from({ length: pageSizedFixtures }, (_, index) => index);
     await prisma.ledgerAccount.createMany({ data: indices.map((index) => ledgerAccount(index)) });
-    await prisma.user.createMany({ data: indices.map(owner) });
+    await prisma.user.createMany({ data: indices.map(fixtureOwner) });
     await prisma.brand.createMany({ data: indices.map((index) => brand(index)) });
     await prisma.ledgerAccount.createMany({ data: indices.map((index) => wallet(index)) });
 
@@ -187,7 +187,7 @@ async function main() {
     const expectedAccountCount = await prisma.ledgerAccount.count({ where: eligibleAccounts });
     const cutoffAfter = new Date(interrupted.cutoffAt.getTime() + 1);
     await prisma.ledgerAccount.create({ data: ledgerAccount(pageSizedFixtures, cutoffAfter) });
-    await prisma.user.create({ data: owner(pageSizedFixtures) });
+    await prisma.user.create({ data: fixtureOwner(pageSizedFixtures) });
     await prisma.brand.create({ data: brand(pageSizedFixtures, cutoffAfter) });
     await prisma.ledgerAccount.create({ data: wallet(pageSizedFixtures, cutoffAfter) });
 
