@@ -838,6 +838,55 @@ export class AdminUsersService {
       : { message: 'Reactivation request rejected', request: updatedRequest };
   }
 
+  private validateStatusTransition(
+    from: UserStatus,
+    to: UserStatus,
+    actorRole: Role,
+  ) {
+    if (from === to) return; // No-op
+
+    const allowed: Record<UserStatus, UserStatus[]> = {
+      [UserStatus.ACTIVE]: [UserStatus.SUSPENDED, UserStatus.DEACTIVATED],
+      [UserStatus.SUSPENDED]: [UserStatus.ACTIVE, UserStatus.DEACTIVATED],
+      [UserStatus.DEACTIVATED]: [UserStatus.ACTIVE],
+    };
+
+    if (!allowed[from]?.includes(to)) {
+      throw new BadRequestException(
+        `Invalid status transition from ${from} to ${to}`,
+      );
+    }
+
+    if (from === UserStatus.DEACTIVATED && to === UserStatus.ACTIVE) {
+      if (actorRole !== Role.SuperAdmin) {
+        throw new ForbiddenException(
+          'Only SuperAdmin can reactivate deactivated accounts',
+        );
+      }
+    }
+  }
+
+  private getSeededDeletableEmails(): Set<string> {
+    const configured = [
+      process.env.SYSTEM_ADMIN_EMAIL,
+      ...String(process.env.SEEDED_USER_EMAILS || '').split(','),
+    ]
+      .map((email) =>
+        String(email ?? '')
+          .trim()
+          .toLowerCase(),
+      )
+      .filter(Boolean);
+    return new Set([
+      ...Array.from(this.defaultSeededDeletableEmails),
+      ...configured,
+    ]);
+  }
+
+  private isSeededDeletableEmail(email: string): boolean {
+    return this.getSeededDeletableEmails().has(email.trim().toLowerCase());
+  }
+
   async hardDeleteSeededUser(
     targetUserId: string,
     actorId: string,
