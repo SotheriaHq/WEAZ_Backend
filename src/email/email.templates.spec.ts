@@ -1,6 +1,7 @@
 import { NotificationType } from '@prisma/client';
 import {
   accountReactivatedEmail,
+  automaticLoginLockoutEmail,
   adminEmailChangeOtpEmail,
   brandStaffInviteEmail,
   brandVerificationApprovedEmail,
@@ -10,6 +11,13 @@ import {
   passwordResetEmail,
 } from './email.templates';
 import { renderNotificationEmail } from 'src/notifications/email.policy';
+
+it('gives an automatically locked account a token-free Forgot password action', () => {
+  const notice = automaticLoginLockoutEmail('Shopper', 'ARu');
+  expect(notice.html).toMatch(/href="https?:\/\/[^"]+\/forgot-password"/);
+  expect(notice.text).toMatch(/Forgot password: https?:\/\/\S+\/forgot-password$/);
+  expect([notice.html, notice.text].join(' ')).not.toMatch(/48 hours|restore access immediately|[?&#]token=/i);
+});
 
 const joinedOutput = (value: {
   subject: string;
