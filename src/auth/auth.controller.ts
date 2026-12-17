@@ -71,6 +71,7 @@ import {
 import { StudioHandoffService } from './studio-handoff.service';
 import { ThrottleByClientAddress } from './decorator/throttle-by-client-address.decorator';
 import { VerifyEmailCodeDto } from './dto/verify-email-code.dto';
+import { ConfirmEmailVerificationDto } from './dto/confirm-email-verification.dto';
 import {
   ConfirmEmailLoginCodeDto,
   GoogleAuthDto,
@@ -628,6 +629,20 @@ export class AuthController {
     throw new BadRequestException(
       'Verification token is required. Use the verification link sent to your email.',
     );
+  }
+
+  @IsPublic()
+  @Post('verify-email/confirm')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Confirm email ownership without signing in' })
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async confirmEmailVerification(
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
+    body: ConfirmEmailVerificationDto,
+  ) {
+    const result = await this.authService.verifyEmailByToken(body.token);
+    return { verified: true, message: result.message };
   }
 
   @IsPublic()
