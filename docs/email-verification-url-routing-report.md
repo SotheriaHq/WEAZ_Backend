@@ -18,7 +18,7 @@ Local ignored file updated on this machine:
 Verification link generation:
 - `EmailVerificationHelperService.generateVerificationLink()` calls `resolveWebAppBaseUrl()`.
 - Signup and resend verification flows both call `generateVerificationLink()`.
-- The frontend verification route is `/verify-email`.
+- New emails use the shared HTTPS `/email/verify#token=…` route for web and native signup/resend. The legacy web route is still supported; the legacy API app bridge redirects to the new browser route without consuming the token. An Android build explicitly claims the exact HTTPS path. On unsupported devices or browsers, the same link opens Web. Both require explicit confirmation. Deploy the public POST endpoint and Web fallback, then verify the signed Android candidate association before enabling the new email URL. iOS stays on Web until AASA and TestFlight configuration are verified.
 
 Base URL precedence:
 1. `WEB_APP_URL`
@@ -60,7 +60,7 @@ WEB_APP_URL=http://localhost:3000
 Then restart the backend and resend the verification email. New links should open as:
 
 ```txt
-http://localhost:3000/verify-email?token=...
+http://localhost:3000/email/verify#token=...
 ```
 
 Mobile-device local:

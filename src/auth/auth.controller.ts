@@ -3,7 +3,6 @@ import { rememberTerminalCommand } from './access/command-response-boundary';
 import {
   BadRequestException,
   Controller,
-  Logger,
   Get,
   Post,
   Body,
@@ -37,6 +36,7 @@ import { Throttle } from '@nestjs/throttler';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import {
   buildAppLinkBridgeHtml,
+  buildEmailVerificationLink,
   resolveMobileAppBridgeBaseUrl,
 } from 'src/common/utils/auth-links';
 import {
@@ -84,8 +84,6 @@ import {
 @ApiBearerAuth()
 @Controller('auth')
 export class AuthController {
-  private readonly logger = new Logger(AuthController.name);
-
   constructor(
     private readonly authService: AuthService,
     private readonly tokenService: TokenService,
@@ -671,43 +669,25 @@ export class AuthController {
   async resendEmailVerification(
     @Req() req: Request & { user: { id: string } },
   ) {
-    const isMobileClient = String(req.headers['x-client-platform'] ?? '')
-      .toLowerCase()
-      .includes('mobile');
-    return this.authService.resendVerificationEmail(req.user.id, {
-      mobile: isMobileClient,
-      bridgeBaseUrl: isMobileClient ? this.resolveBridgeBaseUrl(req) : null,
-    });
+    return this.authService.resendVerificationEmail(req.user.id);
   }
 
+  // Existing mobile-origin messages link here. Requesting this URL, even from
+  // an email scanner, must not consume the token or launch the native app.
   @IsPublic()
   @Get('app-link/verify-email')
-  @ApiOperation({
-    summary: 'Open the verify-email deep link in the native app',
-  })
+  @ApiOperation({ summary: 'Redirect old email verification links to the browser' })
   @Throttle({ default: { limit: 30, ttl: 60000 } })
-  async openVerifyEmailInApp(
+  redirectLegacyEmailVerification(
     @Query('token') token: string,
     @Query('next') next: string,
     @Res() res: Response,
   ) {
-    const verificationToken = String(token ?? '').trim();
-    if (verificationToken) {
-      try {
-        await this.authService.verifyEmailByToken(verificationToken);
-      } catch (error) {
-        if (!(error instanceof BadRequestException)) {
-          this.logger.warn(
-            `Verify-email bridge could not record the confirmation: ${
-              error instanceof Error ? error.message : 'unknown error'
-            }`,
-          );
-        }
-      }
-    }
+    const safeToken = typeof token === 'string' ? token.trim() : '';
+    const safeNext = typeof next === 'string' ? next : undefined;
     res
-      .type('html')
-      .send(buildAppLinkBridgeHtml('verify-email', { token, next }));
+      .set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' })
+      .redirect(302, buildEmailVerificationLink(safeToken, safeNext));
   }
 
   @IsPublic()

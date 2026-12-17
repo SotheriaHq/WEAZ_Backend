@@ -50,127 +50,61 @@ describe('auth link builders', () => {
     expect(
       buildEmailVerificationLink('verify token/+', '/profile?tab=Account'),
     ).toBe(
-      'https://app.wiez.test/verify-email?token=verify%20token%2F%2B&next=%2Fprofile%3Ftab%3DAccount',
+      'https://app.wiez.test/email/verify#token=verify%20token%2F%2B&next=%2Fprofile%3Ftab%3DAccount',
     );
   });
 
   it('drops unsafe or empty email verification next paths', () => {
     expect(buildEmailVerificationLink('token', '')).toBe(
-      'https://app.wiez.test/verify-email?token=token',
+      'https://app.wiez.test/email/verify#token=token',
     );
     expect(buildEmailVerificationLink('token', '//evil.com')).toBe(
-      'https://app.wiez.test/verify-email?token=token',
+      'https://app.wiez.test/email/verify#token=token',
     );
     expect(buildEmailVerificationLink('token', 'https://evil.com/reset')).toBe(
-      'https://app.wiez.test/verify-email?token=token',
+      'https://app.wiez.test/email/verify#token=token',
     );
     expect(buildEmailVerificationLink('token', 'http://evil.com/reset')).toBe(
-      'https://app.wiez.test/verify-email?token=token',
+      'https://app.wiez.test/email/verify#token=token',
     );
   });
 
-  describe('mobile links must stay clickable in email clients', () => {
-    it('uses the https bridge when one is known', () => {
-      expect(
-        buildEmailVerificationLink('tok', null, {
-          mobile: true,
-          bridgeBaseUrl: 'https://api.wiez.test/',
-        }),
-      ).toBe('https://api.wiez.test/auth/app-link/verify-email?token=tok');
+  it('keeps browser email verification on the web host regardless of native link configuration', () => {
+    resetEnv({
+      MOBILE_APP_URL: 'https://links.wiez.test/',
+      APP_PUBLIC_URL: 'https://api.wiez.test/',
     });
-
-    it('falls back to the WEB link, never the custom scheme, with no bridge', () => {
-      const verify = buildEmailVerificationLink('tok', null, { mobile: true });
-      const reset = buildPasswordResetLink('tok', { mobile: true });
-
-      expect(verify).toBe('https://app.wiez.test/verify-email?token=tok');
-      expect(reset).toBe('https://app.wiez.test/reset-password?token=tok');
-      for (const link of [verify, reset]) {
-        expect(link.startsWith('http')).toBe(true);
-        expect(link).not.toContain('wiezmobile://');
-      }
-    });
-
-    it('still honours MOBILE_APP_URL when it is a real https universal link', () => {
-      resetEnv({ MOBILE_APP_URL: 'https://links.wiez.test/' });
-      expect(buildEmailVerificationLink('tok', null, { mobile: true })).toBe(
-        'https://links.wiez.test/verify-email?token=tok',
-      );
-    });
-
-    it('ignores a custom-scheme MOBILE_APP_URL', () => {
-      resetEnv({ MOBILE_APP_URL: 'wiezmobile://' });
-      expect(buildEmailVerificationLink('tok', null, { mobile: true })).toBe(
-        'https://app.wiez.test/verify-email?token=tok',
-      );
-    });
+    expect(buildEmailVerificationLink('tok')).toBe('https://app.wiez.test/email/verify#token=tok');
+    expect(buildPasswordResetLink('tok', { mobile: true })).toBe(
+      'https://links.wiez.test/reset-password?token=tok',
+    );
   });
 
-  describe('malformed base URLs never reach an href', () => {
-    it('ignores a bridge base that is not an absolute URL', () => {
-      const link = buildEmailVerificationLink('tok', null, {
+  describe('mobile password reset links', () => {
+    it('use the HTTPS bridge when known and otherwise keep the web fallback', () => {
+      expect(buildPasswordResetLink('tok', { mobile: true, bridgeBaseUrl: 'https://api.wiez.test/' }))
+        .toBe('https://api.wiez.test/auth/app-link/reset-password?token=tok');
+      resetEnv({ MOBILE_APP_URL: 'wiezmobile://' });
+      expect(buildPasswordResetLink('tok', { mobile: true }))
+        .toBe('https://app.wiez.test/reset-password?token=tok');
+    });
+
+    it('ignores a malformed bridge base carrying its own key', () => {
+      expect(buildPasswordResetLink('tok', {
         mobile: true,
-        bridgeBaseUrl: 'APP_PUBLIC_URL=http://10.0.0.1:3000',
-      });
-
-      expect(link).toBe('https://app.wiez.test/verify-email?token=tok');
-      expect(link.startsWith('https://')).toBe(true);
-    });
-
-    it('ignores a quoted bridge base carrying its own key', () => {
-      expect(
-        buildPasswordResetLink('tok', {
-          mobile: true,
-          bridgeBaseUrl: '"APP_PUBLIC_URL=https://api.wiez.test"',
-        }),
-      ).toBe('https://app.wiez.test/reset-password?token=tok');
-    });
-
-    it('still uses a well-formed bridge base', () => {
-      expect(
-        buildEmailVerificationLink('tok', null, {
-          mobile: true,
-          bridgeBaseUrl: '  https://api.wiez.test/  ',
-        }),
-      ).toBe('https://api.wiez.test/auth/app-link/verify-email?token=tok');
+        bridgeBaseUrl: '"APP_PUBLIC_URL=https://api.wiez.test"',
+      })).toBe('https://app.wiez.test/reset-password?token=tok');
     });
 
     it('rejects a WEB_APP_URL that carries its own key', () => {
       resetEnv({ WEB_APP_URL: 'WEB_APP_URL=https://app.wiez.test' });
       expect(buildEmailVerificationLink('tok')).toBe(
-        'http://localhost:3000/verify-email?token=tok',
+        'http://localhost:3000/email/verify#token=tok',
       );
     });
   });
 
   describe('open-in-app bridge page', () => {
-    it('renders no custom-scheme anchor at all', () => {
-      const html = buildAppLinkBridgeHtml('verify-email', {
-        token: 'tok',
-        next: '/catalog',
-      });
-
-      const hrefs = [...html.matchAll(/href="([^"]+)"/g)].map(
-        (match) => match[1],
-      );
-      expect(hrefs.length).toBeGreaterThan(0);
-      for (const href of hrefs) {
-        expect(href.startsWith('https://')).toBe(true);
-      }
-    });
-
-    it('makes the primary button complete the action on the web', () => {
-      const html = buildAppLinkBridgeHtml('verify-email', {
-        token: 'tok',
-        next: '/catalog',
-      });
-
-      expect(html).toContain(
-        'href="https://app.wiez.test/verify-email?token=tok&amp;next=%2Fcatalog"',
-      );
-      expect(html).toContain('Confirm my email');
-    });
-
     it('hands off to the app through script, with an Android intent URL', () => {
       const html = buildAppLinkBridgeHtml('reset-password', { token: 'tok' });
 
