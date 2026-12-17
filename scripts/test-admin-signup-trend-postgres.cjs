@@ -2,7 +2,7 @@ require('ts-node/register/transpile-only');
 require('tsconfig-paths/register');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const { Client } = require('pg');
 const { PrismaPg } = require('@prisma/adapter-pg');
@@ -26,22 +26,30 @@ async function main() {
     await management.query('CREATE DATABASE "' + db + '"');
     created = true;
     url.pathname = '/' + db;
+    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
+      env: { ...process.env, DATABASE_URL: url.href, THREADLY_PRISMA_SKIP_SEED: 'true' },
+      stdio: 'inherit',
+    });
     sql = new Client({ connectionString: url.href });
     await sql.connect();
-    await sql.query(`
-      CREATE TYPE "Role" AS ENUM ('SuperAdmin', 'Admin', 'User');
-      CREATE TABLE "User" ("id" bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        "role" "Role" NOT NULL, "createdAt" timestamp(3) NOT NULL);
-      INSERT INTO "User" ("role", "createdAt")
-      SELECT 'User', date_trunc('day', now() AT TIME ZONE 'UTC') - interval '90 days'
-        + (n % 88) * interval '1 day' + (n % 86400) * interval '1 second'
-      FROM generate_series(1, 500000) AS g(n);
-      INSERT INTO "User" ("role", "createdAt")
-      SELECT role::"Role", date_trunc('day', now() AT TIME ZONE 'UTC') + day_offset
-      FROM (VALUES ('Admin', interval '-30 days'), ('SuperAdmin', interval '-29 days'),
-        ('User', interval '-30 days -1 millisecond'), ('User', interval '0 days')) AS fixture(role, day_offset);
+    const column = await sql.query(`
+      SELECT data_type, datetime_precision FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'User' AND column_name = 'createdAt'
     `);
-    await sql.query(fs.readFileSync('prisma/migrations/20261229120000_admin_signup_trend_snapshot/migration.sql', 'utf8'));
+    assert.deepEqual(column.rows, [{ data_type: 'timestamp without time zone', datetime_precision: 3 }]);
+    console.log('Migrated User.createdAt is timestamp(3) without time zone');
+    await sql.query(`
+      INSERT INTO "User" ("_id", "username", "email", "role", "createdAt", "updatedAt")
+      SELECT gen_random_uuid(), 'qa_trend_' || n, 'qa_trend_' || n || '@example.invalid',
+        'User', date_trunc('day', now() AT TIME ZONE 'UTC') - interval '90 days'
+        + (n % 88) * interval '1 day' + (n % 86400) * interval '1 second', now()
+      FROM generate_series(1, 500000) AS g(n);
+      INSERT INTO "User" ("_id", "username", "email", "role", "createdAt", "updatedAt")
+      SELECT gen_random_uuid(), 'qa_bounds_' || key, 'qa_bounds_' || key || '@example.invalid',
+        role::"Role", date_trunc('day', now() AT TIME ZONE 'UTC') + day_offset, now()
+      FROM (VALUES (1, 'Admin', interval '-30 days'), (2, 'SuperAdmin', interval '-29 days'),
+        (3, 'User', interval '-30 days -1 millisecond'), (4, 'User', interval '0 days')) AS fixture(key, role, day_offset);
+    `);
     prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url.href }) });
     const service = new AdminSignupTrendService(prisma);
     const controller = new AdminDashboardController(undefined, service);
@@ -71,9 +79,11 @@ async function main() {
     assert.equal(raw.points.at(-1).count, 0);
     for (const point of raw.points) assert.equal(point.count, counts.get(point.date) ?? 0);
     process.env.ADMIN_SIGNUP_TREND_ROLLUP = 'true';
+    process.env.APP_ENV = 'sit';
     assert.equal((await endpoint()).source, 'raw');
     const refreshStart = performance.now();
-    await service.refresh();
+    await Promise.all([service.refresh(), service.refresh()]);
+    assert.equal((await sql.query('SELECT count(*)::int AS n FROM "AdminSignupTrendSnapshot"')).rows[0].n, 1);
     const refreshMs = performance.now() - refreshStart;
     const rolled = await endpoint();
     assert.equal(rolled.source, 'rollup');
@@ -81,9 +91,23 @@ async function main() {
     await service.refresh();
     assert.equal((await endpoint()).asOf, rolled.asOf);
     const rollupMs = await measure();
+    process.env.APP_ENV = 'production';
+    assert.equal((await endpoint()).source, 'raw');
+    process.env.APP_ENV = 'sit';
+    await sql.query(`UPDATE "AdminSignupTrendSnapshot" SET "endDateExclusive" =
+      to_char("endDateExclusive"::date - 1, 'YYYY-MM-DD')`);
+    assert.deepEqual((await endpoint()).points, raw.points);
+    assert.equal((await endpoint()).source, 'raw');
+    await service.refresh();
+    assert.equal((await endpoint()).source, 'rollup');
+    await sql.query(`UPDATE "AdminSignupTrendSnapshot"
+      SET counts = jsonb_set(counts, '{0,date}', '"not-a-date"')`);
+    assert.deepEqual((await endpoint()).points, raw.points);
+    assert.equal((await endpoint()).source, 'raw');
+
     await sql.query(`
       UPDATE "AdminSignupTrendSnapshot" SET "asOf" = statement_timestamp() - interval '21 minutes';
-      UPDATE "User" SET "role" = 'User' WHERE "role" = 'SuperAdmin';
+      UPDATE "User" SET "role" = 'User' WHERE "username" = 'qa_bounds_2';
     `);
     const corrected = await endpoint();
     assert.equal(corrected.source, 'raw');

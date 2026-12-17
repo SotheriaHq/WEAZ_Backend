@@ -35,7 +35,8 @@ export class AdminSignupTrendService {
   constructor(private readonly prisma: PrismaService) {}
 
   private get enabled() {
-    return process.env.ADMIN_SIGNUP_TREND_ROLLUP === 'true';
+    return process.env.APP_ENV?.trim().toLowerCase() === 'sit' &&
+      process.env.ADMIN_SIGNUP_TREND_ROLLUP === 'true';
   }
 
   async getTrend() {
