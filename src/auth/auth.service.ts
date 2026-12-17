@@ -76,6 +76,7 @@ import {
   buildEmailChangeConfirmationLink,
   buildPasswordResetLink,
 } from 'src/common/utils/auth-links';
+import { diagnosticReference } from 'src/common/errors/diagnostic-reference';
 import { maskEmailForLog } from 'src/common/utils/sensitive-log';
 import {
   GoogleTokenVerifierService,
@@ -94,7 +95,6 @@ import {
   EMAIL_LINK_TTL_MS,
   digestEmailToken,
   emailTokenExpired,
-  storedEmailTokenMatches,
 } from './email-link-policy';
 
 const PASSWORD_RESET_TOKEN_TTL_MS = EMAIL_LINK_TTL_MS;
@@ -540,14 +540,9 @@ export class AuthService {
     signupDto.email = normalizedEmail;
 
     try {
-      const existingUser = await this.prisma.user
-        .findUnique({
-          where: { email: normalizedEmail },
-        })
-        .catch((dbError) => {
-          this.logger.error('Database error checking existing user:', dbError);
-          throw new BadRequestException('Database connection error');
-        });
+      const existingUser = await this.prisma.user.findUnique({
+        where: { email: normalizedEmail },
+      });
 
       if (existingUser) {
         throw new ConflictException({
@@ -582,22 +577,9 @@ export class AuthService {
         this.legalService.getRequiredSignupDocuments(),
       );
 
-      let username: string;
-      try {
-        if (signupDto.type === UserType.BRAND && signupDto.brandFullName) {
-          username = await this.userHelperService.generateUsernameFromBrand(
-            signupDto.brandFullName,
-          );
-        } else {
-          username = await this.userHelperService.generateUniqueUsername(
-            signupDto.firstName,
-            signupDto.lastName,
-          );
-        }
-      } catch (usernameError) {
-        this.logger.error('Username generation failed:', usernameError);
-        throw new BadRequestException('Failed to generate username');
-      }
+      const username = signupDto.type === UserType.BRAND && signupDto.brandFullName
+        ? await this.userHelperService.generateUsernameFromBrand(signupDto.brandFullName)
+        : await this.userHelperService.generateUniqueUsername(signupDto.firstName, signupDto.lastName);
 
       validatePasswordPolicy(
         signupDto.password,
@@ -610,29 +592,10 @@ export class AuthService {
         }),
       );
 
-      let industriNumber: string | null = null;
-      if (signupDto.type === UserType.BRAND) {
-        try {
-          industriNumber =
-            await this.userHelperService.generateIndustriNumber();
-        } catch (industriError) {
-          this.logger.error(
-            'Industri number generation failed:',
-            industriError,
-          );
-          throw new BadRequestException('Failed to generate industri number');
-        }
-      }
-
-      let hashedPassword: string;
-      try {
-        hashedPassword = await this.passwordService.hashPassword(
-          signupDto.password,
-        );
-      } catch (hashError) {
-        this.logger.error('Password hashing failed:', hashError);
-        throw new BadRequestException('Password processing failed');
-      }
+      const industriNumber = signupDto.type === UserType.BRAND
+        ? await this.userHelperService.generateIndustriNumber()
+        : null;
+      const hashedPassword = await this.passwordService.hashPassword(signupDto.password);
 
       const verification = this.emailVerificationHelper.issueVerificationToken();
       const verificationToken = verification.token;
@@ -711,18 +674,10 @@ export class AuthService {
           }
 
           return createdUser;
-        })
-        .catch((dbError) => {
-          this.logger.error('Database error creating user:', dbError);
-
-          if (dbError.code === 'P2002') {
-            throw new BadRequestException('Email or CAC number already exists');
-          }
-          throw new BadRequestException('Failed to create user account');
         });
 
       if (!user) {
-        throw new BadRequestException('Failed to create user account');
+        throw new Error('Signup transaction did not produce a user');
       }
 
       const postVerificationNextPath = this.resolvePostVerificationNextPath(
@@ -775,10 +730,11 @@ export class AuthService {
         );
         accessToken = tokenResult.accessToken;
         refreshToken = tokenResult.refreshToken;
-      } catch (tokenError) {
-        this.logger.error('Token generation failed:', tokenError);
+      } catch {
+        const reference = diagnosticReference(req) ?? uuidv4();
+        this.logger.error(`Signup session could not be started [${reference}]`);
         throw new BadRequestException(
-          'Account created but failed to generate login session. Please log in manually.',
+          'Your account was created. Please sign in to continue.',
         );
       }
 
@@ -829,28 +785,44 @@ export class AuthService {
         },
       };
     } catch (error) {
-      this.logger.error('Signup error:', error.message, error.stack);
+      if (error?.code === 'P2002') {
+        throw new ConflictException({
+          code: 'SIGNUP_CONFLICT',
+          message: 'An account or business already uses these details.',
+        });
+      }
+      if (error instanceof HttpException && error.getStatus() < 500) {
+        this.telegramEvents?.record(
+          signupFailed({
+            error,
+            email: normalizedEmail,
+            accountType: signupDto.type ?? 'REGULAR',
+            method: 'Email & password',
+            req,
+          }),
+        );
+        throw error;
+      }
+
+      const reference = diagnosticReference(req) ?? uuidv4();
+      const errorCode = typeof error?.code === 'string' && /^P[0-9]{4}$/.test(error.code)
+        ? error.code
+        : 'UNEXPECTED';
+      this.logger.error(`Signup failed [${reference}] (${errorCode})`);
+      const safeError = new ServiceUnavailableException({
+        code: 'SIGNUP_UNAVAILABLE',
+        message: 'We could not create your account right now. Please try again.',
+        reference,
+      });
       this.telegramEvents?.record(
         signupFailed({
-          error,
-          email: normalizedEmail,
+          error: safeError,
           accountType: signupDto.type ?? 'REGULAR',
           method: 'Email & password',
           req,
         }),
       );
-      if (error.code === 'P2002') {
-        throw new ConflictException({
-          code: 'EMAIL_ALREADY_EXISTS',
-          message:
-            'Email already exists. Log in with the same email to access your ARU.',
-        });
-      }
-      if (error instanceof HttpException) {
-        throw error;
-      }
-
-      throw new BadRequestException(`Failed to create user: ${error.message}`);
+      throw safeError;
     }
   }
 
@@ -1007,63 +979,23 @@ export class AuthService {
           return existingIdentity.user;
         }
 
-        const existingUser = await tx.user.findUnique({
-          where: { email: identity.email },
-          select: authUserSelect,
-        });
-
-        if (existingUser) {
-          if (intent === 'SIGNUP') {
-            throw new ConflictException({
-              code: 'EMAIL_ALREADY_EXISTS',
-              message:
-                'Email already exists. Log in with the same email to access your ARU.',
-            });
-          }
-
-          if (existingUser.status !== UserStatus.ACTIVE) {
-            throw new UnauthorizedException(
-              'User account is suspended or deactivated',
-            );
-          }
-
-          assertGoogleAccountTypeAllowed(existingUser);
-
-          await tx.authIdentity.create({
-            data: {
-              userId: existingUser.id,
-              provider: AuthProvider.GOOGLE,
-              providerSubject: identity.providerSubject,
-              email: identity.email,
-              emailVerified: identity.emailVerified,
-            },
+        if (intent === 'LOGIN') {
+          throw new UnauthorizedException({
+            code: 'GOOGLE_LINK_REQUIRED',
+            message:
+              'Google sign-in is not connected. Sign in with your existing method first, or start from Sign up to create an account.',
           });
-
-          if (!existingUser.isEmailVerified) {
-            await lockSecurityAccount(tx, existingUser.id);
-            await tx.refreshToken.deleteMany({
-              where: { userId: existingUser.id },
-            });
-            return tx.user.update({
-              where: { id: existingUser.id },
-              data: {
-                password: null,
-                passwordCredentialStatus: PasswordCredentialStatus.NOT_SET,
-                mustResetPassword: false,
-                authVersion: { increment: 1 },
-              },
-              select: authUserSelect,
-            });
-          }
-
-          return existingUser;
         }
 
-        if (intent === 'LOGIN') {
-          throw new NotFoundException({
-            code: 'GOOGLE_NO_ACCOUNT',
+        const existingUser = await tx.user.findUnique({
+          where: { email: identity.email },
+          select: { id: true },
+        });
+        if (existingUser) {
+          throw new ConflictException({
+            code: 'EMAIL_ALREADY_EXISTS',
             message:
-              "We couldn't find an account for this Google email yet. Let's create one — please continue on the sign-up page.",
+              'Email already exists. Log in with the same email to access your ARU.',
           });
         }
 
@@ -1733,76 +1665,47 @@ export class AuthService {
     };
   }
 
-  async linkGoogle(userId: string, idToken: string) {
+  async linkGoogle(userId: string, authVersion: number, idToken: string) {
     const identity = await this.googleTokenVerifier.verifyIdToken(idToken);
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        email: true,
-        status: true,
-      },
-    });
-    if (!user) {
-      throw new UnauthorizedException('User not found');
-    }
-    if (user.status !== UserStatus.ACTIVE) {
-      throw new UnauthorizedException(
-        'User account is suspended or deactivated',
-      );
-    }
-    if (user.email.trim().toLowerCase() !== identity.email) {
-      throw new BadRequestException(
-        `Google account email must match your ${PRODUCT_NAME} email`,
-      );
-    }
+    return withSecurityTransaction(this.prisma, async (tx) => {
+      await lockSecurityAccount(tx, userId);
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: { id: true, email: true, status: true, authVersion: true, isEmailVerified: true },
+      });
 
-    const existing = await this.prisma.authIdentity.findUnique({
-      where: {
+      if (!user || user.status !== UserStatus.ACTIVE || user.authVersion !== authVersion) {
+        throw new UnauthorizedException('Sign in again to connect Google sign-in.');
+      }
+      if (!user.isEmailVerified || user.email.trim().toLowerCase() !== identity.email) {
+        throw new BadRequestException(
+          `Confirm your ${PRODUCT_NAME} email before linking a Google account with the matching address.`,
+        );
+      }
+
+      const key = {
         provider_providerSubject: {
           provider: AuthProvider.GOOGLE,
           providerSubject: identity.providerSubject,
         },
-      },
-      select: { userId: true },
-    });
-
-    if (existing) {
-      if (existing.userId === user.id) {
-        return { message: 'Google sign-in is already linked.' };
-      }
-      throw new BadRequestException('Google sign-in is already linked.');
-    }
-
-    const { count: linked } = await withSecurityWrite(this.prisma, async (tx) => tx.authIdentity.createMany({
-      data: [
-        {
-          userId: user.id,
+      };
+      await tx.authIdentity.createMany({
+        data: [{
+          userId,
           provider: AuthProvider.GOOGLE,
           providerSubject: identity.providerSubject,
           email: identity.email,
           emailVerified: identity.emailVerified,
-        },
-      ],
-      skipDuplicates: true,
-    }));
-    if (linked === 0) {
-      const winner = await this.prisma.authIdentity.findUnique({
-        where: {
-          provider_providerSubject: {
-            provider: AuthProvider.GOOGLE,
-            providerSubject: identity.providerSubject,
-          },
-        },
-        select: { userId: true },
+        }],
+        skipDuplicates: true,
       });
-      if (winner?.userId !== user.id) {
-        throw new BadRequestException('Google sign-in is already linked.');
-      }
-      return { message: 'Google sign-in is already linked.' };
-    }
 
-    return { message: 'Google sign-in linked.' };
+      const linked = await tx.authIdentity.findUnique({ where: key, select: { userId: true } });
+      if (linked?.userId !== userId) {
+        throw new BadRequestException('Google sign-in could not be linked.');
+      }
+      return { message: 'Google sign-in linked.' };
+    });
   }
 
   async getTrustedDevices(userId: string) {
@@ -2441,39 +2344,61 @@ export class AuthService {
   }
 
   async verifyEmailByToken(token: string) {
-    const verificationToken = typeof token === 'string' ? token.trim() : '';
-    if (!verificationToken) {
-      throw new BadRequestException('Verification token is required');
-    }
-
-    const user = await this.prisma.user.findUnique({
-      where: { emailVerificationCode: digestEmailToken(verificationToken) },
-    });
-    if (!user) {
+    const proof = typeof token === 'string' ? token.trim() : '';
+    if (!/^[0-9a-f]{59}$/.test(proof)) {
       throw new BadRequestException('Invalid or expired verification link');
     }
-    if (user.isEmailVerified) {
-      return { message: 'Email already verified' };
+    return this.confirmCurrentEmailProof(proof);
+  }
+
+  private async confirmCurrentEmailProof(token: string, email?: string) {
+    const digest = digestEmailToken(token);
+    const invalid = () => new BadRequestException(
+      email ? 'Invalid verification code' : 'Invalid or expired verification link',
+    );
+    const user = await this.prisma.user.findUnique({
+      where: { emailVerificationCode: digest },
+      select: { id: true, email: true, status: true, authVersion: true, isEmailVerified: true },
+    });
+    if (!user || user.status !== UserStatus.ACTIVE || (email && user.email !== email)) {
+      throw invalid();
     }
-    if (emailTokenExpired(verificationToken)) {
+    if (emailTokenExpired(token)) {
       throw new BadRequestException(
-        'This verification link has expired. Open ARU and request a new one.',
+        email
+          ? 'This verification code has expired. Request a new one.'
+          : 'This verification link has expired. Open ARU and request a new one.',
       );
     }
+    if (user.isEmailVerified) return { message: 'Email already verified' };
 
-    await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
-      where: { id: user.id },
-      data: { isEmailVerified: true },
-    }));
-
-    try {
-      await this.notifications.create(user.id, NotificationType.SIGNUP, {
-        payload: { action: 'EMAIL_VERIFIED', targetUrl: '/' },
+    const currentProof = {
+      id: user.id,
+      email: user.email,
+      status: UserStatus.ACTIVE,
+      authVersion: user.authVersion,
+      emailVerificationCode: digest,
+    };
+    const applied = await withSecurityWrite(this.prisma, async (tx) => {
+      if (emailTokenExpired(token)) throw invalid();
+      return tx.user.updateMany({
+        where: { ...currentProof, isEmailVerified: false },
+        data: { isEmailVerified: true, ...(email ? { emailVerificationCode: null } : {}) },
       });
-    } catch {
-      // best-effort notification
+    });
+    if (applied.count !== 1) {
+      if (!email && !emailTokenExpired(token) && await this.prisma.user.findFirst({
+        where: { ...currentProof, isEmailVerified: true },
+        select: { id: true },
+      })) {
+        return { message: 'Email already verified' };
+      }
+      throw invalid();
     }
 
+    await this.notifications.create(user.id, NotificationType.SIGNUP, {
+      payload: { action: 'EMAIL_VERIFIED', targetUrl: '/' },
+    }).catch(() => undefined);
     return { message: 'Email verified successfully' };
   }
 
@@ -2485,11 +2410,14 @@ export class AuthService {
         email: true,
         type: true,
         isEmailVerified: true,
+        status: true,
+        authVersion: true,
+        emailVerificationCode: true,
       },
     });
 
-    if (!user) {
-      throw new UnauthorizedException('User not found');
+    if (!user || user.status !== UserStatus.ACTIVE) {
+      throw new UnauthorizedException('Sign in again to request a verification link');
     }
 
     if (user.isEmailVerified) {
@@ -2498,10 +2426,20 @@ export class AuthService {
 
     const verification = this.emailVerificationHelper.issueVerificationToken();
     const verificationToken = verification.token;
-    await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
-      where: { id: user.id },
+    const updated = await withSecurityWrite(this.prisma, async (tx) => tx.user.updateMany({
+      where: {
+        id: user.id,
+        email: user.email,
+        status: UserStatus.ACTIVE,
+        authVersion: user.authVersion,
+        isEmailVerified: false,
+        emailVerificationCode: user.emailVerificationCode,
+      },
       data: { emailVerificationCode: verification.stored },
     }));
+    if (updated.count !== 1) {
+      throw new ConflictException('Verification changed. Refresh and try again.');
+    }
 
     const verificationLink =
       this.emailVerificationHelper.generateVerificationLink(
@@ -2558,70 +2496,13 @@ export class AuthService {
     };
   }
 
-  async verifyEmailByLink(userId: string, code: string) {
-    this.assertVerificationCode(code);
-    if (typeof userId !== 'string' || !userId.trim()) {
-      throw new BadRequestException('Invalid verification code');
-    }
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) throw new BadRequestException('User not found');
-    if (user.isEmailVerified) return { message: 'Email already verified' };
-    this.assertLiveVerificationCode(user.emailVerificationCode, code);
-    await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
-      where: { id: userId },
-      data: { isEmailVerified: true, emailVerificationCode: null },
-    }));
-    try {
-      await this.notifications.create(userId, NotificationType.SIGNUP, {
-        payload: { action: 'EMAIL_VERIFIED', targetUrl: '/' },
-      });
-    } catch {}
-    return { message: 'Email verified successfully' };
-  }
-
   async verifyEmailByCode(email: string, code: string) {
     this.assertVerificationCode(code);
-    if (typeof email !== 'string' || !email.trim()) {
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!normalizedEmail || !/^[0-9a-f]{59}$/.test(code)) {
       throw new BadRequestException('Invalid verification code');
     }
-    const normalizedEmail = email.trim().toLowerCase();
-    const user = await this.prisma.user.findUnique({
-      where: { email: normalizedEmail },
-    });
-    if (!user) throw new BadRequestException('Invalid verification code');
-    if (user.isEmailVerified) {
-      if (storedEmailTokenMatches(user.emailVerificationCode, code)) {
-        return { message: 'Email already verified' };
-      }
-      throw new BadRequestException('Invalid verification code');
-    }
-    this.assertLiveVerificationCode(user.emailVerificationCode, code);
-    await withSecurityWrite(this.prisma, async (tx) =>
-      tx.user.update({
-        where: { id: user.id },
-        data: { isEmailVerified: true, emailVerificationCode: null },
-      }),
-    );
-    try {
-      await this.notifications.create(user.id, NotificationType.SIGNUP, {
-        payload: { action: 'EMAIL_VERIFIED', targetUrl: '/' },
-      });
-    } catch {}
-    return { message: 'Email verified successfully' };
-  }
-
-  private assertLiveVerificationCode(
-    stored: string | null | undefined,
-    code: string,
-  ): void {
-    if (!storedEmailTokenMatches(stored, code)) {
-      throw new BadRequestException('Invalid verification code');
-    }
-    if (emailTokenExpired(code)) {
-      throw new BadRequestException(
-        'This verification code has expired. Request a new one.',
-      );
-    }
+    return this.confirmCurrentEmailProof(code, normalizedEmail);
   }
 
   private assertVerificationCode(code: unknown): asserts code is string {
@@ -2995,6 +2876,7 @@ export class AuthService {
             pendingEmail: null,
             pendingEmailTokenHash: null,
             pendingEmailExpiresAt: null,
+            emailVerificationCode: null,
             isEmailVerified: true,
           },
         } as any),

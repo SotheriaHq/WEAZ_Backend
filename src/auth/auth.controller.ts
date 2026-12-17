@@ -237,10 +237,10 @@ export class AuthController {
   @ApiOperation({ summary: 'Link Google sign-in to the authenticated account' })
   @Throttle({ default: { limit: 4, ttl: 900000 } })
   async linkGoogle(
-    @Req() req: Request & { user: { id: string } },
+    @Req() req: Request & { user: { id: string; authVersion: number } },
     @Body(ValidationPipe) body: GoogleAuthDto,
   ) {
-    return this.authService.linkGoogle(req.user.id, body.idToken);
+    return this.authService.linkGoogle(req.user.id, req.user.authVersion, body.idToken);
   }
 
   @IsPublic()
@@ -606,27 +606,30 @@ export class AuthController {
 
   @IsPublic()
   @Get('verify-email')
-  @ApiOperation({ summary: 'Verify email by link' })
+  @ApiOperation({ summary: 'Redirect supported legacy browser links without confirming email' })
   @ApiQuery({ name: 'token', required: false })
-  @ApiQuery({ name: 'userId', required: false })
-  @ApiQuery({ name: 'code', required: false })
   @Throttle({ default: { limit: 30, ttl: 60000 } })
-  async verifyEmailByLink(
-    @Query('token') token?: string,
-    @Query('userId') userId?: string,
-    @Query('code') code?: string,
+  redirectLegacyVerificationGet(
+    @Query('token') token: string | undefined,
+    @Req() req: Request,
+    @Res() res: Response,
   ) {
-    if (token) {
-      return this.authService.verifyEmailByToken(token);
-    }
-
-    if (userId && code) {
-      return this.authService.verifyEmailByLink(userId, code);
-    }
-
-    throw new BadRequestException(
-      'Verification token is required. Use the verification link sent to your email.',
+    res.set({
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      Vary: 'Accept',
+    });
+    const candidate = typeof token === 'string' ? token.trim() : '';
+    const isBrowserNavigation = req.headers.accept?.split(',').some(
+      (type) => type.trim().split(';', 1)[0]?.toLowerCase() === 'text/html',
     );
+    if (!isBrowserNavigation || !/^[0-9a-f]{59}$/.test(candidate)) {
+      throw new BadRequestException(
+        'Open the verification link from your email in a browser or request a new one.',
+      );
+    }
+
+    return res.redirect(302, buildEmailVerificationLink(candidate));
   }
 
   @IsPublic()
