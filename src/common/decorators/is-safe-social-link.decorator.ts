@@ -1,11 +1,15 @@
-import { Matches } from 'class-validator';
+import { ValidateBy } from 'class-validator';
+import { parseBrandOutboundLink, type BrandLinkPlatform } from '../utils/brand-outbound-link';
 
-export const SAFE_SOCIAL_LINK_PATTERN =
-  // eslint-disable-next-line no-control-regex
-  /^(?:https?:\/\/[^\s\x00-\x1f\x7f<>"'`\\]+|(?![a-z][a-z0-9+.-]*:)[^\s\x00-\x1f\x7f<>"'`\\]+)$/i;
-
-export function IsSafeSocialLink(label: string): PropertyDecorator {
-  return Matches(SAFE_SOCIAL_LINK_PATTERN, {
-    message: `${label} must be a handle, a domain or an http(s) link`,
+export function IsSafeSocialLink(platform: BrandLinkPlatform): PropertyDecorator {
+  return ValidateBy({
+    name: 'isSafeSocialLink',
+    validator: {
+      validate: (value: unknown) => typeof value === 'string' &&
+        (value.trim().length === 0 || parseBrandOutboundLink(platform, value) !== null),
+      defaultMessage: () => platform === 'website'
+        ? 'Website must be a domain or an HTTPS link'
+        : 'Use a handle or an HTTPS link to the selected social platform',
+    },
   });
 }

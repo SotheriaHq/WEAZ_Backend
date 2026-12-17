@@ -14,10 +14,33 @@ export function foldNameForReservedCheck(value: string): string {
     .replace(/[^a-z0-9]/g, '');
 }
 
+// Narrow supplement to the existing reserved-name policy: Greek and Cyrillic
+// letter lookalikes with ASCII skeletons in Unicode TR39 confusables data.
+// Other scripts are not restricted; unmapped letters keep their identity.
+// https://www.unicode.org/Public/18.0.0/security/confusables.txt
+const PROTECTED_NAME_LOOKALIKES = new Map(
+  Object.entries({
+    a: 'αаΑА', ae: 'ӕӔ', b: 'ЬΒВ', bl: 'Ы', c: 'сС', d: 'ԁ',
+    e: 'еҽΕЕ', f: 'Ϝ', g: 'Ԍ', h: 'һҺΗН', i: 'ιі', j: 'ϳјͿЈ',
+    k: 'ΚК', l: 'ΙІӏӀ', lo: 'Ю', m: 'ΜϺМ', n: 'Ν', o: 'οσϭоΟО',
+    oy: 'ѹѸ', p: 'ρϸрΡР', q: 'ԛԚ', r: 'г', s: 'ѕЅ', t: 'ΤТ',
+    u: 'υ', v: 'νѵѴ', w: 'ѡшԝԜ', x: 'хΧХ', y: 'γуүΥУҮ', z: 'Ζ',
+    2: 'Ϩ', 3: 'ЗӠ', 6: 'Ϭб',
+  }).flatMap(([folded, letters]) => Array.from(letters, (letter) => [letter, folded] as const)),
+);
+
+function foldProtectedNameLookalikes(value: string): string {
+  return Array.from(value.normalize('NFKD').replace(/\p{M}/gu, ''), (character) =>
+    PROTECTED_NAME_LOOKALIKES.get(character) ??
+    (/[\p{L}\p{N}]/u.test(character) ? character.toLowerCase() : ''),
+  ).join('');
+}
+
 export function isReservedName(value: unknown): boolean {
   if (typeof value !== 'string') return false;
   const folded = foldNameForReservedCheck(value);
-  return folded.length > 0 && RESERVED_NAME_PATTERN.test(folded);
+  return RESERVED_NAME_PATTERN.test(folded) ||
+    RESERVED_NAME_PATTERN.test(foldProtectedNameLookalikes(value));
 }
 
 export function IsNotReservedName(

@@ -131,9 +131,19 @@ describe('CYCLE-G-G10-02 brand social links accept only handles, domains and htt
     expect(storeErrors(field, value)).not.toHaveLength(0);
   });
 
-  it('brand profile accepts http(s) and rejects other schemes', () => {
+  it('requires matching social hosts on both write paths', () => {
+    for (const errors of [storeErrors, brandErrors]) {
+      expect(errors('socialInstagram', 'https://www.instagram.com/maker')).toHaveLength(0);
+      expect(errors('socialInstagram', 'https://example.org/maker')).not.toHaveLength(0);
+      expect(errors('socialInstagram', 'http://instagram.com/maker')).not.toHaveLength(0);
+      expect(errors('socialTwitter', 'https://x.com/maker')).toHaveLength(0);
+    }
+  });
+
+  it('brand profile accepts HTTPS and rejects other schemes', () => {
     expect(brandErrors('socialWebsite', 'https://aru.com')).toHaveLength(0);
     expect(brandErrors('socialWebsite', 'aru.com')).toHaveLength(0);
+    expect(brandErrors('socialWebsite', 'http://aru.com')).not.toHaveLength(0);
     expect(brandErrors('socialWebsite', 'ftp://aru.com')).not.toHaveLength(0);
     expect(brandErrors('socialWebsite', 'javascript:alert(1)')).not.toHaveLength(0);
   });

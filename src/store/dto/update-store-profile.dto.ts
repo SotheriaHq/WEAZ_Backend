@@ -35,19 +35,19 @@ export class UpdateStoreProfileDto {
   @IsOptional()
   @IsString()
   @MaxLength(60)
-  @IsSafeSocialLink('Instagram')
+  @IsSafeSocialLink('instagram')
   socialInstagram?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(60)
-  @IsSafeSocialLink('Facebook')
+  @IsSafeSocialLink('facebook')
   socialFacebook?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(60)
-  @IsSafeSocialLink('Twitter')
+  @IsSafeSocialLink('twitter')
   socialTwitter?: string;
 
   @IsOptional()
@@ -59,6 +59,6 @@ export class UpdateStoreProfileDto {
   @IsOptional()
   @IsString()
   @MaxLength(200)
-  @IsSafeSocialLink('Website')
+  @IsSafeSocialLink('website')
   socialWebsite?: string;
 }
