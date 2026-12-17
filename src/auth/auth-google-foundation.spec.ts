@@ -16,6 +16,7 @@ import {
 } from '@prisma/client';
 
 import { AuthService } from './auth.service';
+import { classifyAdaptiveAction } from './access/adaptive-action-policy';
 
 describe('AuthService Google auth foundation', () => {
   let service: AuthService;
@@ -82,6 +83,7 @@ describe('AuthService Google auth foundation', () => {
       authIdentity: {
         findUnique: jest.fn(),
         create: jest.fn(),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
         update: jest.fn(),
       },
       emailLoginCode: {
@@ -263,64 +265,63 @@ describe('AuthService Google auth foundation', () => {
     expect(mockTokenService.generateTokens).toHaveBeenCalled();
   });
 
-  it('links Google to an existing active password user by verified matching email', async () => {
-    mockPrisma.authIdentity.findUnique.mockResolvedValue(null);
-    mockPrisma.user.findUnique.mockResolvedValue(baseAuthUser);
+  it.each([true, false])(
+    'does not bind a new Google identity or issue tokens solely from matching email (verified=%s)',
+    async (isEmailVerified) => {
+      mockPrisma.authIdentity.findUnique.mockResolvedValue(null);
+      mockPrisma.user.findUnique.mockResolvedValue({ ...baseAuthUser, isEmailVerified });
 
-    await service.googleAuth({ idToken: 'id-token' }, {} as any, {} as any);
+      await expect(service.googleAuth({ idToken: 'id-token' }, {} as any, {} as any))
+        .rejects.toMatchObject({ status: 409, response: { code: 'GOOGLE_LINK_REQUIRED' } });
 
-    expect(mockPrisma.authIdentity.create).toHaveBeenCalledWith({
-      data: {
-        userId: 'user-1',
-        provider: AuthProvider.GOOGLE,
-        providerSubject: 'google-sub-123',
-        email: 'ada@example.com',
-        emailVerified: true,
-      },
+      expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
+      expect(mockPrisma.authIdentity.create).not.toHaveBeenCalled();
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+      expect(mockPrisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+      expect(mockTokenService.generateTokens).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps an already linked subject able to sign in', async () => {
+    mockPrisma.authIdentity.findUnique.mockResolvedValue({
+      id: 'identity-1',
+      email: baseAuthUser.email,
+      emailVerified: true,
+      user: baseAuthUser,
     });
-    expect(mockPrisma.user.create).not.toHaveBeenCalled();
-    expect(mockPrisma.user.update).not.toHaveBeenCalled();
-    expect(mockPrisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+    await expect(service.googleAuth({ idToken: 'id-token' }, { headers: {} } as any, {} as any))
+      .resolves.toMatchObject({ user: { id: baseAuthUser.id }, accessToken: 'access-token' });
+    expect(mockPrisma.authIdentity.create).not.toHaveBeenCalled();
   });
 
-  it('strips an unproven password and its sessions when Google proves the email owner', async () => {
-    const squatted = {
-      ...baseAuthUser,
-      isEmailVerified: false,
-      passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
-      authVersion: 3,
-    };
-    const cleaned = {
-      ...squatted,
-      passwordCredentialStatus: PasswordCredentialStatus.NOT_SET,
-      authVersion: 4,
-    };
-    mockPrisma.authIdentity.findUnique.mockResolvedValue(null);
-    mockPrisma.user.findUnique.mockResolvedValue(squatted);
-    mockPrisma.user.update.mockResolvedValue(cleaned);
-    mockPrisma.refreshToken.deleteMany.mockResolvedValue({ count: 2 });
-
-    await service.googleAuth({ idToken: 'id-token' }, {} as any, {} as any);
-
-    expect(mockPrisma.authIdentity.create).toHaveBeenCalled();
-    expect(mockPrisma.refreshToken.deleteMany).toHaveBeenCalledWith({
-      where: { userId: 'user-1' },
+  it('keeps explicit Google linking in the existing exact-action step-up policy', () => {
+    expect(classifyAdaptiveAction('POST', '/auth/google/link')).toEqual({
+      sensitivity: 'CRITICAL_CHANGE',
+      action: 'account.security.change',
+      scope: 'SELF',
     });
-    expect(mockPrisma.user.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'user-1' },
-        data: expect.objectContaining({
-          password: null,
-          passwordCredentialStatus: PasswordCredentialStatus.NOT_SET,
-          authVersion: { increment: 1 },
-        }),
-      }),
-    );
-    expect(mockTokenService.generateTokens).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'user-1', authVersion: 4 }),
-      expect.anything(),
-      expect.anything(),
-    );
+  });
+
+  it('only attaches a Google identity to an active, verified account with current authentication', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(baseAuthUser);
+    mockPrisma.authIdentity.findUnique.mockResolvedValue({ userId: baseAuthUser.id });
+
+    await expect(service.linkGoogle(baseAuthUser.id, baseAuthUser.authVersion, 'id-token'))
+      .resolves.toEqual({ message: 'Google sign-in linked.' });
+    expect(mockPrisma.authIdentity.createMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: [expect.objectContaining({ userId: baseAuthUser.id, providerSubject: googleIdentity.providerSubject })],
+    }));
+  });
+
+  it('does not link Google through a stale authenticated version or an unverified account', async () => {
+    mockPrisma.user.findUnique
+      .mockResolvedValueOnce({ ...baseAuthUser, authVersion: 2 })
+      .mockResolvedValueOnce({ ...baseAuthUser, isEmailVerified: false });
+    await expect(service.linkGoogle(baseAuthUser.id, baseAuthUser.authVersion, 'id-token'))
+      .rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(service.linkGoogle(baseAuthUser.id, baseAuthUser.authVersion, 'id-token'))
+      .rejects.toBeInstanceOf(BadRequestException);
+    expect(mockPrisma.authIdentity.createMany).not.toHaveBeenCalled();
   });
 
   it('blocks a Google SIGNUP when the email already has a linked Google account', async () => {
@@ -370,11 +371,12 @@ describe('AuthService Google auth foundation', () => {
     expect(mockTokenService.generateTokens).not.toHaveBeenCalled();
   });
 
-  it('does not duplicate or bypass suspended matching accounts', async () => {
-    mockPrisma.authIdentity.findUnique.mockResolvedValue(null);
-    mockPrisma.user.findUnique.mockResolvedValue({
-      ...baseAuthUser,
-      status: UserStatus.SUSPENDED,
+  it('keeps an already linked but suspended account from signing in', async () => {
+    mockPrisma.authIdentity.findUnique.mockResolvedValue({
+      id: 'identity-1',
+      email: baseAuthUser.email,
+      emailVerified: true,
+      user: { ...baseAuthUser, status: UserStatus.SUSPENDED },
     });
 
     await expect(

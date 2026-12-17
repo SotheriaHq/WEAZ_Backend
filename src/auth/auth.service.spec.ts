@@ -1487,6 +1487,29 @@ describe('AuthService', () => {
     expect(result).not.toHaveProperty('authVersion');
   });
 
+  it('returns a public-safe error when the signup database lookup unexpectedly fails', async () => {
+    const internal = 'internal-provider-marker';
+    mockPrisma.user.findUnique.mockRejectedValueOnce(new Error(internal));
+    const log = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(service.CreateUser(
+        { email: 'alex@example.com' } as any,
+        { headers: {}, socket: {} } as any,
+        {} as any,
+      )).rejects.toMatchObject({
+        status: 503,
+        response: {
+          code: 'SIGNUP_UNAVAILABLE',
+          message: 'We could not create your account right now. Please try again.',
+          reference: expect.any(String),
+        },
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain(internal);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('signup creates a UserProfile for regular users', async () => {
     mockPrisma.user.findUnique.mockResolvedValue(null);
     mockUserHelperService.generateUniqueUsername.mockResolvedValue('alex-doe');

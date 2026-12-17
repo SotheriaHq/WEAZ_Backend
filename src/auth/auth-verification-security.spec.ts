@@ -1,4 +1,5 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { UserStatus } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { AuthService } from './auth.service';
@@ -13,170 +14,125 @@ import {
 describe('Email verification boundary', () => {
   const issued = issueExpiringEmailToken();
   const token = issued.token;
+  const account = {
+    id: 'shopper',
+    email: 'shopper@example.com',
+    status: UserStatus.ACTIVE,
+    authVersion: 7,
+    isEmailVerified: false,
+    emailVerificationCode: issued.stored,
+  };
   let service: AuthService;
-  let prisma: { user: { findUnique: jest.Mock; update: jest.Mock } };
+  let prisma: { user: { findUnique: jest.Mock; findFirst: jest.Mock; updateMany: jest.Mock } };
+  let notify: jest.Mock;
+  let send: jest.Mock;
 
   beforeEach(() => {
-    prisma = { user: { findUnique: jest.fn(), update: jest.fn() } };
+    prisma = {
+      user: {
+        findUnique: jest.fn().mockResolvedValue(account),
+        findFirst: jest.fn().mockResolvedValue(null),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    notify = jest.fn().mockResolvedValue({});
+    send = jest.fn();
     service = Object.create(AuthService.prototype) as AuthService;
     Object.assign(service, {
       prisma,
-      notifications: { create: jest.fn().mockResolvedValue({}) },
+      notifications: { create: notify },
+      emailService: { send },
+      emailVerificationHelper: { issueVerificationToken: issueExpiringEmailToken },
     });
   });
 
-  it.each([null, undefined, '', ' ', [], {}, 123, 'x'.repeat(257)])(
-    'rejects invalid code %p before a database lookup',
-    async (code) => {
-      await expect(
-        service.verifyEmailByCode('shopper@example.com', code as string),
-      ).rejects.toBeInstanceOf(BadRequestException);
+  it.each([null, undefined, '', ' ', [], {}, 123, 'x'.repeat(257), issued.stored])(
+    'rejects malformed verification proof before a database lookup',
+    async (proof) => {
+      await expect(service.verifyEmailByCode(account.email, proof as string))
+        .rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.user.findUnique).not.toHaveBeenCalled();
-      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
     },
   );
 
-  it('never verifies an unverified account with no stored code', async () => {
-    prisma.user.findUnique.mockResolvedValue({
-      id: 'shopper',
-      isEmailVerified: false,
-      emailVerificationCode: null,
-    });
-    await expect(
-      service.verifyEmailByCode('shopper@example.com', token),
-    ).rejects.toBeInstanceOf(BadRequestException);
-    expect(prisma.user.update).not.toHaveBeenCalled();
-  });
-
-  it('verifies against the stored digest and consumes it', async () => {
-    prisma.user.findUnique.mockResolvedValue({
-      id: 'shopper',
-      isEmailVerified: false,
-      emailVerificationCode: issued.stored,
-    });
-    await expect(
-      service.verifyEmailByCode('shopper@example.com', token),
-    ).resolves.toEqual({ message: 'Email verified successfully' });
-    expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: 'shopper' },
-      data: { isEmailVerified: true, emailVerificationCode: null },
-    });
-  });
-
-  describe('does not reveal accounts or verification status', () => {
-    const outcome = (promise: Promise<unknown>) =>
-      promise.then(
-        () => 'resolved',
-        (error: any) => `${error?.constructor?.name}:${error?.message}`,
-      );
-
-    it('answers an unknown address, a verified address and a wrong code identically', async () => {
-      const other = issueExpiringEmailToken();
-
-      prisma.user.findUnique.mockResolvedValueOnce(null);
-      const unknown = await outcome(
-        service.verifyEmailByCode('nobody@example.com', token),
-      );
-
-      prisma.user.findUnique.mockResolvedValueOnce({
-        id: 'shopper',
-        isEmailVerified: true,
-        emailVerificationCode: null,
-      });
-      const verified = await outcome(
-        service.verifyEmailByCode('shopper@example.com', token),
-      );
-
-      prisma.user.findUnique.mockResolvedValueOnce({
-        id: 'shopper',
-        isEmailVerified: false,
-        emailVerificationCode: other.stored,
-      });
-      const wrongCode = await outcome(
-        service.verifyEmailByCode('shopper@example.com', token),
-      );
-
-      expect(unknown).toBe('BadRequestException:Invalid verification code');
-      expect(verified).toBe(unknown);
-      expect(wrongCode).toBe(unknown);
-      expect(prisma.user.update).not.toHaveBeenCalled();
-    });
-
-    it('tells only the holder of the matching code that it is already verified', async () => {
-      prisma.user.findUnique.mockResolvedValue({
-        id: 'shopper',
-        isEmailVerified: true,
+  it('binds the write to current proof, identity, status and lifecycle', async () => {
+    await expect(service.verifyEmailByToken(token))
+      .resolves.toEqual({ message: 'Email verified successfully' });
+    expect(prisma.user.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { emailVerificationCode: issued.stored },
+    }));
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: account.id,
+        email: account.email,
+        status: UserStatus.ACTIVE,
+        authVersion: account.authVersion,
         emailVerificationCode: issued.stored,
-      });
-      await expect(
-        service.verifyEmailByCode('shopper@example.com', token),
-      ).resolves.toEqual({ message: 'Email already verified' });
-      expect(prisma.user.update).not.toHaveBeenCalled();
+        isEmailVerified: false,
+      },
+      data: { isEmailVerified: true },
     });
-
-    it('normalises the address before the lookup', async () => {
-      prisma.user.findUnique.mockResolvedValue(null);
-      await expect(
-        service.verifyEmailByCode('  Shopper@Example.COM ', token),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      expect(prisma.user.findUnique).toHaveBeenCalledWith({
-        where: { email: 'shopper@example.com' },
-      });
-    });
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses the stored digest itself: a leaked row is not a working code', async () => {
-    prisma.user.findUnique.mockResolvedValue({
-      id: 'shopper',
-      isEmailVerified: false,
-      emailVerificationCode: issued.stored,
-    });
-    await expect(
-      service.verifyEmailByCode('shopper@example.com', issued.stored),
-    ).rejects.toBeInstanceOf(BadRequestException);
-    expect(prisma.user.update).not.toHaveBeenCalled();
+  it('requires a matching normalized email for code confirmation and consumes the proof', async () => {
+    await expect(service.verifyEmailByCode('  Shopper@Example.COM ', token))
+      .resolves.toEqual({ message: 'Email verified successfully' });
+    expect(prisma.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ email: account.email, emailVerificationCode: issued.stored }),
+      data: { isEmailVerified: true, emailVerificationCode: null },
+    }));
   });
 
-  it('refuses a matching code once it has expired', async () => {
-    const stale = issueExpiringEmailToken(Date.now() - EMAIL_LINK_TTL_MS - 1);
-    prisma.user.findUnique.mockResolvedValue({
-      id: 'shopper',
-      isEmailVerified: false,
-      emailVerificationCode: stale.stored,
-    });
-    await expect(
-      service.verifyEmailByLink('shopper', stale.token),
-    ).rejects.toThrow(/expired/);
-    expect(prisma.user.update).not.toHaveBeenCalled();
+  it('answers unknown proof, unrelated email and suspended account uniformly', async () => {
+    prisma.user.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...account, isEmailVerified: true })
+      .mockResolvedValueOnce({ ...account, status: UserStatus.SUSPENDED });
+    for (const email of [account.email, 'unrelated@example.com', account.email]) {
+      await expect(service.verifyEmailByCode(email, token))
+        .rejects.toThrow('Invalid verification code');
+    }
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
   });
 
-  it('looks the emailed link up by digest and refuses it after 15 minutes', async () => {
-    const stale = issueExpiringEmailToken(Date.now() - EMAIL_LINK_TTL_MS - 1);
-    prisma.user.findUnique.mockResolvedValue({
-      id: 'shopper',
-      isEmailVerified: false,
-      emailVerificationCode: stale.stored,
-    });
-    await expect(service.verifyEmailByToken(stale.token)).rejects.toThrow(
-      /expired/,
-    );
-    expect(prisma.user.findUnique).toHaveBeenCalledWith({
-      where: { emailVerificationCode: digestEmailToken(stale.token) },
-    });
-    expect(prisma.user.update).not.toHaveBeenCalled();
+  it('rejects a confirmation that loses the conditional write to a resend or identity change', async () => {
+    prisma.user.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.verifyEmailByToken(token)).rejects.toThrow('Invalid or expired verification link');
+    expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        email: account.email,
+        authVersion: account.authVersion,
+        emailVerificationCode: issued.stored,
+        isEmailVerified: true,
+      }),
+    }));
+    expect(notify).not.toHaveBeenCalled();
   });
 
-  it('answers a repeat click on a used link with "already verified", even after expiry', async () => {
-    const stale = issueExpiringEmailToken(Date.now() - EMAIL_LINK_TTL_MS - 1);
-    prisma.user.findUnique.mockResolvedValue({
-      id: 'shopper',
-      isEmailVerified: true,
-      emailVerificationCode: stale.stored,
-    });
-    await expect(service.verifyEmailByToken(stale.token)).resolves.toEqual({
-      message: 'Email already verified',
-    });
-    expect(prisma.user.update).not.toHaveBeenCalled();
+  it('acknowledges a live retry only for the same retained proof without repeating side effects', async () => {
+    prisma.user.updateMany.mockResolvedValue({ count: 0 });
+    prisma.user.findFirst.mockResolvedValue({ id: account.id });
+    await expect(service.verifyEmailByToken(token)).resolves.toEqual({ message: 'Email already verified' });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('never accepts an expired link even after verification was recorded', async () => {
+    const expired = issueExpiringEmailToken(Date.now() - EMAIL_LINK_TTL_MS - 1);
+    prisma.user.findUnique.mockResolvedValue({ ...account, isEmailVerified: true });
+    await expect(service.verifyEmailByToken(expired.token)).rejects.toThrow(/expired/);
+    expect(prisma.user.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { emailVerificationCode: digestEmailToken(expired.token) },
+    }));
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not send a replacement email when the known proof or account state is stale', async () => {
+    prisma.user.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.resendVerificationEmail(account.id)).rejects.toBeInstanceOf(ConflictException);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('treats tokens issued before expiry existed as expired', () => {
@@ -184,21 +140,12 @@ describe('Email verification boundary', () => {
     expect(emailTokenExpired(token)).toBe(false);
   });
 
-  it('rejects a null code on the alternate user-id link entry', async () => {
-    await expect(
-      service.verifyEmailByLink('shopper', null as unknown as string),
-    ).rejects.toBeInstanceOf(BadRequestException);
-    expect(prisma.user.update).not.toHaveBeenCalled();
-  });
-
   it.each([
     {},
     { email: 'shopper@example.com', code: null },
     { email: [], code: token },
     { email: 'bad', code: token },
-  ])('rejects malformed HTTP verification payload %p', async (payload) => {
-    expect(
-      await validate(plainToInstance(VerifyEmailCodeDto, payload)),
-    ).not.toHaveLength(0);
+  ])('rejects malformed HTTP verification payload', async (payload) => {
+    expect(await validate(plainToInstance(VerifyEmailCodeDto, payload))).not.toHaveLength(0);
   });
 });
