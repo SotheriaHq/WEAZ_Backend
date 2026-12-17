@@ -5,7 +5,6 @@ import {
   IsArray,
   IsOptional,
   IsString,
-  IsUrl,
   Matches,
   MaxLength,
 } from 'class-validator';
@@ -14,6 +13,7 @@ import {
   ToE164Phone,
 } from '../../common/decorators/is-phone-number.decorator';
 import { PHONE_E164_MAX_LENGTH } from '../../common/utils/phone-number';
+import { IsSafeSocialLink } from '../../common/decorators/is-safe-social-link.decorator';
 import { IsNotReservedName } from '../../common/decorators/is-not-reserved-name.decorator';
 
 const NAME_REGEX = /^[\p{L}\p{M}\s'.-]+$/u;
@@ -97,28 +97,32 @@ export class UpdateBrandProfileDto {
     description: 'Instagram profile URL',
   })
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Instagram URL must be a valid URL' })
+  @MaxLength(2048)
+  @IsSafeSocialLink('instagram')
   socialInstagram?: string;
 
   @ApiPropertyOptional({
     description: 'Facebook page URL',
   })
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Facebook URL must be a valid URL' })
+  @MaxLength(2048)
+  @IsSafeSocialLink('facebook')
   socialFacebook?: string;
 
   @ApiPropertyOptional({
     description: 'Twitter/X profile URL',
   })
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Twitter URL must be a valid URL' })
+  @MaxLength(2048)
+  @IsSafeSocialLink('twitter')
   socialTwitter?: string;
 
   @ApiPropertyOptional({
     description: 'Website URL',
   })
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'] }, { message: 'Website URL must be a valid URL' })
+  @MaxLength(2048)
+  @IsSafeSocialLink('website')
   socialWebsite?: string;
 
   @ApiPropertyOptional({

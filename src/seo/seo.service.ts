@@ -1,3 +1,4 @@
+import { parseBrandOutboundLink } from '../common/utils/brand-outbound-link';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import {
   CollectionStatus,
@@ -26,7 +27,6 @@ import {
   humanizeMarketSectionKey,
   mergeJsonLdGraph,
   serializeJsonLdForHtml,
-  toPublicHttpUrl,
 } from './seo-schema.helpers';
 import { parseSeoPath } from './seo-path.parser';
 import type { SeoPageMeta, SeoSitemapEntry } from './seo.types';
@@ -384,13 +384,11 @@ ${jsonLd}
 
     const brandPath = buildBrandPath(canonicalSlug);
     const sameAs = [
-      brand?.socialInstagram,
-      brand?.socialFacebook,
-      brand?.socialTwitter,
-      brand?.socialWebsite,
-    ]
-      .map((value) => toPublicHttpUrl(value))
-      .filter((value): value is string => value !== null);
+      parseBrandOutboundLink('instagram', brand?.socialInstagram),
+      parseBrandOutboundLink('facebook', brand?.socialFacebook),
+      parseBrandOutboundLink('twitter', brand?.socialTwitter),
+      parseBrandOutboundLink('website', brand?.socialWebsite),
+    ].flatMap((link) => link ? [link.href] : []);
 
     return this.buildMeta({
       canonicalPath: brandPath,

@@ -31,6 +31,7 @@ describe('OD-FG-1: reserved platform names', () => {
     'aru nigeria',
     'Arú Support', // accent folded
     'ＡＲＵ Ｓｕｐｐｏｒｔ', // full-width letters folded
+    '\u0410R\u03C5 Support',
   ];
   const ALLOWED = [
     'Aru Couture',
@@ -39,6 +40,9 @@ describe('OD-FG-1: reserved platform names', () => {
     'Kemi Threads',
     'Lagos Official',
     'aru2',
+    'Αθηνά Studio',
+    'Мода Lagos',
+    '森 ARU Couture',
   ];
 
   it.each(RESERVED)('refuses %s', (name) => {
