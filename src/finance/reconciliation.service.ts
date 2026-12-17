@@ -837,7 +837,7 @@ export class ReconciliationService {
     const observedPageCount = Object.values(observations).reduce((sum, stage) => sum + stage.pages, 0);
     const fullyTracked = progress !== null && observedPageCount === progress.pages;
     return {
-      consistency: 'ROLLING_PAGE_SNAPSHOTS' as const,
+      consistency: progress ? 'ROLLING_PAGE_SNAPSHOTS' as const : 'UNTRACKED' as const,
       pointInTime: false as const,
       cutoffMeaning: fullyTracked ? 'PRIMARY_RECORD_CREATION_BOUND' as const : 'LEGACY_OR_PARTIALLY_TRACKED' as const,
       observationWindowsTrackedForAllPages: fullyTracked,
