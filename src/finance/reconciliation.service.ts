@@ -90,12 +90,16 @@ const SUBSCRIPTION_OPEN_LIABILITY_STATUSES = new Set([
 
 type KeysetCursor = { t?: string; i: string };
 
+type StageObservation = { startedAt: string; finishedAt: string; pages: number };
+
 type RunProgress = {
   version: number;
   stageIndex: number;
   cursor: KeysetCursor | null;
   pages: number;
   scanned: Record<string, number>;
+  // Older version-2 runs can still resume; their earlier observation windows are unknown.
+  observations?: Record<string, StageObservation>;
   complete: boolean;
 };
 
@@ -593,6 +597,7 @@ export class ReconciliationService {
       cursor: null,
       pages: 0,
       scanned: {},
+      observations: {},
       complete: false,
     };
   }
@@ -630,10 +635,19 @@ export class ReconciliationService {
           return false;
         }
         const stage = stages[progress.stageIndex];
+        const startedAt = new Date().toISOString();
         const page = await this.readPage(stage, context, progress.cursor);
+        const finishedAt = new Date().toISOString();
+        const prior = progress.observations?.[stage];
+        const observation = {
+          startedAt: prior && prior.startedAt < startedAt ? prior.startedAt : startedAt,
+          finishedAt: prior && prior.finishedAt > finishedAt ? prior.finishedAt : finishedAt,
+          pages: (prior?.pages ?? 0) + 1,
+        };
         const next: RunProgress = {
           ...progress,
           pages: progress.pages + 1,
+          observations: { ...progress.observations, [stage]: observation },
           scanned: {
             ...progress.scanned,
             [stage]: (progress.scanned[stage] ?? 0) + page.scanned,
@@ -747,6 +761,7 @@ export class ReconciliationService {
         unmatchedCount: count(RECONCILIATION_ITEM_STATUS.UNMATCHED_INTERNAL),
         coverage: {
           complete: true,
+          ...this.observationCoverage(progress),
           cutoffAt: context.cutoffAt.toISOString(),
           stages: STAGES[context.scope],
           scanned: progress.scanned,
@@ -817,6 +832,19 @@ export class ReconciliationService {
     return this.withCoverage(run);
   }
 
+  private observationCoverage(progress: RunProgress | null) {
+    const observations = progress?.observations ?? {};
+    const observedPageCount = Object.values(observations).reduce((sum, stage) => sum + stage.pages, 0);
+    const fullyTracked = progress !== null && observedPageCount === progress.pages;
+    return {
+      consistency: progress ? 'ROLLING_PAGE_SNAPSHOTS' as const : 'UNTRACKED' as const,
+      pointInTime: false as const,
+      cutoffMeaning: fullyTracked ? 'PRIMARY_RECORD_CREATION_BOUND' as const : 'LEGACY_OR_PARTIALLY_TRACKED' as const,
+      observationWindowsTrackedForAllPages: fullyTracked,
+      observations,
+    };
+  }
+
   private withCoverage<T extends { progressJson?: unknown; leaseToken?: string | null }>(
     run: T,
   ) {
@@ -828,11 +856,12 @@ export class ReconciliationService {
         ? {
             tracked: true,
             complete: progress.complete,
+            ...this.observationCoverage(progress),
             stageIndex: progress.stageIndex,
             pages: progress.pages,
             scanned: progress.scanned,
           }
-        : { tracked: false, complete: false },
+        : { tracked: false, complete: false, ...this.observationCoverage(null) },
     };
   }
 
@@ -1624,9 +1653,11 @@ export class ReconciliationService {
     run: RunContext,
     cursor: KeysetCursor | null,
   ): Promise<PageResult> {
-    const after = cursor?.i ? Prisma.sql`WHERE "_id" > ${cursor.i}::uuid` : Prisma.empty;
+    const after = cursor?.i ? Prisma.sql`AND "_id" > ${cursor.i}::uuid` : Prisma.empty;
     const brands = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      SELECT "_id" AS id FROM "Brand" ${after} ORDER BY "_id" LIMIT ${PAGE_SIZE}
+      SELECT "_id" AS id FROM "Brand"
+      WHERE "createdAt" <= ${run.cutoffAt.toISOString()}::timestamp ${after}
+      ORDER BY "_id" LIMIT ${PAGE_SIZE}
     `);
     if (brands.length === 0) return { items: [], scanned: 0, nextCursor: null };
     const brandIds = brands.map((brand) => brand.id);
