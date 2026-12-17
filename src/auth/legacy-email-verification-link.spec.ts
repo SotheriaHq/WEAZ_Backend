@@ -14,9 +14,10 @@ describe('Legacy email verification link', () => {
     } as any, response as any);
 
     expect(verifyEmailByToken).not.toHaveBeenCalled();
-    expect(response.redirect).toHaveBeenCalledWith(302, expect.stringMatching(new RegExp(`/email/verify#token=${token}import { AuthController } from './auth.controller';
-
-)));
+    expect(response.redirect).toHaveBeenCalledWith(302, expect.any(String));
+    const [, target] = response.redirect.mock.calls[0];
+    expect(new URL(target).pathname).toBe('/email/verify');
+    expect(new URL(target).hash).toBe('#token=' + token);
     expect(response.set).toHaveBeenCalledWith(expect.objectContaining({ 'Cache-Control': 'no-store' }));
   });
 
