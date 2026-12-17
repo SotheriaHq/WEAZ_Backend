@@ -8,6 +8,7 @@ import {
   brandVerificationApprovedEmail,
   collectionPublishedEmail,
 } from '../email/email.templates';
+import { parseBrandOutboundLink } from '../common/utils/brand-outbound-link';
 import { UpdateStoreProfileDto } from '../store/dto/update-store-profile.dto';
 import { serializeJsonLdForHtml, toPublicHttpUrl } from './seo-schema.helpers';
 import { BOT_HTML_CONTENT_SECURITY_POLICY, SeoController } from './seo.controller';
@@ -109,6 +110,8 @@ describe('CYCLE-G-G10-02 brand social links accept only handles, domains and htt
     ['socialInstagram', 'aru_brand'],
     ['socialInstagram', 'instagram.com/aru'],
     ['socialTiktok', '@aru'],
+    ['socialTiktok', 'https://tiktok.com/@maker'],
+    ['socialTiktok', 'https://www.tiktok.com/@maker'],
     ['socialTwitter', 'https://x.com/aru'],
     ['socialWebsite', 'aru.com'],
     ['socialWebsite', 'https://aru.com/shop?ref=1'],
@@ -138,6 +141,15 @@ describe('CYCLE-G-G10-02 brand social links accept only handles, domains and htt
       expect(errors('socialInstagram', 'http://instagram.com/maker')).not.toHaveLength(0);
       expect(errors('socialTwitter', 'https://x.com/maker')).toHaveLength(0);
     }
+  });
+
+  it('restricts TikTok to its official profile hosts and keeps handles canonical', () => {
+    expect(storeErrors('socialTiktok', 'https://example.org/@maker')).not.toHaveLength(0);
+    expect(storeErrors('socialTiktok', 'http://tiktok.com/@maker')).not.toHaveLength(0);
+    expect(parseBrandOutboundLink('tiktok', '@maker')).toEqual({
+      href: 'https://tiktok.com/@maker',
+      hostname: 'tiktok.com',
+    });
   });
 
   it('brand profile accepts HTTPS and rejects other schemes', () => {

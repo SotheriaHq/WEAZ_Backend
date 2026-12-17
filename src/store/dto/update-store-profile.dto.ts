@@ -53,7 +53,7 @@ export class UpdateStoreProfileDto {
   @IsOptional()
   @IsString()
   @MaxLength(60)
-  @IsSafeSocialLink('TikTok')
+  @IsSafeSocialLink('tiktok')
   socialTiktok?: string;
 
   @IsOptional()
