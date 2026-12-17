@@ -195,6 +195,12 @@ jobs:
           node scripts/verify-fresh-schema.cjs --seed
           node scripts/verify-reset-bootstrap.cjs
 
+      - name: Reconciliation pagination and coverage (disposable PostgreSQL)
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+          THREADLY_PRISMA_SKIP_SEED: "true"
+        run: npm run test:pay-final-postgres
+
       - name: Database-gated financial integration suites (real PostgreSQL)
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
