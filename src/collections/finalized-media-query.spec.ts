@@ -127,7 +127,7 @@ describe('verified design media batch attachment', () => {
   });
   it('returns an unchanged published design for a retry of its completed upload', async () => {
     const service = Object.create(CollectionsService.prototype);
-    const published = { status: 'PUBLISHED', owner: {}, medias: [
+    const published = { status: 'PUBLISHED', domain: 'DESIGN', owner: {}, medias: [
       { fileUploadId: 'file', file: { id: 'file', userId: 'actor', s3Key: 'final-key' } },
     ] };
     const findUnique = jest.fn().mockResolvedValueOnce(published).mockResolvedValueOnce(published);
