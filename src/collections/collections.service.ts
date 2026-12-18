@@ -1033,6 +1033,43 @@ export class CollectionsService {
     `);
   }
 
+  private async assertStoreCollectionUnchanged(
+    tx: Prisma.TransactionClient,
+    collectionId: string,
+    observed: { status: CollectionStatus; draftVersion: number; updatedAt: Date },
+    clientVersion?: number,
+  ) {
+    await this.lockMembershipCollection(tx, collectionId);
+    const current = await tx.storeCollection.findUnique({
+      where: { id: collectionId },
+      select: { status: true, draftVersion: true, updatedAt: true, deletedAt: true },
+    });
+    if (!current || current.deletedAt) throw new GoneException('Collection has been deleted');
+    if (current.status !== observed.status ||
+      current.draftVersion !== observed.draftVersion ||
+      current.updatedAt.getTime() !== observed.updatedAt.getTime() ||
+      (clientVersion !== undefined && current.draftVersion !== clientVersion)
+    ) {
+      throw new ConflictException({
+        code: 'DRAFT_VERSION_CONFLICT',
+        message: 'This collection changed. Refresh it before saving again.',
+        serverVersion: current.draftVersion,
+      });
+    }
+  }
+
+  private async assertStoreDraftCapacity(tx: Prisma.TransactionClient, ownerId: string) {
+    await lockForTransaction(tx, `store-collection-drafts-${ownerId}`);
+    const count = await tx.storeCollection.count({
+      where: { ownerId, status: CollectionStatus.DRAFT, deletedAt: null },
+    });
+    if (count >= 4) {
+      throw new BadRequestException(
+        'You can have maximum 4 draft collections. Please publish or delete an existing draft to continue.',
+      );
+    }
+  }
+
   private async countActiveOrdersForCollection(
     collectionId: string,
     ownerId: string,
@@ -2456,30 +2493,24 @@ export class CollectionsService {
         );
       }
 
-      const draftsCount = await (this.prisma.storeCollection as any).count({
-        where: { ownerId, status: 'DRAFT', deletedAt: null },
-      });
-      if (draftsCount >= 4) {
-        throw new BadRequestException(
-          'You can have maximum 4 draft collections. Please publish or delete an existing draft to continue.',
-        );
-      }
-
       const collectionId = uuidv4();
-      const collection = await (this.prisma.storeCollection as any).create({
-        data: {
-          id: collectionId,
-          ownerId,
-          title: dto.title?.trim() || null,
-          description: dto.description?.trim() || null,
-          status: 'DRAFT',
-          visibility: CollectionVisibility.PRIVATE,
-          type: dto.type ?? CollectionType.EVERYBODY,
-          tags: Array.isArray(dto.tags) ? sanitizeTags(dto.tags) : [],
-          categoryId: dto.categoryId || null,
-          categoryTypeId: dto.categoryTypeId || null,
-          draftVersion: 0,
-        },
+      const collection = await this.prisma.$transaction(async (tx) => {
+        await this.assertStoreDraftCapacity(tx, ownerId);
+        return tx.storeCollection.create({
+          data: {
+            id: collectionId,
+            ownerId,
+            title: dto.title?.trim() || null,
+            description: dto.description?.trim() || null,
+            status: CollectionStatus.DRAFT,
+            visibility: CollectionVisibility.PRIVATE,
+            type: dto.type ?? CollectionType.EVERYBODY,
+            tags: Array.isArray(dto.tags) ? sanitizeTags(dto.tags) : [],
+            categoryId: dto.categoryId || null,
+            categoryTypeId: dto.categoryTypeId || null,
+            draftVersion: 0,
+          },
+        });
       });
       const indexedCollectionTags = this.getIndexedCollectionTags(
         {
@@ -3941,6 +3972,7 @@ export class CollectionsService {
                 saleStartAt: true,
                 saleEndAt: true,
                 isActive: true,
+                publicationStatus: true,
                 deletedAt: true,
                 publishAt: true,
                 archivedAt: true,
@@ -3957,32 +3989,10 @@ export class CollectionsService {
         }
 
         const now = new Date();
-        if (action === 'publish') {
-          const inactiveIds = links
-            .filter(
-              (l) =>
-                l.product &&
-                l.product.deletedAt == null &&
-                l.product.archivedAt == null &&
-                l.product.isActive === false,
-            )
-            .map((l) => l.product!.id);
-          if (inactiveIds.length > 0) {
-            await tx.product.updateMany({
-              where: { id: { in: inactiveIds } },
-              data: { isActive: true },
-            });
-            links.forEach((l) => {
-              if (l.product && inactiveIds.includes(l.product.id)) {
-                l.product.isActive = true;
-              }
-            });
-          }
-        }
-
         const activeProducts = links.filter((l) => {
           const p = l.product;
-          if (!p || p.deletedAt || p.archivedAt || !p.isActive) return false;
+          if (!p || p.deletedAt || p.archivedAt || !p.isActive ||
+            p.publicationStatus !== CollectionStatus.PUBLISHED) return false;
           if (p.publishAt && p.publishAt > now) return false;
           return true;
         });
@@ -4603,10 +4613,12 @@ export class CollectionsService {
     const normalizedManualFilterValueIds = this.normalizeFilterValueIds(
       metadata.filterValueIds,
     );
-    const resolvedFilterValueIds = Array.isArray(metadata.filterValueIds)
+    const manualFilters = Array.isArray(metadata.filterValueIds);
+    let validatedResolvedFilterValueIds = manualFilters
       ? normalizedManualFilterValueIds
-      : await this.collectStoreCollectionFilterValueIds(collectionId);
-    let validatedResolvedFilterValueIds = resolvedFilterValueIds;
+      : action === 'draft'
+        ? await this.collectStoreCollectionFilterValueIds(collectionId)
+        : [];
 
     if (action === 'publish') {
       const nextTitle = metadata.title ?? collection.title;
@@ -4631,12 +4643,7 @@ export class CollectionsService {
         nextCategoryTypeId,
       );
       this.assertAudienceForPublish(metadata.type ?? collection.type);
-      validatedResolvedFilterValueIds =
-        await this.assertStructuredFiltersForPublish(
-          'STORE_COLLECTION',
-          collectionId,
-          resolvedFilterValueIds,
-        );
+
     }
 
     if (
@@ -4658,9 +4665,27 @@ export class CollectionsService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const links = await tx.storeCollectionProduct.findMany({
-        where: { collectionId },
-        include: {
+      await this.assertStoreCollectionUnchanged(tx, collectionId, collection, dto.draftVersion);
+      const now = new Date();
+      const candidates = await tx.storeCollectionProduct.findMany({
+        where: {
+          collectionId,
+          product: {
+            isActive: true,
+            publicationStatus: CollectionStatus.PUBLISHED,
+            deletedAt: null,
+            archivedAt: null,
+            price: { gt: 0 },
+            AND: [
+              { OR: [{ publishAt: null }, { publishAt: { lte: now } }] },
+              { OR: [{ totalStock: { gt: 0 } }, { customOrderEnabled: true }] },
+              { OR: [{ thumbnail: { not: null } }, { images: { isEmpty: false } }] },
+            ],
+          },
+        },
+        orderBy: [{ orderIndex: 'asc' }, { productId: 'asc' }],
+        take: this.maxProductsPerCollection + 1,
+        select: {
           product: {
             select: {
               id: true,
@@ -4668,10 +4693,6 @@ export class CollectionsService {
               salePrice: true,
               saleStartAt: true,
               saleEndAt: true,
-              isActive: true,
-              deletedAt: true,
-              publishAt: true,
-              archivedAt: true,
               images: true,
               thumbnail: true,
               variants: { select: { price: true } },
@@ -4679,55 +4700,31 @@ export class CollectionsService {
           },
         },
       });
-
-      if (action === 'publish' && links.length === 0) {
-        throw new BadRequestException('Cannot publish without products');
-      }
-
-      const now = new Date();
+      const activeProducts = candidates.filter(({ product }) => usableProductImage(product));
       if (action === 'publish') {
-        const inactiveIds = links
-          .filter(
-            (l) =>
-              l.product &&
-              l.product.deletedAt == null &&
-              l.product.archivedAt == null &&
-              l.product.isActive === false,
-          )
-          .map((l) => l.product!.id);
-        if (inactiveIds.length > 0) {
-          await tx.product.updateMany({
-            where: { id: { in: inactiveIds } },
-            data: { isActive: true },
-          });
-          links.forEach((l) => {
-            if (l.product && inactiveIds.includes(l.product.id)) {
-              l.product.isActive = true;
-            }
-          });
-        }
-      }
-
-      const activeProducts = links.filter((l) => {
-        const p = l.product;
-        if (!p || p.deletedAt || p.archivedAt || !p.isActive) return false;
-        if (p.publishAt && p.publishAt > now) return false;
-        return true;
-      });
-
-      if (action === 'publish') {
-        const hasProductMedia = activeProducts.some((l) => {
-          const p = l.product;
-          const images = Array.isArray(p.images)
-            ? p.images.filter(Boolean)
-            : [];
-          return images.length > 0 || Boolean(p.thumbnail);
-        });
-        if (!hasProductMedia) {
+        if (!activeProducts.length) {
           throw new BadRequestException(
-            'At least one product image is required to publish',
+            'Add at least one published product with an image and available stock or custom ordering before publishing the collection.',
           );
         }
+        if (candidates.length > this.maxProductsPerCollection) {
+          throw new BadRequestException(
+            `Collections can contain maximum ${this.maxProductsPerCollection} published products.`,
+          );
+        }
+        if (!manualFilters) {
+          const rows = await tx.entityFilter.findMany({
+            where: {
+              entityType: 'PRODUCT',
+              entityId: { in: activeProducts.map(({ product }) => product.id) },
+            },
+            select: { filterValueId: true },
+          });
+          validatedResolvedFilterValueIds = [...new Set(rows.map(({ filterValueId }) => filterValueId))];
+        }
+        validatedResolvedFilterValueIds = await this.assertStructuredFiltersForPublish(
+          'STORE_COLLECTION', collectionId, validatedResolvedFilterValueIds,
+        );
       }
 
       const prices = activeProducts
@@ -4778,9 +4775,8 @@ export class CollectionsService {
           saleMinPrice: salePrices.length ? Math.min(...salePrices) : null,
           saleMaxPrice: salePrices.length ? Math.max(...salePrices) : null,
           status: action === 'publish' ? 'PUBLISHED' : 'DRAFT',
-          ...(action === 'draft'
-            ? { lastActivityAt: now, draftVersion: { increment: 1 } }
-            : {}),
+          draftVersion: { increment: 1 },
+          ...(action === 'draft' ? { lastActivityAt: now } : {}),
         },
       });
     });
@@ -7094,6 +7090,7 @@ export class CollectionsService {
 
       await retryDatabaseTransaction(() =>
         this.prisma.$transaction(async (tx) => {
+          await this.assertStoreDraftCapacity(tx, source.ownerId);
           const productIds = sourceLinks.map((link) => link.productId);
           await lockMembershipProducts(tx, productIds);
           const memberships = await readProductMemberships(tx, productIds);
@@ -8893,6 +8890,7 @@ export class CollectionsService {
           visibility: true,
           deletedAt: true,
           draftVersion: true,
+          updatedAt: true,
           tags: true,
           title: true,
           description: true,
@@ -9030,14 +9028,15 @@ export class CollectionsService {
         data.draftVersion = { increment: 1 };
       }
 
-      const updated = await this.prisma.storeCollection.update({
-        where: { id: collectionId },
-        data,
-        include: {
-          owner: {
-            select: this.selectCollectionOwnerDisplay(),
+      const updated = await this.prisma.$transaction(async (tx) => {
+        await this.assertStoreCollectionUnchanged(tx, collectionId, existing, body.draftVersion);
+        return tx.storeCollection.update({
+          where: { id: collectionId },
+          data,
+          include: {
+            owner: { select: this.selectCollectionOwnerDisplay() },
           },
-        },
+        });
       });
 
       const previousIndexedTags = this.getIndexedCollectionTags(
