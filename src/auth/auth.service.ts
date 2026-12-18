@@ -488,6 +488,36 @@ export class AuthService {
     return fallbackIp ? `IP ${fallbackIp}` : 'Unknown location';
   }
 
+  private supportsSignupSessionOutcome(req: Request): boolean {
+    const accept = req.headers?.accept;
+    return typeof accept === 'string' && accept.split(',').some((entry) =>
+      entry.split(';')[0].trim().toLowerCase() === 'application/vnd.aru.signup-outcome-v1+json',
+    );
+  }
+
+  private async enqueueInitialSignupVerification(
+    user: { id: string; email: string; type: UserType },
+    token: string,
+    proof: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<EnqueueEmailResult> {
+    const link = this.emailVerificationHelper.generateVerificationLink(
+      token,
+      this.resolvePostVerificationNextPath(user.type),
+    );
+    const mail = emailTemplates.emailVerificationEmail(link, this.emailService.getAppName());
+    const result = await this.emailService.send(user.email, mail.subject, mail.html, mail.text, {
+      recipientUserId: user.id,
+      scenarioKey: 'auth.email_verification',
+      priority: EmailPriority.P1_TRANSACTIONAL,
+      idempotencyKey: `auth:email-verification:${user.id}:${proof}`,
+    }, tx);
+    if (result.dispatchStatus !== 'QUEUED') {
+      throw new ServiceUnavailableException('Verification could not be scheduled. Please try again.');
+    }
+    return result;
+  }
+
   private async queueVerifyEmailNotification(
     user: { id: string; email: string; isEmailVerified?: boolean | null },
     displayName?: string,
@@ -605,6 +635,7 @@ export class AuthService {
       const createdAt = new Date();
       const brandId = signupDto.type === UserType.BRAND ? uuidv4() : null;
 
+      let verificationDispatchResult!: EnqueueEmailResult;
       const user = await withSecurityTransaction(this.prisma, async (tx) => {
           const createdUser = await tx.user.create({
             data: {
@@ -655,6 +686,8 @@ export class AuthService {
             req,
           });
 
+          verificationDispatchResult = await this.enqueueInitialSignupVerification(createdUser, verificationToken, verification.stored, tx);
+
           if (signupDto.type === UserType.BRAND && brandId) {
             await tx.brandMember.create({
               data: {
@@ -680,32 +713,6 @@ export class AuthService {
         throw new Error('Signup transaction did not produce a user');
       }
 
-      const postVerificationNextPath = this.resolvePostVerificationNextPath(
-        user.type,
-      );
-
-      const verificationLink =
-        this.emailVerificationHelper.generateVerificationLink(
-          verificationToken,
-          postVerificationNextPath,
-        );
-      const verificationEmail = emailTemplates.emailVerificationEmail(
-        verificationLink,
-        this.emailService.getAppName(),
-      );
-      const verificationDispatchResult = await this.emailService.send(
-        user.email,
-        verificationEmail.subject,
-        verificationEmail.html,
-        verificationEmail.text,
-        {
-          recipientUserId: user.id,
-          scenarioKey: 'auth.email_verification',
-          priority: EmailPriority.P1_TRANSACTIONAL,
-          idempotencyKey: `auth:email-verification:${user.id}:${verification.stored}`,
-          dispatchImmediately: true,
-        },
-      );
       this.logEmailDispatchOutcome({
         scenarioKey: 'auth.email_verification',
         userId: user.id,
@@ -720,7 +727,7 @@ export class AuthService {
         result: verificationDispatchResult,
       });
 
-      let accessToken: string;
+      let accessToken: string | undefined;
       let refreshToken: string | undefined;
       let logoutProof: { logoutRevocationProof?: string; logoutRevocationExpiresAt?: string } = {};
       try {
@@ -733,9 +740,9 @@ export class AuthService {
       } catch {
         const reference = diagnosticReference(req) ?? uuidv4();
         this.logger.error(`Signup session could not be started [${reference}]`);
-        throw new BadRequestException(
-          'Your account was created. Please sign in to continue.',
-        );
+        if (!this.supportsSignupSessionOutcome(req)) {
+          throw new BadRequestException('Your account was created. Please sign in to continue.');
+        }
       }
 
       const signupRecordedAtIso = new Date().toISOString();
@@ -774,9 +781,10 @@ export class AuthService {
 
       return {
         user: toAuthUserResponse(user),
-        accessToken,
+        ...(accessToken ? { accessToken } : {}),
+        sessionStatus: accessToken ? 'STARTED' : 'SIGN_IN_REQUIRED',
         ...(refreshToken ? { refreshToken, ...logoutProof } : {}),
-        message: this.buildVerificationEmailMessage(verificationDispatchResult),
+        message: accessToken ? this.buildVerificationEmailMessage(verificationDispatchResult) : 'Your account was created. Please sign in to continue.',
         verificationEmail: {
           status: verificationDispatchResult.dispatchStatus,
           message: this.buildVerificationEmailMessage(
@@ -910,6 +918,7 @@ export class AuthService {
     const verification = this.emailVerificationHelper.issueVerificationToken();
     const verificationToken = verification.token;
     let createdGoogleAccount = false;
+    const delivery: { result?: EnqueueEmailResult } = {};
 
     if (requestedType === UserType.BRAND && !dto.brandFullName?.trim()) {
       throw new BadRequestException('Brand full name is required');
@@ -1084,6 +1093,8 @@ export class AuthService {
           req,
         });
 
+        delivery.result = await this.enqueueInitialSignupVerification(createdUser, verificationToken, verification.stored, tx);
+
         if (requestedType === UserType.BRAND && brandId) {
           await tx.brandMember.create({
             data: {
@@ -1117,40 +1128,20 @@ export class AuthService {
         throw error;
       });
 
-    const tokenResult = await this.tokenService.generateTokens(user, req, res);
-    const deviceResult = await this.trustedDeviceService.recordLoginDevice(
-      user.id,
-      req,
-    );
-    let verificationDispatchResult: EnqueueEmailResult | null = null;
+    const tokenResult = await this.tokenService.generateTokens(user, req, res).catch((error) => {
+      if (!createdGoogleAccount) throw error;
+      this.logger.error('Google signup session could not be started');
+      if (!this.supportsSignupSessionOutcome(req)) {
+        throw new BadRequestException('Your account was created. Please sign in to continue.');
+      }
+      return null;
+    });
+    const deviceResult = tokenResult
+      ? await this.trustedDeviceService.recordLoginDevice(user.id, req).catch(() => null)
+      : null;
 
-    if (createdGoogleAccount) {
-      const postVerificationNextPath = this.resolvePostVerificationNextPath(
-        user.type,
-      );
-      const verificationLink =
-        this.emailVerificationHelper.generateVerificationLink(
-          verificationToken,
-          postVerificationNextPath,
-        );
-      const verificationEmail = emailTemplates.emailVerificationEmail(
-        verificationLink,
-        this.emailService.getAppName(),
-      );
-
-      verificationDispatchResult = await this.emailService.send(
-        user.email,
-        verificationEmail.subject,
-        verificationEmail.html,
-        verificationEmail.text,
-        {
-          recipientUserId: user.id,
-          scenarioKey: 'auth.email_verification',
-          priority: EmailPriority.P1_TRANSACTIONAL,
-          idempotencyKey: `auth:email-verification:${user.id}:${verification.stored}`,
-          dispatchImmediately: true,
-        },
-      );
+    const verificationDispatchResult = delivery.result;
+    if (createdGoogleAccount && verificationDispatchResult) {
       this.logEmailDispatchOutcome({
         scenarioKey: 'auth.email_verification',
         userId: user.id,
@@ -1203,7 +1194,7 @@ export class AuthService {
           payload: {
             ip: this.extractClientIp(req),
             userAgent: req.headers?.['user-agent'] ?? null,
-            newDevice: deviceResult.isNewDevice,
+            newDevice: deviceResult?.isNewDevice ?? false,
             method: 'GOOGLE',
           },
         })
@@ -1212,8 +1203,9 @@ export class AuthService {
 
     return {
       user: toAuthUserResponse(user),
-      accessToken: tokenResult.accessToken,
-      ...(tokenResult.refreshToken
+      ...(tokenResult ? { accessToken: tokenResult.accessToken } : {}),
+      ...(createdGoogleAccount ? { sessionStatus: tokenResult ? 'STARTED' : 'SIGN_IN_REQUIRED' } : {}),
+      ...(tokenResult?.refreshToken
         ? {
             refreshToken: tokenResult.refreshToken,
             ...(tokenResult.logoutRevocationProof ? {
@@ -1222,7 +1214,7 @@ export class AuthService {
             } : {}),
           }
         : {}),
-      message: verificationDispatchResult
+      message: !tokenResult ? 'Your account was created. Please sign in to continue.' : verificationDispatchResult
         ? this.buildVerificationEmailMessage(verificationDispatchResult)
         : 'Welcome Back',
       ...(verificationDispatchResult
@@ -2497,6 +2489,17 @@ export class AuthService {
       this.emailService.getAppName(),
     );
 
+    const keepPreviousVerification = async () => {
+      await withSecurityWrite(this.prisma, (tx) => tx.user.updateMany({
+        where: {
+          id: user.id, email: user.email, authVersion: user.authVersion,
+          status: UserStatus.ACTIVE, isEmailVerified: false,
+          emailVerificationCode: verification.stored,
+        },
+        data: { emailVerificationCode: user.emailVerificationCode },
+      }));
+    };
+
     const dispatchResult = await this.emailService.send(
       user.email,
       verificationEmail.subject,
@@ -2508,7 +2511,14 @@ export class AuthService {
         priority: EmailPriority.P1_TRANSACTIONAL,
         dispatchImmediately: true,
       },
-    );
+    ).catch(async () => {
+      await keepPreviousVerification();
+      throw new ServiceUnavailableException('Unable to send verification email right now. Please try again shortly.');
+    });
+    if (dispatchResult.dispatchStatus === 'FAILED' || dispatchResult.dispatchStatus === 'SUPPRESSED' || dispatchResult.dispatchStatus === 'SKIPPED') {
+      await keepPreviousVerification();
+    }
+
 
     this.logEmailDispatchOutcome({
       scenarioKey: 'auth.email_verification.resend',
@@ -2524,7 +2534,7 @@ export class AuthService {
       result: dispatchResult,
     });
 
-    if (dispatchResult.dispatchStatus === 'FAILED') {
+    if (dispatchResult.dispatchStatus === 'FAILED' || dispatchResult.dispatchStatus === 'SKIPPED') {
       throw new ServiceUnavailableException(
         'Unable to send verification email right now. Please try again shortly.',
       );
