@@ -1,3 +1,4 @@
+import { invalidateMfaRecoveryForEmailChange } from './access/mfa-recovery-state';
 import { retrySignupGeneratedIdentifier } from './helper/signup-identifier-retry';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { lockSecurityAccount } from './access/lock-security-account';
@@ -2979,6 +2980,7 @@ export class AuthService {
           },
         } as any);
         if (changed.count === 1) {
+          await invalidateMfaRecoveryForEmailChange(tx, user.id);
           await tx.passwordResetToken.updateMany({
             where: { userId: user.id, usedAt: null },
             data: { usedAt: new Date() },

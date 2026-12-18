@@ -35,6 +35,10 @@ describe('AuthService account-change security', () => {
         findFirst: jest.fn(),
         updateMany: jest.fn(),
       },
+      passwordResetToken: { updateMany: jest.fn() },
+      securityMfaRecoveryRequest: { updateMany: jest.fn() },
+      securityStepUpChallenge: { deleteMany: jest.fn() },
+      securityFactor: { deleteMany: jest.fn() },
       $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn((callback: (tx: any) => unknown) =>
         callback(prisma),

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, Query, Req, UseGuards, UsePipes, ValidationPipe } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, IsUUID, Length, MaxLength, Min, MinLength } from 'class-validator';
 import { Role, SecurityMfaRecoveryDecision } from '@prisma/client';
@@ -34,7 +34,7 @@ type Request = { user: SecurityActor };
 @Throttle({ default: { limit: 20, ttl: 60_000 } })
 export class MfaRecoveryController {
   constructor(private readonly recovery: MfaRecoveryService, private readonly strong: StrongAuthenticationService) {}
-  @Get() status(@Req() req: Request) { return this.recovery.status(req.user); }
+  @Get() @Header('Cache-Control', 'no-store') status(@Req() req: Request) { return this.recovery.status(req.user); }
   @Post() @Throttle({ default: { limit: 6, ttl: 3_600_000 } })
   request(@Req() req: Request, @Body() body: RecoveryRequestDto) { return this.recovery.request(req.user, body.password, body.reason); }
   @Post(':id/cancel') cancel(@Req() req: Request, @Param('id', ParseUUIDPipe) id: string, @Body() body: PasswordDto) {
@@ -47,11 +47,11 @@ export class MfaRecoveryController {
   requestCode(@Req() req: Request, @Param('id', ParseUUIDPipe) id: string, @Body() body: PasswordDto) {
     return this.recovery.requestCode(req.user, id, body.password);
   }
-  @Post(':id/code/confirm') @Throttle({ default: { limit: 5, ttl: 600_000 } })
+  @Header('Cache-Control', 'no-store') @Post(':id/code/confirm') @Throttle({ default: { limit: 5, ttl: 600_000 } })
   confirmCode(@Req() req: Request, @Param('id', ParseUUIDPipe) id: string, @Body() body: RecoveryCodeDto) {
     return this.recovery.confirmCode(req.user, id, body.challengeId, body.code);
   }
-  @Post(':id/totp/begin') @Throttle({ default: { limit: 3, ttl: 900_000 } })
+  @Header('Cache-Control', 'no-store') @Post(':id/totp/begin') @Throttle({ default: { limit: 3, ttl: 900_000 } })
   begin(@Req() req: Request, @Param('id', ParseUUIDPipe) id: string, @Body() body: RecoverySetupDto) {
     return this.strong.beginRecoveryTotp(req.user, id, body.password, body.enrollmentProof);
   }
@@ -65,7 +65,7 @@ export class MfaRecoveryController {
 @Throttle({ default: { limit: 30, ttl: 60_000 } })
 export class AdminMfaRecoveryController {
   constructor(private readonly recovery: MfaRecoveryService) {}
-  @Get() queue(@Query() query: QueueQuery) { return this.recovery.queue(query.cursor); }
+  @Get() @Header('Cache-Control', 'no-store') queue(@Query() query: QueueQuery) { return this.recovery.queue(query.cursor); }
   @Post(':id/review') review(@Req() req: Request, @Param('id', ParseUUIDPipe) id: string, @Body() body: RecoveryReviewDto) {
     return this.recovery.review(req.user, id, body);
   }

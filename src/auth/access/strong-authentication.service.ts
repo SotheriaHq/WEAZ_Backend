@@ -40,7 +40,7 @@ import {
 import { getLiveSecurityContext } from './security-request-context';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { mfaPasswordProof } from './mfa-password-proof';
-import { completeMfaRecovery, requireApprovedMfaRecovery } from './mfa-recovery-state';
+import { completeMfaRecovery, recoveryEmailProofDigest, requireApprovedMfaRecovery } from './mfa-recovery-state';
 import { passkeyConfiguration } from './passkey-configuration';
 import { boundedPasskeyResponse } from './passkey-response';
 
@@ -202,7 +202,7 @@ export class StrongAuthenticationService {
         },
         tx,
       );
-      if (!['QUEUED', 'SENT'].includes(queued.dispatchStatus))
+      if (!['QUEUED', 'SENT', 'SKIPPED'].includes(queued.dispatchStatus))
         throw new ServiceUnavailableException(
           'We could not send the setup code. Please retry later.',
         );
@@ -437,6 +437,7 @@ export class StrongAuthenticationService {
     actor: SecurityActor,
     eventId: string,
     description: string,
+    requireQueued = false,
   ) {
     const user = await tx.user.findUniqueOrThrow({
       where: { id: actor.id },
@@ -456,7 +457,8 @@ export class StrongAuthenticationService {
       },
       tx,
     );
-    if (!['QUEUED', 'SENT', 'SKIPPED'].includes(queued.dispatchStatus))
+    if (!['QUEUED', 'SENT'].includes(queued.dispatchStatus) &&
+        (requireQueued || queued.dispatchStatus !== 'SKIPPED'))
       throw new ServiceUnavailableException(
         'The security notice could not be saved. No authentication change was committed.',
       );
@@ -516,10 +518,11 @@ export class StrongAuthenticationService {
       actor,
       `${factor.id}:verified`,
       factor.recoveryRequestId
-        ? 'Your account recovery completed after two independent approvals and verification of your replacement authenticator. Earlier methods and other sessions were retired.'
+        ? 'Your account recovery completed and your replacement authenticator was verified. Earlier methods and other sessions outside your recovery session and its linked parent were retired.'
         : replacing
         ? 'Your authenticator was replaced after the new authenticator was verified.'
         : 'A verified sign-in method was added to your ARU account.',
+      Boolean(factor.recoveryRequestId),
     );
     return { recoveryCodes };
   }
@@ -572,7 +575,7 @@ export class StrongAuthenticationService {
       if (user.password !== hash) throw new UnauthorizedException('Account security changed. Sign in again.');
       const recovery = await requireApprovedMfaRecovery(tx, actor, recoveryId);
       const consumed = await tx.securityStepUpChallenge.updateMany({ where: { id: proofId, userId: actor.id,
-        sessionId: actor.sid, authVersion: actor.authVersion, operationDigest: `RECOVERY:${recoveryId}:${recovery.revision}`,
+        sessionId: actor.sid, authVersion: actor.authVersion, operationDigest: recoveryEmailProofDigest(this.config, recoveryId, recovery.revision, user.email),
         usedAt: null, verifiedAt: { not: null }, expiresAt: { gt: new Date() }, proofHash: secretDigest(proofSecret) },
         data: { usedAt: new Date() } });
       if (consumed.count !== 1) throw new BadRequestException('Recovery email approval expired or was already used. Request a new code.');
