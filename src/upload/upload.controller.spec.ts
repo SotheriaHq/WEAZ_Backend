@@ -1,3 +1,4 @@
+import { MultipartUploadBudget } from './multipart-upload-budget';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Logger } from '@nestjs/common';
 import { UploadController } from './upload.controller';
@@ -20,6 +21,7 @@ describe('ImageController', () => {
       imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 120 }])],
       controllers: [UploadController],
       providers: [
+        { provide: MultipartUploadBudget, useValue: { acquire: async () => () => undefined } },
         UploadService,
         { provide: PrismaService, useValue: {} },
         {
