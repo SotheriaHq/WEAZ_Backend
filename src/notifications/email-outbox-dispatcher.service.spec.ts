@@ -66,6 +66,47 @@ describe('EmailOutboxDispatcherService', () => {
     expect(mockEmailService.sendNow).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { label: 'fresh explicit deadline', deadlineMs: 20_000, delayMs: 5_000, ageMs: 0, sent: true },
+    { label: 'deadline crosses during suppression query', deadlineMs: 5_000, delayMs: 5_000, ageMs: 0, sent: false },
+    { label: 'legacy row past maximum lifetime', deadlineMs: null, delayMs: 0, ageMs: 15 * 60_000, sent: false },
+  ])('checks signup email deadline immediately before delivery: $label', async ({ deadlineMs, delayMs, ageMs, sent }) => {
+    const start = 1_800_000_000_000;
+    let clock = start;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    (mockPrisma.emailOutbox.findMany as jest.Mock).mockResolvedValue([{
+      id: 'verification-row', status: EmailOutboxStatus.PENDING, attempts: 0,
+      recipientEmailSnapshot: 'shopper@example.com', subject: 'Verify email', html: '<p>Verify</p>',
+      createdAt: new Date(start - ageMs), scenarioKey: 'auth.email_verification',
+      payloadJson: deadlineMs === null ? null : { verificationExpiresAtMs: start + deadlineMs },
+    }]);
+    (mockPrisma.emailSuppression.findFirst as jest.Mock).mockImplementation(async () => {
+      clock += delayMs;
+      return null;
+    });
+    (mockPrisma.$transaction as jest.Mock).mockImplementation(async (work) => work(mockPrisma));
+    (mockPrisma.emailOutbox.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (mockPrisma.emailDeliveryAttempt.create as jest.Mock).mockResolvedValue({});
+    (mockEmailService.sendNow as jest.Mock).mockResolvedValue({ providerMessageId: 'fixture-message' });
+    (mockEmailService.getDeliveryAttemptProvider as jest.Mock).mockReturnValue('RESEND');
+    try {
+      await service.dispatchPendingEmails();
+      if (sent) {
+        expect(mockEmailService.sendNow).toHaveBeenCalledTimes(1);
+      } else {
+        expect(mockEmailService.sendNow).not.toHaveBeenCalled();
+        expect(mockPrisma.emailOutbox.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ status: EmailOutboxStatus.COMPLETED, lastError: 'VERIFICATION_LINK_EXPIRED' }),
+        }));
+        expect(mockPrisma.emailDeliveryAttempt.create).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ result: 'SKIPPED', errorCode: 'VERIFICATION_LINK_EXPIRED' }),
+        }));
+      }
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('logs password reset delivery delay when a queued email is eventually sent', async () => {
     const createdAt = new Date(Date.now() - 60_000);
 
