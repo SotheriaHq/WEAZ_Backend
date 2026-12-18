@@ -1255,6 +1255,13 @@ export class AuthService {
     };
   }
 
+  private bindDirectLoginCode(
+    user: { id: string; email: string; authVersion: number },
+    code: string,
+  ): string {
+    return JSON.stringify(['aru-direct-email-login-v1', user.id, user.email, user.authVersion, code]);
+  }
+
   async requestEmailLoginCode(
     email: string,
     purpose: LoginCodePurpose = LoginCodePurpose.PASSWORD_SETUP,
@@ -1283,6 +1290,7 @@ export class AuthService {
       select: {
         id: true,
         email: true,
+        authVersion: true,
         status: true,
         password: true,
         passwordCredentialStatus: true,
@@ -1307,7 +1315,9 @@ export class AuthService {
     }
 
     const code = this.generateEmailLoginCode();
-    const codeHash = await this.passwordService.hashPassword(code);
+    const codeHash = await this.passwordService.hashPassword(
+      purpose === LoginCodePurpose.DIRECT_LOGIN ? this.bindDirectLoginCode(user, code) : code,
+    );
     const now = new Date();
     const expiresAt = new Date(now.getTime() + EMAIL_LOGIN_CODE_TTL_MS);
 
@@ -1324,6 +1334,14 @@ export class AuthService {
         : 'auth.email_login_code.password_setup';
     const queuedEmail = await withSecurityTransaction(this.prisma, async (tx) => {
       await lockSecurityAccount(tx, user.id);
+      if (purpose === LoginCodePurpose.DIRECT_LOGIN) {
+        const current = await tx.user.findUnique({
+          where: { id: user.id },
+          select: { email: true, authVersion: true, status: true },
+        });
+        if (!current || current.status !== UserStatus.ACTIVE ||
+            current.email !== user.email || current.authVersion !== user.authVersion) return null;
+      }
       const recentlyIssued = await tx.emailLoginCode.count({
         where: {
           userId: user.id,
@@ -1418,6 +1436,8 @@ export class AuthService {
       where: { email: normalizedEmail },
       select: {
         id: true,
+        email: true,
+        authVersion: true,
         status: true,
         password: true,
         passwordCredentialStatus: true,
@@ -1462,7 +1482,7 @@ export class AuthService {
 
     const valid = await this.verifyOptionalPassword(
       activeCode.codeHash,
-      submittedCode,
+      purpose === LoginCodePurpose.DIRECT_LOGIN ? this.bindDirectLoginCode(user, submittedCode) : submittedCode,
     ).catch(() => false);
     if (!valid) {
       await burnSpentEmailCode(
@@ -1475,7 +1495,19 @@ export class AuthService {
     }
 
     if (purpose === LoginCodePurpose.DIRECT_LOGIN) {
-      await withSecurityTransaction(this.prisma, async (tx) => {
+      const fullUser = await withSecurityTransaction(this.prisma, async (tx) => {
+        await lockSecurityAccount(tx, user.id);
+        const current = await tx.user.findUnique({
+          where: { id: user.id },
+          select: authUserSelect,
+        });
+        if (!current || current.status !== UserStatus.ACTIVE ||
+            current.email !== user.email || current.authVersion !== user.authVersion) {
+          throw new BadRequestException('Invalid or expired verification code');
+        }
+        if (current.mustResetPassword && (current.role === Role.Admin || current.role === Role.SuperAdmin)) {
+          throw new UnauthorizedException('Password reset required for this admin account before login');
+        }
         const claimed = await tx.emailLoginCode.updateMany({
           where: { id: activeCode.id, usedAt: null, expiresAt: { gt: now } },
           data: { usedAt: now },
@@ -1483,17 +1515,14 @@ export class AuthService {
         if (claimed.count !== 1) {
           throw new BadRequestException('Invalid or expired verification code');
         }
-      });
-
-      const fullUser = await this.prisma.user.findUniqueOrThrow({
-        where: { id: user.id },
-        select: authUserSelect,
+        return current;
       });
 
       const tokenResult = await this.tokenService.generateTokens(
         fullUser,
         req!,
         res!,
+        user.email,
       );
       const deviceResult = await this.trustedDeviceService.recordLoginDevice(
         user.id,

@@ -507,6 +507,7 @@ describe('AuthService Google auth foundation', () => {
     mockPrisma.user.findUnique.mockResolvedValue({
       id: 'user-1',
       email: 'ada@example.com',
+      authVersion: 0,
       status: UserStatus.ACTIVE,
       password: 'password-hash',
       passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
@@ -551,6 +552,7 @@ describe('AuthService Google auth foundation', () => {
     mockPrisma.user.findUnique.mockResolvedValue({
       id: 'user-1',
       email: 'ada@example.com',
+      authVersion: 0,
       status: UserStatus.ACTIVE,
       password: 'password-hash',
       passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
@@ -592,14 +594,7 @@ describe('AuthService Google auth foundation', () => {
   });
 
   it('signs a password-only account in with a valid direct sign-in code', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({
-      id: 'user-1',
-      status: UserStatus.ACTIVE,
-      password: 'password-hash',
-      passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
-      authIdentities: [],
-    });
-    mockPrisma.user.findUniqueOrThrow.mockResolvedValue(baseAuthUser);
+    mockPrisma.user.findUnique.mockResolvedValue({ ...baseAuthUser, authIdentities: [] });
     mockPrisma.emailLoginCode.findFirst.mockResolvedValue({
       id: 'code-1',
       codeHash: 'hashed-code',
@@ -616,9 +611,25 @@ describe('AuthService Google auth foundation', () => {
       {} as any,
     );
 
-    expect(mockTokenService.generateTokens).toHaveBeenCalled();
+    expect(mockPasswordService.verifyPassword).toHaveBeenCalledWith('hashed-code', JSON.stringify(['aru-direct-email-login-v1', 'user-1', 'ada@example.com', 0, '12345678']));
+    expect(mockTokenService.generateTokens).toHaveBeenCalledWith(expect.objectContaining({ id: 'user-1' }), expect.anything(), expect.anything(), 'ada@example.com');
     expect(result.accessToken).toBeDefined();
     expect(mockPrisma.passwordSetupToken.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['changed auth state', { authVersion: 1 }, /Invalid or expired/],
+    ['changed email', { email: 'other@example.com' }, /Invalid or expired/],
+    ['admin password reset', { role: Role.Admin, mustResetPassword: true }, /Password reset required/],
+  ])('does not start a direct sign-in session after %s', async (_label, changes, expected) => {
+    mockPrisma.user.findUnique
+      .mockResolvedValueOnce({ ...baseAuthUser })
+      .mockResolvedValueOnce({ ...baseAuthUser, ...changes });
+    mockPrisma.emailLoginCode.findFirst.mockResolvedValue({ id: 'code-1', codeHash: 'hashed-code', attempts: 0 });
+    mockPrisma.emailLoginCode.updateMany.mockResolvedValue({ count: 1 });
+    mockPasswordService.verifyPassword.mockResolvedValue(true);
+    await expect(service.confirmEmailLoginCode('ada@example.com', '12345678', LoginCodePurpose.DIRECT_LOGIN, {} as any, {} as any)).rejects.toThrow(expected);
+    expect(mockTokenService.generateTokens).not.toHaveBeenCalled();
   });
 
   it('confirms an email code, marks it used, and returns a setup token without logging in', async () => {
