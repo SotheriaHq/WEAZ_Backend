@@ -477,11 +477,17 @@ export class TokenService {
     return user;
   }
 
-  private async createBoundSession(userId: string, req: Request, res: Response, handoffId?: string, expectedAuthVersion?: number) {
+  private async createBoundSession(userId: string, req: Request, res: Response, handoffId?: string, expectedAuthVersion?: number, expectedEmail?: string) {
     const tokens = await withSecurityTransaction(this.prisma, async (tx) => {
       const user = await this.lockAccount(tx, userId);
       if (!handoffId && (!Number.isSafeInteger(expectedAuthVersion) || expectedAuthVersion !== user.authVersion)) {
         throw new UnauthorizedException('Account security changed. Please sign in again.');
+      }
+      if (expectedEmail !== undefined && user.email !== expectedEmail) {
+        throw new UnauthorizedException('Account security changed. Please sign in again.');
+      }
+      if (user.mustResetPassword && this.isAdminRole(user.role)) {
+        throw new UnauthorizedException('Password reset required for this admin account before login');
       }
       let parent: RefreshToken | null = null;
       if (handoffId) {
@@ -523,9 +529,9 @@ export class TokenService {
     return { sessionId: parts[0], secret: parts[1] };
   }
 
-  async generateTokens(user: AuthUser, req: Request, res: Response): Promise<{ accessToken: string; refreshToken?: string; logoutRevocationProof?: string; logoutRevocationExpiresAt?: string }> {
+  async generateTokens(user: AuthUser, req: Request, res: Response, expectedEmail?: string): Promise<{ accessToken: string; refreshToken?: string; logoutRevocationProof?: string; logoutRevocationExpiresAt?: string }> {
     const started = Date.now();
-    const tokens = await this.createBoundSession(user.id, req, res, undefined, user.authVersion);
+    const tokens = await this.createBoundSession(user.id, req, res, undefined, user.authVersion, expectedEmail);
     return { accessToken: tokens.accessToken, ...(this.isMobileClient(req) ? {
       refreshToken: tokens.refreshToken,
       ...issueOfflineLogoutProof({ sid: this.parseRefreshToken(tokens.refreshToken).sessionId,
