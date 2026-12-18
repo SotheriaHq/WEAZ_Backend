@@ -31,6 +31,18 @@ describe('Paystack account migration boundaries', () => {
     await expect(billing.refund('example',100,origin)).rejects.toThrow();
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
+  it('reads the same reference in each stored sandbox merchant context without switching accounts', async () => {
+    const business = { paystackMerchantId: 'business', paystackEnvironment: 'test' };
+    await billing.verify('fixture-shared-reference', business);
+    await billing.verify('fixture-shared-reference', origin);
+    expect(global.fetch).toHaveBeenNthCalledWith(1,
+      expect.stringContaining('/transaction/verify/fixture-shared-reference'),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer ' + active }) }));
+    expect(global.fetch).toHaveBeenNthCalledWith(2,
+      expect.stringContaining('/transaction/verify/fixture-shared-reference'),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer ' + previous }) }));
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
   it('routes checkout and refund verification using the same historical policy', async () => {
     expect(refunds.secret('PAYSTACK','test',origin as any)).toBe(previous);
     await expect(payments.verifyPaystackAttempt({reference:'example',paystackMerchantId:'unknown',paystackEnvironment:'test'})).rejects.toThrow();

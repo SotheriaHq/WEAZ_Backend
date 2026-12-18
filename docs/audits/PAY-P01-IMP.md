@@ -131,3 +131,10 @@ See the dated closeout below for current engineering and release decisions. The 
 | SIT acceptance | Open pending two genuine signed sandbox deliveries and the provider reconciliation above. |
 | Personal-to-business migration | Hold until historical reads, both provider inventories and business destination recreation pass. |
 | Live payment activation | Out of scope. SIT only. Live credentials are rejected by this implementation. |
+
+
+### Synthetic gate versus operator acceptance
+
+The Backend Quality Gate runs the Paystack merchant-migration, webhook-signature, and webhook-policy suites under the repository's synthetic Jest configuration. The same fixture reference is verified with each stored merchant context using mocked transport; this is not evidence that the reference exists in either dashboard. The existing disposable PostgreSQL reconciliation fixture remains independent. A green gate does not approve a merchant cutover, enable payouts, or prove external callbacks.
+
+Before an accepted sandbox cutover, an authorized operator must separately verify both dashboard merchant identities and test mode, capture evidence of an authentic sandbox delivery for each merchant as applicable, establish historical read and reconciliation permissions, and attest the deployed callback and signing configuration. Record only redacted outcomes and internal reference IDs permitted for the audit; keep secrets and raw payloads out of review artifacts. Keep rollout suspended until those checks and the existing acceptance criteria are satisfied.
