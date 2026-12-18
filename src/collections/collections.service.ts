@@ -3694,11 +3694,23 @@ export class CollectionsService {
           },
         });
         if (published?.status === CollectionStatus.PUBLISHED) {
-          const isRetry = !hasCompletions || dto.completions!.every((completion) =>
-            published.medias.some(({ file }) =>
-              file?.id === completion.fileId && file?.userId === userId &&
-              file?.s3Key === completion.s3Key));
-          if (!isRetry) assertMediaAdditionAllowed(published.status);
+          if (hasCompletions) {
+            const completions = dto.completions!;
+            const attached = new Set(published.medias
+              .filter(({ file }) => file?.userId === userId)
+              .map(({ fileUploadId }) => fileUploadId));
+            if (completions.some(({ fileId }) => !attached.has(fileId))) {
+              assertMediaAdditionAllowed(published.status);
+            }
+            const presigns = await this.prisma.presignedUpload.findMany({
+              where: { id: { in: completions.map(({ fileId }) => fileId) }, userId, status: 'USED' },
+              select: { id: true, s3Key: true },
+            });
+            const expectedKeys = new Map(presigns.map(({ id, s3Key }) => [id, s3Key]));
+            if (completions.some(({ fileId, s3Key }) => expectedKeys.get(fileId) !== s3Key)) {
+              assertMediaAdditionAllowed(published.status);
+            }
+          }
           return {
             ...published,
             owner: this.mapCollectionOwner(published.owner),

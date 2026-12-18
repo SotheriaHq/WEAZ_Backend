@@ -128,13 +128,15 @@ describe('verified design media batch attachment', () => {
   it('returns an unchanged published design for a retry of its completed upload', async () => {
     const service = Object.create(CollectionsService.prototype);
     const published = { status: 'PUBLISHED', owner: {}, medias: [
-      { file: { id: 'file', userId: 'actor', s3Key: 'key' } },
+      { fileUploadId: 'file', file: { id: 'file', userId: 'actor', s3Key: 'final-key' } },
     ] };
     const findUnique = jest.fn().mockResolvedValueOnce(published).mockResolvedValueOnce(published);
     const finalizeUpload = jest.fn();
     Object.assign(service, {
       assertOwner: jest.fn().mockResolvedValue(undefined),
-      prisma: { collection: { findUnique } },
+      prisma: { collection: { findUnique }, presignedUpload: {
+        findMany: jest.fn().mockResolvedValue([{ id: 'file', s3Key: 'key' }]),
+      } },
       uploadService: { createFileRecordFromPresign: finalizeUpload },
       mapCollectionOwner: jest.fn().mockReturnValue({}),
     });
