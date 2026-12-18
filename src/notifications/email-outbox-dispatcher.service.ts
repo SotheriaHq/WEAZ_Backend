@@ -1,3 +1,4 @@
+import { EMAIL_LINK_TTL_MS } from 'src/auth/email-link-policy';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { EmailOutbox, EmailOutboxStatus, Prisma } from '@prisma/client';
@@ -225,10 +226,15 @@ export class EmailOutboxDispatcherService {
       }
 
       const metadata = row.payloadJson;
-      if (row.scenarioKey === 'auth.email_verification' && metadata &&
-          typeof metadata === 'object' && !Array.isArray(metadata)) {
-        const deadline = metadata.verificationExpiresAtMs;
-        if (typeof deadline === 'number' && Number.isSafeInteger(deadline) && deadline <= Date.now()) {
+      if (row.scenarioKey === 'auth.email_verification') {
+        const explicitDeadline = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+          ? metadata.verificationExpiresAtMs
+          : undefined;
+        const latestPossibleDeadline = row.createdAt.getTime() + EMAIL_LINK_TTL_MS;
+        const deadline = typeof explicitDeadline === 'number' && Number.isSafeInteger(explicitDeadline)
+          ? Math.min(explicitDeadline, latestPossibleDeadline)
+          : latestPossibleDeadline;
+        if (deadline <= Date.now()) {
           const acknowledged = await this.finishClaim(
             row,
             { status: EmailOutboxStatus.COMPLETED, lastError: 'VERIFICATION_LINK_EXPIRED' },
