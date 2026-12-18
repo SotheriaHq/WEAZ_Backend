@@ -18,12 +18,12 @@ module.exports = async function verifyPhysicalCommands({ prisma, makeUser, recor
     const row = await prisma.brandPhysicalVerification.create({ data: { id: randomUUID(), brandId: brand.brandId,
       attemptId: attempt.id, status, assignedAgentId: agent.actor.id,
       proposedSlots: [new Date(Date.now() + 86400000).toISOString(), new Date(Date.now() + 172800000).toISOString()] } });
-    await prisma.brand.update({ where: { id: brand.brandId }, data: { verificationStatus: 'PHYSICAL_PENDING' } });
+    await prisma.brand.update({ where: { id: brand.brandId }, data: { verificationStatus: 'PHYSICAL_PENDING', verificationAttemptNumber: attempt.attemptNumber } });
     for (let index = 0; index < proofCount; index++) {
       const id = randomUUID();
       const file = await prisma.fileUpload.create({ data: { id, userId: agent.actor.id, originalName: 'proof.jpg',
         fileName: `${id}.jpg`, s3Key: `physical-command/${id}.jpg`, s3Url: `https://example.invalid/${id}`,
-        fileType: 'BRAND_VERIFICATION', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY' } });
+        verificationVisitId: row.id, fileType: 'BRAND_VERIFICATION', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY' } });
       await service.addProof(row.id, agent.actor.id, { fileKey: file.s3Key });
     }
     return service.getDetail(row.id);
@@ -160,7 +160,7 @@ module.exports = async function verifyPhysicalCommands({ prisma, makeUser, recor
   const fileId = randomUUID();
   const newFile = await prisma.fileUpload.create({ data: { id: fileId, userId: agent.actor.id,
     originalName: 'proof.jpg', fileName: `${fileId}.jpg`, s3Key: `physical-command/${fileId}.jpg`,
-    s3Url: `https://example.invalid/${fileId}`, fileType: 'BRAND_VERIFICATION', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY' } });
+    s3Url: `https://example.invalid/${fileId}`, verificationVisitId: completedFirst.id, fileType: 'BRAND_VERIFICATION', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY' } });
   const completing = settled(scoped('physical-completion-first', completed, releaseCompletion).addProof(completedFirst.id, agent.actor.id, { fileKey: newFile.s3Key }));
   let assigning;
   try {

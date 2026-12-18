@@ -164,6 +164,7 @@ model User {
 }
 
 model FileUpload {
+  verificationVisitId String? @db.Uuid
   id                String                @id @map("_id") @db.Uuid
   userId            String                @db.Uuid
   user              User                  @relation("UserFiles", fields: [userId], references: [id], onDelete: Cascade)
@@ -2548,6 +2549,7 @@ model SizingTemplate {
 }
 
 model PresignedUpload {
+  verificationVisitId String? @db.Uuid
   id                   String                @id @map("_id") @db.Uuid
   userId               String                @db.Uuid
   user                 User                  @relation(fields: [userId], references: [id], onDelete: Cascade)

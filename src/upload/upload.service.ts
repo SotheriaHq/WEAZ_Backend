@@ -97,6 +97,7 @@ export type UploadValidationOptions = {
   maxSizeConfigKey?: string;
   hardMaxSizeBytes?: number;
   presignSnapshot?: PresignedUpload;
+  verificationVisitId?: string;
 };
 
 type S3ObjectMetadata = {
@@ -385,6 +386,7 @@ export class UploadService {
       collectionId?: string;
       orderIndex?: number;
       viewSlot?: string | null;
+      verificationVisitId?: string;
     },
   ) {
     const id = uuidv4();
@@ -404,6 +406,7 @@ export class UploadService {
       orderIndex:
         typeof options?.orderIndex === 'number' ? options.orderIndex : null,
       viewSlot: options?.viewSlot ?? null,
+      verificationVisitId: options?.verificationVisitId,
       expiresAt: new Date(Date.now() + 600_000),
     };
   }
@@ -462,6 +465,7 @@ export class UploadService {
       collectionId?: string;
       orderIndex?: number;
       viewSlot?: string | null;
+      verificationVisitId?: string;
     },
   ) {
     const trustedContentType = await this.assertUploadRequest(
@@ -1365,6 +1369,12 @@ export class UploadService {
       throw new BadRequestException('Presign record not found');
     }
 
+    if (validationOptions.verificationVisitId !== undefined &&
+        (presign.verificationVisitId !== validationOptions.verificationVisitId ||
+          presign.fileType !== FileType.BRAND_VERIFICATION)) {
+      throw new BadRequestException('This evidence upload is not associated with this visit');
+    }
+
     if (presign.userId !== userId) {
       this.emitUploadAlert('upload_finalize_owner_mismatch', 'warning', {
         presignId: id,
@@ -1630,6 +1640,7 @@ export class UploadService {
             size: metadata.contentLength,
             processingStatus: 'READY',
             scanStatus,
+            verificationVisitId: presign.verificationVisitId,
             scannedAt: scanStatus === 'CLEAN' ? new Date() : null,
           },
         });
