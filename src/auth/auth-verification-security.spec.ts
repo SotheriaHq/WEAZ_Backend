@@ -40,9 +40,13 @@ describe('Email verification boundary', () => {
     service = Object.create(AuthService.prototype) as AuthService;
     Object.assign(service, {
       prisma,
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
       notifications: { create: notify },
-      emailService: { send },
-      emailVerificationHelper: { issueVerificationToken: issueExpiringEmailToken },
+      emailService: { send, getAppName: () => 'ARu' },
+      emailVerificationHelper: {
+        issueVerificationToken: issueExpiringEmailToken,
+        generateVerificationLink: () => 'https://app.example.com/email/verify',
+      },
     });
   });
 
@@ -133,6 +137,19 @@ describe('Email verification boundary', () => {
     prisma.user.updateMany.mockResolvedValue({ count: 0 });
     await expect(service.resendVerificationEmail(account.id)).rejects.toBeInstanceOf(ConflictException);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('restores the prior proof on a failed resend only if the replacement still belongs to the same account state', async () => {
+    send.mockResolvedValue({ dispatchStatus: 'FAILED' });
+    await expect(service.resendVerificationEmail(account.id)).rejects.toThrow(/Unable to send/);
+    const replacement = prisma.user.updateMany.mock.calls[0][0].data.emailVerificationCode;
+    expect(prisma.user.updateMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        id: account.id, email: account.email, authVersion: account.authVersion,
+        status: UserStatus.ACTIVE, isEmailVerified: false, emailVerificationCode: replacement,
+      },
+      data: { emailVerificationCode: account.emailVerificationCode },
+    });
   });
 
   it('treats tokens issued before expiry existed as expired', () => {
