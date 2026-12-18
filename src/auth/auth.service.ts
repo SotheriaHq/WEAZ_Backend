@@ -488,6 +488,13 @@ export class AuthService {
     return fallbackIp ? `IP ${fallbackIp}` : 'Unknown location';
   }
 
+  private supportsSignupSessionOutcome(req: Request): boolean {
+    const accept = req.headers?.accept;
+    return typeof accept === 'string' && accept.split(',').some((entry) =>
+      entry.split(';')[0].trim().toLowerCase() === 'application/vnd.aru.signup-outcome-v1+json',
+    );
+  }
+
   private async enqueueInitialSignupVerification(
     user: { id: string; email: string; type: UserType },
     token: string,
@@ -733,7 +740,9 @@ export class AuthService {
       } catch {
         const reference = diagnosticReference(req) ?? uuidv4();
         this.logger.error(`Signup session could not be started [${reference}]`);
-
+        if (!this.supportsSignupSessionOutcome(req)) {
+          throw new BadRequestException('Your account was created. Please sign in to continue.');
+        }
       }
 
       const signupRecordedAtIso = new Date().toISOString();
@@ -1116,6 +1125,9 @@ export class AuthService {
     const tokenResult = await this.tokenService.generateTokens(user, req, res).catch((error) => {
       if (!createdGoogleAccount) throw error;
       this.logger.error('Google signup session could not be started');
+      if (!this.supportsSignupSessionOutcome(req)) {
+        throw new BadRequestException('Your account was created. Please sign in to continue.');
+      }
       return null;
     });
     const deviceResult = tokenResult
