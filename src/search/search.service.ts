@@ -1504,7 +1504,10 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         .filter((row) => isEligibleProduct(row))
         .map((row) => [row.id, this.createProductSuggestionPayload(row)]),
     );
-    const designMap = new Map(designRows.map((row) => [row.id, this.createDesignSuggestionPayload(row)]));
+    const designMap = new Map<string, SuggestionPayload>();
+    for (const row of designRows) {
+      designMap.set(row.id, this.createDesignSuggestionPayload(row));
+    }
     const brandIds = new Set(brandRows.map((row) => row.id));
     const collectionIds = new Set(collectionRows.map((row) => row.id));
     return items.flatMap((item) => {
