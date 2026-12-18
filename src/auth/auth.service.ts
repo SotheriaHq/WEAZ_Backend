@@ -2476,7 +2476,7 @@ export class AuthService {
       result: dispatchResult,
     });
 
-    if (dispatchResult.dispatchStatus === 'FAILED') {
+    if (dispatchResult.dispatchStatus === 'FAILED' || dispatchResult.dispatchStatus === 'SKIPPED') {
       throw new ServiceUnavailableException(
         'Unable to send verification email right now. Please try again shortly.',
       );
