@@ -225,31 +225,35 @@ export class EmailOutboxDispatcherService {
         return 'SUPPRESSED';
       }
 
-      const metadata = row.payloadJson;
+      const meta = row.payloadJson && typeof row.payloadJson === 'object' && !Array.isArray(row.payloadJson)
+        ? row.payloadJson : undefined;
+      let terminalReason: string | undefined;
       if (row.scenarioKey === 'auth.email_verification') {
-        const explicitDeadline = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-          ? metadata.verificationExpiresAtMs
-          : undefined;
+        const explicitDeadline = meta?.verificationExpiresAtMs;
         const latestPossibleDeadline = row.createdAt.getTime() + EMAIL_LINK_TTL_MS;
         const deadline = typeof explicitDeadline === 'number' && Number.isSafeInteger(explicitDeadline)
-          ? Math.min(explicitDeadline, latestPossibleDeadline)
-          : latestPossibleDeadline;
-        if (deadline <= Date.now()) {
-          const acknowledged = await this.finishClaim(
-            row,
-            { status: EmailOutboxStatus.COMPLETED, lastError: 'VERIFICATION_LINK_EXPIRED' },
-            {
-              emailOutboxId: row.id,
-              attemptNo,
-              provider: 'OUTBOX_POLICY',
-              result: 'SKIPPED',
-              errorCode: 'VERIFICATION_LINK_EXPIRED',
-              errorMessage: 'Signup verification link expired before dispatch',
-            },
-          );
-          if (acknowledged) this.logger.warn('Expired signup verification email skipped before provider dispatch');
-          return 'SKIPPED';
+          ? Math.min(explicitDeadline, latestPossibleDeadline) : latestPossibleDeadline;
+        if (deadline <= Date.now()) terminalReason = 'VERIFICATION_LINK_EXPIRED';
+      } else if (this.isPasswordResetScenario(row.scenarioKey)) {
+        const deadline = meta?.passwordResetExpiresAtMs;
+        if (typeof deadline !== 'number' || !Number.isSafeInteger(deadline)) {
+          // Rows from before purpose-bound reset cannot produce a usable link.
+          terminalReason = 'PASSWORD_RESET_REPLACEMENT_REQUIRED';
+        } else if (deadline <= Date.now()) {
+          terminalReason = 'PASSWORD_RESET_LINK_EXPIRED';
         }
+      }
+      if (terminalReason) {
+        const acknowledged = await this.finishClaim(
+          row,
+          { status: EmailOutboxStatus.COMPLETED, lastError: terminalReason },
+          {
+            emailOutboxId: row.id, attemptNo, provider: 'OUTBOX_POLICY', result: 'SKIPPED',
+            errorCode: terminalReason, errorMessage: 'Authentication email skipped before dispatch',
+          },
+        );
+        if (acknowledged) this.logger.warn(`Authentication email skipped before provider dispatch reason=${terminalReason}`);
+        return 'SKIPPED';
       }
 
       providerResult = await this.withDeliveryTimeout(
