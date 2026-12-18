@@ -45,6 +45,8 @@ describe('AuthService password reset hardening', () => {
       $queryRaw: jest.fn().mockResolvedValue([]),
       user: {
         findUnique: jest.fn().mockResolvedValue(activeResetUser),
+        findFirst: jest.fn(),
+        updateMany: jest.fn(),
         update: jest.fn(),
       },
       passwordResetToken: {
@@ -333,6 +335,23 @@ describe('AuthService password reset hardening', () => {
     expect(mockPrisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
     expect(mockPrisma.refreshToken.deleteMany).not.toHaveBeenCalled();
     expect(mockPrisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('retires reset proofs in the same transaction as a successful email change', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue({
+      id: activeResetUser.id, email: activeResetUser.email, pendingEmail: 'new@example.com',
+    });
+    mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.passwordResetToken.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.confirmEmailChange('a'.repeat(64) + '.7')).resolves.toEqual({
+      message: 'Email updated successfully',
+    });
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.passwordResetToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: activeResetUser.id, usedAt: null },
+      data: { usedAt: expect.any(Date) },
+    });
   });
 
   it('does not mutate a password without the bound session and exact-action approval', async () => {
