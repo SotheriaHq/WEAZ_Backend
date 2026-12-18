@@ -809,3 +809,53 @@ describe('CollectionsService brand catalog access', () => {
     });
   });
 });
+
+describe('design draft identity at publication', () => {
+  it('publishes only the selected design and keeps a different draft with the same title', async () => {
+    const categoryId = '2d950712-98eb-4ce6-8c1d-70c86138df12';
+    const categoryTypeId = '5d20c7fe-4c91-4a3e-a499-752762bed9ae';
+    const draft = {
+      id: 'selected', ownerId: 'owner', title: 'Evening collection',
+      domain: 'DESIGN', status: 'DRAFT', visibility: 'PUBLIC', type: 'WOMEN',
+      tags: ['evening'], categoryId, categoryTypeId, draftVersion: 1, deletedAt: null,
+    };
+    const sibling = { ...draft, id: 'different-draft' };
+    const records = new Map([[draft.id, draft], [sibling.id, sibling]]);
+    const update = jest.fn(async ({ where, data }) => {
+      const saved = { ...records.get(where.id)!, ...data };
+      records.set(where.id, saved);
+      return saved;
+    });
+    const updateMany = jest.fn();
+    const tx = {
+      collection: { update, updateMany },
+      collectionCategory: { findUnique: jest.fn().mockResolvedValue({ isActive: true }) },
+      collectionCategoryType: { findUnique: jest.fn().mockResolvedValue({
+        categoryId, isActive: true, category: { isActive: true },
+      }) },
+      brand: { findUnique: jest.fn().mockResolvedValue({ id: 'brand' }) },
+      collectionMedia: { count: jest.fn().mockResolvedValue(4) },
+    };
+    const service = Object.assign(Object.create(CollectionsService.prototype), {
+      prisma: {
+        collection: { findUnique: jest.fn().mockResolvedValue(draft) },
+        $transaction: jest.fn().mockImplementation((work) => work(tx)),
+      },
+      assertOwner: jest.fn().mockResolvedValue(undefined),
+      assertDraftVersionUnchanged: jest.fn().mockResolvedValue(undefined),
+      enforceDraftSessionLock: jest.fn().mockResolvedValue(undefined),
+      assertActiveCategory: jest.fn().mockResolvedValue(undefined),
+      assertCategoryTypeMatchesCategory: jest.fn().mockResolvedValue(undefined),
+      assertAudienceForPublish: jest.fn(),
+      assertStructuredFiltersForPublish: jest.fn().mockResolvedValue([]),
+      assertDesignCustomOrderPublishReady: jest.fn().mockResolvedValue(undefined),
+      lockDesignMutation: jest.fn().mockResolvedValue(draft),
+    });
+    await expect(service.finalizeCollection('selected', 'owner', {
+      action: 'publish', draftVersion: 1,
+    }, 'design')).resolves.toMatchObject({ id: 'selected', status: 'PUBLISHED' });
+    expect(records.get('different-draft')).toEqual(sibling);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+});

@@ -740,151 +740,102 @@ export class AdminUsersService {
     actorRole: Role,
     req: Request,
   ) {
-    const request = await this.prisma.accountReactivationRequest.findUnique({
+    const reference = await this.prisma.accountReactivationRequest.findUnique({
       where: { id: requestId },
-      include: {
-        user: {
-          select: {
-            ...adminUserDisplaySelect,
-            isActive: true,
-          },
-        },
-      },
+      select: { userId: true },
     });
-
-    if (!request) {
-      throw new NotFoundException('Reactivation request not found');
-    }
-
-    if (request.status !== ReactivationRequestStatus.PENDING) {
-      throw new BadRequestException(
-        'Reactivation request has already been reviewed',
-      );
-    }
-
+    if (!reference) throw new NotFoundException('Reactivation request not found');
     const adminNote = decision.adminNote?.trim() || null;
+    const approving = decision.decision === 'APPROVE';
+    const nextStatus = approving
+      ? ReactivationRequestStatus.APPROVED
+      : ReactivationRequestStatus.REJECTED;
 
-    if (decision.decision === 'REJECT') {
-      const rejected = await withSecurityTransaction(
-        this.prisma,
-        async (tx) => {
-          const result = await tx.accountReactivationRequest.update({
-            where: { id: requestId },
-            data: {
-              status: ReactivationRequestStatus.REJECTED,
-              adminNote,
-              reviewedById: actorId,
-              reviewedAt: new Date(),
-            },
-          });
-
-          await (tx as any).adminAuditLog.create({
-            data: {
-              id: uuidv4(),
-              actorUserId: actorId,
-              action: AdminAuditAction.ADMIN_USER_STATUS_UPDATE,
-              targetType: 'AccountReactivationRequest',
-              targetId: requestId,
-              previousState: { status: request.status },
-              newState: {
-                status: ReactivationRequestStatus.REJECTED,
-                adminNote,
+    const { request, updatedRequest, updatedUser } = await withSecurityTransaction(
+      this.prisma,
+      async (tx) => {
+        await lockSecurityAccount(tx, reference.userId);
+        const request = await tx.accountReactivationRequest.findUnique({
+          where: { id: requestId },
+          include: { user: { select: { ...adminUserDisplaySelect, isActive: true } } },
+        });
+        if (!request || request.userId !== reference.userId) {
+          throw new NotFoundException('Reactivation request not found');
+        }
+        if (request.status !== ReactivationRequestStatus.PENDING) {
+          throw new BadRequestException('Reactivation request has already been reviewed');
+        }
+        if (approving && request.user.role !== Role.User && actorRole !== Role.SuperAdmin) {
+          throw new ForbiddenException('Only SuperAdmin can reactivate admin/superadmin accounts');
+        }
+        if (approving && request.user.status === UserStatus.DEACTIVATED && actorRole !== Role.SuperAdmin) {
+          throw new ForbiddenException('Only SuperAdmin can reactivate deactivated accounts');
+        }
+        if (approving && request.user.status !== UserStatus.SUSPENDED && request.user.status !== UserStatus.DEACTIVATED) {
+          throw new BadRequestException('Account is no longer eligible for reactivation');
+        }
+        const claimed = await tx.accountReactivationRequest.updateMany({
+          where: { id: requestId, userId: reference.userId, status: ReactivationRequestStatus.PENDING },
+          data: { status: nextStatus, adminNote, reviewedById: actorId, reviewedAt: new Date() },
+        });
+        if (claimed.count !== 1) {
+          throw new BadRequestException('Reactivation request has already been reviewed');
+        }
+        const updatedUser = approving
+          ? await tx.user.update({
+              where: { id: request.user.id },
+              data: {
+                status: UserStatus.ACTIVE,
+                isActive: 'Active',
+                adminSuspendedAt: null,
+                adminSuspendedReason: null,
+                deactivatedAt: null,
+                deactivatedReason: null,
+                authVersion: { increment: 1 },
               },
-              ipAddress: req.socket?.remoteAddress ?? null,
-              userAgent: req.headers['user-agent'] ?? null,
-            },
-          });
-
-          return result;
-        },
-      );
-
-      return {
-        message: 'Reactivation request rejected',
-        request: rejected,
-      };
-    }
-
-    if (request.user.role !== Role.User && actorRole !== Role.SuperAdmin) {
-      throw new ForbiddenException(
-        'Only SuperAdmin can reactivate admin/superadmin accounts',
-      );
-    }
-
-    if (
-      request.user.status === UserStatus.DEACTIVATED &&
-      actorRole !== Role.SuperAdmin
-    ) {
-      throw new ForbiddenException(
-        'Only SuperAdmin can reactivate deactivated accounts',
-      );
-    }
-
-    const approved = await withSecurityTransaction(this.prisma, async (tx) => {
-      const updatedUser = await tx.user.update({
-        where: { id: request.user.id },
-        data: {
-          status: UserStatus.ACTIVE,
-          isActive: 'Active',
-          adminSuspendedAt: null,
-          adminSuspendedReason: null,
-          deactivatedAt: null,
-          deactivatedReason: null,
-          authVersion: { increment: 1 },
-        },
-        select: { id: true, status: true, role: true },
-      });
-
-      const updatedRequest = await tx.accountReactivationRequest.update({
-        where: { id: requestId },
-        data: {
-          status: ReactivationRequestStatus.APPROVED,
-          adminNote,
-          reviewedById: actorId,
-          reviewedAt: new Date(),
-        },
-      });
-
-      await (tx as any).adminAuditLog.create({
-        data: {
-          id: uuidv4(),
-          actorUserId: actorId,
-          action: AdminAuditAction.ADMIN_USER_STATUS_UPDATE,
-          targetType: 'User',
-          targetId: request.user.id,
-          previousState: { status: request.user.status },
-          newState: {
-            status: UserStatus.ACTIVE,
-            source: 'reactivation_request',
-            requestId,
-            adminNote,
+              select: { id: true, status: true, role: true },
+            })
+          : null;
+        const updatedRequest = await tx.accountReactivationRequest.findUniqueOrThrow({
+          where: { id: requestId },
+        });
+        await tx.adminAuditLog.create({
+          data: {
+            id: uuidv4(),
+            actorUserId: actorId,
+            action: AdminAuditAction.ADMIN_USER_STATUS_UPDATE,
+            targetType: approving ? 'User' : 'AccountReactivationRequest',
+            targetId: approving ? request.user.id : requestId,
+            previousState: { status: approving ? request.user.status : request.status },
+            newState: approving
+              ? { status: UserStatus.ACTIVE, source: 'reactivation_request', requestId, adminNote }
+              : { status: nextStatus, adminNote },
+            ipAddress: req.socket?.remoteAddress ?? null,
+            userAgent: req.headers['user-agent'] ?? null,
           },
-          ipAddress: req.socket?.remoteAddress ?? null,
-          userAgent: req.headers['user-agent'] ?? null,
-        },
-      });
+        });
+        return { request, updatedRequest, updatedUser };
+      },
+    );
 
-      return { updatedRequest, updatedUser };
-    });
-
-    await this.tokenService.revokeAllRefreshTokens(request.user.id);
-
+    if (approving) {
+      await this.tokenService.revokeAllRefreshTokens(request.user.id);
+    }
     if (request.user.email) {
-      const requestUser = mapAdminUserDisplay(request.user);
-      const mail = emailTemplates.accountReactivatedEmail(
-        requestUser.firstName || 'User',
-        this.emailService.getAppName(),
-      );
-      void this.emailService
-        .send(request.user.email, mail.subject, mail.html, mail.text)
-        .catch(() => undefined);
+      const firstName = mapAdminUserDisplay(request.user).firstName || 'User';
+      const appName = this.emailService.getAppName();
+      const mail = approving
+        ? emailTemplates.accountReactivatedEmail(firstName, appName)
+        : emailTemplates.accountReactivationRejectedEmail(firstName, appName);
+      void this.emailService.send(request.user.email, mail.subject, mail.html, mail.text, {
+        recipientUserId: request.user.id,
+        idempotencyKey: `auth:reactivation-review:${requestId}`,
+      }).catch(() => this.logger.warn('Could not queue account reactivation review notice'));
     }
 
-    return {
-      message: 'Reactivation request approved and account reactivated',
-      request: approved.updatedRequest,
-      user: approved.updatedUser,
-    };
+    return approving
+      ? { message: 'Reactivation request approved and account reactivated', request: updatedRequest, user: updatedUser }
+      : { message: 'Reactivation request rejected', request: updatedRequest };
   }
 
   private validateStatusTransition(

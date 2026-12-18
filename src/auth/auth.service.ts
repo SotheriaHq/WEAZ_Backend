@@ -729,14 +729,14 @@ export class AuthService {
 
       let accessToken: string | undefined;
       let refreshToken: string | undefined;
+      let logoutProof: { logoutRevocationProof?: string; logoutRevocationExpiresAt?: string } = {};
       try {
         const tokenResult = await this.tokenService.generateTokens(
           user,
           req,
           res,
         );
-        accessToken = tokenResult.accessToken;
-        refreshToken = tokenResult.refreshToken;
+        ({ refreshToken, accessToken, ...logoutProof } = tokenResult);
       } catch {
         const reference = diagnosticReference(req) ?? uuidv4();
         this.logger.error(`Signup session could not be started [${reference}]`);
@@ -783,7 +783,7 @@ export class AuthService {
         user: toAuthUserResponse(user),
         ...(accessToken ? { accessToken } : {}),
         sessionStatus: accessToken ? 'STARTED' : 'SIGN_IN_REQUIRED',
-        ...(refreshToken ? { refreshToken } : {}),
+        ...(refreshToken ? { refreshToken, ...logoutProof } : {}),
         message: accessToken ? this.buildVerificationEmailMessage(verificationDispatchResult) : 'Your account was created. Please sign in to continue.',
         verificationEmail: {
           status: verificationDispatchResult.dispatchStatus,
@@ -846,14 +846,14 @@ export class AuthService {
 
       let accessToken: string;
       let refreshToken: string | undefined;
+      let logoutProof: { logoutRevocationProof?: string; logoutRevocationExpiresAt?: string } = {};
       try {
         const tokenResult = await this.tokenService.generateTokens(
           user,
           req,
           res,
         );
-        accessToken = tokenResult.accessToken;
-        refreshToken = tokenResult.refreshToken;
+        ({ refreshToken, accessToken, ...logoutProof } = tokenResult);
       } catch (tokenError) {
         this.logger.error('Token generation failed during login:', tokenError);
         throw new UnauthorizedException(
@@ -880,16 +880,22 @@ export class AuthService {
       return {
         user: toAuthUserResponse(user),
         accessToken,
-        ...(refreshToken ? { refreshToken } : {}),
+        ...(refreshToken ? { refreshToken, ...logoutProof } : {}),
         message: 'Welcome Back',
       };
     } catch (error) {
-      this.logger.error('Login error:', error.message, error.stack);
-
       if (error instanceof HttpException) {
+        const response = error.getResponse();
+        const code = typeof response === 'object'
+          ? (response as { errors?: { code?: string } }).errors?.code
+          : undefined;
+        if (code === 'LOGIN_TEMPORARILY_LOCKED' || code === 'ACCOUNT_SUSPENDED_LOGIN_LOCKOUT') {
+          throw this.loginLockout.buildInvalidCredentialsException();
+        }
         throw error;
       }
-      throw new UnauthorizedException(`Login failed: ${error.message}`);
+      this.logger.error('Unexpected password sign-in failure');
+      throw this.loginLockout.buildInvalidCredentialsException();
     }
   }
 
@@ -1200,7 +1206,13 @@ export class AuthService {
       ...(tokenResult ? { accessToken: tokenResult.accessToken } : {}),
       ...(createdGoogleAccount ? { sessionStatus: tokenResult ? 'STARTED' : 'SIGN_IN_REQUIRED' } : {}),
       ...(tokenResult?.refreshToken
-        ? { refreshToken: tokenResult.refreshToken }
+        ? {
+            refreshToken: tokenResult.refreshToken,
+            ...(tokenResult.logoutRevocationProof ? {
+              logoutRevocationProof: tokenResult.logoutRevocationProof,
+              logoutRevocationExpiresAt: tokenResult.logoutRevocationExpiresAt,
+            } : {}),
+          }
         : {}),
       message: !tokenResult ? 'Your account was created. Please sign in to continue.' : verificationDispatchResult
         ? this.buildVerificationEmailMessage(verificationDispatchResult)
@@ -1494,7 +1506,13 @@ export class AuthService {
         user: toAuthUserResponse(fullUser),
         accessToken: tokenResult.accessToken,
         ...(tokenResult.refreshToken
-          ? { refreshToken: tokenResult.refreshToken }
+          ? {
+            refreshToken: tokenResult.refreshToken,
+            ...(tokenResult.logoutRevocationProof ? {
+              logoutRevocationProof: tokenResult.logoutRevocationProof,
+              logoutRevocationExpiresAt: tokenResult.logoutRevocationExpiresAt,
+            } : {}),
+          }
           : {}),
       };
     }
@@ -2058,9 +2076,8 @@ export class AuthService {
         return;
       }
 
-      const mail = emailTemplates.accountSuspendedEmail(
+      const mail = emailTemplates.automaticLoginLockoutEmail(
         target.userProfile?.firstName || 'there',
-        'Too many failed sign-in attempts. Reset your password to restore access immediately, or submit a reactivation request.',
         this.emailService.getAppName(),
       );
       await this.sendScenarioEmailIfAllowed({
@@ -3024,7 +3041,7 @@ export class AuthService {
   async requestAccountReactivation(email: string, reason: string) {
     const genericResponse = {
       message:
-        'If this account is suspended or deactivated, your reactivation request has been submitted.',
+        'If this account is eligible for review, we’ll review the request and contact you if needed.',
     };
 
     const normalizedEmail = email?.trim().toLowerCase();
@@ -3063,10 +3080,7 @@ export class AuthService {
               });
 
             if (existingPending) {
-              return {
-                message:
-                  'A reactivation request is already pending review. We will contact you after review.',
-              };
+              return genericResponse;
             }
 
             await tx.accountReactivationRequest.create({
@@ -3078,10 +3092,7 @@ export class AuthService {
               },
             });
 
-            return {
-              message:
-                'Your reactivation request has been submitted. Admin review is pending.',
-            };
+            return genericResponse;
           },
           {
             isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
@@ -3091,13 +3102,11 @@ export class AuthService {
         if (error?.code === 'P2034' && attempt < 2) {
           continue;
         }
-        throw error;
+        this.logger.error('Could not record account reactivation request');
+        return genericResponse;
       }
     }
-
-    throw new BadRequestException(
-      'Could not submit reactivation request at this time. Please retry.',
-    );
+    return genericResponse;
   }
 
   async requestAdminPasswordReset(email: string) {
