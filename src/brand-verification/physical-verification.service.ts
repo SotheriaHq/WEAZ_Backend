@@ -1135,6 +1135,7 @@ export class PhysicalVerificationService {
       `visit-evidence-${input.fileName}`,
       FileType.BRAND_VERIFICATION,
       input.contentType,
+      { verificationVisitId: id },
     );
     return {
       fileId: presign.fileId,
@@ -1161,6 +1162,8 @@ export class PhysicalVerificationService {
       input.key,
       input.actualMimeType,
       input.actualSize,
+      undefined,
+      { verificationVisitId: id },
     );
     return {
       fileId: file.id,
@@ -1205,6 +1208,8 @@ export class PhysicalVerificationService {
         SELECT "originalName", "mimeType", "size", "processingStatus", "originalDeletedAt"
         FROM "FileUpload"
         WHERE "s3Key" = ${fileKey} AND "userId" = ${agentId}::uuid
+          AND "verificationVisitId" = ${id}::uuid AND "fileType" = 'BRAND_VERIFICATION'
+          AND "scanStatus" <> 'REJECTED'
         FOR UPDATE
       `);
       if (
@@ -1216,6 +1221,11 @@ export class PhysicalVerificationService {
           'Choose a completed file uploaded by you',
         );
       }
+      const attached = await tx.physicalVerificationProof.findFirst({
+        where: { physicalVerificationId: id, fileKey },
+        select: { id: true },
+      });
+      if (attached) return;
       await tx.physicalVerificationProof.create({
         data: {
           id: randomUUID(),
@@ -1290,18 +1300,38 @@ export class PhysicalVerificationService {
           tx,
         );
         this.mustOwnVisit(current, agentId);
-        const proofCount = await tx.physicalVerificationProof.count({
-          where: { physicalVerificationId: id },
-        });
-        if (proofCount < MIN_PROOFS_FOR_DECISION) {
+        const evidence = await tx.$queryRaw<Array<{ fileKey: string }>>`
+          SELECT p."fileKey" FROM "PhysicalVerificationProof" p
+          JOIN "FileUpload" f ON f."s3Key" = p."fileKey" AND f."userId" = p."uploadedById"
+          WHERE p."physicalVerificationId" = ${id}::uuid
+            AND f."verificationVisitId" = ${id}::uuid AND f."fileType" = 'BRAND_VERIFICATION'
+            AND f."processingStatus" = 'READY' AND f."originalDeletedAt" IS NULL
+            AND f."scanStatus" <> 'REJECTED'
+          FOR SHARE OF f
+        `;
+        if (new Set(evidence.map((entry) => entry.fileKey)).size < MIN_PROOFS_FOR_DECISION) {
           throw new BadRequestException(
-            `Attach at least ${MIN_PROOFS_FOR_DECISION} pieces of proof before recording a verdict`,
+            `Attach at least ${MIN_PROOFS_FOR_DECISION} distinct verified uploads before recording a verdict`,
           );
         }
         const row = await tx.brandPhysicalVerification.findUniqueOrThrow({
           where: { id },
           include: { brand: { select: BRAND_SUMMARY_SELECT } },
         });
+        await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id" = ${row.brandId}::uuid FOR UPDATE`;
+        await tx.$queryRaw`SELECT "_id" FROM "BrandVerificationAttempt" WHERE "_id" = ${row.attemptId}::uuid FOR UPDATE`;
+        const [brand, attempt] = await Promise.all([
+          tx.brand.findUnique({ where: { id: row.brandId },
+            select: { verificationStatus: true, verificationAttemptNumber: true } }),
+          tx.brandVerificationAttempt.findUnique({ where: { id: row.attemptId },
+            select: { brandId: true, attemptNumber: true, status: true } }),
+        ]);
+        if (!brand || !attempt || attempt.brandId !== row.brandId ||
+            attempt.attemptNumber !== brand.verificationAttemptNumber ||
+            brand.verificationStatus !== BrandVerificationStatus.PHYSICAL_PENDING ||
+            attempt.status !== BrandVerificationStatus.PHYSICAL_PENDING) {
+          throw new ConflictException('This visit is no longer for the current verification attempt');
+        }
         if (passed) await guardIdentityApproval(tx, row.brandId, row.attemptId);
         const now = new Date();
         await tx.brandPhysicalVerification.update({
@@ -1344,6 +1374,14 @@ export class PhysicalVerificationService {
             reviewedAt: now,
             reviewedById: agentId,
           },
+        });
+        await this.recordAudit(tx, {
+          actorUserId: agentId,
+          action: AdminAuditAction.ADMIN_BRAND_VERIFY,
+          visitId: id,
+          brandId: row.brandId,
+          previousState: { status: current.status },
+          newState: { status: passed ? 'PASSED' : 'FAILED', attemptId: row.attemptId },
         });
         return { row, now };
       },

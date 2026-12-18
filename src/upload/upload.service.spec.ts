@@ -950,6 +950,20 @@ describe('ImageService', () => {
     );
   });
 
+  it('will not finalize a presign for a different verification visit', async () => {
+    (service as any).prisma = { presignedUpload: { findUnique: jest.fn().mockResolvedValue({
+      id: 'file-fixture', userId: 'agent-fixture', s3Key: 'fixture.jpg',
+      fileType: 'BRAND_VERIFICATION', verificationVisitId: 'first-visit',
+    }) } };
+    const storage = jest.fn();
+    (service as any).s3 = { send: storage };
+    await expect(service.createFileRecordFromPresign(
+      'file-fixture', 'agent-fixture', 'fixture.jpg', 'image/jpeg', 1234, undefined,
+      { verificationVisitId: 'second-visit' },
+    )).rejects.toThrow('not associated with this visit');
+    expect(storage).not.toHaveBeenCalled();
+  });
+
   it('replays a committed upload after its original capability expires without reading storage', async () => {
     const committed = {
       id: 'file_1',

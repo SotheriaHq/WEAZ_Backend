@@ -38,11 +38,12 @@ describe('PhysicalVerificationService', () => {
       },
       physicalVerificationProof: {
         count: jest.fn(async () => MIN_PROOFS_FOR_DECISION),
+        findFirst: jest.fn(),
         create: jest.fn(),
         deleteMany: jest.fn(),
       },
-      brand: { update: jest.fn() },
-      brandVerificationAttempt: { update: jest.fn(), updateMany: jest.fn() },
+      brand: { update: jest.fn(), findUnique: jest.fn(async () => ({ verificationStatus: BrandVerificationStatus.PHYSICAL_PENDING, verificationAttemptNumber: 1 })) },
+      brandVerificationAttempt: { update: jest.fn(), updateMany: jest.fn(), findUnique: jest.fn(async () => ({ brandId: 'brand_1', attemptNumber: 1, status: BrandVerificationStatus.PHYSICAL_PENDING })) },
       brandSubscription: { count: jest.fn(async () => 0) },
       user: {
         findUnique: jest.fn(async () => ({
@@ -119,7 +120,7 @@ describe('PhysicalVerificationService', () => {
       expect(visitLock.values).toEqual(['pv_1']);
       const fileLock = prisma.$queryRaw.mock.calls[1][0];
       expect(fileLock.text).toContain('FOR UPDATE');
-      expect(fileLock.values).toEqual(['own/photo.jpg', 'agent_1']);
+      expect(fileLock.values).toEqual(['own/photo.jpg', 'agent_1', 'pv_1']);
       expect(prisma.physicalVerificationProof.create).toHaveBeenCalledWith({ data: expect.objectContaining({
         physicalVerificationId: 'pv_1', fileKey: 'own/photo.jpg', uploadedById: 'agent_1',
         fileName: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 100, caption: 'Workspace',
@@ -270,9 +271,9 @@ describe('PhysicalVerificationService', () => {
       status: PhysicalVerificationStatus.VISIT_COMPLETED,
       assignedAgentId: 'agent_1',
     });
-    prisma.physicalVerificationProof.count.mockResolvedValue(
-      MIN_PROOFS_FOR_DECISION - 1,
-    );
+    prisma.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { fileKey: 'evidence-a' }, { fileKey: 'evidence-b' }, { fileKey: 'evidence-a' },
+    ]);
 
     await expect(
       service.decide('pv_1', 'agent_1', { outcome: 'PASSED' }),
@@ -295,6 +296,9 @@ describe('PhysicalVerificationService', () => {
       brand: { id: 'brand_1', name: 'Nuel', ownerId: 'owner_1' },
     });
 
+    prisma.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce(
+      ['evidence-a', 'evidence-b', 'evidence-c'].map(fileKey => ({ fileKey })) as any,
+    );
     await service.decide('pv_1', 'agent_1', { outcome: 'PASSED' });
 
     expect(prisma.brand.update.mock.calls[0][0].data.verificationStatus).toBe(
@@ -305,6 +309,26 @@ describe('PhysicalVerificationService', () => {
       NotificationType.VERIFICATION_PHYSICAL_PASSED,
       expect.anything(),
     );
+  });
+
+  it('does not write a verdict for a superseded attempt', async () => {
+    const { service, prisma, notifications } = buildService();
+    prisma.brandPhysicalVerification.findUnique.mockResolvedValue({
+      status: PhysicalVerificationStatus.VISIT_COMPLETED, assignedAgentId: 'agent_1',
+    });
+    prisma.brandPhysicalVerification.findUniqueOrThrow.mockResolvedValue({
+      brandId: 'brand_1', attemptId: 'attempt_1',
+    });
+    prisma.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce(
+      ['evidence-a', 'evidence-b', 'evidence-c'].map(fileKey => ({ fileKey })) as any,
+    );
+    prisma.brandVerificationAttempt.findUnique.mockResolvedValue({
+      brandId: 'brand_1', attemptNumber: 0, status: BrandVerificationStatus.PHYSICAL_PENDING,
+    });
+    await expect(service.decide('pv_1', 'agent_1', { outcome: 'PASSED' })).rejects.toBeInstanceOf(ConflictException);
+    expect(prisma.brand.update).not.toHaveBeenCalled();
+    expect(prisma.adminAuditLog.create).not.toHaveBeenCalled();
+    expect(notifications.create).not.toHaveBeenCalled();
   });
 
   it('a failed visit needs a reason the brand can read', async () => {
@@ -962,6 +986,7 @@ describe('PhysicalVerificationService', () => {
         'visit-evidence-visit.jpg',
         'BRAND_VERIFICATION',
         'image/jpeg',
+        { verificationVisitId: 'pv_1' },
       );
       const done = await service.finalizeProofUpload('pv_1', 'agent_1', {
         fileId: 'file_1',
@@ -970,6 +995,7 @@ describe('PhysicalVerificationService', () => {
         actualSize: 10,
       });
       expect(done.s3Key).toBe('k/visit-evidence.jpg');
+      expect(uploads.createFileRecordFromPresign).toHaveBeenCalledWith('file_1', 'agent_1', 'k/visit-evidence.jpg', 'image/jpeg', 10, undefined, { verificationVisitId: 'pv_1' });
 
       await expect(
         service.presignProofUpload('pv_1', 'agent_2', {
