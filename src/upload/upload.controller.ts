@@ -20,7 +20,7 @@ import {
   HttpCode,
   Logger,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { BudgetedMultipartFile } from './multipart-upload-budget';
 import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
 import { UploadService } from './upload.service';
 import { FileType } from './upload.enums';
@@ -222,7 +222,7 @@ export class UploadController {
     description:
       'Returns a small JPEG preview without persisting a file. Used when mobile browsers cannot locally preview a selected image.',
   })
-  @UseInterceptors(FileInterceptor('file', previewImageMulterOptions()))
+  @UseInterceptors(...BudgetedMultipartFile('file', previewImageMulterOptions()))
   async previewImage(
     @UploadedFile() file: Express.Multer.File,
     @Res({ passthrough: true }) response: Response,
@@ -297,7 +297,7 @@ export class UploadController {
   @Post('profile-image')
   @ApiOperation({ summary: 'Upload profile image' })
   @UseInterceptors(
-    FileInterceptor('file', multerOptionsForFileType(FileType.PROFILE_IMAGE)),
+    ...BudgetedMultipartFile('file', multerOptionsForFileType(FileType.PROFILE_IMAGE)),
   )
   async uploadProfileImage(
     @UploadedFile() file: Express.Multer.File,
@@ -329,7 +329,7 @@ export class UploadController {
   @Post('banner-image')
   @ApiOperation({ summary: 'Upload banner image' })
   @UseInterceptors(
-    FileInterceptor('file', multerOptionsForFileType(FileType.BANNER_IMAGE)),
+    ...BudgetedMultipartFile('file', multerOptionsForFileType(FileType.BANNER_IMAGE)),
   )
   async uploadBannerImage(
     @UploadedFile() file: Express.Multer.File,
@@ -353,7 +353,7 @@ export class UploadController {
   @Post('post-image')
   @ApiOperation({ summary: 'Upload post image' })
   @UseInterceptors(
-    FileInterceptor('file', multerOptionsForFileType(FileType.POST_IMAGE)),
+    ...BudgetedMultipartFile('file', multerOptionsForFileType(FileType.POST_IMAGE)),
   )
   async uploadPostImage(
     @UploadedFile() file: Express.Multer.File,
@@ -374,7 +374,7 @@ export class UploadController {
   @Post('post-video')
   @ApiOperation({ summary: 'Upload post video' })
   @UseInterceptors(
-    FileInterceptor('file', multerOptionsForFileType(FileType.POST_VIDEO)),
+    ...BudgetedMultipartFile('file', multerOptionsForFileType(FileType.POST_VIDEO)),
   )
   async uploadPostVideo(
     @UploadedFile() file: Express.Multer.File,
@@ -395,7 +395,7 @@ export class UploadController {
   @Post('review-image')
   @ApiOperation({ summary: 'Upload review image' })
   @UseInterceptors(
-    FileInterceptor('file', multerOptionsForFileType(FileType.REVIEW_IMAGE)),
+    ...BudgetedMultipartFile('file', multerOptionsForFileType(FileType.REVIEW_IMAGE)),
   )
   async uploadReviewImage(
     @UploadedFile() file: Express.Multer.File,
@@ -416,7 +416,7 @@ export class UploadController {
   @Post('review-video')
   @ApiOperation({ summary: 'Upload review video' })
   @UseInterceptors(
-    FileInterceptor('file', multerOptionsForFileType(FileType.REVIEW_VIDEO)),
+    ...BudgetedMultipartFile('file', multerOptionsForFileType(FileType.REVIEW_VIDEO)),
   )
   async uploadReviewVideo(
     @UploadedFile() file: Express.Multer.File,
@@ -437,7 +437,7 @@ export class UploadController {
   @Post('message-image')
   @ApiOperation({ summary: 'Upload message image attachment' })
   @UseInterceptors(
-    FileInterceptor('file', multerOptionsForFileType(FileType.MESSAGE_IMAGE)),
+    ...BudgetedMultipartFile('file', multerOptionsForFileType(FileType.MESSAGE_IMAGE)),
   )
   async uploadMessageImage(
     @UploadedFile() file: Express.Multer.File,
@@ -458,7 +458,7 @@ export class UploadController {
   @Post('message-document')
   @ApiOperation({ summary: 'Upload message document attachment' })
   @UseInterceptors(
-    FileInterceptor(
+    ...BudgetedMultipartFile(
       'file',
       multerOptionsForFileType(FileType.MESSAGE_DOCUMENT),
     ),

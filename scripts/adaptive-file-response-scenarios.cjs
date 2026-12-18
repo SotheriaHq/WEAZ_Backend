@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { Module, Controller, Get, Req, UseGuards } = require('@nestjs/common');
 const { NestFactory, Reflector } = require('@nestjs/core');
 const { S3Client } = require('@aws-sdk/client-s3');
+const { MultipartUploadBudget } = require('../src/upload/multipart-upload-budget');
 const { UploadController } = require('../src/upload/upload.controller');
 const { UploadService } = require('../src/upload/upload.service');
 const { MediaProcessingService } = require('../src/media-processing/media-processing.service');
@@ -73,9 +74,10 @@ module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
   class FixtureModule {}
   Module({ controllers: [UploadController, ReviewFixture, CatalogFixture], providers: [
     { provide: UploadService, useValue: service }, { provide: MediaProcessingService, useValue: {} },
+    { provide: MultipartUploadBudget, useFactory: () => new MultipartUploadBudget(tokenService.configService) },
   ] })(FixtureModule);
   const risk = new SessionRiskService(prisma, tokenService.configService);
-  const app = await NestFactory.create(FixtureModule, { logger: false });
+  const app = await NestFactory.create(FixtureModule, { logger: false, abortOnError: false });
   app.useGlobalGuards(new JwtAuthGuard(new Reflector()));
   app.useGlobalInterceptors(new AdaptiveAccessInterceptor(new Reflector(), prisma, risk, access));
   new JwtStrategy(prisma, tokenService.configService);

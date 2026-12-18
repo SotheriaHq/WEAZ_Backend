@@ -1,3 +1,4 @@
+import { RealtimeJoinBudgetService } from './realtime-join-budget.service';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join, relative } from 'path';
 import { MODULE_METADATA } from '@nestjs/common/constants';
@@ -20,6 +21,7 @@ describe('RealtimeModule', () => {
     expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, RealtimeModule)).toEqual([
       EventsGateway,
       NotificationRealtimeBusService,
+      RealtimeJoinBudgetService,
     ]);
     expect(Reflect.getMetadata(MODULE_METADATA.EXPORTS, RealtimeModule)).toEqual([
       EventsGateway,
