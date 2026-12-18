@@ -6616,11 +6616,20 @@ model Dispute {
   @@index([assignedToId, status])
 }
 
+enum PasswordResetPurpose {
+  REGULAR
+  ADMIN
+}
+
 model PasswordResetToken {
   id        String    @id @map("_id") @db.Uuid
   userId    String    @db.Uuid
   user      User      @relation("PasswordResetTokens", fields: [userId], references: [id], onDelete: Cascade)
   tokenHash String
+  purpose PasswordResetPurpose?
+  issuedEmailDigest String?
+  issuedRole Role?
+  issuedAuthVersion Int?
   expiresAt DateTime
   usedAt    DateTime?
   createdAt DateTime  @default(now())
