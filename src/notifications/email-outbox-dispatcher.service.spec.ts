@@ -107,6 +107,38 @@ describe('EmailOutboxDispatcherService', () => {
     }
   });
 
+  it.each([
+    { scenarioKey: 'auth.password_reset', metadata: { passwordResetExpiresAtMs: 1_800_000_000_001 }, errorCode: 'PASSWORD_RESET_LINK_EXPIRED' },
+    { scenarioKey: 'auth.admin_password_reset', metadata: null, errorCode: 'PASSWORD_RESET_REPLACEMENT_REQUIRED' },
+  ])('does not dispatch stale or legacy reset email: $errorCode', async ({ scenarioKey, metadata, errorCode }) => {
+    let clock = 1_800_000_000_000;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    (mockPrisma.emailOutbox.findMany as jest.Mock).mockResolvedValue([{
+      id: 'reset-row', status: EmailOutboxStatus.PENDING, attempts: 0, scenarioKey,
+      recipientEmailSnapshot: 'shopper@example.com', subject: 'Reset', html: '<p>Reset</p>',
+      createdAt: new Date(clock), payloadJson: metadata,
+    }]);
+    (mockPrisma.emailSuppression.findFirst as jest.Mock).mockImplementation(async () => {
+      clock++;
+      return null;
+    });
+    (mockPrisma.$transaction as jest.Mock).mockImplementation(async (work) => work(mockPrisma));
+    (mockPrisma.emailOutbox.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (mockPrisma.emailDeliveryAttempt.create as jest.Mock).mockResolvedValue({});
+    try {
+      await service.dispatchPendingEmails();
+      expect(mockEmailService.sendNow).not.toHaveBeenCalled();
+      expect(mockPrisma.emailOutbox.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ status: EmailOutboxStatus.COMPLETED, lastError: errorCode }),
+      }));
+      expect(mockPrisma.emailDeliveryAttempt.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ result: 'SKIPPED', errorCode }),
+      }));
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('logs password reset delivery delay when a queued email is eventually sent', async () => {
     const createdAt = new Date(Date.now() - 60_000);
 
@@ -120,6 +152,7 @@ describe('EmailOutboxDispatcherService', () => {
         html: '<p>Reset</p>',
         text: 'Reset',
         scenarioKey: 'auth.password_reset',
+        payloadJson: { passwordResetExpiresAtMs: createdAt.getTime() + 15 * 60_000 },
         createdAt,
         recipientUserId: 'user-1',
       },
@@ -193,6 +226,7 @@ describe('EmailOutboxDispatcherService', () => {
         html: '<p>Reset</p>',
         text: 'Reset',
         scenarioKey: 'auth.password_reset',
+        payloadJson: { passwordResetExpiresAtMs: createdAt.getTime() + 15 * 60_000 },
         createdAt,
         lockExpiresAt: new Date(Date.now() - 5_000),
         recipientUserId: 'user-3',
@@ -247,7 +281,7 @@ describe('EmailOutboxDispatcherService', () => {
   });
 
   it('immediately retries password reset rows that previously failed with a timeout', async () => {
-    const createdAt = new Date(Date.now() - 60 * 60_000);
+    const createdAt = new Date(Date.now() - 5 * 60_000);
 
     (mockPrisma.emailOutbox.findMany as jest.Mock).mockResolvedValue([
       {
@@ -259,6 +293,7 @@ describe('EmailOutboxDispatcherService', () => {
         html: '<p>Reset</p>',
         text: 'Reset',
         scenarioKey: 'auth.password_reset',
+        payloadJson: { passwordResetExpiresAtMs: createdAt.getTime() + 15 * 60_000 },
         createdAt,
         availableAt: new Date(Date.now() + 30 * 60_000),
         lastError: 'Connection timeout',
