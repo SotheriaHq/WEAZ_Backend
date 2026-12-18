@@ -781,3 +781,35 @@ describe('ContentIntegrityService', () => {
     expect(prisma.collection.findFirst).not.toHaveBeenCalled();
   });
 });
+
+describe('content review history scope', () => {
+  const fixture = (status: 'owner' | 'former') => {
+    const findMany = jest.fn().mockResolvedValue([{
+      id: 'submission', entityType: 'PRODUCT', status: 'APPROVED',
+      brandId: 'brand', submittedById: 'actor', reasonNote: null,
+    }]);
+    const service: ContentIntegrityService = Object.assign(Object.create(ContentIntegrityService.prototype), {
+      prisma: {
+        contentSubmission: { findMany },
+        brand: { findMany: jest.fn().mockResolvedValue(status === 'owner' ? [{ id: 'brand' }] : []) },
+        brandMember: { findMany: jest.fn().mockResolvedValue([]) },
+      },
+    });
+    return { service, findMany };
+  };
+
+  it('returns the owner’s selected product review history', async () => {
+    const { service, findMany } = fixture('owner');
+    await expect(service.getOwnerReviewHistory('actor', { productId: 'product' }))
+      .resolves.toMatchObject({ items: [{ id: 'submission' }] });
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { entityType: 'PRODUCT', productId: 'product' },
+    }));
+  });
+
+  it('does not retain history access for a former member', async () => {
+    const { service } = fixture('former');
+    await expect(service.getOwnerReviewHistory('actor', { productId: 'product' }))
+      .rejects.toThrow('You cannot view this review history.');
+  });
+});
