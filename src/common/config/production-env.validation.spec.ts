@@ -1,4 +1,15 @@
-import { validateProductionSecurityEnv } from './production-env.validation';
+import { shouldExposeSwagger, validateProductionSecurityEnv } from './production-env.validation';
+
+describe('Swagger exposure', () => {
+  it('does not mount Swagger in production, even if enabled', () => {
+    expect(shouldExposeSwagger(' Production ', 'true')).toBe(false);
+  });
+
+  it('requires an explicit flag outside production', () => {
+    expect(shouldExposeSwagger('test', undefined)).toBe(false);
+    expect(shouldExposeSwagger('development', 'true')).toBe(true);
+  });
+});
 
 describe('validateProductionSecurityEnv', () => {
   it('fails production startup when verification draft secret is missing or legacy', () => {

@@ -30,6 +30,6 @@ export class AppController {
     if (readiness.status !== 'ready') {
       res.status(503);
     }
-    return readiness;
+    return { status: readiness.status };
   }
 }
