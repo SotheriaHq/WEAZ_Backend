@@ -21,6 +21,8 @@ describe('Email verification boundary', () => {
     authVersion: 7,
     isEmailVerified: false,
     emailVerificationCode: issued.stored,
+    emailVerificationFallbackCode: null,
+    emailVerificationProofAuthVersion: null,
   };
   let service: AuthService;
   let prisma: { user: { findUnique: jest.Mock; findFirst: jest.Mock; updateMany: jest.Mock } };
@@ -73,9 +75,10 @@ describe('Email verification boundary', () => {
         status: UserStatus.ACTIVE,
         authVersion: account.authVersion,
         emailVerificationCode: issued.stored,
+        emailVerificationProofAuthVersion: null,
         isEmailVerified: false,
       },
-      data: { isEmailVerified: true },
+      data: { isEmailVerified: true, emailVerificationCode: null, emailVerificationFallbackCode: null, emailVerificationProofAuthVersion: null },
     });
     expect(notify).toHaveBeenCalledTimes(1);
   });
@@ -85,12 +88,13 @@ describe('Email verification boundary', () => {
       .resolves.toEqual({ message: 'Email verified successfully' });
     expect(prisma.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ email: account.email, emailVerificationCode: issued.stored }),
-      data: { isEmailVerified: true, emailVerificationCode: null },
+      data: { isEmailVerified: true, emailVerificationCode: null, emailVerificationFallbackCode: null, emailVerificationProofAuthVersion: null },
     }));
   });
 
   it('answers unknown proof, unrelated email and suspended account uniformly', async () => {
     prisma.user.findUnique
+      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({ ...account, isEmailVerified: true })
       .mockResolvedValueOnce({ ...account, status: UserStatus.SUSPENDED });
@@ -147,9 +151,43 @@ describe('Email verification boundary', () => {
       where: {
         id: account.id, email: account.email, authVersion: account.authVersion,
         status: UserStatus.ACTIVE, isEmailVerified: false, emailVerificationCode: replacement,
+        emailVerificationFallbackCode: account.emailVerificationCode,
+        emailVerificationProofAuthVersion: account.authVersion,
       },
-      data: { emailVerificationCode: account.emailVerificationCode },
+      data: { emailVerificationCode: account.emailVerificationCode, emailVerificationFallbackCode: null, emailVerificationProofAuthVersion: account.authVersion },
     });
+  });
+
+  it('can consume the original proof during a pending resend and clears both proofs', async () => {
+    prisma.user.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      ...account, emailVerificationProofAuthVersion: account.authVersion,
+    });
+    await expect(service.verifyEmailByToken(token)).resolves.toEqual({ message: 'Email verified successfully' });
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ emailVerificationFallbackCode: issued.stored, isEmailVerified: false }),
+      data: { isEmailVerified: true, emailVerificationCode: null, emailVerificationFallbackCode: null, emailVerificationProofAuthVersion: null },
+    });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects the fallback after a security-version change', async () => {
+    prisma.user.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      ...account, emailVerificationProofAuthVersion: account.authVersion - 1,
+    });
+    await expect(service.verifyEmailByToken(token)).rejects.toThrow('Invalid or expired verification link');
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not clobber the newer proof when an earlier resend result arrives late', async () => {
+    prisma.user.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    send.mockResolvedValue({ dispatchStatus: 'SENT' });
+    await service.resendVerificationEmail(account.id);
+    const initial = prisma.user.updateMany.mock.calls[0][0];
+    const completion = prisma.user.updateMany.mock.calls[1][0];
+    expect(initial.data.emailVerificationFallbackCode).toBe(issued.stored);
+    expect(completion.where.emailVerificationCode).toBe(initial.data.emailVerificationCode);
+    expect(completion.where.emailVerificationFallbackCode).toBe(issued.stored);
+    expect(prisma.user.updateMany).toHaveBeenCalledTimes(2);
   });
 
   it('treats tokens issued before expiry existed as expired', () => {
