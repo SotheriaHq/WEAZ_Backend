@@ -128,7 +128,7 @@ describe('AuthService Google auth foundation', () => {
       generateVerificationLink: jest.fn(() => 'https://§WIEZ_ME§/verify-email?token=verify-token'),
     };
     mockEmailService = {
-      send: jest.fn().mockResolvedValue({ dispatchStatus: 'SENT' }),
+      send: jest.fn().mockResolvedValue({ dispatchStatus: 'QUEUED' }),
       getAppName: jest.fn(() => 'ARU'),
     };
     mockNotifications = {
@@ -210,8 +210,8 @@ describe('AuthService Google auth foundation', () => {
       expect.objectContaining({
         accessToken: 'access-token',
         refreshToken: 'refresh-token',
-        message: expect.stringContaining('Verification email sent'),
-        verificationEmail: expect.objectContaining({ status: 'SENT' }),
+        message: expect.stringContaining('Verification email queued'),
+        verificationEmail: expect.objectContaining({ status: 'QUEUED' }),
       }),
     );
 
@@ -242,6 +242,7 @@ describe('AuthService Google auth foundation', () => {
         scenarioKey: 'auth.email_verification',
         priority: EmailPriority.P1_TRANSACTIONAL,
       }),
+      mockPrisma,
     );
     expect(mockNotifications.create).toHaveBeenCalledWith(
       'user-1',
