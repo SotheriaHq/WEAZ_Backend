@@ -957,22 +957,18 @@ export class ContentIntegrityService {
     const productId = target.productId?.trim() || null;
     const designId = target.designId?.trim() || null;
     const legacyCollectionId = target.legacyCollectionId?.trim() || null;
-    if (!productId && !designId && !legacyCollectionId) {
-      throw new BadRequestException(
-        'Provide productId, designId, or collectionId.',
-      );
+    const designTarget = designId ?? legacyCollectionId;
+    if ((!productId && !designTarget) || (productId && designTarget) ||
+      (designId && legacyCollectionId && designId !== legacyCollectionId)) {
+      throw new BadRequestException('Provide one product or design review target.');
     }
 
     const rows = await (this.prisma as any).contentSubmission.findMany({
-      where: {
-        OR: [
-          ...(productId ? [{ productId }] : []),
-          ...(designId ? [{ designId }, { legacyCollectionId: designId }] : []),
-          ...(legacyCollectionId
-            ? [{ legacyCollectionId }, { designId: legacyCollectionId }]
-            : []),
-        ],
-      },
+      where: productId
+        ? { entityType: ContentEntityType.PRODUCT, productId }
+        : { entityType: ContentEntityType.DESIGN, OR: [
+            { designId: designTarget }, { legacyCollectionId: designTarget },
+          ] },
       orderBy: [{ submittedAt: 'desc' }],
       take: 25,
       select: {
@@ -990,30 +986,30 @@ export class ContentIntegrityService {
 
     if (rows.length === 0) return { items: [] };
 
-    const isSubmitter = rows.some(
-      (row: { submittedById: string }) => row.submittedById === actorUserId,
+    const brandIds = [...new Set<string>(rows.flatMap(
+      (row: { brandId: string | null }) => row.brandId ? [row.brandId] : [],
+    ))];
+    const [owned, memberships] = brandIds.length ? await Promise.all([
+      this.prisma.brand.findMany({
+        where: { id: { in: brandIds }, ownerId: actorUserId },
+        select: { id: true },
+      }),
+      this.prisma.brandMember.findMany({
+        where: { brandId: { in: brandIds }, userId: actorUserId, status: 'ACTIVE' },
+        select: { brandId: true },
+      }),
+    ]) : [[], []];
+    const ownerBrands = new Set(owned.map(({ id }) => id));
+    const activeBrands = new Set(memberships.map(({ brandId }) => brandId));
+    const visibleRows = rows.filter((row: { brandId: string | null; submittedById: string }) =>
+      (row.brandId !== null && ownerBrands.has(row.brandId)) ||
+      (row.submittedById === actorUserId &&
+        (row.brandId === null || activeBrands.has(row.brandId))),
     );
-    if (!isSubmitter) {
-      const brandIds = Array.from(
-        new Set(
-          rows
-            .map((row: { brandId: string | null }) => row.brandId)
-            .filter((id: string | null): id is string => Boolean(id)),
-        ),
-      );
-      const ownedBrand = brandIds.length
-        ? await this.prisma.brand.findFirst({
-            where: { id: { in: brandIds as string[] }, ownerId: actorUserId },
-            select: { id: true },
-          })
-        : null;
-      if (!ownedBrand) {
-        throw new ForbiddenException('You cannot view this review history.');
-      }
-    }
+    if (!visibleRows.length) throw new ForbiddenException('You cannot view this review history.');
 
     return {
-      items: rows.map(
+      items: visibleRows.map(
         (row: {
           id: string;
           entityType: string;
