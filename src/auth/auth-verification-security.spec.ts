@@ -40,6 +40,7 @@ describe('Email verification boundary', () => {
     service = Object.create(AuthService.prototype) as AuthService;
     Object.assign(service, {
       prisma,
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
       notifications: { create: notify },
       emailService: { send, getAppName: () => 'ARu' },
       emailVerificationHelper: {
