@@ -69,7 +69,7 @@ jobs:
       - name: Adaptive access and payout-account boundaries
         run: npm test -- src/auth/access src/realtime src/upload/file-read-response.spec.ts src/brand-verification/physical-verification.service.spec.ts src/collections/collections.service.spec.ts src/dev-tools/metadata-only-upload.storage.spec.ts src/common/content-audience.spec.ts src/common/read-content-access.spec.ts src/store/store-payment-account-sync.spec.ts src/store/store.service.spec.ts src/store/store.controller.spec.ts src/admin/payouts/payout-outcome-authority.spec.ts --runInBand
       - name: HTTP and realtime transport security headers
-        run: npm test -- src/common/middleware/security-headers.spec.ts --runInBand
+        run: npm test -- src/common/middleware/security-headers.spec.ts src/app.controller.spec.ts src/common/config/production-env.validation.spec.ts --runInBand
       - name: Brand content, social links, bag price, reserved names and staff reviews (Cycles F and G)
         run: npm test -- src/seo/cycles-f-g-brand-content.security.spec.ts src/common/decorators/od-fg-1-reserved-names.security.spec.ts src/reviews/od-fg-2-staff-review.security.spec.ts --runInBand
       - name: Origin policy, realtime handshake, email subject and signup limits (Cycle H)
@@ -131,7 +131,7 @@ jobs:
       - name: Payment and financial safety regressions (late capture, refund ceiling, payouts)
         run: npm test -- src/finance/capture-refund-ceiling.spec.ts src/finance/late-capture-recovery.service.spec.ts src/common/utils/money.util.spec.ts src/admin/payouts/admin-payouts.cron.service.spec.ts src/finance/commission.service.spec.ts src/finance/reconciliation.service.spec.ts src/admin/finance/admin-finance.controller.spec.ts src/admin/finance/admin-finance.service.spec.ts src/custom-order-ops/custom-order-ops.cron.service.spec.ts src/custom-orders/queue/custom-order-queue.service.spec.ts src/payout/payout.controller.spec.ts src/custom-orders/custom-orders.service.spec.ts src/finance/excess-capture-refunds.service.spec.ts src/finance/standard-order-refund-resubmit.spec.ts src/payment/payment-capture-evidence.spec.ts src/common/utils/paystack-policy.spec.ts --runInBand
       - name: Focused upload and design mapper tests
-        run: npm test -- src/upload/upload.service.spec.ts src/upload/upload.controller.spec.ts src/upload/storage-provider.config.spec.ts src/upload/file-deletion-query.spec.ts src/collections/collection-cleanup-concurrency.spec.ts src/queue/image-processing.processor.spec.ts src/media-processing/media-processing.service.spec.ts src/designs/mappers/design-response.mapper.spec.ts --runInBand
+        run: npm test -- src/upload/upload.service.spec.ts src/upload/upload.controller.spec.ts src/upload/multipart-upload-budget.spec.ts src/upload/storage-provider.config.spec.ts src/upload/file-deletion-query.spec.ts src/collections/collection-cleanup-concurrency.spec.ts src/queue/image-processing.processor.spec.ts src/media-processing/media-processing.service.spec.ts src/designs/mappers/design-response.mapper.spec.ts --runInBand
       - name: Canonical Market eligibility and leak regressions
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres

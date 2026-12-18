@@ -3680,7 +3680,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     return response;
   }
 
-  async health(): Promise<SearchHealthResponse> {
+  async health(includeIndexCounts = true): Promise<SearchHealthResponse> {
     let postgresReady = false;
     let redisReady = false;
     const suggestionIndexCounts: Record<string, number> = {};
@@ -3700,7 +3700,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           '',
         );
         redisReady = pong === 'PONG';
-        if (redisReady) {
+        if (redisReady && includeIndexCounts) {
           const [products, brands, designs, collections, tags] =
             await Promise.all([
               this.withRedisBudget(

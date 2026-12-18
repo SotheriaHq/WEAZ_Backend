@@ -3,6 +3,7 @@ const http = require('node:http');
 const { randomUUID } = require('node:crypto');
 const { ConfigService } = require('@nestjs/config');
 const { Server } = require('socket.io');
+const { RealtimeJoinBudgetService } = require('../src/realtime/realtime-join-budget.service');
 const { EventsGateway } = require('../src/realtime/events.gateway');
 const { NotificationRealtimeBusService } = require('../src/realtime/notification-realtime-bus.service');
 
@@ -44,14 +45,15 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
   const applications = [], peers = [];
   const node = async () => {
     const server = http.createServer(); const sockets = new Server(server);
-    const bus = new NotificationRealtimeBusService(config), gateway = new EventsGateway(prisma, config, bus);
+    const bus = new NotificationRealtimeBusService(config), budget = new RealtimeJoinBudgetService(config);
+    const gateway = new EventsGateway(prisma, config, bus, budget);
     gateway.server = sockets; gateway.afterInit(sockets); gateway.onModuleInit();
     sockets.on('connection', client => {
       client.on('join', data => { void gateway.handleJoin(data, client); });
       client.on('disconnect', () => gateway.handleDisconnect(client));
       void gateway.handleConnection(client);
     });
-    const application = { server, sockets, bus, gateway }; applications.push(application);
+    const application = { server, sockets, bus, gateway, budget }; applications.push(application);
     await bus.onModuleInit(); assert.equal(bus.subscriberReady, true, 'Real Redis fanout is required');
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     application.port = server.address().port; return application;
@@ -132,6 +134,7 @@ module.exports = async ({ prisma, makeUser, tokenService, record }) => {
       application.gateway.onModuleDestroy();
       await new Promise(resolve => application.sockets.close(resolve));
       await application.bus.onModuleDestroy();
+      application.budget.onModuleDestroy();
     }
   }
 };

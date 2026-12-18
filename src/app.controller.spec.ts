@@ -53,7 +53,7 @@ describe('AppController', () => {
       const res = { status: jest.fn() };
       const payload = await appController.getReady(res as any);
 
-      expect(payload.status).toBe('ready');
+      expect(payload).toEqual({ status: 'ready' });
       expect(res.status).not.toHaveBeenCalled();
     });
 
@@ -68,7 +68,7 @@ describe('AppController', () => {
       const res = { status: jest.fn() };
       const payload = await appController.getReady(res as any);
 
-      expect(payload.status).toBe('degraded');
+      expect(payload).toEqual({ status: 'degraded' });
       expect(res.status).toHaveBeenCalledWith(503);
     });
   });
