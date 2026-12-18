@@ -47,6 +47,8 @@ model User {
   commentV2Threads         CommentV2Thread[]
   isEmailVerified          Boolean                       @default(false)
   emailVerificationCode    String?                       @unique
+  emailVerificationFallbackCode String? @unique
+  emailVerificationProofAuthVersion Int?
   pendingEmail             String?                       @unique
   pendingEmailTokenHash    String?                       @unique
   pendingEmailExpiresAt    DateTime?
