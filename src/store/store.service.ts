@@ -47,6 +47,7 @@ import { refreshCollectionPriceRanges } from './collection-price-range.util';
 import { withCartTransaction } from '../bagging/cart-transaction.util';
 import { deleteOwnedFile } from '../upload/file-deletion-query';
 import { lockContentReviewTarget } from '../content-integrity/content-review-lock';
+import { assertMediaAdditionAllowed } from '../content-integrity/published-media-policy';
 import { REQUIRED_CONTENT_MEDIA_VIEW_SLOTS } from '../content-integrity/content-integrity.constants';
 import type { NotificationEvent } from '../notifications/notification-batch-query';
 import { loadStockLifecycleProducts } from './product-lifecycle-query';
@@ -1109,7 +1110,8 @@ export class StoreService {
   ) {
     if (!file) throw new BadRequestException('No file uploaded');
 
-    await this.assertBrandOwnsProduct(brandOwnerId, productId);
+    const ownedProduct = await this.assertBrandOwnsProduct(brandOwnerId, productId);
+    assertMediaAdditionAllowed(ownedProduct.publicationStatus);
 
     const uploaded = await this.uploadService.uploadFile(
       file,
@@ -1143,6 +1145,7 @@ export class StoreService {
       if (!product) {
         throw new NotFoundException('Product not found');
       }
+      assertMediaAdditionAllowed(product.publicationStatus);
 
       const nextImages = Array.isArray(product.images)
         ? [...product.images]
@@ -3386,7 +3389,37 @@ export class StoreService {
             )
           : undefined,
       );
-      if (structuredUpdateMedia && this.contentIntegrity) {
+      let replaceStructuredMedia = Boolean(structuredUpdateMedia);
+      if (structuredUpdateMedia || dto.images !== undefined || dto.thumbnail !== undefined) {
+        await lockContentReviewTarget(tx, { productId });
+        const current = await tx.product.findUniqueOrThrow({
+          where: { id: productId },
+          select: { publicationStatus: true, images: true, thumbnail: true },
+        });
+        if (current.publicationStatus === CollectionStatus.PUBLISHED) {
+          const proposedImages = updateData.images as string[] | undefined;
+          const imagesChanged = proposedImages !== undefined &&
+            (proposedImages.length !== current.images.length ||
+              proposedImages.some((url, index) => url !== current.images[index]));
+          if (imagesChanged || (updateData.thumbnail !== undefined &&
+            updateData.thumbnail !== current.thumbnail)) {
+            assertMediaAdditionAllowed(current.publicationStatus);
+          }
+          if (structuredUpdateMedia) {
+            const currentSlots = await tx.productMedia.findMany({
+              where: { productId },
+              select: { fileUploadId: true, viewSlot: true, orderIndex: true },
+            });
+            const slotsChanged = currentSlots.length !== structuredUpdateMedia.length ||
+              structuredUpdateMedia.some((media) => !currentSlots.some((slot) =>
+                slot.fileUploadId === media.fileUploadId &&
+                slot.viewSlot === media.viewSlot && slot.orderIndex === media.orderIndex));
+            if (slotsChanged) assertMediaAdditionAllowed(current.publicationStatus);
+          }
+          replaceStructuredMedia = false;
+        }
+      }
+      if (replaceStructuredMedia && structuredUpdateMedia && this.contentIntegrity) {
         await this.contentIntegrity.replaceProductMedia(tx, {
           productId,
           brandId: product.brandId,

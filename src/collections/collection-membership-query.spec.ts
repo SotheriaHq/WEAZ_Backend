@@ -153,6 +153,7 @@ describe('Collection membership bulk reads', () => {
         isPrimary: false,
       })),
     );
+    Object.assign(tx, { storeCollection: { count: jest.fn().mockResolvedValue(0) } });
     const prisma = (service as any).prisma;
     prisma.storeCollection = {
       findUnique: jest.fn().mockResolvedValue({ ownerId }),

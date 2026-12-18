@@ -786,3 +786,39 @@ describe('StoreService', () => {
     expect(productCount).toHaveBeenCalledWith({ where: publicWhere });
   });
 });
+
+describe('published product media', () => {
+  const file = { originalname: 'photo.jpg' } as Express.Multer.File;
+
+  it('preserves current media and does not upload an addition to a published product', async () => {
+    const uploadFile = jest.fn();
+    const service = Object.assign(Object.create(StoreService.prototype), {
+      assertBrandOwnsProduct: jest.fn().mockResolvedValue({ publicationStatus: CollectionStatus.PUBLISHED }),
+      uploadService: { uploadFile },
+    });
+    await expect(service.uploadProductMedia('owner', 'product', file, false))
+      .rejects.toThrow('Current media was kept.');
+    expect(uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('does not attach new media if the product was published while upload completed', async () => {
+    const write = jest.fn();
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      product: {
+        findUnique: jest.fn().mockResolvedValue({ publicationStatus: CollectionStatus.PUBLISHED }),
+        update: write,
+      },
+    };
+    const uploadFile = jest.fn().mockResolvedValue({ id: 'file', url: 'url' });
+    const service = Object.assign(Object.create(StoreService.prototype), {
+      assertBrandOwnsProduct: jest.fn().mockResolvedValue({ publicationStatus: CollectionStatus.DRAFT }),
+      uploadService: { uploadFile },
+      prisma: { $transaction: jest.fn().mockImplementation((work) => work(tx)) },
+    });
+    await expect(service.uploadProductMedia('owner', 'product', file, false))
+      .rejects.toThrow('Current media was kept.');
+    expect(uploadFile).toHaveBeenCalledTimes(1);
+    expect(write).not.toHaveBeenCalled();
+  });
+});
