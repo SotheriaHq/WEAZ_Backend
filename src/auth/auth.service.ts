@@ -3213,6 +3213,10 @@ export class AuthService {
           this.loginLockout.isAutoLockoutSuspension(user.adminSuspendedReason)));
   }
 
+  private passwordResetProofDigest(token: string): string {
+    return createHash('sha256').update('aru-password-reset-v1:').update(token).digest('hex');
+  }
+
   private passwordResetEmailDigest(email: string): string {
     return createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
   }
@@ -3263,7 +3267,7 @@ export class AuthService {
           if (recent) return null;
 
           const rawToken = randomBytes(32).toString('hex');
-          const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+          const tokenHash = this.passwordResetProofDigest(rawToken);
           const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TOKEN_TTL_MS);
           const resetLink = purpose === PasswordResetPurpose.ADMIN
             ? buildAdminPasswordResetLink(rawToken)
@@ -3314,7 +3318,7 @@ export class AuthService {
   private async confirmBoundPasswordReset(token: string, newPassword: string, purpose: PasswordResetPurpose) {
     if (!token || !newPassword) throw new BadRequestException('Token and new password are required');
     const invalid = () => new UnauthorizedException('Invalid or expired reset token');
-    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const tokenHash = this.passwordResetProofDigest(token);
     const resetToken = await this.prisma.passwordResetToken.findFirst({
       where: { tokenHash, purpose, usedAt: null, expiresAt: { gt: new Date() } },
       include: { user: { select: {
