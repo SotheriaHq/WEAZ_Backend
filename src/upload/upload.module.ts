@@ -1,3 +1,4 @@
+import { MultipartUploadBudget } from './multipart-upload-budget';
 import { Module } from '@nestjs/common';
 import { UploadService } from './upload.service';
 import { UploadController } from './upload.controller';
@@ -9,7 +10,7 @@ import { BrandPermissionService } from 'src/brands/permissions/brand-permission.
 
 @Module({
   imports: [AuthModule, QueueModule, SystemConfigModule],
-  providers: [UploadService, MediaProcessingService, BrandPermissionService],
+  providers: [MultipartUploadBudget, UploadService, MediaProcessingService, BrandPermissionService],
   controllers: [UploadController],
   exports: [UploadService],
 })
