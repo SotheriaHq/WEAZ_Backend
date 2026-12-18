@@ -1,6 +1,8 @@
 import {
   eligibleProductSql,
   eligibleProductWhere,
+  eligibleDesignSql,
+  eligibleDesignWhere,
   usableProductImage,
   eligibleStoreCollectionSql,
   eligibleStoreCollectionWhere,
@@ -21,9 +23,6 @@ import {
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
-  CollectionDomain,
-  CollectionStatus,
-  CollectionVisibility,
   ProfileVisibility,
   Prisma,
   TagStatus,
@@ -1472,8 +1471,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       items.filter((item) => item.type === type).map((item) => item.id);
     const products = ids('product'),
       brands = ids('brand'),
-      collections = ids('collection');
-    const [productRows, brandRows, collectionRows] = await Promise.all([
+      collections = ids('collection'), designs = ids('design');
+    const [productRows, brandRows, collectionRows, designRows] = await Promise.all([
       products.length
         ? this.prisma.product.findMany({
             where: eligibleProductWhere(new Date(), [{ id: { in: products } }]),
@@ -1495,18 +1494,30 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
             select: { id: true },
           })
         : [],
+      designs.length ? this.prisma.collection.findMany({
+        where: { ...eligibleDesignWhere(), id: { in: designs } },
+        select: { id: true, title: true, description: true, ownerId: true },
+      }) : [],
     ]);
     const productMap = new Map(
       productRows
         .filter((row) => isEligibleProduct(row))
         .map((row) => [row.id, this.createProductSuggestionPayload(row)]),
     );
+    const designMap = new Map<string, SuggestionPayload>();
+    for (const row of designRows) {
+      designMap.set(row.id, this.createDesignSuggestionPayload(row));
+    }
     const brandIds = new Set(brandRows.map((row) => row.id));
     const collectionIds = new Set(collectionRows.map((row) => row.id));
     return items.flatMap((item) => {
       if (item.type === 'brand') return brandIds.has(item.id) ? [item] : [];
       if (item.type === 'collection')
         return collectionIds.has(item.id) ? [item] : [];
+      if (item.type === 'design') {
+        const design = designMap.get(item.id);
+        return design ? [{ ...item, title: design.title, description: design.description, metadata: design.metadata }] : [];
+      }
       if (item.type !== 'product') return [item];
       const current = productMap.get(item.id);
       if (!current || !current.imageUrl?.trim()) return [];
@@ -2115,10 +2126,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           0 AS source_rank
         FROM "Collection" c
         CROSS JOIN search_params sp
-        WHERE c.domain = ${CollectionDomain.DESIGN}
-          AND c.status = ${CollectionStatus.PUBLISHED}
-          AND c.visibility = ${CollectionVisibility.PUBLIC}
-          AND c."deletedAt" IS NULL
+        WHERE ${eligibleDesignSql()}
           AND c.search_vector @@ sp.tsq${designCoverage}
       ),
       trgm AS (
@@ -2133,10 +2141,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           1 AS source_rank
         FROM "Collection" c
         CROSS JOIN search_params sp
-        WHERE c.domain = ${CollectionDomain.DESIGN}
-          AND c.status = ${CollectionStatus.PUBLISHED}
-          AND c.visibility = ${CollectionVisibility.PUBLIC}
-          AND c."deletedAt" IS NULL
+        WHERE ${eligibleDesignSql()}
           AND NOT EXISTS (SELECT 1 FROM fts WHERE fts.id = c."_id")
           AND similarity(immutable_unaccent(COALESCE(c.title, '')), sp.normalized_query) >= ${SEARCH_SIMILARITY_THRESHOLD}${designCoverage}
       ),
@@ -2151,10 +2156,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           2 AS source_rank
         FROM "Collection" c
         CROSS JOIN search_params sp
-        WHERE c.domain = ${CollectionDomain.DESIGN}
-          AND c.status = ${CollectionStatus.PUBLISHED}
-          AND c.visibility = ${CollectionVisibility.PUBLIC}
-          AND c."deletedAt" IS NULL
+        WHERE ${eligibleDesignSql()}
           AND NOT EXISTS (SELECT 1 FROM fts WHERE fts.id = c."_id")
           AND NOT EXISTS (SELECT 1 FROM trgm WHERE trgm.id = c."_id")
           AND (
@@ -2185,20 +2187,14 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         SELECT c."_id" AS id
         FROM "Collection" c
         CROSS JOIN search_params sp
-        WHERE c.domain = ${CollectionDomain.DESIGN}
-          AND c.status = ${CollectionStatus.PUBLISHED}
-          AND c.visibility = ${CollectionVisibility.PUBLIC}
-          AND c."deletedAt" IS NULL
+        WHERE ${eligibleDesignSql()}
           AND c.search_vector @@ sp.tsq${designCoverage}
       ),
       trgm AS (
         SELECT c."_id" AS id
         FROM "Collection" c
         CROSS JOIN search_params sp
-        WHERE c.domain = ${CollectionDomain.DESIGN}
-          AND c.status = ${CollectionStatus.PUBLISHED}
-          AND c.visibility = ${CollectionVisibility.PUBLIC}
-          AND c."deletedAt" IS NULL
+        WHERE ${eligibleDesignSql()}
           AND NOT EXISTS (SELECT 1 FROM fts WHERE fts.id = c."_id")
           AND similarity(immutable_unaccent(COALESCE(c.title, '')), sp.normalized_query) >= ${SEARCH_SIMILARITY_THRESHOLD}${designCoverage}
       ),
@@ -2206,10 +2202,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         SELECT c."_id" AS id
         FROM "Collection" c
         CROSS JOIN search_params sp
-        WHERE c.domain = ${CollectionDomain.DESIGN}
-          AND c.status = ${CollectionStatus.PUBLISHED}
-          AND c.visibility = ${CollectionVisibility.PUBLIC}
-          AND c."deletedAt" IS NULL
+        WHERE ${eligibleDesignSql()}
           AND NOT EXISTS (SELECT 1 FROM fts WHERE fts.id = c."_id")
           AND NOT EXISTS (SELECT 1 FROM trgm WHERE trgm.id = c."_id")
           AND (
@@ -2861,7 +2854,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
 
     for (;;) {
       const rows = await this.prisma.collection.findMany({
-        where: this.searchCore.visibility.publicDesignWhere(),
+        where: eligibleDesignWhere(),
         select: {
           id: true,
           ownerId: true,
@@ -3100,28 +3093,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async syncDesignSuggestionById(id: string) {
-    const row = await this.prisma.collection.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        ownerId: true,
-        title: true,
-        description: true,
-        tags: true,
-        domain: true,
-        status: true,
-        visibility: true,
-        deletedAt: true,
-      },
+    const row = await this.prisma.collection.findFirst({
+      where: { ...eligibleDesignWhere(), id },
+      select: { id: true, ownerId: true, title: true, description: true, tags: true },
     });
-
-    if (
-      !row ||
-      row.domain !== CollectionDomain.DESIGN ||
-      row.status !== CollectionStatus.PUBLISHED ||
-      row.visibility !== CollectionVisibility.PUBLIC ||
-      row.deletedAt
-    ) {
+    if (!row) {
       await this.removeSuggestion('design', SEARCH_SUGGEST_KEYS.designs, id);
       return;
     }

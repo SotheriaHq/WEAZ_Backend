@@ -183,6 +183,27 @@ export function eligibleDesignWhere(): Prisma.CollectionWhereInput {
   };
 }
 
+// Shared SQL counterpart for design discovery queries using collection alias c.
+export function eligibleDesignSql(): Prisma.Sql {
+  return Prisma.sql`c.domain = 'DESIGN' AND c.status = 'PUBLISHED'
+    AND c.visibility = 'PUBLIC' AND c."deletedAt" IS NULL
+    AND EXISTS (
+      SELECT 1 FROM "User" eligibility_owner
+      JOIN "Brand" eligibility_brand ON eligibility_brand."ownerId" = eligibility_owner."_id"
+      WHERE eligibility_owner."_id" = c."ownerId"
+        AND eligibility_brand."isStoreOpen" = true
+        AND ${ownerInGoodStandingSqlFor('eligibility_owner')}
+    )
+    AND EXISTS (
+      SELECT 1 FROM "CollectionMedia" eligibility_media
+      JOIN "FileUpload" eligibility_file ON eligibility_file."_id" = eligibility_media."fileUploadId"
+      WHERE (eligibility_media."collectionId" = c."_id" OR eligibility_media."_id" = c."coverMediaId")
+        AND eligibility_file."processingStatus" = 'READY'
+        AND eligibility_file."originalDeletedAt" IS NULL
+        AND eligibility_file."s3Url" <> ''
+    )`;
+}
+
 export function eligibleBrandSql(): Prisma.Sql {
   return Prisma.sql`b."isStoreOpen" = true AND EXISTS (
     SELECT 1 FROM "User" eligibility_owner
