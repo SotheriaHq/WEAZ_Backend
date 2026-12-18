@@ -2,6 +2,7 @@ import { FileUpload, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { DESIGN_MAX_MEDIA_COUNT } from './dto/create-collection.dto';
+import { assertMediaAdditionAllowed } from '../content-integrity/published-media-policy';
 
 type FinalizedMedia = {
   file: Pick<FileUpload, 'id' | 'fileType'>;
@@ -20,11 +21,12 @@ export async function attachFinalizedMedia(
   },
 ) {
   if (!entries.length) return;
-  const locked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-    SELECT "_id" AS id FROM "Collection"
-    WHERE "_id" = ${collection.id}::uuid FOR UPDATE
+  const [locked] = await tx.$queryRaw<Array<{ id: string; status: string }>>(Prisma.sql`
+    SELECT "_id" AS id, status FROM "Collection"
+    WHERE "_id" = ${collection.id}::uuid AND "deletedAt" IS NULL FOR UPDATE
   `);
-  if (!locked.length) throw new NotFoundException('Collection not found');
+  if (!locked) throw new NotFoundException('Collection not found');
+  assertMediaAdditionAllowed(locked.status);
   const [existing, brand] = await Promise.all([
     tx.collectionMedia.findMany({
       where: { collectionId: collection.id },

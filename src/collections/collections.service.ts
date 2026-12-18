@@ -25,6 +25,7 @@ import {
   deleteOwnedFile,
 } from '../upload/file-deletion-query';
 import { lockContentReviewTarget } from '../content-integrity/content-review-lock';
+import { assertMediaAdditionAllowed } from '../content-integrity/published-media-policy';
 import { applyCategoryDecisionPage } from './category-moderation-query';
 import {
   resolveDesignTaxonomy,
@@ -3676,7 +3677,7 @@ export class CollectionsService {
           'This collection is already published. Unpublish it before saving draft changes, or discard the draft.',
         );
       }
-      if (!hasCompletions) {
+      {
         const published = await this.prisma.collection.findUnique({
           where: { id: collectionId },
           include: {
@@ -3692,14 +3693,19 @@ export class CollectionsService {
             },
           },
         });
-        if (published) {
+        if (published?.status === CollectionStatus.PUBLISHED) {
+          const isRetry = !hasCompletions || dto.completions!.every((completion) =>
+            published.medias.some(({ file }) =>
+              file?.id === completion.fileId && file?.userId === userId &&
+              file?.s3Key === completion.s3Key));
+          if (!isRetry) assertMediaAdditionAllowed(published.status);
           return {
             ...published,
             owner: this.mapCollectionOwner(published.owner),
           };
         }
       }
-      // Published + new media falls through to the normal finalize path.
+      throw new ConflictException('This design changed. Refresh it before saving again.');
     } else if (currentStatus !== CollectionStatus.DRAFT) {
       if (!RESUBMITTABLE_COLLECTION_STATUSES.has(currentStatus)) {
         throw new BadRequestException(

@@ -3,7 +3,7 @@ import { CollectionsService } from './collections.service';
 
 function fixture(existing: string[] = []) {
   const tx = {
-    $queryRaw: jest.fn().mockResolvedValue([{ id: 'design' }]),
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 'design', status: 'DRAFT' }]),
     collectionMedia: {
       findMany: jest
         .fn()
@@ -112,6 +112,36 @@ describe('verified design media batch attachment', () => {
       collectionId: 'design',
     });
     expect(tx.collectionMedia.createMany).not.toHaveBeenCalled();
+  });
+  it('keeps the existing media when publication has committed before attachment', async () => {
+    const { tx, entries } = fixture(['old']);
+    tx.$queryRaw.mockResolvedValue([{ id: 'design', status: 'PUBLISHED' }]);
+    await expect(attachFinalizedMedia(
+      tx as any,
+      { id: 'design', ownerId: 'owner' },
+      'actor',
+      entries.slice(0, 1),
+    )).rejects.toThrow('Current media was kept.');
+    expect(tx.collectionMedia.createMany).not.toHaveBeenCalled();
+    expect(tx.collectionMedia.findMany).not.toHaveBeenCalled();
+  });
+  it('returns an unchanged published design for a retry of its completed upload', async () => {
+    const service = Object.create(CollectionsService.prototype);
+    const published = { status: 'PUBLISHED', owner: {}, medias: [
+      { file: { id: 'file', userId: 'actor', s3Key: 'key' } },
+    ] };
+    const findUnique = jest.fn().mockResolvedValueOnce(published).mockResolvedValueOnce(published);
+    const finalizeUpload = jest.fn();
+    Object.assign(service, {
+      assertOwner: jest.fn().mockResolvedValue(undefined),
+      prisma: { collection: { findUnique } },
+      uploadService: { createFileRecordFromPresign: finalizeUpload },
+      mapCollectionOwner: jest.fn().mockReturnValue({}),
+    });
+    await expect(service.finalizeCollection('design', 'actor', {
+      action: 'publish', completions: [{ fileId: 'file', s3Key: 'key' }],
+    }, 'design')).resolves.toMatchObject({ status: 'PUBLISHED', medias: published.medias });
+    expect(finalizeUpload).not.toHaveBeenCalled();
   });
   it('rejects a design removed before attachment', async () => {
     const { tx, entries } = fixture();
