@@ -181,3 +181,110 @@ describe('public Store Collection eligibility', () => {
     expect(JSON.stringify(result)).not.toContain('DRAFT.webp');
   });
 });
+
+describe('store collection publication owns only collection state', () => {
+  function publishFixture(status = 'DRAFT') {
+    const existing = {
+      id: 'collection', ownerId: 'owner', title: 'New collection',
+      status: 'DRAFT', visibility: 'PRIVATE', draftVersion: 2, updatedAt: new Date(0),
+      deletedAt: null, categoryId: 'category', categoryTypeId: 'type', type: 'WOMEN',
+      tags: ['style'],
+    };
+    const row = {
+      product: {
+        id: 'ready-product', images: ['https://media.example/ready.webp'],
+        thumbnail: null, price: 100, salePrice: null, variants: [{ price: 120 }],
+      },
+    };
+    const update = jest.fn().mockImplementation(({ data }) => ({ ...existing, ...data }));
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      storeCollection: {
+        findUnique: jest.fn().mockResolvedValue({ ...existing, status }),
+        update,
+      },
+      storeCollectionProduct: { findMany: jest.fn().mockResolvedValue([row]) },
+      entityFilter: { findMany: jest.fn().mockResolvedValue([{ filterValueId: 'filter' }]) },
+      product: { updateMany: jest.fn() },
+    };
+    const service = Object.assign(Object.create(CollectionsService.prototype), {
+      maxProductsPerCollection: 5,
+      prisma: {
+        storeCollection: { findUnique: jest.fn().mockResolvedValue(existing) },
+        $transaction: jest.fn().mockImplementation((work) => work(tx)),
+      },
+      assertOwner: jest.fn().mockResolvedValue(undefined),
+      assertActiveCategory: jest.fn().mockResolvedValue(undefined),
+      assertCategoryTypeMatchesCategory: jest.fn().mockResolvedValue(undefined),
+      assertAudienceForPublish: jest.fn(),
+      assertStructuredFiltersForPublish: jest.fn().mockImplementation((_entity, _id, filters) => filters),
+    });
+    return {
+      tx, row,
+      publish: () => service.finalizeCollection(
+        'collection', 'owner', { action: 'publish', draftVersion: 2 }, 'store',
+      ),
+    };
+  }
+
+  it('derives collection metadata from eligible members and never activates other links', async () => {
+    const { tx, publish } = publishFixture();
+    await expect(publish()).resolves.toMatchObject({ status: 'PUBLISHED', minPrice: 120, maxPrice: 120 });
+    expect(tx.storeCollectionProduct.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { collectionId: 'collection', product: expect.objectContaining({
+        publicationStatus: 'PUBLISHED', isActive: true, archivedAt: null, deletedAt: null,
+      }) },
+      take: 6,
+    }));
+    expect(tx.entityFilter.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { entityType: 'PRODUCT', entityId: { in: ['ready-product'] } },
+    }));
+    expect(tx.product.updateMany).not.toHaveBeenCalled();
+    expect(tx.storeCollection.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the draft unchanged when no eligible published product exists', async () => {
+    const { tx, publish } = publishFixture();
+    tx.storeCollectionProduct.findMany.mockResolvedValue([]);
+    await expect(publish()).rejects.toThrow('Add at least one published product');
+    expect(tx.storeCollection.update).not.toHaveBeenCalled();
+    expect(tx.product.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses to publish above the existing published product capacity', async () => {
+    const { tx, row, publish } = publishFixture();
+    tx.storeCollectionProduct.findMany.mockResolvedValue(Array.from({ length: 6 }, () => row));
+    await expect(publish()).rejects.toThrow('maximum 5 published products');
+    expect(tx.storeCollection.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale publication snapshot before reading or writing members', async () => {
+    const { tx, publish } = publishFixture('ARCHIVED');
+    await expect(publish()).rejects.toThrow('This collection changed.');
+    expect(tx.storeCollectionProduct.findMany).not.toHaveBeenCalled();
+    expect(tx.storeCollection.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('store collection draft limit', () => {
+  it('checks the new-draft limit only after acquiring the owner lock', async () => {
+    const tx = {
+      $executeRaw: jest.fn().mockResolvedValue(undefined),
+      storeCollection: { count: jest.fn().mockResolvedValue(4), create: jest.fn() },
+    };
+    const service = Object.assign(Object.create(CollectionsService.prototype), {
+      resolveCatalogOwnerContext: jest.fn().mockResolvedValue({ ownerId: 'owner' }),
+      prisma: { $transaction: jest.fn().mockImplementation((work) => work(tx)) },
+    });
+    await expect(service.initializeCollection(
+      'actor', { mode: 'existing' },
+    )).rejects.toThrow('maximum 4 draft collections');
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.storeCollection.count.mock.invocationCallOrder[0],
+    );
+    expect(tx.storeCollection.count).toHaveBeenCalledWith({
+      where: { ownerId: 'owner', status: 'DRAFT', deletedAt: null },
+    });
+    expect(tx.storeCollection.create).not.toHaveBeenCalled();
+  });
+});

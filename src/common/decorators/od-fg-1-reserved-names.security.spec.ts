@@ -88,10 +88,10 @@ describe('OD-FG-1: reserved platform names', () => {
   });
 
   describe('generated usernames', () => {
-    const prisma = { user: { findUnique: jest.fn().mockResolvedValue(null) } };
+    const prisma = { user: { findMany: jest.fn().mockResolvedValue([]) } };
     const helper = new UserHelperService(prisma as any);
 
-    beforeEach(() => prisma.user.findUnique.mockClear());
+    beforeEach(() => prisma.user.findMany.mockClear());
 
     it('never derives a reserved username from a truncated brand name', async () => {
       await expect(
