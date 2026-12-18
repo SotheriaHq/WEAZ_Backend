@@ -28,11 +28,6 @@ import {
   securityRequestContext,
 } from './security-request-context';
 import { payoutAccountApprovalState } from './payout-account-approval-state';
-import {
-  brandHasPayoutAccount,
-  isPayoutAccountSetupRoute,
-  relaxFirstTimePayoutSetup,
-} from './payout-setup-step-up';
 import { subscriptionQuoteApprovalState } from 'src/subscriptions/subscription-quotes';
 import { savedPaymentMethodApprovalState } from 'src/payment/saved-payment-method-version';
 import { guardContentReadResponse } from './content-read-response';
@@ -117,7 +112,7 @@ export class AdaptiveAccessInterceptor implements NestInterceptor {
         if (!enrolledMfa) return readResponse(() => next.handle());
       }
     }
-    let policy = classifyAdaptiveAction(
+    const policy = classifyAdaptiveAction(
       request.method,
       route,
       request.params,
@@ -134,13 +129,6 @@ export class AdaptiveAccessInterceptor implements NestInterceptor {
           undefined);
       if (!policy.brandId)
         throw new ForbiddenException('Brand access is required');
-      if (isPayoutAccountSetupRoute(request.method, route))
-        policy = relaxFirstTimePayoutSetup(
-          policy,
-          request.method,
-          route,
-          await brandHasPayoutAccount(this.prisma, policy.brandId),
-        );
     }
     const state = await this.risk.observe(
       principal,
@@ -157,8 +145,7 @@ export class AdaptiveAccessInterceptor implements NestInterceptor {
           void this.risk.recordDenied(principal).catch(() => undefined);
       },
     });
-    const payoutSetupCommand = policy.action === 'brand.payout-account.setup';
-    if (policy.sensitivity === 'ACCOUNT' && state.state === 'NORMAL' && !payoutSetupCommand)
+    if (policy.sensitivity === 'ACCOUNT' && state.state === 'NORMAL')
       return readResponse(() => next.handle(), policy).pipe(observeDenials);
     const candidate = {
       actor: {
