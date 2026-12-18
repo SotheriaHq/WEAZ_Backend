@@ -117,6 +117,9 @@ jobs:
           bash scripts/verify-deploy-lock.sh
           bash scripts/verify-deploy-lifecycle.sh
 
+      - name: Synthetic Paystack merchant routing and webhook acceptance
+        run: npm test -- --config scripts/jest-paystack.config.cjs --runInBand src/payment/paystack-migration.spec.ts src/payment/paystack-webhook-policy.spec.ts src/common/utils/paystack-webhook.spec.ts
+
       - name: SIT Paystack webhook signing script safety
         run: bash scripts/verify-paystack-webhook-signing.sh
 
