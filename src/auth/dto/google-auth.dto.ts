@@ -1,6 +1,7 @@
 import { Transform } from 'class-transformer';
 import {
   IsArray,
+  ArrayMaxSize,
   IsEmail,
   IsEnum,
   IsIn,
@@ -41,6 +42,7 @@ export class GoogleAuthDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(16, { message: 'At most 16 legal acceptances are allowed' })
   @ValidateNested({ each: true })
   @Type(() => LegalAcceptanceInputDto)
   legalAcceptances?: LegalAcceptanceInputDto[];

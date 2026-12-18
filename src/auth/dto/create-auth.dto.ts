@@ -8,11 +8,12 @@ import {
   Matches,
   IsNotEmpty,
   IsArray,
+  ArrayMaxSize,
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { UserType } from '@prisma/client';
-import { PASSWORD_POLICY_MIN_LENGTH } from '../helper/password-policy.helper';
+import { PASSWORD_POLICY_MAX_LENGTH, PASSWORD_POLICY_MIN_LENGTH } from '../helper/password-policy.helper';
 import { LegalAcceptanceInputDto } from 'src/legal/dto/legal-acceptance.dto';
 import { IsNotReservedName } from '../../common/decorators/is-not-reserved-name.decorator';
 
@@ -48,6 +49,9 @@ export class CreateUserDto {
   @MinLength(PASSWORD_POLICY_MIN_LENGTH, {
     message: `Password must be at least ${PASSWORD_POLICY_MIN_LENGTH} characters long`,
   })
+  @MaxLength(PASSWORD_POLICY_MAX_LENGTH, {
+    message: `Password must be at most ${PASSWORD_POLICY_MAX_LENGTH} characters long`,
+  })
   password: string;
 
 
@@ -65,6 +69,7 @@ export class CreateUserDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(16, { message: 'At most 16 legal acceptances are allowed' })
   @ValidateNested({ each: true })
   @Type(() => LegalAcceptanceInputDto)
   legalAcceptances?: LegalAcceptanceInputDto[];
