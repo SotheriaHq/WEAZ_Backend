@@ -9,6 +9,7 @@ import {
 import {
   AdminAuditAction,
   NotificationType,
+  Prisma,
   Role,
   UserStatus,
 } from '@prisma/client';
@@ -805,11 +806,12 @@ export class CategoriesService {
   async validateEntityFilterValues(
     entityType: CatalogFilterEntityType,
     filterValueIds: string[],
+    client: Prisma.TransactionClient = this.prisma,
   ): Promise<string[]> {
     const uniqueFilterValueIds = this.normalizeFilterValueIds(filterValueIds);
     if (uniqueFilterValueIds.length === 0) return [];
 
-    const values = await this.prisma.filterValue.findMany({
+    const values = await client.filterValue.findMany({
       where: { id: { in: uniqueFilterValueIds } },
       select: {
         id: true,
@@ -865,10 +867,12 @@ export class CategoriesService {
     entityType: CatalogFilterEntityType,
     entityId: string,
     filterValueIds: string[],
+    transaction?: Prisma.TransactionClient,
   ) {
     const validFilterValueIds = await this.validateEntityFilterValues(
       entityType,
       filterValueIds,
+      transaction,
     );
 
     const records = validFilterValueIds.map((filterValueId) => ({
@@ -880,8 +884,7 @@ export class CategoriesService {
       ...(entityType === 'DESIGN' ? { designId: entityId } : {}),
     }));
 
-    await retryDatabaseTransaction(() =>
-      this.prisma.$transaction(async (tx) => {
+    const write = async (tx: Prisma.TransactionClient) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(180216, hashtext(${entityType + ':' + entityId}))`;
         await tx.entityFilter.deleteMany({
           where: { entityType, entityId },
@@ -890,8 +893,9 @@ export class CategoriesService {
         if (records.length > 0) {
           await tx.entityFilter.createMany({ data: records });
         }
-      }),
-    );
+    };
+    if (transaction) await write(transaction);
+    else await retryDatabaseTransaction(() => this.prisma.$transaction(write));
 
     return records.map((r) => r.filterValueId);
   }

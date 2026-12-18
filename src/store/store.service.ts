@@ -2679,6 +2679,12 @@ export class StoreService {
             });
           }
 
+          if (this.categoriesService && (Array.isArray(dto.filterValueIds) || nextIsActive)) {
+            await this.categoriesService.setEntityFilters(
+              'PRODUCT', created.id, validatedProductFilterValueIds, tx,
+            );
+          }
+
           if (
             nextIsActive &&
             publicationDecision.requiresPreReview &&
@@ -2730,17 +2736,6 @@ export class StoreService {
 
     if (!product) {
       throw new NotFoundException('Product not found');
-    }
-
-    if (
-      this.categoriesService &&
-      (Array.isArray(dto.filterValueIds) || nextIsActive)
-    ) {
-      await this.categoriesService.setEntityFilters(
-        'PRODUCT',
-        product.id,
-        validatedProductFilterValueIds,
-      );
     }
 
     const indexedTags = this.getIndexedProductTags(

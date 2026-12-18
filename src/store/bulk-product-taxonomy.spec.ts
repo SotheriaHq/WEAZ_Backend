@@ -1,3 +1,4 @@
+import { CategoriesService } from '../categories/categories.service';
 import { StoreService } from './store.service';
 import type { BulkProductTaxonomy } from '../collections/bulk-import-query';
 
@@ -89,5 +90,27 @@ describe('operation-local bulk product taxonomy', () => {
           snapshot(),
         ),
       ).rejects.toThrow(message);
+  });
+});
+
+describe('transactional product style details', () => {
+  it('validates and writes on the supplied transaction without opening a separate one', async () => {
+    const id = '6b24da11-198b-45c5-9dd6-ab67d11f6f3a';
+    const tx = {
+      $executeRaw: jest.fn().mockResolvedValue(undefined),
+      filterValue: { findMany: jest.fn().mockResolvedValue([{
+        id, isActive: true, dimension: { isActive: true, appliesTo: ['PRODUCT'] },
+      }]) },
+      entityFilter: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }), createMany: jest.fn() },
+    };
+    const openTransaction = jest.fn();
+    const service = Object.assign(Object.create(CategoriesService.prototype), {
+      prisma: { $transaction: openTransaction },
+    });
+    await expect(service.setEntityFilters('PRODUCT', 'product', [id], tx)).resolves.toEqual([id]);
+    expect(openTransaction).not.toHaveBeenCalled();
+    expect(tx.entityFilter.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ productId: 'product', filterValueId: id })],
+    });
   });
 });
