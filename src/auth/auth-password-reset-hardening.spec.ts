@@ -35,7 +35,7 @@ describe('AuthService password reset hardening', () => {
     brand: null,
   };
 
-  const boundProof = (user = activeResetUser, purpose: PasswordResetPurpose = PasswordResetPurpose.REGULAR, id = 'reset-token-1') => ({
+  const boundProof = (user: Omit<typeof activeResetUser, 'role'> & { role: Role } = activeResetUser, purpose: PasswordResetPurpose = PasswordResetPurpose.REGULAR, id = 'reset-token-1') => ({
     id, userId: user.id, purpose, issuedRole: user.role, issuedAuthVersion: user.authVersion,
     issuedEmailDigest: createHash('sha256').update(user.email).digest('hex'), user,
   });
