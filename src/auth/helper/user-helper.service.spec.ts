@@ -1,42 +1,25 @@
 import { UserHelperService } from './user-helper.service';
 
-describe('UserHelperService', () => {
-  const prisma = {
-    user: { findUnique: jest.fn() },
-    brand: { findUnique: jest.fn() },
-  };
+it('checks shopper and brand handles in one bounded query each', async () => {
+  const findMany = jest.fn().mockResolvedValueOnce([{ username: 'abello' }]).mockResolvedValueOnce([]);
+  const helper = new UserHelperService({ user: { findMany } } as any);
+  expect(await helper.generateUniqueUsername('Ada', 'Bello')).toMatch(/^abello[0-9a-f]{8}$/);
+  expect(await helper.generateUsernameFromBrand('Indigo Studio')).toBe('indigostudio');
+  expect(findMany).toHaveBeenCalledTimes(2);
+  for (const [query] of findMany.mock.calls) expect(query.where.username.in).toHaveLength(9);
+});
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-  });
-
-  it('checks Industri number uniqueness against Brand.industriNumber', async () => {
-    const randomSpy = jest
-      .spyOn(Math, 'random')
-      .mockReturnValueOnce(0.123456789012)
-      .mockReturnValueOnce(0.987654321098);
-
-    prisma.brand.findUnique
-      .mockResolvedValueOnce({ id: 'existing-brand' })
-      .mockResolvedValueOnce(null);
-
-    const service = new UserHelperService(prisma as any);
-
-    await expect(service.generateIndustriNumber()).resolves.toBe(
-      'IDT987654321098',
-    );
-
-    expect(prisma.brand.findUnique).toHaveBeenCalledTimes(2);
-    expect(prisma.brand.findUnique).toHaveBeenCalledWith({
-      where: { industriNumber: 'IDT123456789012' },
-      select: { id: true },
-    });
-    expect(prisma.brand.findUnique).toHaveBeenCalledWith({
-      where: { industriNumber: 'IDT987654321098' },
-      select: { id: true },
-    });
-    expect(prisma.user.findUnique).not.toHaveBeenCalled();
-
-    randomSpy.mockRestore();
-  });
+it('checks all industry-number candidates against Brand and stops when occupied', async () => {
+  const findMany = jest.fn().mockImplementation(({ where }) =>
+    Promise.resolve(where.industriNumber.in.map((industriNumber: string) => ({ industriNumber }))),
+  );
+  const userRead = jest.fn();
+  const helper = new UserHelperService({ brand: { findMany }, user: { findMany: userRead } } as any);
+  await expect(helper.generateIndustriNumber()).rejects.toThrow('Could not allocate a brand number');
+  expect(findMany).toHaveBeenCalledTimes(1);
+  expect(findMany.mock.calls[0][0].where.industriNumber.in).toHaveLength(8);
+  for (const candidate of findMany.mock.calls[0][0].where.industriNumber.in) {
+    expect(candidate).toMatch(/^IDT\d{12}$/);
+  }
+  expect(userRead).not.toHaveBeenCalled();
 });
