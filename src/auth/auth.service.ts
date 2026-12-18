@@ -2957,8 +2957,8 @@ export class AuthService {
     const nextEmail = user.pendingEmail;
 
     try {
-      const applied = await withSecurityWrite(this.prisma, async (tx) =>
-        tx.user.updateMany({
+      const applied = await withSecurityTransaction(this.prisma, async (tx) => {
+        const changed = await tx.user.updateMany({
           where: {
             id: user.id,
             pendingEmailTokenHash: tokenHash,
@@ -2977,8 +2977,15 @@ export class AuthService {
             emailVerificationProofAuthVersion: null,
             isEmailVerified: true,
           },
-        } as any),
-      );
+        } as any);
+        if (changed.count === 1) {
+          await tx.passwordResetToken.updateMany({
+            where: { userId: user.id, usedAt: null },
+            data: { usedAt: new Date() },
+          });
+        }
+        return changed;
+      });
       if (applied.count !== 1) {
         throw invalidLink();
       }
