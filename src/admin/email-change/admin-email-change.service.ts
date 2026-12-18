@@ -1,3 +1,4 @@
+import { invalidateMfaRecoveryForEmailChange } from 'src/auth/access/mfa-recovery-state';
 import {
   BadRequestException,
   ForbiddenException,
@@ -258,8 +259,8 @@ export class AdminEmailChangeService {
       );
     }
 
-    await this.prisma.$transaction([
-      (this.prisma as any).user.update({
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
         where: { id: request.adminId },
         data: {
           email: request.newEmail,
@@ -268,16 +269,17 @@ export class AdminEmailChangeService {
           pendingEmailExpiresAt: null,
           isEmailVerified: true,
         },
-      }),
-      (this.prisma as any).adminEmailChangeRequest.update({
+      });
+      await invalidateMfaRecoveryForEmailChange(tx, request.adminId);
+      await tx.adminEmailChangeRequest.update({
         where: { id: requestId },
         data: {
           status: 'APPROVED',
           reviewedById: superAdminId,
           reviewedAt: new Date(),
         },
-      }),
-    ]);
+      });
+    });
 
     const NT_ADMIN_EMAIL_CHANGE_APPROVED =
       'ADMIN_EMAIL_CHANGE_APPROVED' as NotificationType;

@@ -42,6 +42,9 @@ describe('AuthService password reset hardening', () => {
 
   const createService = () => {
     mockPrisma = {
+      securityMfaRecoveryRequest: { updateMany: jest.fn() },
+      securityStepUpChallenge: { deleteMany: jest.fn() },
+      securityFactor: { deleteMany: jest.fn() },
       $queryRaw: jest.fn().mockResolvedValue([]),
       user: {
         findUnique: jest.fn().mockResolvedValue(activeResetUser),
@@ -346,6 +349,16 @@ describe('AuthService password reset hardening', () => {
 
     await expect(service.confirmEmailChange('a'.repeat(64) + '.7')).resolves.toEqual({
       message: 'Email updated successfully',
+    });
+    expect(mockPrisma.securityMfaRecoveryRequest.updateMany).toHaveBeenCalledWith({
+      where: { userId: activeResetUser.id, status: { in: ['PENDING_REVIEW', 'NEEDS_INFORMATION', 'APPROVED'] } },
+      data: { status: 'EXPIRED', approvedUntil: null },
+    });
+    expect(mockPrisma.securityStepUpChallenge.deleteMany).toHaveBeenCalledWith({
+      where: { userId: activeResetUser.id, route: 'mfa-reviewed-recovery' },
+    });
+    expect(mockPrisma.securityFactor.deleteMany).toHaveBeenCalledWith({
+      where: { userId: activeResetUser.id, verifiedAt: null, recoveryRequestId: { not: null } },
     });
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
     expect(mockPrisma.passwordResetToken.updateMany).toHaveBeenCalledWith({

@@ -10,7 +10,7 @@ import { PasswordService } from '../helper/password.service';
 import { lockCurrentSecurityActor, type SecurityActor } from './security-actor';
 import { mfaPasswordProof } from './mfa-password-proof';
 import { operationDigest, matchesOperationDigest, randomSecuritySecret, secretDigest } from './security-factor-crypto';
-import { requireApprovedMfaRecovery, MFA_RECOVERY_REVIEW_MS, MFA_RECOVERY_APPROVAL_MS, MFA_RECOVERY_EMAIL_MS } from './mfa-recovery-state';
+import { recoveryEmailProofDigest, requireApprovedMfaRecovery, MFA_RECOVERY_REVIEW_MS, MFA_RECOVERY_APPROVAL_MS, MFA_RECOVERY_EMAIL_MS } from './mfa-recovery-state';
 import { getLiveSecurityContext } from './security-request-context';
 import { withSecurityTransaction } from './transactional-enforcement';
 import { requiredRecoveryApprovals } from './mfa-environment-policy';
@@ -128,7 +128,7 @@ export class MfaRecoveryService {
       const recovery = await requireApprovedMfaRecovery(tx, actor, id);
       const userState = await tx.user.findUniqueOrThrow({ where: { id: actor.id }, select: { isEmailVerified: true } });
       if (!userState.isEmailVerified) throw new BadRequestException('Verify your account email first.');
-      const digest = `RECOVERY:${id}:${recovery.revision}`;
+      const digest = recoveryEmailProofDigest(this.config, id, recovery.revision, user.email);
       if (await tx.securityStepUpChallenge.count({ where: { userId: actor.id, operationDigest: digest,
         createdAt: { gt: new Date(Date.now() - 900_000) } } }) >= 3)
         throw new BadRequestException('Wait 15 minutes before asking for more recovery emails.');
@@ -145,10 +145,10 @@ export class MfaRecoveryService {
   }
   async confirmCode(actor: SecurityActor, id: string, challengeId: string, code: string) {
     const result = await this.prisma.$transaction(async tx => {
-      await lockCurrentSecurityActor(tx, actor);
+      const { user } = await lockCurrentSecurityActor(tx, actor);
       const recovery = await requireApprovedMfaRecovery(tx, actor, id);
       const challenge = await tx.securityStepUpChallenge.findFirst({ where: { id: challengeId, userId: actor.id,
-        sessionId: actor.sid, authVersion: actor.authVersion, operationDigest: `RECOVERY:${id}:${recovery.revision}`,
+        sessionId: actor.sid, authVersion: actor.authVersion, operationDigest: recoveryEmailProofDigest(this.config, id, recovery.revision, user.email),
         usedAt: null, verifiedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: 5 } } });
       if (!challenge) throw new BadRequestException('Recovery code expired, was used, or has too many failed attempts. Request another code.');
       await tx.securityStepUpChallenge.update({ where: { id: challengeId }, data: { attempts: { increment: 1 } } });
@@ -166,8 +166,15 @@ export class MfaRecoveryService {
     const rows = await this.prisma.securityMfaRecoveryRequest.findMany({
       where: { status: { in: ['PENDING_REVIEW', 'NEEDS_INFORMATION', 'APPROVED'] }, expiresAt: { gt: new Date() } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 21, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      include: { user: { select: { id: true, role: true, status: true, username: true } },
-        reviews: { orderBy: { createdAt: 'desc' }, take: 20 } },
+      select: {
+        id: true, userId: true, status: true, revision: true, reason: true,
+        publicMessage: true, expiresAt: true, approvedUntil: true, createdAt: true,
+        user: { select: { id: true, role: true, status: true, username: true } },
+        reviews: {
+          orderBy: { createdAt: 'desc' }, take: 20,
+          select: { id: true, revision: true, reviewerId: true, decision: true, createdAt: true },
+        },
+      },
     });
     return { items: rows.slice(0, 20), nextCursor: rows.length > 20 ? rows[19].id : null };
   }

@@ -45,3 +45,8 @@ The exception does not waive authentication, session revocation/expiry, current 
 Backend, web, native and database changes must be integrated together. Verify the complete [screen/state matrix](../security/MFA_SCREEN_STATE_MATRIX.md), current session-binding cutover, encryption configuration, actual email delivery and physical device journeys before enabling mandatory verification. Local disposable-database tests are not production or device acceptance.
 
 The workflow follows the recovery principles in the [OWASP MFA guidance](https://cheatsheetseries.owasp.org/cheatsheets/Multifactor_Authentication_Cheat_Sheet.html) and [NIST authentication and authenticator management guidance](https://pages.nist.gov/800-63-4/sp800-63b.html). This is not a claim of a particular NIST assurance level.
+
+### Mailbox binding rollout
+The recovery email challenge is now tied to the currently verified mailbox as well as the request revision and session. Existing unused email challenges must be requested again after rollout (or after key rotation), but an approved request can be reused while it remains valid. A confirmed mailbox change, including a staff-approved administrator mailbox change, expires any open recovery request and clears its email proof and unfinished replacement; existing verified factors and historical decisions are not changed. Start a new request after the new mailbox is verified.
+
+Completion re-checks and locks the live reviewer authority for the brief final write. If it is changing concurrently, recheck the request status and then retry. A queued completion notice confirms that the database accepted it, not that the provider delivered it. Delivery failures and outbox-body access/retention remain operational checks.
