@@ -25,6 +25,7 @@ import {
   deleteOwnedFile,
 } from '../upload/file-deletion-query';
 import { lockContentReviewTarget } from '../content-integrity/content-review-lock';
+import { assertMediaAdditionAllowed } from '../content-integrity/published-media-policy';
 import { applyCategoryDecisionPage } from './category-moderation-query';
 import {
   resolveDesignTaxonomy,
@@ -3675,7 +3676,7 @@ export class CollectionsService {
           'This collection is already published. Unpublish it before saving draft changes, or discard the draft.',
         );
       }
-      if (!hasCompletions) {
+      {
         const published = await this.prisma.collection.findUnique({
           where: { id: collectionId },
           include: {
@@ -3691,14 +3692,31 @@ export class CollectionsService {
             },
           },
         });
-        if (published) {
+        if (published?.status === CollectionStatus.PUBLISHED) {
+          if (hasCompletions) {
+            const completions = dto.completions!;
+            const attached = new Set(published.medias
+              .filter(({ file }) => file?.userId === userId)
+              .map(({ fileUploadId }) => fileUploadId));
+            if (completions.some(({ fileId }) => !attached.has(fileId))) {
+              assertMediaAdditionAllowed(published.status);
+            }
+            const presigns = await this.prisma.presignedUpload.findMany({
+              where: { id: { in: completions.map(({ fileId }) => fileId) }, userId, status: 'USED' },
+              select: { id: true, s3Key: true },
+            });
+            const expectedKeys = new Map(presigns.map(({ id, s3Key }) => [id, s3Key]));
+            if (completions.some(({ fileId, s3Key }) => expectedKeys.get(fileId) !== s3Key)) {
+              assertMediaAdditionAllowed(published.status);
+            }
+          }
           return {
             ...published,
             owner: this.mapCollectionOwner(published.owner),
           };
         }
       }
-      // Published + new media falls through to the normal finalize path.
+      throw new ConflictException('This design changed. Refresh it before saving again.');
     } else if (currentStatus !== CollectionStatus.DRAFT) {
       if (!RESUBMITTABLE_COLLECTION_STATUSES.has(currentStatus)) {
         throw new BadRequestException(
