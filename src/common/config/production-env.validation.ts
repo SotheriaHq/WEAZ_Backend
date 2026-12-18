@@ -20,6 +20,11 @@ function boolFlag(value: unknown): boolean {
   );
 }
 
+export function shouldExposeSwagger(nodeEnv: string | undefined, enabled: unknown): boolean {
+  return !isProduction({ NODE_ENV: nodeEnv }) &&
+    ['true', '1', 'yes', 'y'].includes(String(enabled ?? '').trim().toLowerCase());
+}
+
 function assertStrongSecret(
   config: Record<string, unknown>,
   key: string,

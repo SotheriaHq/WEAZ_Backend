@@ -15,6 +15,20 @@ const OWNER_IN_GOOD_STANDING = {
 
 
 describe('SearchController', () => {
+  it('does not request or expose internal search index diagnostics publicly', async () => {
+    const health = jest.fn().mockResolvedValue({
+      postgres: { ready: true },
+      redis: { ready: true, degraded: false, circuitOpen: false, suggestionIndexCounts: { brands: 3 } },
+      mode: 'database-and-redis',
+    });
+    const controller = new SearchController({ health } as unknown as SearchService);
+    await expect(controller.health()).resolves.toEqual({
+      postgres: { ready: true },
+      redis: { ready: true, degraded: false },
+      mode: 'database-and-redis',
+    });
+    expect(health).toHaveBeenCalledWith(false);
+  });
   it('rejects invalid type values instead of broadening the query', async () => {
     const service = {
       search: jest.fn(),

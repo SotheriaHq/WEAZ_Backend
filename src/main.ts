@@ -23,6 +23,7 @@ import cookieParser from 'cookie-parser';
 import type * as express from 'express';
 import { ConfigService } from '@nestjs/config';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
+import { shouldExposeSwagger } from './common/config/production-env.validation';
 import { requestLoggerMiddleware } from './common/middleware/request-logger.middleware';
 import { securityHeadersFor } from './common/middleware/security-headers';
 import { createOriginPolicy } from './common/http/origin-policy';
@@ -193,9 +194,9 @@ async function bootstrap() {
 
     app.useGlobalPipes(...createGlobalValidationPipes(logger));
 
-    const enableSwagger = toBoolean(
+    const enableSwagger = shouldExposeSwagger(
+      configService.get<string>('NODE_ENV'),
       configService.get<string>('ENABLE_SWAGGER'),
-      false,
     );
     if (enableSwagger) {
       const swaggerConfig = new DocumentBuilder()

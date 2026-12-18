@@ -94,6 +94,11 @@ export class SearchController {
   @Get('health')
   @ApiOperation({ summary: 'Report search subsystem readiness' })
   async health() {
-    return this.searchService.health();
+    const { postgres, redis, mode } = await this.searchService.health(false);
+    return {
+      postgres: { ready: postgres.ready },
+      redis: { ready: redis.ready, degraded: redis.degraded },
+      mode,
+    };
   }
 }
