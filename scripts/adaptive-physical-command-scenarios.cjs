@@ -18,7 +18,7 @@ module.exports = async function verifyPhysicalCommands({ prisma, makeUser, recor
     const row = await prisma.brandPhysicalVerification.create({ data: { id: randomUUID(), brandId: brand.brandId,
       attemptId: attempt.id, status, assignedAgentId: agent.actor.id,
       proposedSlots: [new Date(Date.now() + 86400000).toISOString(), new Date(Date.now() + 172800000).toISOString()] } });
-    await prisma.brand.update({ where: { id: brand.brandId }, data: { verificationStatus: 'PHYSICAL_PENDING' } });
+    await prisma.brand.update({ where: { id: brand.brandId }, data: { verificationStatus: 'PHYSICAL_PENDING', verificationAttemptNumber: attempt.attemptNumber } });
     for (let index = 0; index < proofCount; index++) {
       const id = randomUUID();
       const file = await prisma.fileUpload.create({ data: { id, userId: agent.actor.id, originalName: 'proof.jpg',
