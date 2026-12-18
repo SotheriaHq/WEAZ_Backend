@@ -23,7 +23,7 @@ module.exports = async function verifyPhysicalCommands({ prisma, makeUser, recor
       const id = randomUUID();
       const file = await prisma.fileUpload.create({ data: { id, userId: agent.actor.id, originalName: 'proof.jpg',
         fileName: `${id}.jpg`, s3Key: `physical-command/${id}.jpg`, s3Url: `https://example.invalid/${id}`,
-        fileType: 'BRAND_VERIFICATION', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY' } });
+        verificationVisitId: row.id, fileType: 'BRAND_VERIFICATION', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY' } });
       await service.addProof(row.id, agent.actor.id, { fileKey: file.s3Key });
     }
     return service.getDetail(row.id);
@@ -160,7 +160,7 @@ module.exports = async function verifyPhysicalCommands({ prisma, makeUser, recor
   const fileId = randomUUID();
   const newFile = await prisma.fileUpload.create({ data: { id: fileId, userId: agent.actor.id,
     originalName: 'proof.jpg', fileName: `${fileId}.jpg`, s3Key: `physical-command/${fileId}.jpg`,
-    s3Url: `https://example.invalid/${fileId}`, fileType: 'BRAND_VERIFICATION', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY' } });
+    s3Url: `https://example.invalid/${fileId}`, verificationVisitId: completedFirst.id, fileType: 'BRAND_VERIFICATION', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY' } });
   const completing = settled(scoped('physical-completion-first', completed, releaseCompletion).addProof(completedFirst.id, agent.actor.id, { fileKey: newFile.s3Key }));
   let assigning;
   try {
