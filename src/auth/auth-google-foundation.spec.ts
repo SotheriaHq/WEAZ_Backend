@@ -283,6 +283,21 @@ describe('AuthService Google auth foundation', () => {
     },
   );
 
+  it('returns a created account with sign-in guidance when signup cannot start a session', async () => {
+    mockPrisma.authIdentity.findUnique.mockResolvedValue(null);
+    mockPrisma.user.findUnique.mockResolvedValue(null);
+    mockPrisma.user.create.mockResolvedValue({ ...baseAuthUser, isEmailVerified: false });
+    mockTokenService.generateTokens.mockRejectedValueOnce(new Error('session unavailable'));
+    const result = await service.googleAuth(
+      { idToken: 'id-token', intent: 'SIGNUP', type: UserType.REGULAR, legalAcceptances: [] },
+      { headers: {}, get: jest.fn(), protocol: 'https' } as any, {} as any,
+    );
+    expect(result).toMatchObject({
+      sessionStatus: 'SIGN_IN_REQUIRED', verificationEmail: { status: 'QUEUED' },
+    });
+    expect(result).not.toHaveProperty('accessToken');
+  });
+
   it('keeps an already linked subject able to sign in', async () => {
     mockPrisma.authIdentity.findUnique.mockResolvedValue({
       id: 'identity-1',
