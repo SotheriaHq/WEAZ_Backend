@@ -20,6 +20,7 @@ describe('AuthController rate-limit identity per route', () => {
     'password-reset/request',
     'password-reset/confirm',
     'verify-email-code',
+    'logout/deferred',
   ];
   const HIGH_ENTROPY_TOKEN = [
     'refresh',

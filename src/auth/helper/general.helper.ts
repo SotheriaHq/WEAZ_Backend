@@ -1,3 +1,4 @@
+import { issueOfflineLogoutProof, readOfflineLogoutProof } from './offline-logout-proof';
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import {
@@ -522,9 +523,14 @@ export class TokenService {
     return { sessionId: parts[0], secret: parts[1] };
   }
 
-  async generateTokens(user: AuthUser, req: Request, res: Response) {
+  async generateTokens(user: AuthUser, req: Request, res: Response): Promise<{ accessToken: string; refreshToken?: string; logoutRevocationProof?: string; logoutRevocationExpiresAt?: string }> {
+    const started = Date.now();
     const tokens = await this.createBoundSession(user.id, req, res, undefined, user.authVersion);
-    return { accessToken: tokens.accessToken, refreshToken: this.isMobileClient(req) ? tokens.refreshToken : undefined };
+    return { accessToken: tokens.accessToken, ...(this.isMobileClient(req) ? {
+      refreshToken: tokens.refreshToken,
+      ...issueOfflineLogoutProof({ sid: this.parseRefreshToken(tokens.refreshToken).sessionId,
+        sub: user.id, authVersion: user.authVersion }, started + tokens.ttl, this.refreshTokenHashSecret),
+    } : { refreshToken: undefined }) };
   }
 
   async generateWebSessionForUserId(userId: string, req: Request, res: Response, handoffId?: string) {
@@ -616,6 +622,7 @@ export class TokenService {
                 (Date.now() - origin.createdAt.getTime())
             : Infinity,
         );
+        const refreshExpiry = Math.min(Date.now() + refreshTtl, parent?.expiresAt.getTime() ?? Infinity);
         const rotatedRefreshToken = await this.rotateRefreshToken(
           storedToken,
           req,
@@ -635,6 +642,10 @@ export class TokenService {
           accessToken,
           rotatedRefreshToken,
           refreshTtl,
+          offlineLogout: this.isMobileClient(req)
+            ? issueOfflineLogoutProof({ sid: storedToken.id, sub: user.id, authVersion: user.authVersion },
+                refreshExpiry, this.refreshTokenHashSecret)
+            : {},
         };
       });
       if (outcome.kind === 'reuse') {
@@ -667,6 +678,7 @@ export class TokenService {
 
       return {
         accessToken,
+        ...outcome.offlineLogout,
         refreshToken: this.isMobileClient(req)
           ? rotatedRefreshToken
           : undefined,
@@ -676,6 +688,23 @@ export class TokenService {
       this.logger.error('Session refresh unavailable', { code: error?.code ?? error?.name ?? 'UNKNOWN' });
       throw new ServiceUnavailableException('Session could not be renewed. Please retry.');
     }
+  }
+
+  async revokeOfflineLogoutProof(proof: unknown): Promise<void> {
+    const target = readOfflineLogoutProof(proof, [
+      this.refreshTokenHashSecret,
+      this.configService.get<string>('REFRESH_TOKEN_HASH_SECRET_PREVIOUS')?.trim(),
+    ].filter((key): key is string => Boolean(key)));
+    if (!target) return;
+    await withSecurityTransaction(this.prisma, async tx => {
+      await lockSecurityAccount(tx, target.sub);
+      await tx.refreshToken.deleteMany({ where: {
+        id: target.sid,
+        userId: target.sub,
+        sessionVersion: 1,
+        issuedAuthVersion: target.authVersion,
+      } });
+    });
   }
 
   async revokeCurrentSession(userId: string, sessionId: string) {

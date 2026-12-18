@@ -96,7 +96,7 @@ describe('HTTP authentication policy coverage', () => {
   });
 
   it('sets explicit budgets for session/device revocation and its security notices', () => {
-    for (const method of ['logout', 'logoutAll', 'revokeSecurityDevice', 'revokeSecuritySession', 'logoutOtherSessions', 'revokeDeviceSessions']) {
+    for (const method of ['logout', 'deferredLogout', 'logoutAll', 'revokeSecurityDevice', 'revokeSecuritySession', 'logoutOtherSessions', 'revokeDeviceSessions']) {
       const handler = inventory.find(row => row.file === 'auth/auth.controller.ts' && row.method === method);
       expect(handler?.throttle).toBe(true);
     }

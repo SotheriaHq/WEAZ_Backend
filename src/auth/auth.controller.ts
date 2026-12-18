@@ -511,6 +511,17 @@ export class AuthController {
     return this.studioHandoff.exchange(body.code, req, res);
   }
 
+  @Post('logout/deferred')
+  @IsPublic()
+  @ThrottleByClientAddress()
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async deferredLogout(@Body('proof') proof: unknown) {
+    await this.tokenService.revokeOfflineLogoutProof(proof);
+    return { message: 'Logged out successfully' };
+  }
+
   @Post('logout')
   @IsPublic()
   @Throttle({ default: { limit: 12, ttl: 60000 } })
