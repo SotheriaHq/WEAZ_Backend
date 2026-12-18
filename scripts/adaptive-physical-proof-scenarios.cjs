@@ -19,7 +19,7 @@ module.exports = async function verifyPhysicalProofs({ prisma, makeUser, record,
     return prisma.fileUpload.create({ data: { id, userId: agent.actor.id,
       originalName: 'workspace.jpg', fileName: `${id}.jpg`, s3Key: `proof-fixture/${id}.jpg`,
       s3Url: `https://example.invalid/${id}`, fileType: 'BRAND_VERIFICATION', mimeType: 'image/jpeg',
-      size: 123, processingStatus: 'READY', ...overrides } });
+      size: 123, processingStatus: 'READY', verificationVisitId: visit.id, ...overrides } });
   }
   const rejectsUnavailable = (work) => assert.rejects(work, error => error.getStatus?.() === 400 &&
     error.message === 'Choose a completed file uploaded by you');
@@ -43,6 +43,8 @@ module.exports = async function verifyPhysicalProofs({ prisma, makeUser, record,
     fileName: 'spoof.html', mimeType: 'text/html', sizeBytes: 0, caption: 'Workspace' });
   assert.equal(result.status, 'VISIT_COMPLETED');
   assert.equal(result.proofs.length, 1);
+  assert.equal(result.proofs[0].evidenceStatus, 'VERIFIED');
+  assert.equal(result.proofEvidence.verified, 1);
   assert.equal(result.proofs[0].fileName, accepted.originalName);
   assert.equal(result.proofs[0].mimeType, accepted.mimeType);
   assert.equal(result.proofs[0].sizeBytes, accepted.size);
