@@ -138,6 +138,8 @@ describe('email links', () => {
         'Policy review',
         app,
       ),
+      automaticLoginLockoutEmail: templates.automaticLoginLockoutEmail('Ada', app),
+      accountReactivationRejectedEmail: templates.accountReactivationRejectedEmail('Ada', app),
       accountReactivatedEmail: templates.accountReactivatedEmail('Ada', app),
       confirmEmailChangeEmail: templates.confirmEmailChangeEmail(
         links.buildEmailChangeConfirmationLink('tok'),
@@ -199,6 +201,8 @@ describe('email links', () => {
     for (const [name, email] of Object.entries(rendered)) {
       expectWebLinks(name, email.html, email.text ?? '');
     }
+    expect(hrefs(rendered.automaticLoginLockoutEmail.html)).toContain(`${WEB}/forgot-password`);
+    expect(rendered.automaticLoginLockoutEmail.text).toContain(`${WEB}/forgot-password`);
     expect(hrefs(rendered.collectionPublishedEmail.html)).toContain(
       `${WEB}/designs/design-1`,
     );

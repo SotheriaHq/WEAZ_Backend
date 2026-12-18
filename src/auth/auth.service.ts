@@ -876,12 +876,18 @@ export class AuthService {
         message: 'Welcome Back',
       };
     } catch (error) {
-      this.logger.error('Login error:', error.message, error.stack);
-
       if (error instanceof HttpException) {
+        const response = error.getResponse();
+        const code = typeof response === 'object'
+          ? (response as { errors?: { code?: string } }).errors?.code
+          : undefined;
+        if (code === 'LOGIN_TEMPORARILY_LOCKED' || code === 'ACCOUNT_SUSPENDED_LOGIN_LOCKOUT') {
+          throw this.loginLockout.buildInvalidCredentialsException();
+        }
         throw error;
       }
-      throw new UnauthorizedException(`Login failed: ${error.message}`);
+      this.logger.error('Unexpected password sign-in failure');
+      throw this.loginLockout.buildInvalidCredentialsException();
     }
   }
 
@@ -2078,9 +2084,8 @@ export class AuthService {
         return;
       }
 
-      const mail = emailTemplates.accountSuspendedEmail(
+      const mail = emailTemplates.automaticLoginLockoutEmail(
         target.userProfile?.firstName || 'there',
-        'Too many failed sign-in attempts. Reset your password to restore access immediately, or submit a reactivation request.',
         this.emailService.getAppName(),
       );
       await this.sendScenarioEmailIfAllowed({
@@ -3026,7 +3031,7 @@ export class AuthService {
   async requestAccountReactivation(email: string, reason: string) {
     const genericResponse = {
       message:
-        'If this account is suspended or deactivated, your reactivation request has been submitted.',
+        'If this account is eligible for review, we’ll review the request and contact you if needed.',
     };
 
     const normalizedEmail = email?.trim().toLowerCase();
@@ -3065,10 +3070,7 @@ export class AuthService {
               });
 
             if (existingPending) {
-              return {
-                message:
-                  'A reactivation request is already pending review. We will contact you after review.',
-              };
+              return genericResponse;
             }
 
             await tx.accountReactivationRequest.create({
@@ -3080,10 +3082,7 @@ export class AuthService {
               },
             });
 
-            return {
-              message:
-                'Your reactivation request has been submitted. Admin review is pending.',
-            };
+            return genericResponse;
           },
           {
             isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
@@ -3093,13 +3092,11 @@ export class AuthService {
         if (error?.code === 'P2034' && attempt < 2) {
           continue;
         }
-        throw error;
+        this.logger.error('Could not record account reactivation request');
+        return genericResponse;
       }
     }
-
-    throw new BadRequestException(
-      'Could not submit reactivation request at this time. Please retry.',
-    );
+    return genericResponse;
   }
 
   async requestAdminPasswordReset(email: string) {
