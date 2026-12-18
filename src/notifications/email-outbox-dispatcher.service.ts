@@ -224,6 +224,28 @@ export class EmailOutboxDispatcherService {
         return 'SUPPRESSED';
       }
 
+      const metadata = row.payloadJson;
+      if (row.scenarioKey === 'auth.email_verification' && metadata &&
+          typeof metadata === 'object' && !Array.isArray(metadata)) {
+        const deadline = metadata.verificationExpiresAtMs;
+        if (typeof deadline === 'number' && Number.isSafeInteger(deadline) && deadline <= Date.now()) {
+          const acknowledged = await this.finishClaim(
+            row,
+            { status: EmailOutboxStatus.COMPLETED, lastError: 'VERIFICATION_LINK_EXPIRED' },
+            {
+              emailOutboxId: row.id,
+              attemptNo,
+              provider: 'OUTBOX_POLICY',
+              result: 'SKIPPED',
+              errorCode: 'VERIFICATION_LINK_EXPIRED',
+              errorMessage: 'Signup verification link expired before dispatch',
+            },
+          );
+          if (acknowledged) this.logger.warn('Expired signup verification email skipped before provider dispatch');
+          return 'SKIPPED';
+        }
+      }
+
       providerResult = await this.withDeliveryTimeout(
         this.emailService.sendNow(
           normalizedEmail,
