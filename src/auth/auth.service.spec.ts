@@ -1548,7 +1548,7 @@ describe('AuthService', () => {
     mockEmailVerificationHelper.generateVerificationLink.mockReturnValue(
       'https://wiez.test/verify',
     );
-    mockEmailService.send.mockResolvedValue({ dispatchStatus: 'SENT' });
+    mockEmailService.send.mockResolvedValue({ dispatchStatus: 'QUEUED' });
     mockNotifications.create.mockResolvedValue({});
     mockTokenService.generateTokens.mockResolvedValue({
       accessToken: 'access-token',
@@ -1722,7 +1722,7 @@ describe('AuthService', () => {
     mockEmailVerificationHelper.generateVerificationLink.mockReturnValue(
       'https://wiez.test/verify',
     );
-    mockEmailService.send.mockResolvedValue({ dispatchStatus: 'SENT' });
+    mockEmailService.send.mockResolvedValue({ dispatchStatus: 'QUEUED' });
     mockNotifications.create.mockResolvedValue({});
     mockTokenService.generateTokens.mockResolvedValue({
       accessToken: 'access-token',
