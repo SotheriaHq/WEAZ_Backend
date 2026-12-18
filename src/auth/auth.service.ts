@@ -2394,11 +2394,19 @@ export class AuthService {
     const invalid = () => new BadRequestException(
       email ? 'Invalid verification code' : 'Invalid or expired verification link',
     );
-    const user = await this.prisma.user.findUnique({
-      where: { emailVerificationCode: digest },
-      select: { id: true, email: true, status: true, authVersion: true, isEmailVerified: true },
+    const select = {
+      id: true, email: true, status: true, authVersion: true, isEmailVerified: true,
+      emailVerificationProofAuthVersion: true,
+    } as const;
+    const primary = await this.prisma.user.findUnique({
+      where: { emailVerificationCode: digest }, select,
     });
-    if (!user || user.status !== UserStatus.ACTIVE || (email && user.email !== email)) {
+    const field = primary ? 'emailVerificationCode' : 'emailVerificationFallbackCode';
+    const user = primary ?? await this.prisma.user.findUnique({
+      where: { emailVerificationFallbackCode: digest }, select,
+    });
+    if (!user || user.status !== UserStatus.ACTIVE || (email && user.email !== email) ||
+        (user.emailVerificationProofAuthVersion != null && user.emailVerificationProofAuthVersion !== user.authVersion)) {
       throw invalid();
     }
     if (emailTokenExpired(token)) {
@@ -2415,13 +2423,14 @@ export class AuthService {
       email: user.email,
       status: UserStatus.ACTIVE,
       authVersion: user.authVersion,
-      emailVerificationCode: digest,
+      [field]: digest,
+      emailVerificationProofAuthVersion: user.emailVerificationProofAuthVersion,
     };
     const applied = await withSecurityWrite(this.prisma, async (tx) => {
       if (emailTokenExpired(token)) throw invalid();
       return tx.user.updateMany({
         where: { ...currentProof, isEmailVerified: false },
-        data: { isEmailVerified: true, ...(email ? { emailVerificationCode: null } : {}) },
+        data: { isEmailVerified: true, emailVerificationCode: null, emailVerificationFallbackCode: null, emailVerificationProofAuthVersion: null },
       });
     });
     if (applied.count !== 1) {
@@ -2451,6 +2460,8 @@ export class AuthService {
         status: true,
         authVersion: true,
         emailVerificationCode: true,
+        emailVerificationFallbackCode: true,
+        emailVerificationProofAuthVersion: true,
       },
     });
 
@@ -2464,6 +2475,9 @@ export class AuthService {
 
     const verification = this.emailVerificationHelper.issueVerificationToken();
     const verificationToken = verification.token;
+    const previousProof = user.emailVerificationProofAuthVersion != null && user.emailVerificationProofAuthVersion !== user.authVersion
+      ? null
+      : user.emailVerificationFallbackCode ?? user.emailVerificationCode;
     const updated = await withSecurityWrite(this.prisma, async (tx) => tx.user.updateMany({
       where: {
         id: user.id,
@@ -2472,8 +2486,14 @@ export class AuthService {
         authVersion: user.authVersion,
         isEmailVerified: false,
         emailVerificationCode: user.emailVerificationCode,
+        emailVerificationFallbackCode: user.emailVerificationFallbackCode,
+        emailVerificationProofAuthVersion: user.emailVerificationProofAuthVersion,
       },
-      data: { emailVerificationCode: verification.stored },
+      data: {
+        emailVerificationCode: verification.stored,
+        emailVerificationFallbackCode: previousProof,
+        emailVerificationProofAuthVersion: user.authVersion,
+      },
     }));
     if (updated.count !== 1) {
       throw new ConflictException('Verification changed. Refresh and try again.');
@@ -2489,14 +2509,20 @@ export class AuthService {
       this.emailService.getAppName(),
     );
 
-    const keepPreviousVerification = async () => {
+    const finishResend = async (delivered: boolean) => {
       await withSecurityWrite(this.prisma, (tx) => tx.user.updateMany({
         where: {
           id: user.id, email: user.email, authVersion: user.authVersion,
           status: UserStatus.ACTIVE, isEmailVerified: false,
           emailVerificationCode: verification.stored,
+          emailVerificationFallbackCode: previousProof,
+          emailVerificationProofAuthVersion: user.authVersion,
         },
-        data: { emailVerificationCode: user.emailVerificationCode },
+        data: {
+          emailVerificationCode: delivered ? verification.stored : previousProof,
+          emailVerificationFallbackCode: null,
+          emailVerificationProofAuthVersion: user.authVersion,
+        },
       }));
     };
 
@@ -2512,13 +2538,14 @@ export class AuthService {
         dispatchImmediately: true,
       },
     ).catch(async () => {
-      await keepPreviousVerification();
+      await finishResend(false);
       throw new ServiceUnavailableException('Unable to send verification email right now. Please try again shortly.');
     });
     if (dispatchResult.dispatchStatus === 'FAILED' || dispatchResult.dispatchStatus === 'SUPPRESSED' || dispatchResult.dispatchStatus === 'SKIPPED') {
-      await keepPreviousVerification();
+      await finishResend(false);
     }
 
+    if (dispatchResult.dispatchStatus === 'SENT') await finishResend(true);
 
     this.logEmailDispatchOutcome({
       scenarioKey: 'auth.email_verification.resend',
@@ -2548,7 +2575,9 @@ export class AuthService {
 
     return {
       message:
-        'Verification email sent. Please check your inbox and spam folder.',
+        dispatchResult.dispatchStatus === 'SENT'
+          ? 'Verification email sent. Please check your inbox and spam folder.'
+          : 'Verification email queued. Please check your inbox shortly.',
     };
   }
 
@@ -2933,6 +2962,8 @@ export class AuthService {
             pendingEmailTokenHash: null,
             pendingEmailExpiresAt: null,
             emailVerificationCode: null,
+            emailVerificationFallbackCode: null,
+            emailVerificationProofAuthVersion: null,
             isEmailVerified: true,
           },
         } as any),
