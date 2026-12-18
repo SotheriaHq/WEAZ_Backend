@@ -32,6 +32,7 @@ import {
   BrandMemberStatus,
   AuthProvider,
   PasswordCredentialStatus,
+  PasswordResetPurpose,
   LoginCodePurpose,
   LegalAcceptanceSource,
 } from '@prisma/client';
@@ -3180,538 +3181,211 @@ export class AuthService {
   }
 
   async requestAdminPasswordReset(email: string) {
-    const genericResponse = {
-      message: 'If the account exists, a reset link has been generated.',
-    };
-
-    const normalizedEmail = email?.trim().toLowerCase();
-    if (!normalizedEmail) {
-      throw new BadRequestException('Email is required');
-    }
-
-    const user = await this.prisma.user.findUnique({
-      where: { email: normalizedEmail },
-      select: { id: true, role: true },
-    });
-
-    if (!user || (user.role !== Role.Admin && user.role !== Role.SuperAdmin)) {
-      return genericResponse;
-    }
-
-    let rawTokenToSend: string | null = null;
-    let tokenHashToSend: string | null = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const now = new Date();
-      const suppressionCutoff = new Date(
-        now.getTime() - RESET_REQUEST_SUPPRESSION_MS,
-      );
-      const candidateRawToken = randomBytes(32).toString('hex');
-      const candidateTokenHash = createHash('sha256')
-        .update(candidateRawToken)
-        .digest('hex');
-      const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TOKEN_TTL_MS);
-
-      try {
-        const shouldCreateToken = await withSecurityTransaction(
-          this.prisma, async (tx) => {
-            const latestActiveToken = await tx.passwordResetToken.findFirst({
-              where: {
-                userId: user.id,
-                usedAt: null,
-                expiresAt: { gt: now },
-              },
-              orderBy: { createdAt: 'desc' },
-              select: { createdAt: true },
-            });
-
-            if (
-              latestActiveToken &&
-              latestActiveToken.createdAt > suppressionCutoff
-            ) {
-              return false;
-            }
-
-            await tx.passwordResetToken.updateMany({
-              where: {
-                userId: user.id,
-                usedAt: null,
-                expiresAt: { gt: now },
-              },
-              data: { usedAt: now },
-            });
-
-            await tx.passwordResetToken.create({
-              data: {
-                id: uuidv4(),
-                userId: user.id,
-                tokenHash: candidateTokenHash,
-                expiresAt,
-              },
-            });
-
-            return true;
-          },
-          {
-            isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-          },
-        );
-
-        if (shouldCreateToken) {
-          rawTokenToSend = candidateRawToken;
-          tokenHashToSend = candidateTokenHash;
-        }
-        break;
-      } catch (error: any) {
-        if (error?.code === 'P2034' && attempt < 2) {
-          continue;
-        }
-        throw error;
-      }
-    }
-
-    if (!rawTokenToSend) {
-      this.logger.log(
-        `Admin password reset suppressed for user ${user.id} due to recent active token`,
-      );
-      return genericResponse;
-    }
-
-    const resetLink = buildAdminPasswordResetLink(rawTokenToSend);
-    const resetEmail = emailTemplates.passwordResetEmail(
-      resetLink,
-      this.emailService.getAppName(),
-    );
-    const adminResetDispatchResult = await this.emailService.send(
-      normalizedEmail,
-      resetEmail.subject,
-      resetEmail.html,
-      resetEmail.text,
-      {
-        recipientUserId: user.id,
-        scenarioKey: 'auth.admin_password_reset',
-        priority: EmailPriority.P0_SECURITY,
-        idempotencyKey: tokenHashToSend
-          ? `auth:admin-password-reset:${user.id}:${tokenHashToSend}`
-          : undefined,
-      },
-    );
-    this.logEmailDispatchOutcome({
-      scenarioKey: 'auth.admin_password_reset',
-      userId: user.id,
-      recipientEmail: normalizedEmail,
-      result: adminResetDispatchResult,
-    });
-
-    return genericResponse;
-  }
-
-  async resetAdminPassword(token: string, newPassword: string) {
-    if (!token || !newPassword) {
-      throw new BadRequestException('Token and new password are required');
-    }
-
-    const tokenHash = createHash('sha256').update(token).digest('hex');
-
-    const resetToken = await this.prisma.passwordResetToken.findFirst({
-      where: {
-        tokenHash,
-        usedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            role: true,
-            status: true,
-            password: true,
-            passwordCredentialStatus: true,
-            email: true,
-            username: true,
-            userProfile: { select: canonicalUserProfileSelect },
-            brand: { select: { name: true } },
-          },
-        },
-      },
-    });
-
-    if (
-      !resetToken ||
-      (resetToken.user.role !== Role.Admin &&
-        resetToken.user.role !== Role.SuperAdmin)
-    ) {
-      throw new UnauthorizedException('Invalid or expired reset token');
-    }
-
-    if (resetToken.user.status !== UserStatus.ACTIVE) {
-      throw new UnauthorizedException('This account is not active');
-    }
-
-    validatePasswordPolicy(
-      newPassword,
-      this.buildPasswordPolicyContext({
-        email: resetToken.user.email,
-        username: resetToken.user.username,
-        brandFullName: resolveRequiredBrandField(
-          resetToken.user,
-          'brandFullName',
-        ),
-        firstName: resolveRequiredProfileField(resetToken.user, 'firstName'),
-        lastName: resolveRequiredProfileField(resetToken.user, 'lastName'),
-      }),
-    );
-
-    const isSamePassword = await this.verifyOptionalPassword(
-      resetToken.user.password,
-      newPassword,
-    );
-    if (isSamePassword) {
-      throw new BadRequestException(
-        'New password must be different from your current password',
-      );
-    }
-
-    const password = await this.passwordService.hashPassword(newPassword);
-    const now = new Date();
-
-    await withSecurityTransaction(
-      this.prisma, async (tx) => {
-        await lockSecurityAccount(tx, resetToken.userId);
-        const claimedToken = await tx.passwordResetToken.updateMany({
-          where: {
-            id: resetToken.id,
-            usedAt: null,
-            expiresAt: { gt: now },
-          },
-          data: { usedAt: now },
-        });
-
-        if (claimedToken.count !== 1) {
-          throw new UnauthorizedException('Invalid or expired reset token');
-        }
-
-        await tx.refreshToken.deleteMany({
-          where: { userId: resetToken.userId },
-        });
-
-        await tx.user.update({
-          where: { id: resetToken.userId },
-          data: {
-            password,
-            passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
-            mustResetPassword: false,
-            authVersion: { increment: 1 },
-          },
-        });
-      },
-      {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-      },
-    );
-
-    const passwordChangedEmail =
-      emailTemplates.passwordChangedSecurityAlertEmail(
-        this.emailService.getAppName(),
-      );
-    await this.sendScenarioEmailIfAllowed({
-      userId: resetToken.userId,
-      to: resetToken.user.email,
-      scenarioKey: 'auth.password.changed',
-      subject: passwordChangedEmail.subject,
-      html: passwordChangedEmail.html,
-      text: passwordChangedEmail.text,
-      priority: EmailPriority.P0_SECURITY,
-      idempotencyKey: `auth:admin-password-reset-confirmed:${resetToken.userId}:${resetToken.id}`,
-    });
-
-    return { message: 'Password reset successful' };
+    return this.requestBoundPasswordReset(email, PasswordResetPurpose.ADMIN);
   }
 
   async requestPasswordReset(
     email: string,
     options?: { mobile?: boolean; bridgeBaseUrl?: string | null },
   ) {
-    const genericResponse = {
-      message:
-        'If an account with that email exists, a password reset link has been sent.',
-    };
+    return this.requestBoundPasswordReset(email, PasswordResetPurpose.REGULAR, options);
+  }
 
-    const normalizedEmail = email?.trim().toLowerCase();
-    if (!normalizedEmail) {
-      throw new BadRequestException('Email is required');
+  private passwordResetEligible(
+    user: { role: Role; status: UserStatus; adminSuspendedReason?: string | null;
+      password?: string | null; passwordCredentialStatus?: PasswordCredentialStatus | null },
+    purpose: PasswordResetPurpose,
+  ): boolean {
+    if (purpose === PasswordResetPurpose.ADMIN) {
+      return user.status === UserStatus.ACTIVE &&
+        (user.role === Role.Admin || user.role === Role.SuperAdmin);
     }
-
-    const user = await this.prisma.user.findUnique({
-      where: { email: normalizedEmail },
-      select: {
-        id: true,
-        status: true,
-        password: true,
-        passwordCredentialStatus: true,
-        adminSuspendedReason: true,
-      },
-    });
-
-    const statusAllowsReset =
-      !!user &&
+    return user.role === Role.User && this.hasLocalPassword(user) &&
       (user.status === UserStatus.ACTIVE ||
         (user.status === UserStatus.SUSPENDED &&
-          this.loginLockout.isAutoLockoutSuspension(
-            user.adminSuspendedReason,
-          )));
-    if (!user || !statusAllowsReset || !this.hasLocalPassword(user)) {
-      this.logger.log(
-        `Password reset requested for unknown, inactive, or passwordless account ${maskEmailForLog(normalizedEmail)}`,
-      );
-      return genericResponse;
-    }
+          this.loginLockout.isAutoLockoutSuspension(user.adminSuspendedReason)));
+  }
 
-    let rawTokenToSend: string | null = null;
-    let tokenHashToSend: string | null = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const now = new Date();
-      const suppressionCutoff = new Date(
-        now.getTime() - RESET_REQUEST_SUPPRESSION_MS,
-      );
-      const candidateRawToken = randomBytes(32).toString('hex');
-      const candidateTokenHash = createHash('sha256')
-        .update(candidateRawToken)
-        .digest('hex');
-      const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TOKEN_TTL_MS);
+  private passwordResetEmailDigest(email: string): string {
+    return createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
+  }
 
+  private async requestBoundPasswordReset(
+    email: string,
+    purpose: PasswordResetPurpose,
+    options?: { mobile?: boolean; bridgeBaseUrl?: string | null },
+  ) {
+    const genericResponse = { message: 'If the account is eligible, we’ll send a password reset link.' };
+    const normalizedEmail = email?.trim().toLowerCase();
+    if (!normalizedEmail) throw new BadRequestException('Email is required');
+
+    // Keep the outward result neutral even if an eligible account cannot queue mail.
+    const scenarioKey = purpose === PasswordResetPurpose.ADMIN
+      ? 'auth.admin_password_reset' : 'auth.password_reset';
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const shouldCreateToken = await withSecurityTransaction(
-          this.prisma, async (tx) => {
-            const latestActiveToken = await tx.passwordResetToken.findFirst({
-              where: {
-                userId: user.id,
-                usedAt: null,
-                expiresAt: { gt: now },
-              },
-              orderBy: { createdAt: 'desc' },
-              select: { createdAt: true },
-            });
-
-            if (
-              latestActiveToken &&
-              latestActiveToken.createdAt > suppressionCutoff
-            ) {
-              return false;
-            }
-
-            await tx.passwordResetToken.updateMany({
-              where: {
-                userId: user.id,
-                usedAt: null,
-                expiresAt: { gt: now },
-              },
-              data: { usedAt: now },
-            });
-
-            await tx.passwordResetToken.create({
-              data: {
-                id: uuidv4(),
-                userId: user.id,
-                tokenHash: candidateTokenHash,
-                expiresAt,
-              },
-            });
-
-            return true;
-          },
-          {
-            isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-          },
-        );
-
-        if (shouldCreateToken) {
-          rawTokenToSend = candidateRawToken;
-          tokenHashToSend = candidateTokenHash;
+        const reference = await this.prisma.user.findUnique({
+          where: { email: normalizedEmail }, select: { id: true },
+        });
+        if (!reference) {
+          this.logger.log(`Password reset requested for unavailable account ${maskEmailForLog(normalizedEmail)}`);
+          return genericResponse;
         }
-        break;
+        const queued = await withSecurityTransaction(this.prisma, async (tx) => {
+          await lockSecurityAccount(tx, reference.id);
+          const current = await tx.user.findUnique({
+            where: { id: reference.id },
+            select: {
+              id: true, email: true, role: true, status: true, authVersion: true,
+              adminSuspendedReason: true, password: true, passwordCredentialStatus: true,
+            },
+          });
+          if (!current || current.email !== normalizedEmail || !this.passwordResetEligible(current, purpose)) {
+            return null;
+          }
+          const now = new Date();
+          const issuedEmailDigest = this.passwordResetEmailDigest(current.email);
+          const recent = await tx.passwordResetToken.findFirst({
+            where: {
+              userId: current.id, purpose, issuedEmailDigest, issuedRole: current.role,
+              issuedAuthVersion: current.authVersion, usedAt: null, expiresAt: { gt: now },
+              createdAt: { gte: new Date(now.getTime() - RESET_REQUEST_SUPPRESSION_MS) },
+            },
+            select: { id: true },
+          });
+          if (recent) return null;
+
+          const rawToken = randomBytes(32).toString('hex');
+          const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+          const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TOKEN_TTL_MS);
+          const resetLink = purpose === PasswordResetPurpose.ADMIN
+            ? buildAdminPasswordResetLink(rawToken)
+            : buildPasswordResetLink(rawToken, options);
+          const mail = emailTemplates.passwordResetEmail(resetLink, this.emailService.getAppName());
+
+          await tx.passwordResetToken.updateMany({
+            where: { userId: current.id, purpose, usedAt: null, expiresAt: { gt: now } },
+            data: { usedAt: now },
+          });
+          await tx.passwordResetToken.create({
+            data: {
+              id: uuidv4(), userId: current.id, tokenHash, expiresAt, purpose, issuedEmailDigest,
+              issuedRole: current.role, issuedAuthVersion: current.authVersion,
+            },
+          });
+          const result = await this.emailService.send(current.email, mail.subject, mail.html, mail.text, {
+            recipientUserId: current.id, scenarioKey, priority: EmailPriority.P0_SECURITY,
+            idempotencyKey: `${scenarioKey}:${current.id}:${tokenHash}`,
+            payloadJson: { passwordResetExpiresAtMs: expiresAt.getTime() },
+          }, tx);
+          if (result.dispatchStatus !== 'QUEUED') {
+            throw new ServiceUnavailableException('Could not queue password reset');
+          }
+          return { result, userId: current.id };
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        if (queued) this.logEmailDispatchOutcome({
+          scenarioKey, userId: queued.userId, recipientEmail: normalizedEmail, result: queued.result,
+        });
+        return genericResponse;
       } catch (error: any) {
-        if (error?.code === 'P2034' && attempt < 2) {
-          continue;
-        }
-        throw error;
+        if (error?.code === 'P2034' && attempt < 2) continue;
+        this.logger.warn(`Password reset request could not be queued scenario=${scenarioKey}`);
+        return genericResponse;
       }
     }
-
-    if (!rawTokenToSend) {
-      this.logger.log(
-        `Password reset suppressed for user ${user.id} due to recent active token`,
-      );
-      return genericResponse;
-    }
-
-    const resetLink = buildPasswordResetLink(rawTokenToSend, {
-      mobile: options?.mobile ?? false,
-      bridgeBaseUrl: options?.bridgeBaseUrl ?? null,
-    });
-    const resetEmail = emailTemplates.passwordResetEmail(
-      resetLink,
-      this.emailService.getAppName(),
-    );
-    const passwordResetDispatchResult = await this.emailService.send(
-      normalizedEmail,
-      resetEmail.subject,
-      resetEmail.html,
-      resetEmail.text,
-      {
-        recipientUserId: user.id,
-        scenarioKey: 'auth.password_reset',
-        priority: EmailPriority.P0_SECURITY,
-        idempotencyKey: tokenHashToSend
-          ? `auth:password-reset:${user.id}:${tokenHashToSend}`
-          : undefined,
-      },
-    );
-    this.logEmailDispatchOutcome({
-      scenarioKey: 'auth.password_reset',
-      userId: user.id,
-      recipientEmail: normalizedEmail,
-      result: passwordResetDispatchResult,
-    });
-
-    this.logger.log(`Password reset requested for user ${user.id}`);
-
     return genericResponse;
   }
 
+  async resetAdminPassword(token: string, newPassword: string) {
+    return this.confirmBoundPasswordReset(token, newPassword, PasswordResetPurpose.ADMIN);
+  }
+
   async confirmPasswordReset(token: string, newPassword: string) {
-    if (!token || !newPassword) {
-      throw new BadRequestException('Token and new password are required');
-    }
+    return this.confirmBoundPasswordReset(token, newPassword, PasswordResetPurpose.REGULAR);
+  }
 
+  private async confirmBoundPasswordReset(token: string, newPassword: string, purpose: PasswordResetPurpose) {
+    if (!token || !newPassword) throw new BadRequestException('Token and new password are required');
+    const invalid = () => new UnauthorizedException('Invalid or expired reset token');
     const tokenHash = createHash('sha256').update(token).digest('hex');
-
     const resetToken = await this.prisma.passwordResetToken.findFirst({
-      where: {
-        tokenHash,
-        usedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            status: true,
-            adminSuspendedReason: true,
-            password: true,
-            passwordCredentialStatus: true,
-            email: true,
-            username: true,
-            userProfile: { select: canonicalUserProfileSelect },
-            brand: { select: { name: true } },
-          },
-        },
-      },
+      where: { tokenHash, purpose, usedAt: null, expiresAt: { gt: new Date() } },
+      include: { user: { select: {
+        id: true, role: true, status: true, authVersion: true, adminSuspendedReason: true,
+        password: true, passwordCredentialStatus: true, email: true, username: true,
+        userProfile: { select: canonicalUserProfileSelect }, brand: { select: { name: true } },
+      } } },
     });
+    if (!resetToken || resetToken.issuedRole == null || resetToken.issuedAuthVersion == null ||
+        !resetToken.issuedEmailDigest || resetToken.purpose !== purpose) throw invalid();
 
-    if (!resetToken) {
-      throw new UnauthorizedException('Invalid or expired reset token');
+    const matchesBoundAccount = (user: typeof resetToken.user | null): boolean => Boolean(user &&
+      user.role === resetToken.issuedRole && user.authVersion === resetToken.issuedAuthVersion &&
+      this.passwordResetEmailDigest(user.email) === resetToken.issuedEmailDigest &&
+      this.passwordResetEligible(user, purpose));
+    if (!matchesBoundAccount(resetToken.user)) throw invalid();
+
+    validatePasswordPolicy(newPassword, this.buildPasswordPolicyContext({
+      email: resetToken.user.email,
+      username: resetToken.user.username,
+      brandFullName: resolveRequiredBrandField(resetToken.user, 'brandFullName'),
+      firstName: resolveRequiredProfileField(resetToken.user, 'firstName'),
+      lastName: resolveRequiredProfileField(resetToken.user, 'lastName'),
+    }));
+    if (await this.verifyOptionalPassword(resetToken.user.password, newPassword)) {
+      throw new BadRequestException('New password must be different from your current password');
     }
-
-    const wasAutoLockoutSuspended =
-      resetToken.user.status === UserStatus.SUSPENDED &&
-      this.loginLockout.isAutoLockoutSuspension(
-        resetToken.user.adminSuspendedReason,
-      );
-
-    if (
-      resetToken.user.status !== UserStatus.ACTIVE &&
-      !wasAutoLockoutSuspended
-    ) {
-      throw new UnauthorizedException('This account is not active');
-    }
-
-    validatePasswordPolicy(
-      newPassword,
-      this.buildPasswordPolicyContext({
-        email: resetToken.user.email,
-        username: resetToken.user.username,
-        brandFullName: resolveRequiredBrandField(
-          resetToken.user,
-          'brandFullName',
-        ),
-        firstName: resolveRequiredProfileField(resetToken.user, 'firstName'),
-        lastName: resolveRequiredProfileField(resetToken.user, 'lastName'),
-      }),
-    );
-
-    const isSamePassword = await this.verifyOptionalPassword(
-      resetToken.user.password,
-      newPassword,
-    );
-    if (isSamePassword) {
-      throw new BadRequestException(
-        'New password must be different from your current password',
-      );
-    }
-
     const password = await this.passwordService.hashPassword(newPassword);
-    const now = new Date();
 
-    await withSecurityTransaction(
-      this.prisma, async (tx) => {
-        await lockSecurityAccount(tx, resetToken.userId);
-        const claimedToken = await tx.passwordResetToken.updateMany({
-          where: {
-            id: resetToken.id,
-            usedAt: null,
-            expiresAt: { gt: now },
-          },
-          data: { usedAt: now },
-        });
+    const updatedEmail = await withSecurityTransaction(this.prisma, async (tx) => {
+      await lockSecurityAccount(tx, resetToken.userId);
+      const current = await tx.user.findUnique({
+        where: { id: resetToken.userId },
+        select: {
+          id: true, role: true, status: true, authVersion: true, adminSuspendedReason: true,
+          password: true, passwordCredentialStatus: true, email: true, username: true,
+          userProfile: { select: canonicalUserProfileSelect }, brand: { select: { name: true } },
+        },
+      });
+      if (!current || !matchesBoundAccount(current) ||
+          current.password !== resetToken.user.password ||
+          current.passwordCredentialStatus !== resetToken.user.passwordCredentialStatus) throw invalid();
 
-        if (claimedToken.count !== 1) {
-          throw new UnauthorizedException('Invalid or expired reset token');
-        }
+      const now = new Date();
+      const claim = await tx.passwordResetToken.updateMany({
+        where: {
+          id: resetToken.id, userId: current.id, purpose, tokenHash, usedAt: null, expiresAt: { gt: now },
+          issuedRole: current.role, issuedAuthVersion: current.authVersion,
+          issuedEmailDigest: resetToken.issuedEmailDigest,
+        },
+        data: { usedAt: now },
+      });
+      if (claim.count !== 1) throw invalid();
 
-        await tx.refreshToken.deleteMany({
-          where: { userId: resetToken.userId },
-        });
+      const wasAutoLocked = current.status === UserStatus.SUSPENDED &&
+        this.loginLockout.isAutoLockoutSuspension(current.adminSuspendedReason);
+      await tx.refreshToken.deleteMany({ where: { userId: current.id } });
+      await tx.user.update({
+        where: { id: current.id },
+        data: {
+          password, passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+          authVersion: { increment: 1 },
+          ...(purpose === PasswordResetPurpose.ADMIN
+            ? { mustResetPassword: false }
+            : this.loginLockout.getPasswordResetClearData(wasAutoLocked)),
+        },
+      });
+      return current.email;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
-        await tx.user.update({
-          where: { id: resetToken.userId },
-          data: {
-            password,
-            passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
-            authVersion: { increment: 1 },
-            ...this.loginLockout.getPasswordResetClearData(
-              wasAutoLockoutSuspended,
-            ),
-          },
-        });
-      },
-      {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-      },
-    );
-
-    if (wasAutoLockoutSuspended) {
-      this.logger.log(
-        `Login lockout suspension cleared via password reset for user ${resetToken.userId}`,
-      );
-    }
-
-    const passwordChangedEmail =
-      emailTemplates.passwordChangedSecurityAlertEmail(
-        this.emailService.getAppName(),
-      );
+    const mail = emailTemplates.passwordChangedSecurityAlertEmail(this.emailService.getAppName());
     await this.sendScenarioEmailIfAllowed({
-      userId: resetToken.userId,
-      to: resetToken.user.email,
-      scenarioKey: 'auth.password.changed',
-      subject: passwordChangedEmail.subject,
-      html: passwordChangedEmail.html,
-      text: passwordChangedEmail.text,
-      priority: EmailPriority.P0_SECURITY,
-      idempotencyKey: `auth:password-reset-confirmed:${resetToken.userId}:${resetToken.id}`,
+      userId: resetToken.userId, to: updatedEmail, scenarioKey: 'auth.password.changed',
+      subject: mail.subject, html: mail.html, text: mail.text, priority: EmailPriority.P0_SECURITY,
+      idempotencyKey: purpose === PasswordResetPurpose.ADMIN
+        ? `auth:admin-password-reset-confirmed:${resetToken.userId}:${resetToken.id}`
+        : `auth:password-reset-confirmed:${resetToken.userId}:${resetToken.id}`,
     });
-
-    this.logger.log(`Password reset confirmed for user ${resetToken.userId}`);
-
     return { message: 'Password reset successful' };
   }
 
