@@ -1,3 +1,4 @@
+import { RealtimeJoinBudgetService } from './realtime-join-budget.service';
 import {
   WebSocketGateway,
   WebSocketServer,
@@ -76,6 +77,7 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly realtimeBus: NotificationRealtimeBusService,
+    private readonly joinBudget: RealtimeJoinBudgetService,
   ) {}
 
   onModuleInit() {
@@ -233,10 +235,11 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
           client.emit('join.denied', { room, reason: 'unauthorized' });
           return;
         }
-        if (this.isJoinRateLimited(client)) {
+        if (this.isJoinRateLimited(client) || !(await this.joinBudget.allows(userId))) {
           client.emit('join.denied', { room, reason: 'rate_limited' });
           return;
         }
+        if (!client.connected) return;
         try {
           if (!client.data.principalClaims || client.data.accessExpiresAt <= Date.now()) throw new Error('expired');
           await resolveCurrentPrincipal(this.prisma, client.data.principalClaims);
