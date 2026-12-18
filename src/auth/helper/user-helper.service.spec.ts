@@ -1,3 +1,4 @@
+import { retrySignupGeneratedIdentifier } from './signup-identifier-retry';
 import { UserHelperService } from './user-helper.service';
 
 it('checks shopper and brand handles in one bounded query each', async () => {
@@ -22,4 +23,25 @@ it('checks all industry-number candidates against Brand and stops when occupied'
     expect(candidate).toMatch(/^IDT\d{12}$/);
   }
   expect(userRead).not.toHaveBeenCalled();
+});
+
+it.each(['username', 'Brand_industriNumber_key'])('retries only the %s generated identifier collision', async (target) => {
+  const conflict = { code: 'P2002', meta: { target: [target] } };
+  const attempt = jest.fn().mockRejectedValueOnce(conflict).mockResolvedValueOnce('created');
+  await expect(retrySignupGeneratedIdentifier(attempt)).resolves.toBe('created');
+  expect(attempt).toHaveBeenCalledTimes(2);
+});
+
+it('does not retry email conflicts or ambiguous unique errors, and caps eligible retries', async () => {
+  const duplicateEmail = { code: 'P2002', meta: { target: ['email'] } };
+  const noTarget = { code: 'P2002' };
+  for (const problem of [duplicateEmail, noTarget]) {
+    const attempt = jest.fn().mockRejectedValue(problem);
+    await expect(retrySignupGeneratedIdentifier(attempt)).rejects.toBe(problem);
+    expect(attempt).toHaveBeenCalledTimes(1);
+  }
+  const conflictingHandle = { code: 'P2002', meta: { target: ['username'] } };
+  const exhausted = jest.fn().mockRejectedValue(conflictingHandle);
+  await expect(retrySignupGeneratedIdentifier(exhausted)).rejects.toBe(conflictingHandle);
+  expect(exhausted).toHaveBeenCalledTimes(3);
 });

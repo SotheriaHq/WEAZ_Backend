@@ -186,6 +186,21 @@ describe('AuthService Google auth foundation', () => {
     createService();
   });
 
+  it('retries a generated username collision before Google signup queues a single verification', async () => {
+    mockPrisma.authIdentity.findUnique.mockResolvedValue(null);
+    mockPrisma.user.findUnique.mockResolvedValue(null);
+    mockPrisma.user.create
+      .mockRejectedValueOnce({ code: 'P2002', meta: { target: ['username'] } })
+      .mockResolvedValueOnce({ ...baseAuthUser, isEmailVerified: false });
+    await expect(service.googleAuth(
+      { idToken: 'id-token', intent: 'SIGNUP', type: UserType.REGULAR, legalAcceptances: [] },
+      { headers: {}, get: jest.fn(), protocol: 'https' } as any, {} as any,
+    )).resolves.toMatchObject({ verificationEmail: { status: 'QUEUED' } });
+    expect(mockPrisma.user.create).toHaveBeenCalledTimes(2);
+    expect(mockEmailService.send).toHaveBeenCalledTimes(1);
+    expect(mockTokenService.generateTokens).toHaveBeenCalledTimes(1);
+  });
+
   it('creates a Google-only user with AuthIdentity and no local password', async () => {
     mockPrisma.authIdentity.findUnique.mockResolvedValue(null);
     mockPrisma.user.findUnique.mockResolvedValue(null);

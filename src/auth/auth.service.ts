@@ -1,3 +1,4 @@
+import { retrySignupGeneratedIdentifier } from './helper/signup-identifier-retry';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { lockSecurityAccount } from './access/lock-security-account';
 import { getLiveSecurityContext } from './access/security-request-context';
@@ -609,25 +610,7 @@ export class AuthService {
         this.legalService.getRequiredSignupDocuments(),
       );
 
-      const username = signupDto.type === UserType.BRAND && signupDto.brandFullName
-        ? await this.userHelperService.generateUsernameFromBrand(signupDto.brandFullName)
-        : await this.userHelperService.generateUniqueUsername(signupDto.firstName, signupDto.lastName);
-
-      validatePasswordPolicy(
-        signupDto.password,
-        this.buildPasswordPolicyContext({
-          email: signupDto.email,
-          username,
-          brandFullName: signupDto.brandFullName,
-          firstName: signupDto.firstName,
-          lastName: signupDto.lastName,
-        }),
-      );
-
-      const industriNumber = signupDto.type === UserType.BRAND
-        ? await this.userHelperService.generateIndustriNumber()
-        : null;
-      const hashedPassword = await this.passwordService.hashPassword(signupDto.password);
+      let hashedPasswordPromise: Promise<string> | undefined;
 
       const verification = this.emailVerificationHelper.issueVerificationToken();
       const verificationToken = verification.token;
@@ -638,7 +621,28 @@ export class AuthService {
       const brandId = signupDto.type === UserType.BRAND ? uuidv4() : null;
 
       let verificationDispatchResult!: EnqueueEmailResult;
-      const user = await withSecurityTransaction(this.prisma, async (tx) => {
+      const user = await retrySignupGeneratedIdentifier(async () => {
+        const username = signupDto.type === UserType.BRAND && signupDto.brandFullName
+          ? await this.userHelperService.generateUsernameFromBrand(signupDto.brandFullName)
+          : await this.userHelperService.generateUniqueUsername(signupDto.firstName, signupDto.lastName);
+
+        validatePasswordPolicy(
+          signupDto.password,
+          this.buildPasswordPolicyContext({
+            email: signupDto.email,
+            username,
+            brandFullName: signupDto.brandFullName,
+            firstName: signupDto.firstName,
+            lastName: signupDto.lastName,
+          }),
+        );
+
+        const industriNumber = signupDto.type === UserType.BRAND
+          ? await this.userHelperService.generateIndustriNumber()
+          : null;
+        hashedPasswordPromise ??= this.passwordService.hashPassword(signupDto.password);
+        const hashedPassword = await hashedPasswordPromise;
+        return withSecurityTransaction(this.prisma, async (tx) => {
           const createdUser = await tx.user.create({
             data: {
               id: uuidv4(),
@@ -710,6 +714,7 @@ export class AuthService {
 
           return createdUser;
         });
+      });
 
       if (!user) {
         throw new Error('Signup transaction did not produce a user');
@@ -947,7 +952,9 @@ export class AuthService {
       }
     };
 
-    const user = await withSecurityTransaction(this.prisma, async (tx) => {
+    const runGoogleAuth = () => withSecurityTransaction(this.prisma, async (tx) => {
+        createdGoogleAccount = false;
+        delivery.result = undefined;
         const existingIdentity = await tx.authIdentity.findUnique({
           where: {
             provider_providerSubject: {
@@ -1120,7 +1127,8 @@ export class AuthService {
         }
 
         return createdUser;
-      })
+      });
+    const user = await (intent === 'SIGNUP' ? retrySignupGeneratedIdentifier(runGoogleAuth) : runGoogleAuth())
       .catch((error) => {
         if (error?.code === 'P2002') {
           throw new BadRequestException(
