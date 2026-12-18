@@ -51,7 +51,7 @@ describe('batched current socket authority', () => {
 describe('authorized local room delivery', () => {
   it('visits every socket across batch boundaries without a full-room fetch or raw broadcast', async () => {
     const f = fixture(); const config = { get: () => undefined } as any;
-    const bus = new NotificationRealtimeBusService(config), gateway = new EventsGateway(f.prisma, config, bus, { allows: async () => true } as RealtimeJoinBudgetService);
+    const bus = new NotificationRealtimeBusService(config), gateway = new EventsGateway(f.prisma, config, bus, { allows: async () => true } as unknown as RealtimeJoinBudgetService);
     const sockets = Array.from({ length: 211 }, () => ({ ...f.socket, id: randomUUID(), emit: jest.fn() } as unknown as Socket));
     gateway.server = { sockets: { adapter: { rooms: new Map([[`USER:${f.id}`, new Set(sockets.map(socket => socket.id))]]) },
       sockets: new Map(sockets.map(socket => [socket.id, socket])) } } as any;
@@ -63,7 +63,7 @@ describe('authorized local room delivery', () => {
   });
   it('skips a room member whose current account differs from its USER room and does not leak after shutdown', async () => {
     const f = fixture(); const config = { get: () => undefined } as any;
-    const bus = new NotificationRealtimeBusService(config), gateway = new EventsGateway(f.prisma, config, bus, { allows: async () => true } as RealtimeJoinBudgetService);
+    const bus = new NotificationRealtimeBusService(config), gateway = new EventsGateway(f.prisma, config, bus, { allows: async () => true } as unknown as RealtimeJoinBudgetService);
     const room = `USER:${randomUUID()}`;
     gateway.server = { sockets: { adapter: { rooms: new Map([[room, new Set([f.socket.id])]]) },
       sockets: new Map([[f.socket.id, f.socket]]) } } as any;
