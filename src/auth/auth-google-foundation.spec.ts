@@ -128,7 +128,7 @@ describe('AuthService Google auth foundation', () => {
       generateVerificationLink: jest.fn(() => 'https://§WIEZ_ME§/verify-email?token=verify-token'),
     };
     mockEmailService = {
-      send: jest.fn().mockResolvedValue({ dispatchStatus: 'SENT' }),
+      send: jest.fn().mockResolvedValue({ dispatchStatus: 'QUEUED' }),
       getAppName: jest.fn(() => 'ARU'),
     };
     mockNotifications = {
@@ -210,8 +210,8 @@ describe('AuthService Google auth foundation', () => {
       expect.objectContaining({
         accessToken: 'access-token',
         refreshToken: 'refresh-token',
-        message: expect.stringContaining('Verification email sent'),
-        verificationEmail: expect.objectContaining({ status: 'SENT' }),
+        message: expect.stringContaining('Verification email queued'),
+        verificationEmail: expect.objectContaining({ status: 'QUEUED' }),
       }),
     );
 
@@ -242,6 +242,7 @@ describe('AuthService Google auth foundation', () => {
         scenarioKey: 'auth.email_verification',
         priority: EmailPriority.P1_TRANSACTIONAL,
       }),
+      mockPrisma,
     );
     expect(mockNotifications.create).toHaveBeenCalledWith(
       'user-1',
@@ -281,6 +282,33 @@ describe('AuthService Google auth foundation', () => {
       expect(mockTokenService.generateTokens).not.toHaveBeenCalled();
     },
   );
+
+  it('returns a created account with sign-in guidance when signup cannot start a session', async () => {
+    mockPrisma.authIdentity.findUnique.mockResolvedValue(null);
+    mockPrisma.user.findUnique.mockResolvedValue(null);
+    mockPrisma.user.create.mockResolvedValue({ ...baseAuthUser, isEmailVerified: false });
+    mockTokenService.generateTokens.mockRejectedValueOnce(new Error('session unavailable'));
+    const result = await service.googleAuth(
+      { idToken: 'id-token', intent: 'SIGNUP', type: UserType.REGULAR, legalAcceptances: [] },
+      { headers: { accept: 'application/json, application/vnd.aru.signup-outcome-v1+json;q=0.9' }, get: jest.fn(), protocol: 'https' } as any, {} as any,
+    );
+    expect(result).toMatchObject({
+      sessionStatus: 'SIGN_IN_REQUIRED', verificationEmail: { status: 'QUEUED' },
+    });
+    expect(result).not.toHaveProperty('accessToken');
+  });
+
+  it('keeps legacy signup clients out of a successful response without a session', async () => {
+    mockPrisma.authIdentity.findUnique.mockResolvedValue(null);
+    mockPrisma.user.findUnique.mockResolvedValue(null);
+    mockPrisma.user.create.mockResolvedValue({ ...baseAuthUser, isEmailVerified: false });
+    mockTokenService.generateTokens.mockRejectedValueOnce(new Error('session unavailable'));
+    await expect(service.googleAuth(
+      { idToken: 'id-token', intent: 'SIGNUP', type: UserType.REGULAR, legalAcceptances: [] },
+      { headers: { accept: 'application/json' }, get: jest.fn(), protocol: 'https' } as any, {} as any,
+    )).rejects.toThrow('Your account was created. Please sign in to continue.');
+    expect(mockEmailService.send).toHaveBeenCalled();
+  });
 
   it('keeps an already linked subject able to sign in', async () => {
     mockPrisma.authIdentity.findUnique.mockResolvedValue({
