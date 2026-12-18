@@ -251,6 +251,20 @@ export class PhysicalVerificationService {
     );
   }
 
+  private qualifyingProofKeys(
+    client: Prisma.TransactionClient, id: string, lock = false,
+  ): Promise<Array<{ fileKey: string }>> {
+    return client.$queryRaw<Array<{ fileKey: string }>>`
+          SELECT p."fileKey" FROM "PhysicalVerificationProof" p
+          JOIN "FileUpload" f ON f."s3Key" = p."fileKey" AND f."userId" = p."uploadedById"
+          WHERE p."physicalVerificationId" = ${id}::uuid
+            AND f."verificationVisitId" = ${id}::uuid AND f."fileType" = 'BRAND_VERIFICATION'
+            AND f."processingStatus" = 'READY' AND f."originalDeletedAt" IS NULL
+            AND f."scanStatus" <> 'REJECTED'
+          ${lock ? Prisma.sql`FOR SHARE OF f` : Prisma.empty}
+        `;
+  }
+
   async getDetail(id: string) {
     const row = await this.prisma.brandPhysicalVerification.findUnique({
       where: { id },
@@ -261,13 +275,25 @@ export class PhysicalVerificationService {
       },
     });
     if (!row) throw new NotFoundException('Physical verification not found');
-    const [agents, videoCallAllowed] = await Promise.all([
+    const open = OPEN_VISIT_STATUSES.includes(row.status);
+    const [agents, videoCallAllowed, qualified] = await Promise.all([
       this.loadAgents([row.assignedAgentId]),
       this.videoCallAllowed(row.brandId),
+      open && row.proofs.length ? this.qualifyingProofKeys(this.prisma, id) : [],
     ]);
+    const verified = new Set(qualified.map(({ fileKey }) => fileKey));
     return {
       ...this.toSummary(row, agents.get(row.assignedAgentId ?? '') ?? null),
-      proofs: row.proofs,
+      proofs: row.proofs.map((proof) => ({
+        ...proof,
+        evidenceStatus: !open ? 'HISTORICAL' : verified.has(proof.fileKey)
+          ? 'VERIFIED' : 'REUPLOAD_REQUIRED',
+      })),
+      proofEvidence: open ? {
+        required: MIN_PROOFS_FOR_DECISION,
+        verified: verified.size,
+        requiresReupload: row.proofs.some(({ fileKey }) => !verified.has(fileKey)),
+      } : null,
       videoCallAllowed,
     };
   }
@@ -1300,15 +1326,7 @@ export class PhysicalVerificationService {
           tx,
         );
         this.mustOwnVisit(current, agentId);
-        const evidence = await tx.$queryRaw<Array<{ fileKey: string }>>`
-          SELECT p."fileKey" FROM "PhysicalVerificationProof" p
-          JOIN "FileUpload" f ON f."s3Key" = p."fileKey" AND f."userId" = p."uploadedById"
-          WHERE p."physicalVerificationId" = ${id}::uuid
-            AND f."verificationVisitId" = ${id}::uuid AND f."fileType" = 'BRAND_VERIFICATION'
-            AND f."processingStatus" = 'READY' AND f."originalDeletedAt" IS NULL
-            AND f."scanStatus" <> 'REJECTED'
-          FOR SHARE OF f
-        `;
+        const evidence = await this.qualifyingProofKeys(tx, id, true);
         if (new Set(evidence.map((entry) => entry.fileKey)).size < MIN_PROOFS_FOR_DECISION) {
           throw new BadRequestException(
             `Attach at least ${MIN_PROOFS_FOR_DECISION} distinct verified uploads before recording a verdict`,
