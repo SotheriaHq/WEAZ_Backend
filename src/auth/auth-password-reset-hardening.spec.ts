@@ -1,5 +1,6 @@
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
-import { EmailPriority, Role, UserStatus } from '@prisma/client';
+import { createHash } from 'crypto';
+import { EmailPriority, PasswordResetPurpose, Role, UserStatus } from '@prisma/client';
 
 import { AuthService } from './auth.service';
 import { LoginLockoutService } from './helper/login-lockout.service';
@@ -8,7 +9,7 @@ describe('AuthService password reset hardening', () => {
   const ORIGINAL_ENV = process.env;
   const genericPasswordResetResponse = {
     message:
-      'If an account with that email exists, a password reset link has been sent.',
+      'If the account is eligible, we’ll send a password reset link.',
   };
 
   let service: AuthService;
@@ -21,6 +22,8 @@ describe('AuthService password reset hardening', () => {
 
   const activeResetUser = {
     id: 'user-1',
+    role: Role.User,
+    authVersion: 7,
     status: UserStatus.ACTIVE,
     password: 'old-password-hash',
     email: 'user@example.com',
@@ -32,11 +35,18 @@ describe('AuthService password reset hardening', () => {
     brand: null,
   };
 
+  const boundProof = (user: Omit<typeof activeResetUser, 'role'> & { role: Role } = activeResetUser, purpose: PasswordResetPurpose = PasswordResetPurpose.REGULAR, id = 'reset-token-1') => ({
+    id, userId: user.id, purpose, issuedRole: user.role, issuedAuthVersion: user.authVersion,
+    issuedEmailDigest: createHash('sha256').update(user.email).digest('hex'), user,
+  });
+
   const createService = () => {
     mockPrisma = {
       $queryRaw: jest.fn().mockResolvedValue([]),
       user: {
-        findUnique: jest.fn(),
+        findUnique: jest.fn().mockResolvedValue(activeResetUser),
+        findFirst: jest.fn(),
+        updateMany: jest.fn(),
         update: jest.fn(),
       },
       passwordResetToken: {
@@ -61,7 +71,7 @@ describe('AuthService password reset hardening', () => {
       revokeOtherRefreshTokens: jest.fn(),
     };
     mockEmailService = {
-      send: jest.fn().mockResolvedValue({ dispatchStatus: 'SENT' }),
+      send: jest.fn().mockResolvedValue({ dispatchStatus: 'QUEUED' }),
       getAppName: jest.fn(() => 'ARU'),
     };
     mockNotifications = {
@@ -122,7 +132,7 @@ describe('AuthService password reset hardening', () => {
     );
     expect(loggerLogSpy).toHaveBeenCalledWith(
       expect.stringMatching(
-        /^Password reset requested for unknown, inactive, or passwordless account email_fingerprint=[a-f0-9]{12}$/,
+        /^Password reset requested for unavailable account email_fingerprint=[a-f0-9]{12}$/,
       ),
     );
     expect(loggerLogSpy.mock.calls[0][0]).not.toContain(
@@ -131,11 +141,7 @@ describe('AuthService password reset hardening', () => {
   });
 
   it('creates a reset token and sends a web reset link using WEB_APP_URL', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({
-      id: 'user-1',
-      status: UserStatus.ACTIVE,
-      password: 'old-password-hash',
-    });
+    mockPrisma.user.findUnique.mockResolvedValue(activeResetUser);
     mockPrisma.passwordResetToken.findFirst.mockResolvedValue(null);
     mockPrisma.passwordResetToken.updateMany.mockResolvedValue({ count: 1 });
     mockPrisma.passwordResetToken.create.mockResolvedValue({});
@@ -150,6 +156,9 @@ describe('AuthService password reset hardening', () => {
           userId: 'user-1',
           tokenHash: expect.stringMatching(/^[a-f0-9]{64}$/),
           expiresAt: expect.any(Date),
+          purpose: PasswordResetPurpose.REGULAR,
+          issuedAuthVersion: 7,
+          issuedRole: Role.User,
         }),
       }),
     );
@@ -163,9 +172,11 @@ describe('AuthService password reset hardening', () => {
         scenarioKey: 'auth.password_reset',
         priority: EmailPriority.P0_SECURITY,
         idempotencyKey: expect.stringMatching(
-          /^auth:password-reset:user-1:[a-f0-9]{64}$/,
+          /^auth.password_reset:user-1:[a-f0-9]{64}$/,
         ),
+        payloadJson: { passwordResetExpiresAtMs: expect.any(Number) },
       }),
+      mockPrisma,
     );
   });
 
@@ -181,11 +192,7 @@ describe('AuthService password reset hardening', () => {
   });
 
   it('prevents reset token reuse when the single-use claim fails', async () => {
-    mockPrisma.passwordResetToken.findFirst.mockResolvedValue({
-      id: 'reset-token-1',
-      userId: 'user-1',
-      user: activeResetUser,
-    });
+    mockPrisma.passwordResetToken.findFirst.mockResolvedValue(boundProof());
     mockPasswordService.verifyPassword.mockResolvedValue(false);
     mockPasswordService.hashPassword.mockResolvedValue('new-password-hash');
     mockPrisma.passwordResetToken.updateMany.mockResolvedValue({ count: 0 });
@@ -200,11 +207,7 @@ describe('AuthService password reset hardening', () => {
   });
 
   it('confirms a regular password reset, revokes sessions, increments authVersion, and sends a security alert', async () => {
-    mockPrisma.passwordResetToken.findFirst.mockResolvedValue({
-      id: 'reset-token-1',
-      userId: 'user-1',
-      user: activeResetUser,
-    });
+    mockPrisma.passwordResetToken.findFirst.mockResolvedValue(boundProof());
     mockPasswordService.verifyPassword.mockResolvedValue(false);
     mockPasswordService.hashPassword.mockResolvedValue('new-password-hash');
     mockPrisma.passwordResetToken.updateMany.mockResolvedValue({ count: 1 });
@@ -258,16 +261,9 @@ describe('AuthService password reset hardening', () => {
   });
 
   it('confirms an admin password reset and sends the same password-changed security alert', async () => {
-    mockPrisma.passwordResetToken.findFirst.mockResolvedValue({
-      id: 'admin-reset-token-1',
-      userId: 'admin-1',
-      user: {
-        ...activeResetUser,
-        id: 'admin-1',
-        role: Role.Admin,
-        email: 'admin@example.com',
-      },
-    });
+    const adminUser = { ...activeResetUser, id: 'admin-1', role: Role.Admin, email: 'admin@example.com' };
+    mockPrisma.user.findUnique.mockResolvedValue(adminUser);
+    mockPrisma.passwordResetToken.findFirst.mockResolvedValue(boundProof(adminUser, PasswordResetPurpose.ADMIN, 'admin-reset-token-1'));
     mockPasswordService.verifyPassword.mockResolvedValue(false);
     mockPasswordService.hashPassword.mockResolvedValue('admin-password-hash');
     mockPrisma.passwordResetToken.updateMany.mockResolvedValue({ count: 1 });
@@ -300,6 +296,62 @@ describe('AuthService password reset hardening', () => {
           'auth:admin-password-reset-confirmed:admin-1:admin-reset-token-1',
       }),
     );
+  });
+
+  it('keeps the request neutral and rolls back the staged replacement if the outbox cannot queue it', async () => {
+    mockPrisma.passwordResetToken.findFirst.mockResolvedValue(null);
+    mockEmailService.send.mockResolvedValue({ dispatchStatus: 'FAILED' });
+    await expect(service.requestPasswordReset(activeResetUser.email)).resolves.toEqual(genericPasswordResetResponse);
+    await expect(mockPrisma.$transaction.mock.results[0].value).rejects.toThrow('Could not queue password reset');
+    expect(mockEmailService.send.mock.calls[0][5]).toBe(mockPrisma);
+  });
+
+  it('keeps the regular reset request neutral when the current role is administrative', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({ ...activeResetUser, role: Role.Admin });
+    await expect(service.requestPasswordReset(activeResetUser.email)).resolves.toEqual(genericPasswordResetResponse);
+    expect(mockPrisma.passwordResetToken.create).not.toHaveBeenCalled();
+    expect(mockEmailService.send).not.toHaveBeenCalled();
+  });
+
+  it('requires fresh recovery mail for older unbound links', async () => {
+    mockPrisma.passwordResetToken.findFirst.mockResolvedValue({
+      ...boundProof(), purpose: null, issuedAuthVersion: null,
+    });
+    await expect(service.confirmPasswordReset('legacy', 'BetterVault93!')).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(mockPrisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
+    expect(mockPrisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { email: 'new@example.com' },
+    { authVersion: 8 },
+    { role: Role.Admin },
+    { status: UserStatus.SUSPENDED, adminSuspendedReason: 'Staff decision' },
+  ])('rechecks current recovery eligibility before consuming the proof: %j', async (changes) => {
+    mockPrisma.passwordResetToken.findFirst.mockResolvedValue(boundProof());
+    mockPrisma.user.findUnique.mockResolvedValue({ ...activeResetUser, ...changes });
+    mockPasswordService.hashPassword.mockResolvedValue('new-password-hash');
+    await expect(service.confirmPasswordReset('synthetic', 'BetterVault93!')).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(mockPrisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
+    expect(mockPrisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+    expect(mockPrisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('retires reset proofs in the same transaction as a successful email change', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue({
+      id: activeResetUser.id, email: activeResetUser.email, pendingEmail: 'new@example.com',
+    });
+    mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.passwordResetToken.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.confirmEmailChange('a'.repeat(64) + '.7')).resolves.toEqual({
+      message: 'Email updated successfully',
+    });
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.passwordResetToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: activeResetUser.id, usedAt: null },
+      data: { usedAt: expect.any(Date) },
+    });
   });
 
   it('does not mutate a password without the bound session and exact-action approval', async () => {
