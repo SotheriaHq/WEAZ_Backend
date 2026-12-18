@@ -71,10 +71,21 @@ module.exports = async function verifyEmailClaims({ prisma, buyerId }) {
   current = await prisma.emailOutbox.findUniqueOrThrow({ where: { id: exhausted.id } });
   assert.equal(current.status, 'FAILED'); assert(current.lastError.startsWith('DLQ_EXHAUSTED:')); assert.equal(current.lockOwner, null);
   assert.equal(await normal.dispatchRow(exhausted), 'SKIPPED');
-  const reset = await create({ scenarioKey: 'auth.password_reset', status: 'FAILED', attempts: 6, lastError: 'Connection timeout', availableAt: new Date(Date.now() + 3600000) });
+  const reset = await create({ scenarioKey: 'auth.password_reset', payloadJson: { passwordResetExpiresAtMs: Date.now() + 60_000 }, status: 'FAILED', attempts: 6, lastError: 'Connection timeout', availableAt: new Date(Date.now() + 3600000) });
   assert.equal(await normal.dispatchRow(reset), 'SENT');
   assert.equal((await prisma.emailOutbox.findUniqueOrThrow({ where: { id: reset.id } })).attempts, 7);
   assert.equal(sent.at(-1)[4].idempotencyKey, reset.idempotencyKey);
+  const callsBeforeExpiredReset = sent.length;
+  const expiredReset = await create({
+    scenarioKey: 'auth.password_reset',
+    payloadJson: { passwordResetExpiresAtMs: Date.now() - 1 },
+  });
+  assert.equal(await normal.dispatchRow(expiredReset), 'SKIPPED');
+  assert.equal(sent.length, callsBeforeExpiredReset);
+  const expiredResetRow = await prisma.emailOutbox.findUniqueOrThrow({ where: { id: expiredReset.id } });
+  assert.equal(expiredResetRow.status, 'COMPLETED');
+  assert.equal(expiredResetRow.lastError, 'PASSWORD_RESET_LINK_EXPIRED');
+  assert.equal(await normal.dispatchRow(expiredReset), 'SKIPPED');
   cases.push('expired eighth-attempt email crashes become exhausted failures; password-reset timeout retries retain the established immediate retry rule and stable provider key');
 
   const rollback = await create(); assert(/^[a-f0-9-]{36}$/.test(rollback.id));
