@@ -722,14 +722,14 @@ export class AuthService {
 
       let accessToken: string;
       let refreshToken: string | undefined;
+      let logoutProof: { logoutRevocationProof?: string; logoutRevocationExpiresAt?: string } = {};
       try {
         const tokenResult = await this.tokenService.generateTokens(
           user,
           req,
           res,
         );
-        accessToken = tokenResult.accessToken;
-        refreshToken = tokenResult.refreshToken;
+        ({ refreshToken, accessToken, ...logoutProof } = tokenResult);
       } catch {
         const reference = diagnosticReference(req) ?? uuidv4();
         this.logger.error(`Signup session could not be started [${reference}]`);
@@ -775,7 +775,7 @@ export class AuthService {
       return {
         user: toAuthUserResponse(user),
         accessToken,
-        ...(refreshToken ? { refreshToken } : {}),
+        ...(refreshToken ? { refreshToken, ...logoutProof } : {}),
         message: this.buildVerificationEmailMessage(verificationDispatchResult),
         verificationEmail: {
           status: verificationDispatchResult.dispatchStatus,
@@ -838,14 +838,14 @@ export class AuthService {
 
       let accessToken: string;
       let refreshToken: string | undefined;
+      let logoutProof: { logoutRevocationProof?: string; logoutRevocationExpiresAt?: string } = {};
       try {
         const tokenResult = await this.tokenService.generateTokens(
           user,
           req,
           res,
         );
-        accessToken = tokenResult.accessToken;
-        refreshToken = tokenResult.refreshToken;
+        ({ refreshToken, accessToken, ...logoutProof } = tokenResult);
       } catch (tokenError) {
         this.logger.error('Token generation failed during login:', tokenError);
         throw new UnauthorizedException(
@@ -872,7 +872,7 @@ export class AuthService {
       return {
         user: toAuthUserResponse(user),
         accessToken,
-        ...(refreshToken ? { refreshToken } : {}),
+        ...(refreshToken ? { refreshToken, ...logoutProof } : {}),
         message: 'Welcome Back',
       };
     } catch (error) {
@@ -1214,7 +1214,13 @@ export class AuthService {
       user: toAuthUserResponse(user),
       accessToken: tokenResult.accessToken,
       ...(tokenResult.refreshToken
-        ? { refreshToken: tokenResult.refreshToken }
+        ? {
+            refreshToken: tokenResult.refreshToken,
+            ...(tokenResult.logoutRevocationProof ? {
+              logoutRevocationProof: tokenResult.logoutRevocationProof,
+              logoutRevocationExpiresAt: tokenResult.logoutRevocationExpiresAt,
+            } : {}),
+          }
         : {}),
       message: verificationDispatchResult
         ? this.buildVerificationEmailMessage(verificationDispatchResult)
@@ -1508,7 +1514,13 @@ export class AuthService {
         user: toAuthUserResponse(fullUser),
         accessToken: tokenResult.accessToken,
         ...(tokenResult.refreshToken
-          ? { refreshToken: tokenResult.refreshToken }
+          ? {
+            refreshToken: tokenResult.refreshToken,
+            ...(tokenResult.logoutRevocationProof ? {
+              logoutRevocationProof: tokenResult.logoutRevocationProof,
+              logoutRevocationExpiresAt: tokenResult.logoutRevocationExpiresAt,
+            } : {}),
+          }
           : {}),
       };
     }
