@@ -1022,38 +1022,6 @@ export class CollectionsService {
     });
   }
 
-  private async cleanupSupersededDraftCollections(
-    tx: Prisma.TransactionClient,
-    ownerId: string,
-    publishedCollectionId: string,
-    title: string | null | undefined,
-    deletedAt: Date,
-    domain?: 'DESIGN' | 'STORE' | null,
-    isAvailableInStore?: boolean | null,
-  ) {
-    const normalizedTitle = String(title ?? '').trim();
-    if (!normalizedTitle) return;
-
-    await (tx as any).collection.updateMany({
-      where: {
-        ownerId,
-        id: { not: publishedCollectionId },
-        status: 'DRAFT',
-        deletedAt: null,
-        title: normalizedTitle,
-        ...(domain ? { domain } : {}),
-        ...(typeof isAvailableInStore === 'boolean'
-          ? { isAvailableInStore }
-          : {}),
-      },
-      data: {
-        deletedAt,
-        draftReason: 'Superseded by published collection',
-        lastActivityAt: deletedAt,
-      },
-    });
-  }
-
   private async lockMembershipCollection(
     tx: Prisma.TransactionClient,
     collectionId: string,
@@ -3972,20 +3940,6 @@ export class CollectionsService {
               tx,
             );
           }
-          if (
-            action === 'publish' &&
-            nextStatus === CollectionStatus.PUBLISHED
-          ) {
-            await this.cleanupSupersededDraftCollections(
-              tx,
-              collection.ownerId,
-              collectionId,
-              updatedCollection.title,
-              now,
-              'DESIGN',
-              false,
-            );
-          }
           return updatedCollection;
         }
 
@@ -4095,17 +4049,6 @@ export class CollectionsService {
               : {}),
           },
         });
-        if (action === 'publish') {
-          await this.cleanupSupersededDraftCollections(
-            tx,
-            userId,
-            collectionId,
-            updatedCollection.title,
-            now,
-            (updatedCollection as any).domain ?? null,
-            Boolean((updatedCollection as any).isAvailableInStore),
-          );
-        }
         return updatedCollection;
       });
 
@@ -4460,18 +4403,6 @@ export class CollectionsService {
     });
 
     const publishedOwner = this.mapCollectionOwner(publishedCollection.owner);
-    if (newStatus === CollectionStatus.PUBLISHED) {
-      await this.cleanupSupersededDraftCollections(
-        this.prisma as any,
-        collection.ownerId,
-        collectionId,
-        publishedCollection.title,
-        finalizeAt,
-        'DESIGN',
-        false,
-      );
-    }
-
     if (
       Array.isArray(completionMetadata.filterValueIds) &&
       this.categoriesService
