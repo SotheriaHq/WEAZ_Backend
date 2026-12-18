@@ -500,6 +500,7 @@ export class AuthService {
     user: { id: string; email: string; type: UserType },
     token: string,
     proof: string,
+    expiresAt: Date,
     tx: Prisma.TransactionClient,
   ): Promise<EnqueueEmailResult> {
     const link = this.emailVerificationHelper.generateVerificationLink(
@@ -510,6 +511,7 @@ export class AuthService {
     const result = await this.emailService.send(user.email, mail.subject, mail.html, mail.text, {
       recipientUserId: user.id,
       scenarioKey: 'auth.email_verification',
+      payloadJson: { verificationExpiresAtMs: expiresAt.getTime() },
       priority: EmailPriority.P1_TRANSACTIONAL,
       idempotencyKey: `auth:email-verification:${user.id}:${proof}`,
     }, tx);
@@ -690,7 +692,7 @@ export class AuthService {
             req,
           });
 
-          verificationDispatchResult = await this.enqueueInitialSignupVerification(createdUser, verificationToken, verification.stored, tx);
+          verificationDispatchResult = await this.enqueueInitialSignupVerification(createdUser, verificationToken, verification.stored, verification.expiresAt, tx);
 
           if (signupDto.type === UserType.BRAND && brandId) {
             await tx.brandMember.create({
@@ -1100,7 +1102,7 @@ export class AuthService {
           req,
         });
 
-        delivery.result = await this.enqueueInitialSignupVerification(createdUser, verificationToken, verification.stored, tx);
+        delivery.result = await this.enqueueInitialSignupVerification(createdUser, verificationToken, verification.stored, verification.expiresAt, tx);
 
         if (requestedType === UserType.BRAND && brandId) {
           await tx.brandMember.create({

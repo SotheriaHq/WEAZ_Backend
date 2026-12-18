@@ -1,3 +1,4 @@
+import { EMAIL_LINK_TTL_MS } from 'src/auth/email-link-policy';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { EmailOutbox, EmailOutboxStatus, Prisma } from '@prisma/client';
@@ -222,6 +223,33 @@ export class EmailOutboxDispatcherService {
           this.logger.warn(suppressionMessage);
         }
         return 'SUPPRESSED';
+      }
+
+      const metadata = row.payloadJson;
+      if (row.scenarioKey === 'auth.email_verification') {
+        const explicitDeadline = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+          ? metadata.verificationExpiresAtMs
+          : undefined;
+        const latestPossibleDeadline = row.createdAt.getTime() + EMAIL_LINK_TTL_MS;
+        const deadline = typeof explicitDeadline === 'number' && Number.isSafeInteger(explicitDeadline)
+          ? Math.min(explicitDeadline, latestPossibleDeadline)
+          : latestPossibleDeadline;
+        if (deadline <= Date.now()) {
+          const acknowledged = await this.finishClaim(
+            row,
+            { status: EmailOutboxStatus.COMPLETED, lastError: 'VERIFICATION_LINK_EXPIRED' },
+            {
+              emailOutboxId: row.id,
+              attemptNo,
+              provider: 'OUTBOX_POLICY',
+              result: 'SKIPPED',
+              errorCode: 'VERIFICATION_LINK_EXPIRED',
+              errorMessage: 'Signup verification link expired before dispatch',
+            },
+          );
+          if (acknowledged) this.logger.warn('Expired signup verification email skipped before provider dispatch');
+          return 'SKIPPED';
+        }
       }
 
       providerResult = await this.withDeliveryTimeout(
