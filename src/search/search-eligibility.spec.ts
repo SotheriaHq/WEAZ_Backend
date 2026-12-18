@@ -126,3 +126,16 @@ describe('Search eligibility at cache hydration', () => {
     },
   );
 });
+
+it('retains only current canonical design previews from the cache', async () => {
+  const findMany = jest.fn().mockResolvedValue([{
+    id: 'ready', title: 'Current', description: 'Current description', ownerId: 'owner',
+  }]);
+  const service = new SearchService({ collection: { findMany } } as any, {} as any) as any;
+  const items = await service.revalidateCommerceItems([
+    { id: 'ready', type: 'design', title: 'Old' },
+    { id: 'not-ready', type: 'design', title: 'Old' },
+  ]);
+  expect(items).toMatchObject([{ id: 'ready', title: 'Current' }]);
+  expect(findMany).toHaveBeenCalledTimes(1);
+});
