@@ -78,7 +78,7 @@ describe('payout-account admission boundary', () => {
     ).rejects.toMatchObject({ status: 403 });
     expect(provider).not.toHaveBeenCalled();
   });
-  it('admits a first payout-account setup that asked for no live approval', async () => {
+  it('rejects a first payout account without live approval', async () => {
     const setup = operation();
     setup.policy.action = 'brand.payout-account.setup';
     (setup.policy as { sensitivity: string }).sensitivity = 'ACCOUNT';
@@ -92,13 +92,11 @@ describe('payout-account admission boundary', () => {
         },
         () => sync().synchronize(command, (value) => value),
       ),
-    ).rejects.toMatchObject({ status: 409 });
+    ).rejects.toMatchObject({ status: 403 });
     expect(provider).not.toHaveBeenCalled();
   });
   it('denies a first-time setup granted outside brand ownership', async () => {
     const setup = operation();
-    setup.policy.action = 'brand.payout-account.setup';
-    (setup.policy as { sensitivity: string }).sensitivity = 'ACCOUNT';
     (setup.policy as { scope: string }).scope = 'SELF';
     await expect(
       securityRequestContext.run(

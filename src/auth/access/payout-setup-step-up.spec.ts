@@ -1,79 +1,23 @@
-import {
-  brandHasPayoutAccount,
-  isPayoutAccountSetupRoute,
-  relaxFirstTimePayoutSetup,
-} from './payout-setup-step-up';
-import type { AdaptiveActionPolicy } from './adaptive-action-policy';
+import { classifyAdaptiveAction } from './adaptive-action-policy';
 
-const change: AdaptiveActionPolicy = {
-  sensitivity: 'CRITICAL_CHANGE',
-  action: 'brand.payout-account.change',
-  scope: 'BRAND_OWNER',
-  brandId: 'brand-1',
-};
-
-describe('first payout account setup', () => {
-  it('asks for no verification when the brand has no payout account yet', () => {
-    expect(
-      relaxFirstTimePayoutSetup(
-        change,
-        'PATCH',
-        '/store/payment-account',
-        false,
-      ),
-    ).toEqual({
-      ...change,
-      sensitivity: 'ACCOUNT',
-      action: 'brand.payout-account.setup',
-    });
-  });
-
-  it('keeps verification when the brand is changing where its money goes', () => {
-    expect(
-      relaxFirstTimePayoutSetup(
-        change,
-        'PATCH',
-        '/store/payment-account',
-        true,
-      ),
-    ).toBe(change);
-  });
-
-  it('never relaxes a withdrawal or any other critical action', () => {
-    const payout: AdaptiveActionPolicy = {
+describe('payout-account owner security policy', () => {
+  it('requires exact owner approval to save the initial payout account or update it', () => {
+    expect(classifyAdaptiveAction('PATCH', '/store/payment-account', {})).toMatchObject({
+      action: 'brand.payout-account.change',
       sensitivity: 'CRITICAL_CHANGE',
-      action: 'brand.payout.change',
       scope: 'BRAND_OWNER',
-      brandId: 'brand-1',
-    };
-    expect(
-      relaxFirstTimePayoutSetup(
-        payout,
-        'POST',
-        '/brands/:brandId/payouts/request',
-        false,
-      ),
-    ).toBe(payout);
-    expect(
-      relaxFirstTimePayoutSetup(payout, 'POST', '/auth/change-password', false),
-    ).toBe(payout);
-    expect(isPayoutAccountSetupRoute('GET', '/store/payment-account')).toBe(
-      false,
-    );
-    expect(isPayoutAccountSetupRoute('PATCH', 'store/payment-account/')).toBe(
-      true,
-    );
+    });
   });
 
-  it('reads the payout account once by brand', async () => {
-    const findUnique = jest.fn().mockResolvedValue(null);
-    const client = { storePaymentAccount: { findUnique } } as any;
-    await expect(brandHasPayoutAccount(client, 'brand-1')).resolves.toBe(false);
-    expect(findUnique).toHaveBeenCalledWith({
-      where: { brandId: 'brand-1' },
-      select: { id: true },
+  it('allows bank listing and owner name lookup before setup', () => {
+    expect(classifyAdaptiveAction('GET', '/store/payment-account/banks', {})).toMatchObject({
+      sensitivity: 'ACCOUNT',
+      scope: 'SELF',
     });
-    findUnique.mockResolvedValue({ id: 'account-1' });
-    await expect(brandHasPayoutAccount(client, 'brand-1')).resolves.toBe(true);
+    expect(classifyAdaptiveAction('POST', '/store/payment-account/verify', {})).toMatchObject({
+      action: 'brand.payout-account.lookup',
+      sensitivity: 'ACCOUNT',
+      scope: 'BRAND_OWNER',
+    });
   });
 });
