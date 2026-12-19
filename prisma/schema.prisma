@@ -7460,7 +7460,7 @@ model SponsoredPlacement {
   media             ProductMedia?            @relation(fields: [mediaId], references: [id], onDelete: SetNull)
   categoryId        String                   @db.Uuid
   headline          String                   @db.VarChar(100)
-  productRevision   DateTime
+  landingRevision   String                   @db.VarChar(64)
   assetVersion      Int
   assetUrl          String
   status            SponsoredPlacementStatus @default(DRAFT)

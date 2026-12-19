@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { BadRequestException, ConflictException, ForbiddenException, ValidationPipe } from '@nestjs/common';
-import { AdminAuditAction, Role, SponsoredPlacementStatus } from '@prisma/client';
+import { AdminAuditAction, Prisma, Role, SponsoredPlacementStatus } from '@prisma/client';
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { ADMIN_PERMISSIONS_KEY } from 'src/admin/decorators/require-permissions.decorator';
 import type { AdminAuditService } from 'src/admin/services/admin-audit.service';
@@ -8,7 +8,7 @@ import type { PrismaService } from 'src/prisma/prisma.service';
 import { SponsoredPlacementsAdminController } from './sponsored-placements.controller';
 import { SponsoredContextDto, SponsoredEvent, SponsoredEventDto } from './sponsored-placements.dto';
 import { sponsoredDeliveryEnabled, sponsoredMeasurementEnabled, sponsoredReport, publicSponsoredRequest } from './sponsored-placements.policy';
-import { SponsoredPlacementsService } from './sponsored-placements.service';
+import { SponsoredPlacementsService, sponsoredLandingRevision } from './sponsored-placements.service';
 
 const ID = '10000000-0000-4000-8000-000000000001';
 const CATEGORY = '10000000-0000-4000-8000-000000000002';
@@ -26,18 +26,37 @@ const enabledFlags = {
   SPONSORED_PLACEMENTS_NG_COUNSEL_APPROVED: 'true',
   SPONSORED_PLACEMENTS_MEASUREMENT_APPROVED: 'true',
 };
+const landing = {
+  brandId: PRODUCT,
+  categoryId: CATEGORY,
+  name: 'Occasionwear',
+  slug: 'occasionwear',
+  description: 'Synthetic product description',
+  currency: 'NGN',
+  price: new Prisma.Decimal(100),
+  salePrice: null,
+  saleStartAt: null,
+  saleEndAt: null,
+  images: [ASSET_URL],
+  thumbnail: ASSET_URL,
+  materials: 'Cotton',
+  careInstructions: null,
+  colors: ['green'],
+  standardCheckoutEnabled: true,
+  customOrderEnabled: false,
+};
 const candidate = {
   id: ID,
   productId: PRODUCT,
   mediaId: MEDIA,
   categoryId: CATEGORY,
   headline: 'Occasionwear',
-  productRevision: NOW,
+  landingRevision: sponsoredLandingRevision(landing),
   endsAt: END,
   approvalExpiresAt: END,
   assetVersion: 3,
   assetUrl: ASSET_URL,
-  product: { updatedAt: NOW },
+  product: landing,
   media: { productId: PRODUCT, file: { s3Url: ASSET_URL, assetVersion: 3 } },
 };
 const row = {
@@ -61,7 +80,7 @@ function setup() {
     user: { findFirst: jest.fn().mockResolvedValue({ id: REVIEWER }) },
     product: {
       findFirst: jest.fn().mockResolvedValue({
-        updatedAt: NOW,
+        ...landing,
         media: [{ file: { s3Url: ASSET_URL, assetVersion: 3 } }],
       }),
     },
@@ -134,8 +153,14 @@ describe('contextual sponsored placements', () => {
         media: { is: expect.objectContaining({ reviewStatus: 'APPROVED' }) },
       }),
     }));
-    placements.findMany.mockResolvedValue([{ ...candidate, product: { updatedAt: START } }]);
+    placements.findMany.mockResolvedValue([{ ...candidate, product: { ...landing, name: 'Changed since approval' } }]);
     await expect(service.listPublic(context)).resolves.toEqual({ items: [] });
+  });
+
+  it('does not treat routine view bookkeeping as a new landing, but rejects changed ad claims', () => {
+    const bookkeeping = { ...landing, viewsCount: 12, updatedAt: END };
+    expect(sponsoredLandingRevision(bookkeeping)).toBe(sponsoredLandingRevision(landing));
+    expect(sponsoredLandingRevision({ ...landing, price: new Prisma.Decimal(120) })).not.toBe(sponsoredLandingRevision(landing));
   });
 
   it('increments only the allowed aggregate cell for an eligible campaign', async () => {

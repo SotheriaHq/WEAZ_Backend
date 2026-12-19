@@ -10,7 +10,7 @@ CREATE TABLE "SponsoredPlacement" (
   "mediaId" UUID,
   "categoryId" UUID NOT NULL,
   "headline" VARCHAR(100) NOT NULL,
-  "productRevision" TIMESTAMP(3) NOT NULL,
+  "landingRevision" VARCHAR(64) NOT NULL,
   "assetVersion" INTEGER NOT NULL,
   "assetUrl" TEXT NOT NULL,
   "status" "SponsoredPlacementStatus" NOT NULL DEFAULT 'DRAFT',

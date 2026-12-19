@@ -4,7 +4,7 @@ import {
 import {
   AdminAuditAction, Prisma, Role, SponsoredPlacementStatus,
 } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AdminAuditService } from 'src/admin/services/admin-audit.service';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
 import { eligibleProductWhere } from 'src/market/eligibility/market-eligibility';
@@ -41,19 +41,63 @@ const ADMIN_FIELDS = {
   revokeReason: true,
 } satisfies Prisma.SponsoredPlacementSelect;
 
+const LANDING_FIELDS = {
+  brandId: true,
+  categoryId: true,
+  name: true,
+  slug: true,
+  description: true,
+  currency: true,
+  price: true,
+  salePrice: true,
+  saleStartAt: true,
+  saleEndAt: true,
+  images: true,
+  thumbnail: true,
+  materials: true,
+  careInstructions: true,
+  colors: true,
+  standardCheckoutEnabled: true,
+  customOrderEnabled: true,
+} satisfies Prisma.ProductSelect;
+
+type Landing = Prisma.ProductGetPayload<{ select: typeof LANDING_FIELDS }>;
+
+const PUBLIC_COLLECTION_MEMBERSHIP = {
+  OR: [
+    { collections: { none: {} } },
+    { collections: { some: { collection: {
+      status: 'PUBLISHED',
+      visibility: 'PUBLIC',
+      isAvailableInStore: true,
+      deletedAt: null,
+    } } } },
+  ],
+} satisfies Prisma.ProductWhereInput;
+
+export function sponsoredLandingRevision(landing: Landing) {
+  const fields = Object.keys(LANDING_FIELDS) as Array<keyof Landing>;
+  return createHash('sha256').update(JSON.stringify(fields.map((key) => landing[key]))).digest('hex');
+}
+
+function landingWhere(landing: Landing): Prisma.ProductWhereInput {
+  const { images, colors, ...scalar } = landing;
+  return { ...scalar, images: { equals: images }, colors: { equals: colors } };
+}
+
 const CANDIDATE_FIELDS = {
   id: true,
   productId: true,
   mediaId: true,
   categoryId: true,
   headline: true,
-  productRevision: true,
+  landingRevision: true,
   endsAt: true,
   approvalExpiresAt: true,
   assetVersion: true,
   assetUrl: true,
   media: { select: { productId: true, file: { select: { s3Url: true, assetVersion: true } } } },
-  product: { select: { updatedAt: true } },
+  product: { select: LANDING_FIELDS },
 } satisfies Prisma.SponsoredPlacementSelect;
 
 type Candidate = Prisma.SponsoredPlacementGetPayload<{ select: typeof CANDIDATE_FIELDS }>;
@@ -71,7 +115,8 @@ function sameApprovedAsset(row: Candidate) {
   return Boolean(
     row.productId &&
       row.mediaId &&
-      row.product?.updatedAt.getTime() === row.productRevision.getTime() &&
+      row.product &&
+      sponsoredLandingRevision(row.product) === row.landingRevision &&
       row.media?.productId === row.productId &&
       row.media?.file.assetVersion === row.assetVersion &&
       row.media?.file.s3Url === row.assetUrl &&
@@ -89,7 +134,7 @@ function currentPlacementWhere(categoryId: string, now: Date): Prisma.SponsoredP
     approvalExpiresAt: { gt: now },
     approvalReference: { not: null },
     product: {
-      is: eligibleProductWhere(now, [{ categoryId, category: { isActive: true } }]),
+      is: eligibleProductWhere(now, [{ categoryId, category: { isActive: true } }, PUBLIC_COLLECTION_MEMBERSHIP]),
     },
     media: { is: { reviewStatus: 'APPROVED', file: PUBLIC_IMAGE } },
   };
@@ -133,7 +178,7 @@ export class SponsoredPlacementsService {
       where: { ...where, id },
       select: CANDIDATE_FIELDS,
     });
-    if (!row || !sameApprovedAsset(row) || !row.productId || !row.mediaId) return;
+    if (!row || !sameApprovedAsset(row) || !row.productId || !row.mediaId || !row.product) return;
     const counter = dto.event === SponsoredEvent.CLICK ? 'clicks' : 'impressions';
     await this.prisma.sponsoredPlacement.updateMany({
       where: {
@@ -144,7 +189,9 @@ export class SponsoredPlacementsService {
         [counter]: { lt: 2_000_000_000 },
         product: {
           is: eligibleProductWhere(now, [
-            { categoryId: dto.categoryId, category: { isActive: true }, updatedAt: row.productRevision },
+            { categoryId: dto.categoryId, category: { isActive: true } },
+            PUBLIC_COLLECTION_MEMBERSHIP,
+            landingWhere(row.product),
           ]),
         },
         media: {
@@ -191,7 +238,7 @@ export class SponsoredPlacementsService {
           headline,
           startsAt,
           endsAt,
-          productRevision: snapshot.updatedAt,
+          landingRevision: snapshot.landingRevision,
           assetVersion: snapshot.assetVersion,
           assetUrl: snapshot.assetUrl,
           creatorActorId: actorId,
@@ -231,7 +278,7 @@ export class SponsoredPlacementsService {
         mediaId: row.mediaId,
         categoryId: row.categoryId,
       }, now);
-      if (snapshot.updatedAt.getTime() !== row.productRevision.getTime() ||
+      if (snapshot.landingRevision !== row.landingRevision ||
           snapshot.assetVersion !== row.assetVersion || snapshot.assetUrl !== row.assetUrl) {
         throw new ConflictException('The product or creative changed; submit a new draft');
       }
@@ -308,9 +355,9 @@ export class SponsoredPlacementsService {
     now: Date,
   ) {
     const row = await tx.product.findFirst({
-      where: eligibleProductWhere(now, [{ id: dto.productId, categoryId: dto.categoryId, category: { isActive: true } }]),
+      where: eligibleProductWhere(now, [{ id: dto.productId, categoryId: dto.categoryId, category: { isActive: true } }, PUBLIC_COLLECTION_MEMBERSHIP]),
       select: {
-        updatedAt: true,
+        ...LANDING_FIELDS,
         media: {
           where: { id: dto.mediaId, reviewStatus: 'APPROVED', file: PUBLIC_IMAGE },
           take: 1,
@@ -322,6 +369,6 @@ export class SponsoredPlacementsService {
     if (!row || !asset || !suitablePublicUrl(asset.s3Url)) {
       throw new BadRequestException('Select a public eligible product and its approved public image');
     }
-    return { updatedAt: row.updatedAt, assetVersion: asset.assetVersion, assetUrl: asset.s3Url };
+    return { landingRevision: sponsoredLandingRevision(row), assetVersion: asset.assetVersion, assetUrl: asset.s3Url };
   }
 }
