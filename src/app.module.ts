@@ -28,6 +28,7 @@ import { MeasurementPointsModule } from './measurement-points/measurement-points
 import { AdminModule } from './admin/admin.module';
 import { EmailModule } from './email/email.module';
 import { FeaturedModule } from './featured/featured.module';
+import { SponsoredPlacementsModule } from './sponsored-placements/sponsored-placements.module';
 import { PaymentModule } from './payment/payment.module';
 import { LocationsModule } from './locations/locations.module';
 import { SearchModule } from './search/search.module';
@@ -103,6 +104,7 @@ const isHardProduction =
     MeasurementPointsModule,
     AdminModule,
     FeaturedModule,
+    SponsoredPlacementsModule,
     PaymentModule,
     LocationsModule,
     SearchModule,

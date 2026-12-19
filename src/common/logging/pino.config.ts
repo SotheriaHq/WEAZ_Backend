@@ -1,6 +1,7 @@
 import type { Params } from 'nestjs-pino';
 import type { Request, Response } from 'express';
 import { stripQuery } from '../observability/sentry-scrub';
+import { publicSponsoredRequest } from '../../sponsored-placements/sponsored-placements.policy';
 
 const isProduction =
   String(process.env.NODE_ENV ?? '')
@@ -38,6 +39,7 @@ export function buildPinoModuleParams(): Params {
       ...(transport ? { transport } : {}),
       autoLogging: false,
       customProps: (req: Request) => {
+        if (publicSponsoredRequest(req.originalUrl || req.url || '')) return {};
         const user = (
           req as Request & {
             user?: { id?: string; sub?: string; brandId?: string };
@@ -56,11 +58,13 @@ export function buildPinoModuleParams(): Params {
 
 
 
-        req: (req: Request) => ({
-          method: req.method,
-          url: stripQuery(String(req.url ?? '')),
-          ip: req.ip,
-        }),
+        req: (req: Request) => {
+          const path = String(req.originalUrl || req.url || '');
+          if (publicSponsoredRequest(path)) {
+            return { method: req.method, url: '/sponsored-placements' };
+          }
+          return { method: req.method, url: stripQuery(String(req.url ?? '')), ip: req.ip };
+        },
         res: (res: Response) => ({
           statusCode: res.statusCode,
         }),
