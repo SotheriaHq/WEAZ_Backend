@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { v4 as uuidv4 } from 'uuid';
 import type { NextFunction, Request, Response } from 'express';
 import { stripQuery } from '../observability/sentry-scrub';
+import { publicSponsoredRequest } from '../../sponsored-placements/sponsored-placements.policy';
 
 const httpLogger = new Logger('HTTP');
 
@@ -20,6 +21,7 @@ export function requestLoggerMiddleware(
   const start = Date.now();
 
   res.on('finish', () => {
+    if (publicSponsoredRequest(req.originalUrl || req.url || '')) return;
     const durationMs = Date.now() - start;
     const method = req.method;
     const path = stripQuery(req.originalUrl || req.url || '');

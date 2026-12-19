@@ -32,6 +32,9 @@ export const ADMIN_PERMISSIONS = {
   CONTENT_AUTO_PUBLISH_MANAGE: 'contentReview.autoPublish.manage',
 
   FEATURED_MANAGE: 'featured.manage',
+  SPONSORSHIP_READ: 'sponsorship.read',
+  SPONSORSHIP_MANAGE: 'sponsorship.manage',
+  SPONSORSHIP_APPROVE: 'sponsorship.approve',
 
   TAXONOMY_READ: 'taxonomy.read',
   TAXONOMY_WRITE: 'taxonomy.write',
@@ -98,11 +101,16 @@ export const SUPERADMIN_ONLY_PERMISSIONS: AdminPermissionCode[] = [
   ADMIN_PERMISSIONS.SYSTEM_FEATURE_FLAGS_WRITE,
   ADMIN_PERMISSIONS.PERMISSIONS_MANAGE,
   ADMIN_PERMISSIONS.DISPUTES_HANDOVER_APPROVE,
+  ADMIN_PERMISSIONS.SPONSORSHIP_APPROVE,
 ];
 
 export const DEFAULT_ADMIN_PERMISSIONS: AdminPermissionCode[] =
   ALL_PERMISSION_CODES.filter(
-    (code) => !SUPERADMIN_ONLY_PERMISSIONS.includes(code) && code !== ADMIN_PERMISSIONS.USERS_MFA_RECOVER,
+    (code) =>
+      !SUPERADMIN_ONLY_PERMISSIONS.includes(code) &&
+      code !== ADMIN_PERMISSIONS.USERS_MFA_RECOVER &&
+      code !== ADMIN_PERMISSIONS.SPONSORSHIP_READ &&
+      code !== ADMIN_PERMISSIONS.SPONSORSHIP_MANAGE,
   );
 
 export const BASELINE_ADMIN_PERMISSIONS: AdminPermissionCode[] = [

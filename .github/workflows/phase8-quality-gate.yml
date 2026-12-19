@@ -108,7 +108,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
         run: |
-          npm test -- src/monitoring/monitoring.service.spec.ts src/telegram-monitoring/infra-watchdog.spec.ts src/finance/reconciliation.service.spec.ts src/admin/admin-phase0-permissions.spec.ts --runInBand
+          npm test -- src/monitoring/monitoring.service.spec.ts src/telegram-monitoring/infra-watchdog.spec.ts src/finance/reconciliation.service.spec.ts src/admin/admin-phase0-permissions.spec.ts src/sponsored-placements/sponsored-placements.spec.ts --runInBand
           npm run test:cycle-kl-postgres
           npm test -- src/custom-order-configurations/custom-order-lead-time-clamp.spec.ts src/custom-order-configurations/custom-order-configurations.guardrails.spec.ts src/store/store-lead-time-impact.spec.ts --runInBand
           npm run test:custom-order-lead-time-clamp-postgres

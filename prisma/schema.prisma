@@ -5418,6 +5418,7 @@ enum ProductFirstPublicationSource {
 }
 
 model Product {
+  sponsoredPlacements SponsoredPlacement[]
   complements ProductComplement[] @relation("ComplementSource")
   complementOf ProductComplement[] @relation("ComplementTarget")
   id             String                  @id @map("_id") @db.Uuid
@@ -5559,6 +5560,7 @@ model Product {
 }
 
 model ProductMedia {
+  sponsoredPlacements SponsoredPlacement[]
   id               String                   @id @default(uuid()) @map("_id") @db.Uuid
   productId        String                   @db.Uuid
   product          Product                  @relation("Product_to_Media", fields: [productId], references: [id], onDelete: Cascade)
@@ -5990,6 +5992,9 @@ enum AdminAuditAction {
   ADMIN_USER_DATA_EXPORT
   ADMIN_USER_DATA_WIPE
   ADMIN_FEATURED_CREATE
+  ADMIN_SPONSORSHIP_CREATE
+  ADMIN_SPONSORSHIP_APPROVE
+  ADMIN_SPONSORSHIP_REVOKE
   ADMIN_FEATURED_REMOVE
   ADMIN_FEATURED_BLOCK_TOGGLE
   ADMIN_FEATURED_REORDER
@@ -7439,4 +7444,40 @@ model AdminSignupTrendSnapshot {
   endDateExclusive String
   asOf             DateTime @db.Timestamptz(3)
   counts           Json
+}
+
+enum SponsoredPlacementStatus {
+  DRAFT
+  APPROVED
+  REVOKED
+}
+
+model SponsoredPlacement {
+  id                String                   @id @db.Uuid
+  productId         String?                  @db.Uuid
+  product           Product?                 @relation(fields: [productId], references: [id], onDelete: SetNull)
+  mediaId           String?                  @db.Uuid
+  media             ProductMedia?            @relation(fields: [mediaId], references: [id], onDelete: SetNull)
+  categoryId        String                   @db.Uuid
+  headline          String                   @db.VarChar(100)
+  landingRevision   String                   @db.VarChar(64)
+  assetVersion      Int
+  assetUrl          String
+  status            SponsoredPlacementStatus @default(DRAFT)
+  startsAt          DateTime
+  endsAt            DateTime
+  approvalReference String?                  @db.VarChar(100)
+  approvalExpiresAt DateTime?
+  creatorActorId    String                   @db.Uuid
+  approvedAt        DateTime?
+  revokedAt         DateTime?
+  revokeReason      String?                  @db.VarChar(240)
+  impressions       Int                      @default(0)
+  clicks            Int                      @default(0)
+  createdAt         DateTime                 @default(now())
+
+  @@index([categoryId, status, startsAt, endsAt])
+  @@index([productId])
+  @@index([mediaId])
+  @@index([createdAt, id])
 }
