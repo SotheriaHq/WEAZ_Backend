@@ -5,13 +5,6 @@ import {
   PRODUCT_TAGLINE,
 } from '../common/branding/product-identity.constants';
 
-const parseBoolean = (value: string | undefined, fallback: boolean): boolean => {
-  if (typeof value !== 'string' || value.trim().length === 0) {
-    return fallback;
-  }
-  return value.trim().toLowerCase() === 'true';
-};
-
 export const SEO_DISALLOWED_PATH_PREFIXES = [
   '/studio',
   '/admin',
@@ -76,19 +69,11 @@ export const SEO_LEGAL_LABELS: Record<string, string> = {
 };
 
 export function isSeoIndexingEnabled(): boolean {
-  const explicit = process.env.SEO_INDEXING_ENABLED;
-  if (typeof explicit === 'string' && explicit.trim().length > 0) {
-    return parseBoolean(explicit, true);
-  }
+  const appEnv = (process.env.APP_ENV ?? '').trim().toLowerCase();
+  if (appEnv !== 'production') return false;
 
-  const appEnv = String(process.env.APP_ENV ?? '')
-    .trim()
-    .toLowerCase();
-  if (appEnv === 'sit' || appEnv === 'uat') {
-    return false;
-  }
-
-  return true;
+  const explicit = (process.env.SEO_INDEXING_ENABLED ?? '').trim().toLowerCase();
+  return explicit === '' || explicit === 'true';
 }
 
 export function getSeoSiteBaseUrl(): string {
