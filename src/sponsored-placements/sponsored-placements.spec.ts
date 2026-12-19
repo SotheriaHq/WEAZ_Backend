@@ -183,6 +183,7 @@ describe('contextual sponsored placements', () => {
     await expect(service.approve(ID, { ...approval, approvalExpiresAt: START.toISOString() }, REVIEWER)).rejects.toBeInstanceOf(BadRequestException);
     expect(placements.updateMany).not.toHaveBeenCalled();
     await service.approve(ID, approval, REVIEWER);
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.user.findFirst.mock.invocationCallOrder[0]);
     expect(audit.logInTransaction).toHaveBeenCalledWith(tx, expect.objectContaining({
       actorUserId: REVIEWER, action: AdminAuditAction.ADMIN_SPONSORSHIP_APPROVE,
     }));

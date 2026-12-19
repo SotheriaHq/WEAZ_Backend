@@ -259,6 +259,7 @@ export class SponsoredPlacementsService {
   async approve(id: string, dto: ApproveSponsoredPlacementDto, actorId: string) {
     const approvalExpiresAt = new Date(dto.approvalExpiresAt);
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id" = ${actorId}::uuid FOR UPDATE`;
       const actor = await tx.user.findFirst({ where: { id: actorId, role: Role.SuperAdmin, status: 'ACTIVE' }, select: { id: true } });
       if (!actor) throw new ForbiddenException('Current sponsorship approver required');
       const row = await tx.sponsoredPlacement.findUnique({ where: { id } });
