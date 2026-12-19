@@ -6,7 +6,7 @@ describe('SeoService', () => {
   const current = process.env;
 
   beforeEach(() => {
-    process.env = { ...current, APP_ENV: 'production' };
+    process.env = { ...current, APP_ENV: 'production', WEB_APP_URL: 'https://aru.example' };
     delete process.env.SEO_INDEXING_ENABLED;
   });
 
@@ -78,6 +78,6 @@ describe('SeoService', () => {
         }),
       }),
     );
-    expect(xml).toContain('http://localhost:3000/brand/wiez-brand');
+    expect(xml).toContain('https://aru.example/brand/wiez-brand');
   });
 });
