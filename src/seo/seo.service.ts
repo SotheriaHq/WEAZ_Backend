@@ -129,41 +129,30 @@ export class SeoService {
   }
 
   buildRobotsTxt(): string {
-    const baseUrl = getSeoSiteBaseUrl();
-    const lines = [
-      'User-agent: *',
-      isSeoIndexingEnabled() ? 'Allow: /' : 'Disallow: /',
-    ];
+    if (!isSeoIndexingEnabled()) return 'User-agent: *\nDisallow: /\n';
 
-    if (isSeoIndexingEnabled()) {
-      const disallowPrefixes = new Set<string>();
-      for (const prefix of SEO_DISALLOWED_PATH_PREFIXES) {
-        const normalized =
-          prefix.endsWith('/') || prefix === '/search'
-            ? prefix
-            : `${prefix}/`;
-        disallowPrefixes.add(normalized);
-        if (!prefix.endsWith('/')) {
-          disallowPrefixes.add(prefix);
-        }
+    const disallowPrefixes = new Set<string>();
+    for (const prefix of SEO_DISALLOWED_PATH_PREFIXES) {
+      disallowPrefixes.add(prefix);
+      if (!prefix.endsWith('/') && prefix !== '/search') {
+        disallowPrefixes.add(`${prefix}/`);
       }
-
-      for (const prefix of Array.from(disallowPrefixes).sort()) {
-        lines.push(`Disallow: ${prefix}`);
-      }
-
-      lines.push('User-agent: GPTBot');
-      lines.push('Allow: /');
-      lines.push('User-agent: ClaudeBot');
-      lines.push('Allow: /');
     }
 
-    lines.push('', `Sitemap: ${baseUrl}/sitemap.xml`);
+    const pathRules = Array.from(disallowPrefixes).sort().map((prefix) => `Disallow: ${prefix}`);
+    const lines = ['*', 'GPTBot', 'ClaudeBot'].flatMap((agent) => [
+      `User-agent: ${agent}`,
+      'Allow: /',
+      ...pathRules,
+      '',
+    ]);
+
+    lines.push(`Sitemap: ${getSeoSiteBaseUrl()}/sitemap.xml`);
     return `${lines.join('\n')}\n`;
   }
 
   async buildSitemapXml(): Promise<string> {
-    const entries = await this.collectSitemapEntries();
+    const entries = isSeoIndexingEnabled() ? await this.collectSitemapEntries() : [];
     const body = entries
       .map((entry) => {
         const lastmod = entry.lastmod

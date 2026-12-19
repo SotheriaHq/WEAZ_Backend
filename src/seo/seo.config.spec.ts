@@ -17,30 +17,37 @@ describe('seo.config', () => {
     expect(isSeoNoindexPath('/brand/acme')).toBe(false);
   });
 
-  it('defaults indexing off for sit and uat when SEO_INDEXING_ENABLED is unset', () => {
-    const previousIndexing = process.env.SEO_INDEXING_ENABLED;
-    const previousAppEnv = process.env.APP_ENV;
+  it.each(['sit', 'uat', 'development', 'test', 'staging', 'preview', 'prodution', '', undefined])(
+    'keeps indexing off in %s even when explicitly requested',
+    (appEnv) => {
+      const current = process.env;
+      process.env = { ...current, SEO_INDEXING_ENABLED: 'true' };
+      if (appEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = appEnv;
 
-    delete process.env.SEO_INDEXING_ENABLED;
-    process.env.APP_ENV = 'sit';
-    expect(isSeoIndexingEnabled()).toBe(false);
+      try {
+        expect(isSeoIndexingEnabled()).toBe(false);
+      } finally {
+        process.env = current;
+      }
+    },
+  );
 
-    process.env.APP_ENV = 'uat';
-    expect(isSeoIndexingEnabled()).toBe(false);
+  it.each<[string | undefined, boolean]>([
+    [undefined, true],
+    [' TRUE ', true],
+    ['false', false],
+    ['invalid', false],
+  ])('applies the supported production indexing flag %s', (flag, enabled) => {
+    const current = process.env;
+    process.env = { ...current, APP_ENV: ' Production ' };
+    if (flag === undefined) delete process.env.SEO_INDEXING_ENABLED;
+    else process.env.SEO_INDEXING_ENABLED = flag;
 
-    process.env.APP_ENV = 'production';
-    expect(isSeoIndexingEnabled()).toBe(true);
-
-    if (previousIndexing === undefined) {
-      delete process.env.SEO_INDEXING_ENABLED;
-    } else {
-      process.env.SEO_INDEXING_ENABLED = previousIndexing;
-    }
-
-    if (previousAppEnv === undefined) {
-      delete process.env.APP_ENV;
-    } else {
-      process.env.APP_ENV = previousAppEnv;
+    try {
+      expect(isSeoIndexingEnabled()).toBe(enabled);
+    } finally {
+      process.env = current;
     }
   });
 });
