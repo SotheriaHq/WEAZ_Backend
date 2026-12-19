@@ -38,7 +38,7 @@ const candidate = {
   assetVersion: 3,
   assetUrl: ASSET_URL,
   product: { updatedAt: NOW },
-  media: { file: { s3Url: ASSET_URL, assetVersion: 3 } },
+  media: { productId: PRODUCT, file: { s3Url: ASSET_URL, assetVersion: 3 } },
 };
 const row = {
   ...candidate,
@@ -120,7 +120,8 @@ describe('contextual sponsored placements', () => {
     Object.assign(process.env, enabledFlags);
     const { service, placements } = setup();
     placements.findMany.mockResolvedValue([
-      { ...candidate, media: { file: { s3Url: ASSET_URL, assetVersion: 4 } } },
+      { ...candidate, media: { productId: PRODUCT, file: { s3Url: ASSET_URL, assetVersion: 4 } } },
+      { ...candidate, media: { productId: ID, file: { s3Url: ASSET_URL, assetVersion: 3 } } },
       candidate,
     ]);
     await expect(service.listPublic(context)).resolves.toEqual({

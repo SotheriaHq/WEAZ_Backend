@@ -52,7 +52,7 @@ const CANDIDATE_FIELDS = {
   approvalExpiresAt: true,
   assetVersion: true,
   assetUrl: true,
-  media: { select: { file: { select: { s3Url: true, assetVersion: true } } } },
+  media: { select: { productId: true, file: { select: { s3Url: true, assetVersion: true } } } },
   product: { select: { updatedAt: true } },
 } satisfies Prisma.SponsoredPlacementSelect;
 
@@ -72,6 +72,7 @@ function sameApprovedAsset(row: Candidate) {
     row.productId &&
       row.mediaId &&
       row.product?.updatedAt.getTime() === row.productRevision.getTime() &&
+      row.media?.productId === row.productId &&
       row.media?.file.assetVersion === row.assetVersion &&
       row.media?.file.s3Url === row.assetUrl &&
       suitablePublicUrl(row.assetUrl),
