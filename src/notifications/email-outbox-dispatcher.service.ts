@@ -5,6 +5,7 @@ import { EmailOutbox, EmailOutboxStatus, Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { EmailService } from 'src/email/email.service';
+import { readOutboxBody } from 'src/email/email-outbox-body';
 import {
   claimEmailOutbox,
   EMAIL_OUTBOX_MAX_ATTEMPTS,
@@ -256,12 +257,13 @@ export class EmailOutboxDispatcherService {
         return 'SKIPPED';
       }
 
+      const body = readOutboxBody(row);
       providerResult = await this.withDeliveryTimeout(
         this.emailService.sendNow(
           normalizedEmail,
           row.subject,
-          row.html,
-          row.text ?? undefined,
+          body.html,
+          body.text ?? undefined,
           {
             idempotencyKey: row.idempotencyKey ?? `outbox:${row.id}`,
           },

@@ -14,6 +14,7 @@ import {
   type EmailMode,
   type ResolvedEmailConfig,
 } from './email.config';
+import { protectOutboxBody, readOutboxBody, validateOutboxBodySettings } from './email-outbox-body';
 import { maskEmailForLog } from 'src/common/utils/sensitive-log';
 import {
   claimEmailOutbox,
@@ -78,6 +79,7 @@ export class EmailService {
   ) {
     this.emailConfig = resolveEmailConfig(config);
     this.appName = this.emailConfig.appName;
+    validateOutboxBodySettings();
 
     this.emailConfig.warnings.forEach((warning) => this.logger.warn(warning));
 
@@ -103,20 +105,17 @@ export class EmailService {
   ): Promise<EnqueueEmailResult> {
     const subject = toSingleLineEmailSubject(rawSubject);
     let outboxRowId: string | null = null;
-    const shouldStoreBody = this.emailConfig.mode !== 'log_only';
-    const storedHtml = shouldStoreBody
-      ? html
-      : '<p>Email body omitted in log_only mode.</p>';
-    const storedText = shouldStoreBody
-      ? (text ?? null)
-      : 'Email body omitted in log_only mode.';
+    const id = randomUUID();
+    const scenarioKey = options?.scenarioKey ?? 'legacy.direct';
+    const { html: storedHtml, text: storedText } = this.emailConfig.mode === 'log_only'
+      ? { html: '<p>Email body omitted in log_only mode.</p>', text: 'Email body omitted in log_only mode.' }
+      : protectOutboxBody({ id, scenarioKey, recipientEmailSnapshot: to, subject }, { html, text: text ?? null });
 
     if (tx) {
       if (options?.dispatchImmediately)
         throw new Error(
           'Immediate email transport cannot run in a database transaction',
         );
-      const id = randomUUID();
       const inserted = await tx.emailOutbox.createMany({
         data: [
           {
@@ -147,6 +146,7 @@ export class EmailService {
     try {
       const outboxRow = await this.prisma.emailOutbox.create({
         data: {
+          id,
           recipientUserId: options?.recipientUserId ?? null,
           recipientEmailSnapshot: to,
           scenarioKey: options?.scenarioKey ?? 'legacy.direct',
@@ -431,12 +431,13 @@ export class EmailService {
         };
       }
 
+      const body = readOutboxBody(row);
       const providerResult = await withEmailDeliveryTimeout(
         this.sendNow(
           normalizedEmail,
           row.subject,
-          row.html,
-          row.text ?? undefined,
+          body.html,
+          body.text ?? undefined,
           {
             idempotencyKey: row.idempotencyKey ?? `outbox:${outboxRowId}`,
           },
