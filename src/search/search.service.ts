@@ -1789,6 +1789,15 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  private publicCommerceTagVector(tags: Prisma.Sql, weight: 'B' | 'C') {
+    return Prisma.sql`setweight(to_tsvector('english', immutable_unaccent(COALESCE((
+      SELECT string_agg(source.name, ' ' ORDER BY source.pos)
+      FROM unnest(${tags}) WITH ORDINALITY AS source(name, pos)
+      LEFT JOIN "Tag" tag ON tag."normalizedName" = source.name
+      WHERE tag."normalizedName" IS NULL OR (tag.status = 'APPROVED' AND NOT tag."isBanned")
+    ), ''))), ${weight}::"char")`;
+  }
+
   private async searchProductsPage(
     query: string,
     tokens: string[],
@@ -1808,6 +1817,13 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       Prisma.sql`immutable_unaccent(COALESCE(p.name, '') || ' ' || COALESCE(p."brandNameCache", '') || ' ' || COALESCE(p.description, ''))`,
     );
 
+    const visibleVector = Prisma.sql`
+      setweight(to_tsvector('english', immutable_unaccent(COALESCE(p.name, ''))), 'A')
+      || setweight(to_tsvector('english', immutable_unaccent(COALESCE(p.description, ''))), 'B')
+      || setweight(to_tsvector('english', immutable_unaccent(COALESCE(p."brandNameCache", ''))), 'C')
+      || setweight(to_tsvector('english', immutable_unaccent(COALESCE(p.materials, ''))), 'D')
+      || ${this.publicCommerceTagVector(Prisma.sql`p.tags`, 'B')}
+    `;
     const rows = await this.prisma.$queryRaw<ProductSearchRow[]>(Prisma.sql`
       WITH search_params AS (
         SELECT
@@ -1829,7 +1845,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           p."brandId" AS "brandId",
           b.name AS "brandName",
           b."ownerId" AS "brandOwnerId",
-          ts_rank_cd(COALESCE(p.search_vector, ''::tsvector), sp.tsq) * 100
+          ts_rank_cd((${visibleVector}), sp.tsq) * 100
             + LEAST(10, LN(GREATEST(p."viewsCount", 0) + 1)) AS score,
           0 AS source_rank
         FROM "Product" p
@@ -1837,7 +1853,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         CROSS JOIN search_params sp
         WHERE ${eligibility}
           ${brandFilter}
-          AND p.search_vector @@ sp.tsq${productCoverage}
+          AND p.search_vector @@ sp.tsq
+          AND (${visibleVector}) @@ sp.tsq${productCoverage}
       ),
       trgm AS (
         SELECT
@@ -1925,7 +1942,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         CROSS JOIN search_params sp
         WHERE ${eligibility}
           ${brandFilter}
-          AND p.search_vector @@ sp.tsq${productCoverage}
+          AND p.search_vector @@ sp.tsq
+          AND (${visibleVector}) @@ sp.tsq${productCoverage}
       ),
       trgm AS (
         SELECT p."_id" AS id
@@ -2008,6 +2026,12 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       coverageTokens,
       Prisma.sql`immutable_unaccent(COALESCE(b.name, '') || ' ' || COALESCE(b.tagline, '') || ' ' || COALESCE(b.description, ''))`,
     );
+    const visibleVector = Prisma.sql`
+      setweight(to_tsvector('english', immutable_unaccent(COALESCE(b.name, ''))), 'A')
+      || setweight(to_tsvector('english', immutable_unaccent(COALESCE(b.description, ''))), 'B')
+      || setweight(to_tsvector('english', immutable_unaccent(COALESCE(b.tagline, ''))), 'B')
+      || ${this.publicCommerceTagVector(Prisma.sql`b.tags`, 'C')}
+    `;
     const rows = await this.prisma.$queryRaw<BrandSearchRow[]>(Prisma.sql`
       WITH search_params AS (
         SELECT
@@ -2024,12 +2048,13 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           b.tagline,
           b.logo,
           b."isStoreOpen" AS "isStoreOpen",
-          ts_rank_cd(COALESCE(b.search_vector, ''::tsvector), sp.tsq) * 100 AS score,
+          ts_rank_cd((${visibleVector}), sp.tsq) * 100 AS score,
           0 AS source_rank
         FROM "Brand" b
         CROSS JOIN search_params sp
         WHERE ${eligibleBrandSql()}
-          AND b.search_vector @@ sp.tsq${brandCoverage}
+          AND b.search_vector @@ sp.tsq
+          AND (${visibleVector}) @@ sp.tsq${brandCoverage}
       ),
       trgm AS (
         SELECT
@@ -2070,7 +2095,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         FROM "Brand" b
         CROSS JOIN search_params sp
         WHERE ${eligibleBrandSql()}
-          AND b.search_vector @@ sp.tsq${brandCoverage}
+          AND b.search_vector @@ sp.tsq
+          AND (${visibleVector}) @@ sp.tsq${brandCoverage}
       ),
       trgm AS (
         SELECT b."_id" AS id
@@ -2256,6 +2282,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       Prisma.sql`immutable_unaccent(COALESCE(sc.title, '') || ' ' || COALESCE(sc.description, ''))`,
     );
 
+    const visibleVector = Prisma.sql`
+      setweight(to_tsvector('english', immutable_unaccent(COALESCE(sc.title, ''))), 'A')
+      || setweight(to_tsvector('english', immutable_unaccent(COALESCE(sc.description, ''))), 'B')
+      || ${this.publicCommerceTagVector(Prisma.sql`sc.tags`, 'B')}
+    `;
     const rows = await this.prisma.$queryRaw<CollectionSearchRow[]>(Prisma.sql`
       WITH search_params AS (
         SELECT
@@ -2270,14 +2301,15 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           sc.title,
           sc.description,
           sc."viewsCount" AS "viewsCount",
-          ts_rank_cd(COALESCE(sc.search_vector, ''::tsvector), sp.tsq) * 100
+          ts_rank_cd((${visibleVector}), sp.tsq) * 100
             + LEAST(8, LN(GREATEST(sc."viewsCount", 0) + 1)) AS score,
           0 AS source_rank
         FROM "StoreCollection" sc
         CROSS JOIN search_params sp
         WHERE ${eligibility}
           ${ownerFilter}
-          AND sc.search_vector @@ sp.tsq${collectionCoverage}
+          AND sc.search_vector @@ sp.tsq
+          AND (${visibleVector}) @@ sp.tsq${collectionCoverage}
       ),
       trgm AS (
         SELECT
@@ -2319,7 +2351,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         CROSS JOIN search_params sp
         WHERE ${eligibility}
           ${ownerFilter}
-          AND sc.search_vector @@ sp.tsq${collectionCoverage}
+          AND sc.search_vector @@ sp.tsq
+          AND (${visibleVector}) @@ sp.tsq${collectionCoverage}
       ),
       trgm AS (
         SELECT sc."_id" AS id
@@ -3450,7 +3483,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       page,
       limit,
       brandId: params.brandId,
-      versionToken: types.includes('design') ? `approved-design-tags.${versionToken}` : versionToken,
+      versionToken: `public-tag-policy.${versionToken}`,
       variant: lexicon
         ? [
             'lexicon',
