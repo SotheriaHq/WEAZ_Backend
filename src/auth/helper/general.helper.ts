@@ -530,8 +530,10 @@ export class TokenService {
   }
 
   async generateTokens(user: AuthUser, req: Request, res: Response, expectedEmail?: string): Promise<{ accessToken: string; refreshToken?: string; logoutRevocationProof?: string; logoutRevocationExpiresAt?: string }> {
-    const { refreshToken, ttl: _ttl, ...session } = await this.createBoundSession(user.id, req, res, undefined, user.authVersion, expectedEmail);
-    return { ...session, ...(this.isMobileClient(req) ? { refreshToken } : {}) };
+    const { accessToken, refreshToken, logoutRevocationProof, logoutRevocationExpiresAt } =
+      await this.createBoundSession(user.id, req, res, undefined, user.authVersion, expectedEmail);
+    return { accessToken, logoutRevocationProof, logoutRevocationExpiresAt,
+      ...(this.isMobileClient(req) ? { refreshToken } : {}) };
   }
 
   async generateWebSessionForUserId(userId: string, req: Request, res: Response, handoffId?: string) {
