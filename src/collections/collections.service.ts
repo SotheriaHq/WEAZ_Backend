@@ -2851,6 +2851,9 @@ export class CollectionsService {
     )
       throw new BadRequestException('Invalid Runway cursor');
     const taxonomyTag = lane === tag ? undefined : tag;
+    if (taxonomyTag && !(await this.approvedDesignTags([taxonomyTag])).has(taxonomyTag)) {
+      return { items: [], hasNextPage: false, nextCursor: null };
+    }
     const take = Number.isFinite(limit)
       ? Math.min(Math.max(Math.floor(limit), 1), 40)
       : 20;
@@ -3183,11 +3186,29 @@ export class CollectionsService {
     } as any;
   }
 
+  private async approvedDesignTags(names: readonly string[]): Promise<Set<string>> {
+    const unique = [...new Set(names)];
+    if (!unique.length || !this.prisma.tag?.findMany) return new Set();
+    const tags = await this.prisma.tag.findMany({
+      where: {
+        normalizedName: { in: unique },
+        status: 'APPROVED',
+        isBanned: false,
+        aliasOfTagId: null,
+      },
+      select: { normalizedName: true },
+    });
+    return new Set(tags.map(({ normalizedName }) => normalizedName));
+  }
+
   private async buildMarketFeedItems(
     data: any[],
     requesterId?: string,
     countsPolicy?: 'combined',
   ): Promise<any[]> {
+    const approvedTags = await this.approvedDesignTags(
+      data.flatMap((collection) => collection.tags ?? []),
+    );
     const feedRows = data
       .map((collection: any) => {
         const coverMediaId = (collection as any).coverMediaId as string | null;
@@ -3361,7 +3382,7 @@ export class CollectionsService {
               canBag: Boolean(collection.customOrderEnabled),
               isBagged: false,
             },
-            tags: collection.tags ?? [],
+            tags: (collection.tags ?? []).filter((tag: string) => approvedTags.has(tag)),
             createdAt: collection.createdAt.toISOString(),
             updatedAt: collection.updatedAt.toISOString(),
             coverMediaId: (collection as any).coverMediaId ?? media.id,
@@ -3509,7 +3530,8 @@ export class CollectionsService {
     const anchorIncluded = anchorStatus === 'INCLUDED';
     const matchedLimit = Math.max(anchorIncluded ? take - 1 : take, 1);
 
-    const matchWhere = this.buildDesignMatchWhere(normalizedQuery, matchTokens);
+    const approvedTags = await this.approvedDesignTags(matchTokens);
+    const matchWhere = this.buildDesignMatchWhere(normalizedQuery, matchTokens, approvedTags);
     const keysetWhere: Prisma.CollectionWhereInput | null = keyset
       ? {
           OR: [
@@ -3582,6 +3604,7 @@ export class CollectionsService {
   private buildDesignMatchWhere(
     normalizedQuery: string,
     tokens: string[],
+    approvedTags: ReadonlySet<string>,
   ): Prisma.CollectionWhereInput {
     const or: Prisma.CollectionWhereInput[] = [
       { title: { contains: normalizedQuery, mode: 'insensitive' } },
@@ -3599,7 +3622,8 @@ export class CollectionsService {
     ];
 
     if (tokens.length > 0) {
-      or.push({ tags: { hasSome: tokens } });
+      const tagTokens = tokens.filter((token) => approvedTags.has(token));
+      if (tagTokens.length) or.push({ tags: { hasSome: tagTokens } });
       for (const token of tokens) {
         or.push({ title: { contains: token, mode: 'insensitive' } });
         or.push({ description: { contains: token, mode: 'insensitive' } });
@@ -5880,8 +5904,11 @@ export class CollectionsService {
       });
     }
 
+    const tags: string[] = rest.tags ?? [];
+    const approvedTags = isOwner ? null : await this.approvedDesignTags(tags);
     return {
       ...rest,
+      tags: approvedTags ? tags.filter((tag) => approvedTags.has(tag)) : tags,
       entityType: 'DESIGN',
       designId: rest.id,
       legacyCollectionId: rest.id,
@@ -6371,6 +6398,10 @@ export class CollectionsService {
           ])
         : [new Map<string, string>(), new Map<string, string>()];
 
+    const approvedTags =
+      requesterId === resolvedOwnerId
+        ? null
+        : await this.approvedDesignTags(data.flatMap((collection) => collection.tags ?? []));
     return {
       items: data.map((c) => {
         const { collectionCollabsCount, threadsCount, ...rest } = c as any;
@@ -6407,6 +6438,7 @@ export class CollectionsService {
 
         return {
           ...rest,
+          tags: approvedTags ? (c.tags ?? []).filter((tag) => approvedTags.has(tag)) : c.tags,
           products: (c.products ?? [])
             .filter(
               (link: any) =>
@@ -7704,6 +7736,7 @@ export class CollectionsService {
       }
     }
 
+    const approvedTags = await this.approvedDesignTags(data.flatMap((collection) => collection.tags ?? []));
     return {
       items: data.map((c) => {
         const coverMedias = this.toCoverOnlyMediaList(
@@ -7713,6 +7746,7 @@ export class CollectionsService {
         const { collectionCollabsCount, threadsCount, ...rest } = c as any;
         return {
           ...rest,
+          tags: (c.tags ?? []).filter((tag) => approvedTags.has(tag)),
           owner: this.mapCollectionOwner(rest.owner),
           coverMediaId: c.coverMediaId ?? coverMedias[0]?.id ?? null,
           medias: coverMedias,
