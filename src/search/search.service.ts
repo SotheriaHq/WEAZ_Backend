@@ -2107,6 +2107,16 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       coverageTokens,
       Prisma.sql`immutable_unaccent(COALESCE(c.title, '') || ' ' || COALESCE(c.description, ''))`,
     );
+    const visibleVector = Prisma.sql`
+      setweight(to_tsvector('english', immutable_unaccent(COALESCE(c.title, ''))), 'A')
+      || setweight(to_tsvector('english', immutable_unaccent(COALESCE(c.description, ''))), 'B')
+      || setweight(to_tsvector('english', immutable_unaccent(COALESCE((
+        SELECT string_agg(tag."normalizedName", ' ' ORDER BY source.pos)
+        FROM unnest(c.tags) WITH ORDINALITY AS source(name, pos)
+        JOIN "Tag" tag ON tag."normalizedName" = source.name
+        WHERE tag.status = 'APPROVED' AND NOT tag."isBanned" AND tag."aliasOfTagId" IS NULL
+      ), ''))), 'B')
+    `;
     const rows = await this.prisma.$queryRaw<CollectionSearchRow[]>(Prisma.sql`
       WITH search_params AS (
         SELECT
@@ -2121,13 +2131,14 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           c.title,
           c.description,
           c."viewsCount" AS "viewsCount",
-          ts_rank_cd(COALESCE(c.search_vector, ''::tsvector), sp.tsq) * 100
+          ts_rank_cd((${visibleVector}), sp.tsq) * 100
             + LEAST(8, LN(GREATEST(c."viewsCount", 0) + 1)) AS score,
           0 AS source_rank
         FROM "Collection" c
         CROSS JOIN search_params sp
         WHERE ${eligibleDesignSql()}
-          AND c.search_vector @@ sp.tsq${designCoverage}
+          AND c.search_vector @@ sp.tsq
+          AND (${visibleVector}) @@ sp.tsq${designCoverage}
       ),
       trgm AS (
         SELECT
@@ -2188,7 +2199,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         FROM "Collection" c
         CROSS JOIN search_params sp
         WHERE ${eligibleDesignSql()}
-          AND c.search_vector @@ sp.tsq${designCoverage}
+          AND c.search_vector @@ sp.tsq
+          AND (${visibleVector}) @@ sp.tsq${designCoverage}
       ),
       trgm AS (
         SELECT c."_id" AS id
@@ -3438,7 +3450,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       page,
       limit,
       brandId: params.brandId,
-      versionToken,
+      versionToken: types.includes('design') ? `approved-design-tags.${versionToken}` : versionToken,
       variant: lexicon
         ? [
             'lexicon',
