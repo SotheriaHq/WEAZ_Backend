@@ -3211,6 +3211,7 @@ export class CollectionsService {
     const approvedTags = await this.approvedDesignTags(
       data.flatMap((collection) => collection.tags ?? []),
     );
+    await this.removePrivateCommerceTags(data.map((collection) => collection.owner?.brand).filter(Boolean));
     const feedRows = data
       .map((collection: any) => {
         const coverMediaId = (collection as any).coverMediaId as string | null;
@@ -5916,6 +5917,7 @@ export class CollectionsService {
 
     const tags: string[] = rest.tags ?? [];
     const approvedTags = isOwner ? null : await this.approvedDesignTags(tags);
+    if (!isOwner && rest.owner?.brand) await this.removePrivateCommerceTags([rest.owner.brand]);
     return {
       ...rest,
       tags: approvedTags ? tags.filter((tag) => approvedTags.has(tag)) : tags,
@@ -5958,6 +5960,7 @@ export class CollectionsService {
   ) {
     const entities = collections.flatMap((collection) => [
       collection,
+      ...((collection as any).owner?.brand ? [(collection as any).owner.brand] : []),
       ...(collection.products ?? []).flatMap((link) => link.product ? [link.product] : []),
     ]);
     const names = [...new Set(entities.flatMap((entry) => entry.tags ?? []))];
@@ -6435,6 +6438,10 @@ export class CollectionsService {
       requesterId === resolvedOwnerId
         ? null
         : await this.approvedDesignTags(data.flatMap((collection) => collection.tags ?? []));
+    if (approvedTags) {
+      await this.removePrivateCommerceTags(data.map((entry: any) => entry.owner?.brand).filter(Boolean));
+    }
+
     return {
       items: data.map((c) => {
         const { collectionCollabsCount, threadsCount, ...rest } = c as any;
@@ -7772,6 +7779,7 @@ export class CollectionsService {
     }
 
     const approvedTags = await this.approvedDesignTags(data.flatMap((collection) => collection.tags ?? []));
+    await this.removePrivateCommerceTags(data.map((entry: any) => entry.owner?.brand).filter(Boolean));
     return {
       items: data.map((c) => {
         const coverMedias = this.toCoverOnlyMediaList(
