@@ -81,6 +81,7 @@ function fixture() {
     status: 'PUBLISHED',
     visibility: 'PUBLIC',
     domain: 'DESIGN',
+    tags: ['adire-global', 'approved-design', 'existing-commerce'],
     threadsCount: 1,
     collectionCollabsCount: 1,
     commentsCount: 0,
@@ -190,6 +191,36 @@ describe('collection responses carry only public profile fields', () => {
     const body = JSON.stringify(await call(fixture().service));
     expect(body).toContain('Ada Atelier');
     expect(body).not.toContain(INTERNAL);
+  });
+
+  it('keeps pending tags private and shows them publicly after approval', async () => {
+    const { service } = fixture();
+    let approved = false;
+    service.prisma.tag = {
+      findMany: jest.fn(async ({ where }) =>
+        where.status === 'APPROVED'
+          ? [
+              { normalizedName: 'approved-design' },
+              ...(approved ? [{ normalizedName: 'adire-global' }] : []),
+            ]
+          : approved ? [] : [{ normalizedName: 'adire-global' }],
+      ),
+    };
+
+    expect((await service.getCollection('collection', 'visitor')).tags)
+      .toEqual(['approved-design']);
+    expect((await service.getCollection('collection', 'owner')).tags)
+      .toContain('adire-global');
+    expect((await service.listCollections({})).items[0].tags)
+      .toEqual(['approved-design']);
+    expect((await service.getStoreCollection('collection', 'visitor')).tags)
+      .toEqual(['approved-design', 'existing-commerce']);
+
+    approved = true;
+    expect((await service.getCollection('collection', 'visitor')).tags)
+      .toEqual(['adire-global', 'approved-design']);
+    expect((await service.getStoreCollection('collection', 'visitor')).tags)
+      .toEqual(['adire-global', 'approved-design', 'existing-commerce']);
   });
 
   it('maps a fully loaded row down to the public shape', () => {
