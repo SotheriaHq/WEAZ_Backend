@@ -2516,7 +2516,7 @@ export class StoreService {
               return existing;
             }
             if (resolvedTags.length) {
-              await this.tagIndex?.registerPendingCreatorTags(resolvedTags, brandOwnerId, 30);
+              await this.tagIndex?.registerPendingCreatorTags(resolvedTags, brandOwnerId, 30, tx);
             }
           }
           const slug =

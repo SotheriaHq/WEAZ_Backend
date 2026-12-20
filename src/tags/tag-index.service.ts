@@ -69,11 +69,12 @@ export class TagIndexService {
     tags: Array<string | null | undefined>,
     actorId: string,
     maxCount = 10,
+    transaction?: Prisma.TransactionClient,
   ): Promise<string[]> {
     const normalizedTags = this.normalizeTagList(tags, maxCount);
     if (normalizedTags.length === 0) return [];
 
-    const prismaClient = this.prisma as any;
+    const prismaClient = transaction ?? this.prisma;
     if (
       !this.ensureTagDelegatesAvailable(prismaClient, 'pending registration')
     ) {
@@ -115,7 +116,7 @@ export class TagIndexService {
       );
       if (missingNames.length === 0) return normalizedTags;
 
-      await this.prisma.$transaction(async (tx) => {
+      const register = async (tx: Prisma.TransactionClient) => {
         for (const name of [...missingNames].sort()) {
           const tag = await tx.tag.upsert({
             where: { normalizedName: name },
@@ -133,7 +134,9 @@ export class TagIndexService {
           });
           assertAvailable(tag);
         }
-      });
+      };
+      if (transaction) await register(transaction);
+      else await this.prisma.$transaction(register);
       return normalizedTags;
     } catch (error: any) {
       if (this.isMissingTagTableError(error)) {
