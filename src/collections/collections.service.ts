@@ -2493,6 +2493,8 @@ export class CollectionsService {
         );
       }
 
+      const tags = Array.isArray(dto.tags) ? sanitizeTags(dto.tags) : [];
+      await this.tagIndex?.registerPendingCreatorTags(tags, userId);
       const collectionId = uuidv4();
       const collection = await this.prisma.$transaction(async (tx) => {
         await this.assertStoreDraftCapacity(tx, ownerId);
@@ -2505,7 +2507,7 @@ export class CollectionsService {
             status: CollectionStatus.DRAFT,
             visibility: CollectionVisibility.PRIVATE,
             type: dto.type ?? CollectionType.EVERYBODY,
-            tags: Array.isArray(dto.tags) ? sanitizeTags(dto.tags) : [],
+            tags,
             categoryId: dto.categoryId || null,
             categoryTypeId: dto.categoryTypeId || null,
             draftVersion: 0,
@@ -4634,6 +4636,14 @@ export class CollectionsService {
     const resolvedNextTags = Array.isArray(metadata.tags)
       ? sanitizeTags(metadata.tags, 30)
       : (collection.tags ?? []);
+    if (Array.isArray(metadata.tags)) {
+      const existingTags = new Set(collection.tags ?? []);
+      await this.tagIndex?.registerPendingCreatorTags(
+        resolvedNextTags.filter((tag) => !existingTags.has(tag)),
+        userId,
+        30,
+      );
+    }
     const normalizedManualFilterValueIds = this.normalizeFilterValueIds(
       metadata.filterValueIds,
     );
@@ -5943,6 +5953,28 @@ export class CollectionsService {
     return canViewStoreContent(this.prisma, collectionId, requesterId);
   }
 
+  private async removePrivateCommerceTags(
+    collections: Array<{ tags?: string[]; products?: Array<{ product?: { tags?: string[] } }> }>,
+  ) {
+    const entities = collections.flatMap((collection) => [
+      collection,
+      ...(collection.products ?? []).flatMap((link) => link.product ? [link.product] : []),
+    ]);
+    const names = [...new Set(entities.flatMap((entry) => entry.tags ?? []))];
+    if (!names.length || !this.prisma.tag?.findMany) return;
+    const blocked = await this.prisma.tag.findMany({
+      where: {
+        normalizedName: { in: names },
+        OR: [{ status: { not: 'APPROVED' } }, { isBanned: true }],
+      },
+      select: { normalizedName: true },
+    });
+    const blockedNames = new Set(blocked.map(({ normalizedName }) => normalizedName));
+    for (const entry of entities) {
+      if (entry.tags) entry.tags = entry.tags.filter((tag) => !blockedNames.has(tag));
+    }
+  }
+
   private storeCollectionProductProjection(link: any, owner: boolean) {
     const { brand, collections, ...product } = link.product;
     void brand;
@@ -5996,6 +6028,7 @@ export class CollectionsService {
     if (!collection) throw new NotFoundException('Collection not found');
 
     const isOwner = !!(requesterId && collection.ownerId === requesterId);
+    if (!isOwner) await this.removePrivateCommerceTags([collection]);
     const now = new Date();
     const allowInactiveDraftProducts = isOwner && collection.status === 'DRAFT';
     const products = (collection.products || []).filter((link: any) => {
@@ -6532,6 +6565,7 @@ export class CollectionsService {
 
     const hasNextPage = items.length > take;
     const data = hasNextPage ? items.slice(0, -1) : items;
+    await this.removePrivateCommerceTags(data);
     const now = new Date();
 
     return {
@@ -6700,6 +6734,7 @@ export class CollectionsService {
     const data = hasNext ? items.slice(0, -1) : items;
     const now = new Date();
     const isOwnerRequester = requesterId === userId;
+    if (!isOwnerRequester) await this.removePrivateCommerceTags(data);
 
     const isRemoteMediaValue = (value: unknown): value is string => {
       if (typeof value !== 'string') return false;
@@ -9007,6 +9042,12 @@ export class CollectionsService {
       }
       if (Array.isArray(body.tags)) {
         nextTags = sanitizeTags(body.tags, 30);
+        const existingTags = new Set(previousTags);
+        await this.tagIndex?.registerPendingCreatorTags(
+          nextTags.filter((tag) => !existingTags.has(tag)),
+          ownerId,
+          30,
+        );
         data.tags = nextTags;
       }
       if (targetCategoryId) {
