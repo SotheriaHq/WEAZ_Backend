@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { TagStatus } from '@prisma/client';
 
+import { TagsService } from './tags.service';
 import { TagIndexService } from './tag-index.service';
 
 describe('TagIndexService pending creator registration', () => {
@@ -107,4 +108,38 @@ describe('TagIndexService pending creator registration', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
+});
+
+describe('public hashtag alias visibility', () => {
+  it.each([TagStatus.PENDING, TagStatus.REJECTED])(
+    'does not expose a canonical tag in %s through an approved alias',
+    async (status) => {
+      const prisma = {
+        tag: {
+          findUnique: jest.fn()
+            .mockResolvedValueOnce({
+              id: 'alias',
+              normalizedName: 'adire',
+              aliasOfTagId: 'canonical',
+              status: TagStatus.APPROVED,
+              isBanned: false,
+            })
+            .mockResolvedValueOnce({
+              normalizedName: 'adire-global',
+              status,
+              isBanned: status === TagStatus.REJECTED,
+              createdById: 'creator',
+            }),
+        },
+        tagBinding: { findMany: jest.fn() },
+      };
+      const service = new TagsService(prisma as any, {
+        normalizeTagName: (name: string) => name,
+      } as any);
+      await expect(service.getTagFeed('adire')).rejects.toMatchObject({
+        message: 'Tag not found',
+      });
+      expect(prisma.tagBinding.findMany).not.toHaveBeenCalled();
+    },
+  );
 });
