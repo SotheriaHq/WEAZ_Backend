@@ -12,6 +12,8 @@ import {
   ContentSubmissionStatus,
   FileType,
 } from '@prisma/client';
+import { CollectionsService } from '../collections/collections.service';
+import { StoreService } from '../store/store.service';
 import { ContentIntegrityService } from './content-integrity.service';
 
 describe('ContentIntegrityService', () => {
@@ -188,9 +190,44 @@ describe('ContentIntegrityService', () => {
     const decision = await service.resolvePublicationDecision('brand-1');
 
     expect(gate.tier).toBe(BrandTrustTier.NORMAL);
+    expect(gate.reviewMode).toBe(BrandContentReviewMode.PRE_REVIEW_REQUIRED);
     expect(gate.requiresPreReview).toBe(true);
     expect(decision.publicationStatus).toBe(CollectionStatus.IN_REVIEW);
     expect(decision.requiresPreReview).toBe(true);
+  });
+
+  it('sends new content from a legacy post-review brand to pre-review', async () => {
+    const { prisma, service } = createService();
+    prisma.brand.findUnique.mockResolvedValue(
+      establishedBrand({
+        contentReviewModeOverride: BrandContentReviewMode.POST_REVIEW_ALLOWED,
+      }),
+    );
+    prisma.product.count.mockResolvedValue(5);
+    prisma.collection.count.mockResolvedValue(5);
+
+    await expect(service.resolvePublicationDecision('brand-1')).resolves.toMatchObject({
+      publicationStatus: CollectionStatus.IN_REVIEW,
+      reviewMode: BrandContentReviewMode.PRE_REVIEW_REQUIRED,
+      requiresPreReview: true,
+      isActive: false,
+    });
+  });
+
+  it('keeps publishing disabled for a restricted legacy post-review brand', async () => {
+    const { prisma, service } = createService();
+    prisma.brand.findUnique.mockResolvedValue(
+      establishedBrand({
+        contentTrustTierOverride: BrandTrustTier.RESTRICTED,
+        contentReviewModeOverride: BrandContentReviewMode.POST_REVIEW_ALLOWED,
+      }),
+    );
+    prisma.product.count.mockResolvedValue(5);
+    prisma.collection.count.mockResolvedValue(5);
+
+    await expect(service.resolvePublicationDecision('brand-1')).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
   });
 
   it('publishes without review only when an admin override allows it', async () => {
@@ -218,45 +255,144 @@ describe('ContentIntegrityService', () => {
     expect(decision.requiresPreReview).toBe(true);
   });
 
+  it.each([
+    [BrandContentReviewMode.POST_REVIEW_ALLOWED, CollectionStatus.IN_REVIEW, false],
+    [BrandContentReviewMode.AUTO_PUBLISH_ALLOWED, CollectionStatus.PUBLISHED, true],
+  ] as const)(
+    'applies %s when submitting a product or a design',
+    async (override, publicationStatus, isActive) => {
+      const categoryId = '00000000-0000-4000-8000-000000000001';
+      const design = {
+        id: 'design-1',
+        ownerId: 'owner-1',
+        title: 'Design',
+        tags: ['design'],
+        type: 'EVERYBODY',
+        status: CollectionStatus.DRAFT,
+        categoryId,
+        categoryTypeId: '00000000-0000-4000-8000-000000000002',
+      };
+      const { prisma, service } = createService({
+        product: {
+          count: jest.fn().mockResolvedValue(5),
+          findFirst: jest.fn().mockResolvedValue({
+            brandId: 'brand-1',
+            brand: { ownerId: 'owner-1' },
+            publicationStatus: CollectionStatus.DRAFT,
+          }),
+          update: jest.fn().mockResolvedValue({ publicationStatus }),
+        },
+        collection: {
+          count: jest.fn().mockResolvedValue(5),
+          findUnique: jest.fn().mockResolvedValue(design),
+          update: jest.fn(),
+        },
+        collectionCategory: {
+          findUnique: jest.fn().mockResolvedValue({ isActive: true }),
+        },
+        collectionCategoryType: {
+          findUnique: jest.fn().mockResolvedValue({
+            categoryId,
+            isActive: true,
+            category: { isActive: true },
+          }),
+        },
+      });
+      prisma.brand.findUnique.mockResolvedValue(
+        establishedBrand({ contentReviewModeOverride: override }),
+      );
+      Object.assign(service, {
+        assertProductHasPublishableMedia: jest
+          .fn()
+          .mockResolvedValue({ urls: [], thumbnail: null }),
+        assertCollectionHasPublishableMedia: jest.fn(),
+        createSubmission: jest.fn().mockResolvedValue({ id: 'submission-1' }),
+        notifyContentSubmitted: jest.fn(),
+      });
+      const store: StoreService = Object.assign(
+        Object.create(StoreService.prototype),
+        {
+          prisma,
+          contentIntegrity: service,
+          assertBrandOwnsProduct: jest.fn(),
+          assertProductPublishReady: jest.fn(),
+          attachProductMedia: jest.fn().mockResolvedValue({}),
+        },
+      );
+      const collections: CollectionsService = Object.assign(
+        Object.create(CollectionsService.prototype),
+        {
+          prisma,
+          contentIntegrity: service,
+          assertOwner: jest.fn(),
+          lockDesignMutation: jest.fn().mockResolvedValue(design),
+          assertStructuredFiltersForPublish: jest.fn(),
+          assertDesignCustomOrderPublishReady: jest.fn(),
+        },
+      );
+      const expected = {
+        publicationStatus,
+        submissionId: isActive ? null : 'submission-1',
+      };
+
+      await expect(store.submitProductForReview('owner-1', 'product-1')).resolves.toMatchObject(expected);
+      await expect(collections.submitDesignForReview('design-1', 'owner-1')).resolves.toMatchObject(expected);
+      expect(prisma.product.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ publicationStatus, isActive }) }),
+      );
+      expect(prisma.collection.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: publicationStatus }) }),
+      );
+      expect(service.createSubmission).toHaveBeenCalledTimes(isActive ? 0 : 2);
+    },
+  );
+
   describe('brand auto-publish', () => {
     const auditCreate = () => ({ adminAuditLog: { create: jest.fn() } });
 
-    it('turns auto-publish on with an audited reason', async () => {
-      const { prisma, service } = createService(auditCreate());
-      prisma.brand.findUnique.mockResolvedValue({
-        id: 'brand-1',
-        name: 'Brand',
-        contentReviewModeOverride: null,
-        contentTrustTierOverride: null,
-      });
+    it.each([null, BrandContentReviewMode.POST_REVIEW_ALLOWED])(
+      'turns auto-publish on from %s only with an audited reason',
+      async (contentReviewModeOverride) => {
+        const { prisma, service } = createService(auditCreate());
+        prisma.brand.findUnique.mockResolvedValue({
+          id: 'brand-1',
+          name: 'Brand',
+          contentReviewModeOverride,
+          contentTrustTierOverride: null,
+        });
 
-      const result = await service.setBrandAutoPublish({
-        brandId: 'brand-1',
-        adminUserId: 'admin-1',
-        enabled: true,
-        reason: 'Long-standing verified brand',
-      });
+        await expect(service.getBrandAutoPublish('brand-1')).resolves.toMatchObject({
+          enabled: false,
+        });
 
-      expect(result.enabled).toBe(true);
-      expect(prisma.brand.update).toHaveBeenCalledWith({
-        where: { id: 'brand-1' },
-        data: {
-          contentReviewModeOverride:
-            BrandContentReviewMode.AUTO_PUBLISH_ALLOWED,
-        },
-      });
-      expect(prisma.adminAuditLog.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            previousState: expect.objectContaining({ autoPublish: false }),
-            newState: expect.objectContaining({
-              autoPublish: true,
-              reason: 'Long-standing verified brand',
+        const result = await service.setBrandAutoPublish({
+          brandId: 'brand-1',
+          adminUserId: 'admin-1',
+          enabled: true,
+          reason: 'Long-standing verified brand',
+        });
+
+        expect(result.enabled).toBe(true);
+        expect(prisma.brand.update).toHaveBeenCalledWith({
+          where: { id: 'brand-1' },
+          data: {
+            contentReviewModeOverride:
+              BrandContentReviewMode.AUTO_PUBLISH_ALLOWED,
+          },
+        });
+        expect(prisma.adminAuditLog.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              previousState: expect.objectContaining({ autoPublish: false }),
+              newState: expect.objectContaining({
+                autoPublish: true,
+                reason: 'Long-standing verified brand',
+              }),
             }),
           }),
-        }),
-      );
-    });
+        );
+      },
+    );
 
     it('refuses a change without a reason', async () => {
       const { prisma, service } = createService(auditCreate());
@@ -272,14 +408,17 @@ describe('ContentIntegrityService', () => {
       expect(prisma.brand.update).not.toHaveBeenCalled();
     });
 
-    it('does not let the general trust override turn auto-publish on', async () => {
+    it.each([
+      BrandContentReviewMode.AUTO_PUBLISH_ALLOWED,
+      BrandContentReviewMode.POST_REVIEW_ALLOWED,
+    ])('does not accept %s from the general trust override', async (reviewMode) => {
       const { prisma, service } = createService(auditCreate());
 
       await expect(
         service.setBrandTrustOverride({
           brandId: 'brand-1',
           adminUserId: 'admin-1',
-          reviewMode: BrandContentReviewMode.AUTO_PUBLISH_ALLOWED,
+          reviewMode,
         }),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.brand.update).not.toHaveBeenCalled();
