@@ -12,6 +12,8 @@ import {
   ContentSubmissionStatus,
   FileType,
 } from '@prisma/client';
+import { CollectionsService } from '../collections/collections.service';
+import { StoreService } from '../store/store.service';
 import { ContentIntegrityService } from './content-integrity.service';
 
 describe('ContentIntegrityService', () => {
@@ -252,6 +254,98 @@ describe('ContentIntegrityService', () => {
     expect(decision.publicationStatus).toBe(CollectionStatus.IN_REVIEW);
     expect(decision.requiresPreReview).toBe(true);
   });
+
+  it.each([
+    [BrandContentReviewMode.POST_REVIEW_ALLOWED, CollectionStatus.IN_REVIEW, false],
+    [BrandContentReviewMode.AUTO_PUBLISH_ALLOWED, CollectionStatus.PUBLISHED, true],
+  ] as const)(
+    'applies %s when submitting a product or a design',
+    async (override, publicationStatus, isActive) => {
+      const categoryId = '00000000-0000-4000-8000-000000000001';
+      const design = {
+        id: 'design-1',
+        ownerId: 'owner-1',
+        title: 'Design',
+        tags: ['design'],
+        type: 'EVERYBODY',
+        status: CollectionStatus.DRAFT,
+        categoryId,
+        categoryTypeId: '00000000-0000-4000-8000-000000000002',
+      };
+      const { prisma, service } = createService({
+        product: {
+          count: jest.fn().mockResolvedValue(5),
+          findFirst: jest.fn().mockResolvedValue({
+            brandId: 'brand-1',
+            brand: { ownerId: 'owner-1' },
+            publicationStatus: CollectionStatus.DRAFT,
+          }),
+          update: jest.fn().mockResolvedValue({ publicationStatus }),
+        },
+        collection: {
+          count: jest.fn().mockResolvedValue(5),
+          findUnique: jest.fn().mockResolvedValue(design),
+          update: jest.fn(),
+        },
+        collectionCategory: {
+          findUnique: jest.fn().mockResolvedValue({ isActive: true }),
+        },
+        collectionCategoryType: {
+          findUnique: jest.fn().mockResolvedValue({
+            categoryId,
+            isActive: true,
+            category: { isActive: true },
+          }),
+        },
+      });
+      prisma.brand.findUnique.mockResolvedValue(
+        establishedBrand({ contentReviewModeOverride: override }),
+      );
+      Object.assign(service, {
+        assertProductHasPublishableMedia: jest
+          .fn()
+          .mockResolvedValue({ urls: [], thumbnail: null }),
+        assertCollectionHasPublishableMedia: jest.fn(),
+        createSubmission: jest.fn().mockResolvedValue({ id: 'submission-1' }),
+        notifyContentSubmitted: jest.fn(),
+      });
+      const store: StoreService = Object.assign(
+        Object.create(StoreService.prototype),
+        {
+          prisma,
+          contentIntegrity: service,
+          assertBrandOwnsProduct: jest.fn(),
+          assertProductPublishReady: jest.fn(),
+          attachProductMedia: jest.fn().mockResolvedValue({}),
+        },
+      );
+      const collections: CollectionsService = Object.assign(
+        Object.create(CollectionsService.prototype),
+        {
+          prisma,
+          contentIntegrity: service,
+          assertOwner: jest.fn(),
+          lockDesignMutation: jest.fn().mockResolvedValue(design),
+          assertStructuredFiltersForPublish: jest.fn(),
+          assertDesignCustomOrderPublishReady: jest.fn(),
+        },
+      );
+      const expected = {
+        publicationStatus,
+        submissionId: isActive ? null : 'submission-1',
+      };
+
+      await expect(store.submitProductForReview('owner-1', 'product-1')).resolves.toMatchObject(expected);
+      await expect(collections.submitDesignForReview('design-1', 'owner-1')).resolves.toMatchObject(expected);
+      expect(prisma.product.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ publicationStatus, isActive }) }),
+      );
+      expect(prisma.collection.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: publicationStatus }) }),
+      );
+      expect(service.createSubmission).toHaveBeenCalledTimes(isActive ? 0 : 2);
+    },
+  );
 
   describe('brand auto-publish', () => {
     const auditCreate = () => ({ adminAuditLog: { create: jest.fn() } });
