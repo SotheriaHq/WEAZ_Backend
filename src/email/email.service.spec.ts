@@ -1,4 +1,6 @@
 import { Logger } from '@nestjs/common';
+import { randomBytes } from 'crypto';
+import { readOutboxBody } from './email-outbox-body';
 import { ConfigService } from '@nestjs/config';
 
 import { EmailService } from './email.service';
@@ -57,6 +59,36 @@ describe('EmailService', () => {
       error: null,
       headers: null,
     });
+  });
+
+  it('encrypts queued bodies in both transactional and direct sends without transport', async () => {
+    const key = randomBytes(32).toString('base64');
+    const env = { EMAIL_OUTBOX_ENCRYPT_BODIES: 'true', EMAIL_OUTBOX_BODY_KEY: key };
+    const oldEnv = process.env;
+    process.env = { ...oldEnv, ...env };
+    try {
+      delete process.env.EMAIL_OUTBOX_BODY_KEY_PREVIOUS;
+      const prisma = createPrisma();
+      const service = createService({}, prisma);
+      const text = 'synthetic message text';
+      const html = '<p>synthetic queued content</p>';
+      const transactionalCreate = jest.fn().mockResolvedValue({ count: 1 });
+      const transaction = { emailOutbox: { createMany: transactionalCreate } } as unknown as NonNullable<Parameters<EmailService['send']>[5]>;
+      await service.send('recipient@example.invalid', 'Reset', html, text, { scenarioKey: 'auth.password_reset' }, transaction);
+      await service.send('recipient@example.invalid', 'Reset', html, text, { scenarioKey: 'auth.password_reset' });
+      const results = [
+        transactionalCreate.mock.calls[0][0].data[0],
+        (prisma.emailOutbox.create as jest.Mock).mock.calls[0][0].data,
+      ];
+      for (const row of results) {
+        expect(row.html).not.toContain(html);
+        expect(row.text).toBeNull();
+        expect(readOutboxBody(row, env)).toEqual({ html, text });
+      }
+      expect(mockResendSend).not.toHaveBeenCalled();
+    } finally {
+      process.env = oldEnv;
+    }
   });
 
   it('redacts configured sender address in operational logs', () => {

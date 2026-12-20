@@ -1,6 +1,7 @@
 import { EmailOutbox, Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { terminalOutboxBodyFields } from 'src/email/email-outbox-body';
 
 export const EMAIL_OUTBOX_MAX_ATTEMPTS = 8;
 
@@ -41,6 +42,8 @@ export async function reapExhaustedEmailOutbox(tx: Prisma.TransactionClient) {
     )
     UPDATE "EmailOutbox" e SET "status"='FAILED',
       "lastError"='DLQ_EXHAUSTED:worker lease expired',
+      "html"=CASE WHEN e."scenarioKey" LIKE 'auth.%' OR e."html" LIKE 'aru-mail:%' THEN '' ELSE e."html" END,
+      "text"=CASE WHEN e."scenarioKey" LIKE 'auth.%' OR e."html" LIKE 'aru-mail:%' THEN NULL ELSE e."text" END,
       "lockedAt"=NULL,"lockOwner"=NULL,"lockExpiresAt"=NULL,"updatedAt"=clock.now
     FROM due, clock WHERE e."id"=due."id"
   `;
@@ -48,14 +51,20 @@ export async function reapExhaustedEmailOutbox(tx: Prisma.TransactionClient) {
 
 export function finishEmailOutboxClaim(
   prisma: PrismaService,
-  row: Pick<EmailOutbox, 'id' | 'lockOwner'>,
+  row: Pick<EmailOutbox, 'id' | 'lockOwner' | 'html' | 'text' | 'scenarioKey'>,
   data: Prisma.EmailOutboxUpdateManyMutationInput,
   attempt: Prisma.EmailDeliveryAttemptUncheckedCreateInput,
 ): Promise<boolean> {
   return prisma.$transaction(async (tx) => {
     const updated = await tx.emailOutbox.updateMany({
       where: { id: row.id, status: 'PROCESSING', lockOwner: row.lockOwner },
-      data: { ...data, lockedAt: null, lockOwner: null, lockExpiresAt: null },
+      data: {
+        ...data,
+        ...terminalOutboxBodyFields(row, data.status, attempt.attemptNo >= EMAIL_OUTBOX_MAX_ATTEMPTS),
+        lockedAt: null,
+        lockOwner: null,
+        lockExpiresAt: null,
+      },
     });
     if (!updated.count) return false;
     await tx.emailDeliveryAttempt.create({ data: attempt });
