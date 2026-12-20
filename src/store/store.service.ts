@@ -2456,7 +2456,9 @@ export class StoreService {
 
     const resolvedName = (dto.name || 'Untitled Product').trim();
     const resolvedTags = this.buildTagSet(dto.tags || []);
-    await this.tagIndex?.registerPendingCreatorTags(resolvedTags, brandOwnerId, 30);
+    if (!checkpoint && resolvedTags.length) {
+      await this.tagIndex?.registerPendingCreatorTags(resolvedTags, brandOwnerId, 30);
+    }
     let validatedProductFilterValueIds = requestedFilterValueIds;
     if (nextIsActive) {
       validatedProductFilterValueIds =
@@ -2512,6 +2514,9 @@ export class StoreService {
                 );
               contentSubmissionId = existing.latestSubmissionId;
               return existing;
+            }
+            if (resolvedTags.length) {
+              await this.tagIndex?.registerPendingCreatorTags(resolvedTags, brandOwnerId, 30);
             }
           }
           const slug =
