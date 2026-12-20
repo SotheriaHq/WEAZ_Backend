@@ -667,6 +667,20 @@ export class BrandsService {
           canMarkViewed: false,
         };
 
+    const tags = canonicalProfile.tags;
+    const blockedTags =
+      !isOwnerViewer && tags.length > 0 && this.prisma.tag?.findMany
+        ? await this.prisma.tag.findMany({
+            where: {
+              normalizedName: { in: tags },
+              OR: [{ status: { not: 'APPROVED' } }, { isBanned: true }],
+            },
+            select: { normalizedName: true },
+          })
+        : [];
+    const blockedNames = new Set(blockedTags.map(({ normalizedName }) => normalizedName));
+    const publicTags = tags.filter((tag) => !blockedNames.has(tag));
+
     return {
       id: brand.id,
       username: usernameVisible ? brand.username?.trim() || null : null,
@@ -704,8 +718,8 @@ export class BrandsService {
         phone: null,
         businessType: canonicalProfile.businessType || null,
       },
-      tags: canonicalProfile.tags,
-      hashtags: canonicalProfile.tags,
+      tags: publicTags,
+      hashtags: publicTags,
       cacNumber: isOwnerViewer
         ? canonicalProfile.verificationFields.cacNumber
         : null,
@@ -753,6 +767,15 @@ export class BrandsService {
     const sanitizedTags = Array.isArray(dto.brandTags)
       ? sanitizeTags(dto.brandTags, BRAND_PROFILE_TAG_LIMIT)
       : undefined;
+
+    if (sanitizedTags !== undefined) {
+      const existingTags = new Set(brand.brand?.tags ?? []);
+      await this.tagIndex?.registerPendingCreatorTags(
+        sanitizedTags.filter((tag) => !existingTags.has(tag)),
+        ownerId,
+        BRAND_PROFILE_TAG_LIMIT,
+      );
+    }
 
     const brandCountry = trimOrNull(dto.brandCountry);
     const brandState = trimOrNull(dto.brandState);
