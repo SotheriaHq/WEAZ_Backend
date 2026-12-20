@@ -2,6 +2,18 @@ import { TokenService } from './general.helper';
 import { issueOfflineLogoutProof } from './offline-logout-proof';
 
 describe('deferred logout revocation target', () => {
+  it('returns a revocation-only proof to browser logins and leaves refresh credentials mobile-only', async () => {
+    const session = { accessToken: 'access', refreshToken: 'refresh', ttl: 12000,
+      logoutRevocationProof: 'proof', logoutRevocationExpiresAt: new Date(Date.now() + 10000).toISOString() };
+    const createBoundSession = jest.fn().mockResolvedValue(session);
+    const isMobileClient = jest.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const service = Object.assign(Object.create(TokenService.prototype), { createBoundSession, isMobileClient }) as TokenService;
+    const args = [{ id: 'user', authVersion: 1 }, {}, {}] as unknown as Parameters<TokenService['generateTokens']>;
+    const browser = await service.generateTokens(...args);
+    expect(browser).toEqual({ accessToken: 'access', logoutRevocationProof: 'proof', logoutRevocationExpiresAt: session.logoutRevocationExpiresAt });
+    expect(browser).not.toHaveProperty('refreshToken');
+    expect(await service.generateTokens(...args)).toEqual({ ...browser, refreshToken: 'refresh' });
+  });
   it('serializes and deletes only the issued session in both initial and repeated requests', async () => {
     const target = {
       sid: '123e4567-e89b-12d3-a456-426614174000',
