@@ -206,6 +206,8 @@ export class StudioHandoffService {
 
     return {
       accessToken: tokens.accessToken,
+      logoutRevocationProof: tokens.logoutRevocationProof,
+      logoutRevocationExpiresAt: tokens.logoutRevocationExpiresAt,
       intendedPath: handoff.intendedPath,
     };
   }

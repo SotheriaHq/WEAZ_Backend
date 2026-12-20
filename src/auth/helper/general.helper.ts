@@ -515,7 +515,7 @@ export class TokenService {
       const accessToken = await this.jwtService.signAsync({ ...buildAuthTokenPayload(user), sid }, {
         secret: this.accessTokenSecret, expiresIn: this.accessTokenTtlSeconds,
       });
-      return { accessToken, refreshToken, ttl };
+      return { accessToken, refreshToken, ttl, ...issueOfflineLogoutProof({ sid, sub: userId, authVersion: user.authVersion }, Math.min(Date.now() + ttl, parent?.expiresAt.getTime() ?? Infinity), this.refreshTokenHashSecret) };
     });
     this.attachAuthCookies(res, tokens.accessToken, tokens.refreshToken, tokens.ttl);
     return tokens;
@@ -530,18 +530,13 @@ export class TokenService {
   }
 
   async generateTokens(user: AuthUser, req: Request, res: Response, expectedEmail?: string): Promise<{ accessToken: string; refreshToken?: string; logoutRevocationProof?: string; logoutRevocationExpiresAt?: string }> {
-    const started = Date.now();
-    const tokens = await this.createBoundSession(user.id, req, res, undefined, user.authVersion, expectedEmail);
-    return { accessToken: tokens.accessToken, ...(this.isMobileClient(req) ? {
-      refreshToken: tokens.refreshToken,
-      ...issueOfflineLogoutProof({ sid: this.parseRefreshToken(tokens.refreshToken).sessionId,
-        sub: user.id, authVersion: user.authVersion }, started + tokens.ttl, this.refreshTokenHashSecret),
-    } : { refreshToken: undefined }) };
+    const { refreshToken, ttl: _ttl, ...session } = await this.createBoundSession(user.id, req, res, undefined, user.authVersion, expectedEmail);
+    return { ...session, ...(this.isMobileClient(req) ? { refreshToken } : {}) };
   }
 
   async generateWebSessionForUserId(userId: string, req: Request, res: Response, handoffId?: string) {
     const tokens = await this.createBoundSession(userId, req, res, handoffId);
-    return { accessToken: tokens.accessToken };
+    return { accessToken: tokens.accessToken, logoutRevocationProof: tokens.logoutRevocationProof, logoutRevocationExpiresAt: tokens.logoutRevocationExpiresAt };
   }
 
   async refreshToken(rawRefreshToken: string, req: Request, res: Response) {
@@ -648,10 +643,8 @@ export class TokenService {
           accessToken,
           rotatedRefreshToken,
           refreshTtl,
-          offlineLogout: this.isMobileClient(req)
-            ? issueOfflineLogoutProof({ sid: storedToken.id, sub: user.id, authVersion: user.authVersion },
-                refreshExpiry, this.refreshTokenHashSecret)
-            : {},
+          offlineLogout: issueOfflineLogoutProof({ sid: storedToken.id, sub: user.id, authVersion: user.authVersion },
+                refreshExpiry, this.refreshTokenHashSecret),
         };
       });
       if (outcome.kind === 'reuse') {

@@ -792,7 +792,8 @@ export class AuthService {
         user: toAuthUserResponse(user),
         ...(accessToken ? { accessToken } : {}),
         sessionStatus: accessToken ? 'STARTED' : 'SIGN_IN_REQUIRED',
-        ...(refreshToken ? { refreshToken, ...logoutProof } : {}),
+        ...(refreshToken ? { refreshToken } : {}),
+        ...logoutProof,
         message: accessToken ? this.buildVerificationEmailMessage(verificationDispatchResult) : 'Your account was created. Please sign in to continue.',
         verificationEmail: {
           status: verificationDispatchResult.dispatchStatus,
@@ -889,7 +890,8 @@ export class AuthService {
       return {
         user: toAuthUserResponse(user),
         accessToken,
-        ...(refreshToken ? { refreshToken, ...logoutProof } : {}),
+        ...(refreshToken ? { refreshToken } : {}),
+        ...logoutProof,
         message: 'Welcome Back',
       };
     } catch (error) {
@@ -1217,15 +1219,11 @@ export class AuthService {
       user: toAuthUserResponse(user),
       ...(tokenResult ? { accessToken: tokenResult.accessToken } : {}),
       ...(createdGoogleAccount ? { sessionStatus: tokenResult ? 'STARTED' : 'SIGN_IN_REQUIRED' } : {}),
-      ...(tokenResult?.refreshToken
-        ? {
-            refreshToken: tokenResult.refreshToken,
-            ...(tokenResult.logoutRevocationProof ? {
-              logoutRevocationProof: tokenResult.logoutRevocationProof,
-              logoutRevocationExpiresAt: tokenResult.logoutRevocationExpiresAt,
-            } : {}),
-          }
-        : {}),
+      ...(tokenResult?.refreshToken ? { refreshToken: tokenResult.refreshToken } : {}),
+      ...(tokenResult?.logoutRevocationProof ? {
+        logoutRevocationProof: tokenResult.logoutRevocationProof,
+        logoutRevocationExpiresAt: tokenResult.logoutRevocationExpiresAt,
+      } : {}),
       message: !tokenResult ? 'Your account was created. Please sign in to continue.' : verificationDispatchResult
         ? this.buildVerificationEmailMessage(verificationDispatchResult)
         : 'Welcome Back',
@@ -1546,15 +1544,11 @@ export class AuthService {
       return {
         user: toAuthUserResponse(fullUser),
         accessToken: tokenResult.accessToken,
-        ...(tokenResult.refreshToken
-          ? {
-            refreshToken: tokenResult.refreshToken,
-            ...(tokenResult.logoutRevocationProof ? {
-              logoutRevocationProof: tokenResult.logoutRevocationProof,
-              logoutRevocationExpiresAt: tokenResult.logoutRevocationExpiresAt,
-            } : {}),
-          }
-          : {}),
+        ...(tokenResult?.refreshToken ? { refreshToken: tokenResult.refreshToken } : {}),
+      ...(tokenResult?.logoutRevocationProof ? {
+        logoutRevocationProof: tokenResult.logoutRevocationProof,
+        logoutRevocationExpiresAt: tokenResult.logoutRevocationExpiresAt,
+      } : {}),
       };
     }
 
