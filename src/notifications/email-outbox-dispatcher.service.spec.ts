@@ -1,3 +1,5 @@
+import { randomBytes } from 'crypto';
+import { protectOutboxBody } from 'src/email/email-outbox-body';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EmailOutboxStatus } from '@prisma/client';
 
@@ -379,9 +381,53 @@ describe('EmailOutboxDispatcherService', () => {
   it('does not write a delivery log when another worker owns the claim', async () => {
     (mockPrisma.emailOutbox.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
     (mockPrisma.$transaction as jest.Mock).mockImplementation(async work => work(mockPrisma));
-    const owned = await (service as any).finishClaim({ id: 'outbox-stale', lockOwner: 'old-owner' }, { status: 'COMPLETED' }, { result: 'SENT' });
+    const owned = await (service as any).finishClaim(
+      { id: 'outbox-stale', lockOwner: 'old-owner', scenarioKey: 'auth.password_reset', html: '<p>Fixture</p>', text: null },
+      { status: 'COMPLETED' },
+      { result: 'SENT', attemptNo: 1 },
+    );
     expect(owned).toBe(false);
     expect(mockPrisma.emailDeliveryAttempt.create).not.toHaveBeenCalled();
+  });
+
+  it('decrypts a claimed reset email and clears the stored body after delivery', async () => {
+    const env = {
+      EMAIL_OUTBOX_ENCRYPT_BODIES: 'true',
+      EMAIL_OUTBOX_BODY_KEY: randomBytes(32).toString('base64'),
+    };
+    const oldEnv = process.env;
+    process.env = { ...oldEnv, ...env };
+    try {
+      delete process.env.EMAIL_OUTBOX_BODY_KEY_PREVIOUS;
+      const row = {
+        id: 'protected-fixture',
+        attempts: 0,
+        status: EmailOutboxStatus.PENDING,
+        createdAt: new Date(),
+        recipientEmailSnapshot: 'shopper@example.invalid',
+        scenarioKey: 'auth.password_reset',
+        subject: 'Reset',
+        payloadJson: { passwordResetExpiresAtMs: Date.now() + 60_000 },
+      };
+      const body = { html: '<p>Synthetic reset</p>', text: 'Synthetic reset' };
+      const encrypted = protectOutboxBody(row, body, env);
+      (mockPrisma.emailOutbox.findMany as jest.Mock).mockResolvedValue([{ ...row, ...encrypted }]);
+      (mockPrisma.emailSuppression.findFirst as jest.Mock).mockResolvedValue(null);
+      (mockPrisma.$transaction as jest.Mock).mockImplementation(async work => work(mockPrisma));
+      (mockPrisma.emailOutbox.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+      (mockEmailService.sendNow as jest.Mock).mockResolvedValue({ providerMessageId: 'fixture-message' });
+
+      await service.dispatchPendingEmails();
+
+      expect(mockEmailService.sendNow).toHaveBeenCalledWith(
+        row.recipientEmailSnapshot, row.subject, body.html, body.text, expect.any(Object),
+      );
+      expect(mockPrisma.emailOutbox.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ status: EmailOutboxStatus.COMPLETED, html: '', text: null }),
+      }));
+    } finally {
+      process.env = oldEnv;
+    }
   });
 
   it('escalates stale password reset outbox rows', async () => {
