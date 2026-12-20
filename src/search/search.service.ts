@@ -1817,12 +1817,20 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       Prisma.sql`immutable_unaccent(COALESCE(p.name, '') || ' ' || COALESCE(p."brandNameCache", '') || ' ' || COALESCE(p.description, ''))`,
     );
 
-    const visibleVector = Prisma.sql`
+    const cleanVector = Prisma.sql`
       setweight(to_tsvector('english', immutable_unaccent(COALESCE(p.name, ''))), 'A')
       || setweight(to_tsvector('english', immutable_unaccent(COALESCE(p.description, ''))), 'B')
       || setweight(to_tsvector('english', immutable_unaccent(COALESCE(p."brandNameCache", ''))), 'C')
       || setweight(to_tsvector('english', immutable_unaccent(COALESCE(p.materials, ''))), 'D')
       || ${this.publicCommerceTagVector(Prisma.sql`p.tags`, 'B')}
+    `;
+    const visibleVector = Prisma.sql`
+      CASE WHEN EXISTS (
+        SELECT 1
+        FROM unnest(p.tags) AS source(name)
+        JOIN "Tag" tag ON tag."normalizedName" = source.name
+        WHERE tag.status <> 'APPROVED' OR tag."isBanned"
+      ) THEN (${cleanVector}) ELSE COALESCE(p.search_vector, ''::tsvector) END
     `;
     const rows = await this.prisma.$queryRaw<ProductSearchRow[]>(Prisma.sql`
       WITH search_params AS (
@@ -2026,11 +2034,19 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       coverageTokens,
       Prisma.sql`immutable_unaccent(COALESCE(b.name, '') || ' ' || COALESCE(b.tagline, '') || ' ' || COALESCE(b.description, ''))`,
     );
-    const visibleVector = Prisma.sql`
+    const cleanVector = Prisma.sql`
       setweight(to_tsvector('english', immutable_unaccent(COALESCE(b.name, ''))), 'A')
       || setweight(to_tsvector('english', immutable_unaccent(COALESCE(b.description, ''))), 'B')
       || setweight(to_tsvector('english', immutable_unaccent(COALESCE(b.tagline, ''))), 'B')
       || ${this.publicCommerceTagVector(Prisma.sql`b.tags`, 'C')}
+    `;
+    const visibleVector = Prisma.sql`
+      CASE WHEN EXISTS (
+        SELECT 1
+        FROM unnest(b.tags) AS source(name)
+        JOIN "Tag" tag ON tag."normalizedName" = source.name
+        WHERE tag.status <> 'APPROVED' OR tag."isBanned"
+      ) THEN (${cleanVector}) ELSE COALESCE(b.search_vector, ''::tsvector) END
     `;
     const rows = await this.prisma.$queryRaw<BrandSearchRow[]>(Prisma.sql`
       WITH search_params AS (
@@ -2133,7 +2149,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       coverageTokens,
       Prisma.sql`immutable_unaccent(COALESCE(c.title, '') || ' ' || COALESCE(c.description, ''))`,
     );
-    const visibleVector = Prisma.sql`
+    const cleanVector = Prisma.sql`
       setweight(to_tsvector('english', immutable_unaccent(COALESCE(c.title, ''))), 'A')
       || setweight(to_tsvector('english', immutable_unaccent(COALESCE(c.description, ''))), 'B')
       || setweight(to_tsvector('english', immutable_unaccent(COALESCE((
@@ -2142,6 +2158,14 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         JOIN "Tag" tag ON tag."normalizedName" = source.name
         WHERE tag.status = 'APPROVED' AND NOT tag."isBanned" AND tag."aliasOfTagId" IS NULL
       ), ''))), 'B')
+    `;
+    const visibleVector = Prisma.sql`
+      CASE WHEN EXISTS (
+        SELECT 1
+        FROM unnest(c.tags) AS source(name)
+        LEFT JOIN "Tag" tag ON tag."normalizedName" = source.name
+        WHERE tag."normalizedName" IS NULL OR tag."aliasOfTagId" IS NOT NULL OR tag.status <> 'APPROVED' OR tag."isBanned"
+      ) THEN (${cleanVector}) ELSE COALESCE(c.search_vector, ''::tsvector) END
     `;
     const rows = await this.prisma.$queryRaw<CollectionSearchRow[]>(Prisma.sql`
       WITH search_params AS (
@@ -2282,10 +2306,18 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       Prisma.sql`immutable_unaccent(COALESCE(sc.title, '') || ' ' || COALESCE(sc.description, ''))`,
     );
 
-    const visibleVector = Prisma.sql`
+    const cleanVector = Prisma.sql`
       setweight(to_tsvector('english', immutable_unaccent(COALESCE(sc.title, ''))), 'A')
       || setweight(to_tsvector('english', immutable_unaccent(COALESCE(sc.description, ''))), 'B')
       || ${this.publicCommerceTagVector(Prisma.sql`sc.tags`, 'B')}
+    `;
+    const visibleVector = Prisma.sql`
+      CASE WHEN EXISTS (
+        SELECT 1
+        FROM unnest(sc.tags) AS source(name)
+        JOIN "Tag" tag ON tag."normalizedName" = source.name
+        WHERE tag.status <> 'APPROVED' OR tag."isBanned"
+      ) THEN (${cleanVector}) ELSE COALESCE(sc.search_vector, ''::tsvector) END
     `;
     const rows = await this.prisma.$queryRaw<CollectionSearchRow[]>(Prisma.sql`
       WITH search_params AS (
