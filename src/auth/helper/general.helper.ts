@@ -907,6 +907,8 @@ export class TokenService {
     const finishHeaders = () => this.attachAuthCookies(res, rotation.accessToken, rotation.refreshToken, rotation.ttl);
     if (!rememberPasswordCommand(rotation.originalActor, rotation.replacementActor, finishHeaders)) finishHeaders();
     return { message: 'Password updated successfully', accessToken: rotation.accessToken,
-      ...(this.isMobileClient(req) ? { refreshToken: rotation.refreshToken } : {}) };
+      ...(this.isMobileClient(req) ? { refreshToken: rotation.refreshToken } : {}),
+      ...issueOfflineLogoutProof({ sid: rotation.replacementActor.sid, sub: rotation.replacementActor.id,
+        authVersion: rotation.replacementActor.authVersion }, Date.now() + rotation.ttl, this.refreshTokenHashSecret) };
   }
 }
