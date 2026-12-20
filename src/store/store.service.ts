@@ -832,11 +832,29 @@ export class StoreService {
     return out;
   }
 
+  private async blockedPublicTags(names: readonly string[]): Promise<Set<string>> {
+    const unique = [...new Set(names)];
+    if (!unique.length || !this.prisma.tag?.findMany) return new Set();
+    const rows = await this.prisma.tag.findMany({
+      where: {
+        normalizedName: { in: unique },
+        OR: [{ status: { not: 'APPROVED' } }, { isBanned: true }],
+      },
+      select: { normalizedName: true },
+    });
+    return new Set(rows.map(({ normalizedName }) => normalizedName));
+  }
+
   private async attachProductMedia(
     product: any,
     options?: { includeOwnerFinancials?: boolean },
   ) {
-    const base = this.transformProduct(product, options);
+    const tags: string[] = product.tags ?? [];
+    const blocked = options?.includeOwnerFinancials ? new Set<string>() : await this.blockedPublicTags(tags);
+    const base = this.transformProduct(
+      { ...product, tags: tags.filter((tag) => !blocked.has(tag)) },
+      options,
+    );
     const baseWithFilters = await this.attachProductFiltersToView(
       base,
       product.id,
@@ -2438,6 +2456,7 @@ export class StoreService {
 
     const resolvedName = (dto.name || 'Untitled Product').trim();
     const resolvedTags = this.buildTagSet(dto.tags || []);
+    await this.tagIndex?.registerPendingCreatorTags(resolvedTags, brandOwnerId, 30);
     let validatedProductFilterValueIds = requestedFilterValueIds;
     if (nextIsActive) {
       validatedProductFilterValueIds =
@@ -3233,7 +3252,15 @@ export class StoreService {
 
     const nextTags =
       dto.tags !== undefined ? this.buildTagSet(dto.tags || []) : undefined;
-    if (nextTags !== undefined) updateData.tags = nextTags;
+    if (nextTags !== undefined) {
+      const existingTags = new Set(product.tags ?? []);
+      await this.tagIndex?.registerPendingCreatorTags(
+        nextTags.filter((tag) => !existingTags.has(tag)),
+        brandOwnerId,
+        30,
+      );
+      updateData.tags = nextTags;
+    }
     if (dto.gender !== undefined) updateData.gender = dto.gender;
     if (resolvedCategoryId !== undefined) {
       updateData.category = resolvedCategoryId
@@ -5505,7 +5532,8 @@ export class StoreService {
     if (tags && tags.length > 0) {
       const normalized = this.buildTagSet(tags);
       if (normalized.length > 0) {
-        where.tags = { hasSome: normalized };
+        const blocked = isOwner ? new Set<string>() : await this.blockedPublicTags(normalized);
+        where.tags = { hasSome: normalized.filter((tag) => !blocked.has(tag)) };
       }
     }
 
@@ -5528,11 +5556,12 @@ export class StoreService {
 
     if (search) {
       const normalizedSearch = this.normalizeTag(search).toLowerCase();
+      const blocked = isOwner ? new Set<string>() : await this.blockedPublicTags([normalizedSearch]);
       andFilters.push({
         OR: [
           { name: { contains: search, mode: 'insensitive' } },
           { description: { contains: search, mode: 'insensitive' } },
-          ...(normalizedSearch
+          ...(normalizedSearch && !blocked.has(normalizedSearch)
             ? [{ tags: { hasSome: [normalizedSearch] } }]
             : []),
         ],
@@ -5633,12 +5662,16 @@ export class StoreService {
     const nextCursor =
       products.length > 0 ? products[products.length - 1].id : null;
 
+    const blockedTags = isOwner
+      ? new Set<string>()
+      : await this.blockedPublicTags(products.flatMap((product) => product.tags ?? []));
     const baseItems = products
       .filter((p) => isOwner || (isEligibleProduct(p) && usableProductImage(p)))
       .map((p) =>
-        this.transformProduct(p, {
-          includePrivateCollections: Boolean(isOwner),
-        }),
+        this.transformProduct(
+          { ...p, tags: (p.tags ?? []).filter((tag) => !blockedTags.has(tag)) },
+          { includePrivateCollections: Boolean(isOwner) },
+        ),
       );
     const productFilterRows = await this.getProductFilterRows(
       baseItems.map((item: any) => item.id).filter(Boolean),
@@ -6778,6 +6811,9 @@ export class StoreService {
       this.prisma.wishlistItem.count({ where: { userId } }),
     ]);
 
+    const blockedTags = await this.blockedPublicTags(
+      items.flatMap((item) => item.product.tags ?? []),
+    );
     const wishlistItems = items.map((item) => {
       const availability = this.resolveWishlistAvailability(
         item.product,
@@ -6787,7 +6823,10 @@ export class StoreService {
         id: item.id,
         addedAt: item.createdAt,
         product: this.isProductPubliclyAvailable(item.product)
-          ? this.transformProduct(item.product)
+          ? this.transformProduct({
+              ...item.product,
+              tags: (item.product.tags ?? []).filter((tag) => !blockedTags.has(tag)),
+            })
           : this.transformProduct({
               id: item.productId,
               name: 'Unavailable piece',
@@ -10045,6 +10084,12 @@ export class StoreService {
     if (dto.tagline !== undefined) updateData.tagline = dto.tagline;
     if (dto.tags !== undefined) {
       nextStoreTags = this.buildTagSet(dto.tags || []);
+      const existingTags = new Set(previousStoreTags);
+      await this.tagIndex?.registerPendingCreatorTags(
+        nextStoreTags.filter((tag) => !existingTags.has(tag)),
+        ownerId,
+        30,
+      );
       updateData.tags = nextStoreTags;
     }
     if (dto.contactEmail !== undefined)
