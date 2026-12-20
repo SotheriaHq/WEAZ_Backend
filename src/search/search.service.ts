@@ -3475,7 +3475,13 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       types.includes('product')
         ? await this.understandProductQuery(params)
         : null;
-    const versionToken = await this.getSearchCacheVersionToken(types);
+    const [versionToken, moderationVersion] = await Promise.all([
+      this.getSearchCacheVersionToken(types),
+      this.prisma.tag?.findFirst?.({
+        orderBy: { updatedAt: 'desc' },
+        select: { updatedAt: true },
+      }),
+    ]);
 
     const cacheKey = this.buildSearchCacheKey({
       query: normalizedQuery,
@@ -3483,7 +3489,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       page,
       limit,
       brandId: params.brandId,
-      versionToken: `public-tag-policy.${versionToken}`,
+      versionToken: `public-tag-policy.${moderationVersion?.updatedAt?.getTime() ?? 0}.${versionToken}`,
       variant: lexicon
         ? [
             'lexicon',
