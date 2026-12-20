@@ -5956,13 +5956,19 @@ export class CollectionsService {
   }
 
   private async removePrivateCommerceTags(
-    collections: Array<{ tags?: string[]; products?: Array<{ product?: { tags?: string[] } }> }>,
+    collections: Array<{
+      tags?: string[];
+      owner?: { brand?: object };
+      products?: Array<{ product?: object }>;
+    }>,
   ) {
     const entities = collections.flatMap((collection) => [
       collection,
-      ...((collection as any).owner?.brand ? [(collection as any).owner.brand] : []),
+      ...(collection.owner?.brand ? [collection.owner.brand] : []),
       ...(collection.products ?? []).flatMap((link) => link.product ? [link.product] : []),
-    ]);
+    ]).filter((entry): entry is { tags: string[] } =>
+      'tags' in entry && Array.isArray(entry.tags),
+    );
     const names = [...new Set(entities.flatMap((entry) => entry.tags ?? []))];
     if (!names.length || !this.prisma.tag?.findMany) return;
     const blocked = await this.prisma.tag.findMany({
