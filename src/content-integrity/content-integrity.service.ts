@@ -554,8 +554,10 @@ export class ContentIntegrityService {
         verificationStatus: brand.verificationStatus,
         acknowledgedPolicy: Boolean(brand.contentMediaPolicyAcknowledgedAt),
       });
-    const reviewMode =
-      brand.contentReviewModeOverride ?? this.reviewModeForTrustTier(tier);
+    const reviewMode = this.effectiveBrandReviewMode(
+      brand.contentReviewModeOverride,
+      tier,
+    );
 
     await this.recordBrandTrustEvent({
       brandId,
@@ -572,11 +574,9 @@ export class ContentIntegrityService {
 
     const publishDisabled =
       reviewMode === BrandContentReviewMode.PUBLISH_DISABLED;
-    const adminAllowsUnreviewedPublish =
-      brand.contentReviewModeOverride ===
-        BrandContentReviewMode.AUTO_PUBLISH_ALLOWED ||
-      brand.contentReviewModeOverride ===
-        BrandContentReviewMode.POST_REVIEW_ALLOWED;
+    const adminAllowsUnreviewedPublish = this.isAutoPublishMode(
+      brand.contentReviewModeOverride,
+    );
 
     return {
       brandId,
@@ -604,19 +604,16 @@ export class ContentIntegrityService {
     return BrandTrustTier.NORMAL;
   }
 
-  private reviewModeForTrustTier(tier: BrandTrustTier): BrandContentReviewMode {
-    switch (tier) {
-      case BrandTrustTier.HIGH_TRUST:
-        return BrandContentReviewMode.AUTO_PUBLISH_ALLOWED;
-      case BrandTrustTier.RESTRICTED:
-        return BrandContentReviewMode.PUBLISH_DISABLED;
-      case BrandTrustTier.NORMAL:
-        return BrandContentReviewMode.POST_REVIEW_ALLOWED;
-      case BrandTrustTier.NEW:
-      case BrandTrustTier.LOW_TRUST:
-      default:
-        return BrandContentReviewMode.PRE_REVIEW_REQUIRED;
+  private effectiveBrandReviewMode(
+    override: BrandContentReviewMode | null,
+    tier: BrandTrustTier | null,
+  ): BrandContentReviewMode {
+    if (override && override !== BrandContentReviewMode.POST_REVIEW_ALLOWED) {
+      return override;
     }
+    return tier === BrandTrustTier.RESTRICTED
+      ? BrandContentReviewMode.PUBLISH_DISABLED
+      : BrandContentReviewMode.PRE_REVIEW_REQUIRED;
   }
 
   async resolvePublicationDecision(brandId?: string | null) {
@@ -1751,8 +1748,10 @@ export class ContentIntegrityService {
       id: brand.id,
       name: brand.name,
       trustTier: brand.contentTrustTierOverride ?? latestEvent?.tier ?? null,
-      reviewMode:
-        brand.contentReviewModeOverride ?? latestEvent?.reviewMode ?? null,
+      reviewMode: this.effectiveBrandReviewMode(
+        brand.contentReviewModeOverride,
+        brand.contentTrustTierOverride ?? latestEvent?.tier ?? null,
+      ),
       latestTrustEvent: latestEvent?.eventType ?? null,
       latestTrustEventAt: latestEvent?.createdAt ?? null,
       verificationStatus: brand.verificationStatus ?? null,
@@ -2489,7 +2488,10 @@ export class ContentIntegrityService {
     ipAddress?: string | null;
     userAgent?: string | null;
   }) {
-    if (args.reviewMode && this.isUnreviewedPublishMode(args.reviewMode)) {
+    if (args.reviewMode === BrandContentReviewMode.POST_REVIEW_ALLOWED) {
+      throw new BadRequestException('Post-review is no longer supported.');
+    }
+    if (this.isAutoPublishMode(args.reviewMode)) {
       throw new BadRequestException(
         'Auto-publish is set from the brand auto-publish control, which needs its own permission.',
       );
@@ -2501,7 +2503,7 @@ export class ContentIntegrityService {
     if (!current) {
       throw new NotFoundException('Brand not found');
     }
-    const autoPublishOn = this.isUnreviewedPublishMode(
+    const autoPublishOn = this.isAutoPublishMode(
       current.contentReviewModeOverride,
     );
     if (autoPublishOn && args.reviewMode) {
@@ -2558,11 +2560,8 @@ export class ContentIntegrityService {
     return brand;
   }
 
-  private isUnreviewedPublishMode(mode: unknown): boolean {
-    return (
-      mode === BrandContentReviewMode.AUTO_PUBLISH_ALLOWED ||
-      mode === BrandContentReviewMode.POST_REVIEW_ALLOWED
-    );
+  private isAutoPublishMode(mode: unknown): boolean {
+    return mode === BrandContentReviewMode.AUTO_PUBLISH_ALLOWED;
   }
 
   async getBrandAutoPublish(brandId: string) {
@@ -2576,7 +2575,7 @@ export class ContentIntegrityService {
     return {
       brandId: brand.id,
       brandName: brand.name,
-      enabled: this.isUnreviewedPublishMode(brand.contentReviewModeOverride),
+      enabled: this.isAutoPublishMode(brand.contentReviewModeOverride),
     };
   }
 
@@ -2604,7 +2603,7 @@ export class ContentIntegrityService {
     if (!current) {
       throw new NotFoundException('Brand not found');
     }
-    const wasEnabled = this.isUnreviewedPublishMode(
+    const wasEnabled = this.isAutoPublishMode(
       current.contentReviewModeOverride,
     );
     if (wasEnabled === args.enabled) {

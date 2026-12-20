@@ -14,6 +14,7 @@ import {
   IsDateString,
   IsEnum,
   IsInt,
+  IsIn,
   IsOptional,
   IsString,
   IsUUID,
@@ -165,7 +166,10 @@ export class BrandTrustOverrideDto {
   trustTier?: BrandTrustTier;
 
   @IsOptional()
-  @IsEnum(BrandContentReviewMode)
+  @IsIn([
+    BrandContentReviewMode.PRE_REVIEW_REQUIRED,
+    BrandContentReviewMode.PUBLISH_DISABLED,
+  ])
   reviewMode?: BrandContentReviewMode;
 
   @IsOptional()
