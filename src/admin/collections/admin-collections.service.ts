@@ -4,7 +4,9 @@ import {
   AdminAuditAction,
   CollectionStatus,
   NotificationType,
+  Prisma,
 } from '@prisma/client';
+import { assertStoreCollectionProductsPublished } from 'src/collections/store-collection-publication';
 import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
 import { NotificationsService } from 'src/notifications/notifications.service';
@@ -250,6 +252,13 @@ export class AdminCollectionsService {
         };
       }
 
+      if (action === 'REPUBLISH') {
+        await tx.$queryRaw(Prisma.sql`
+          SELECT "_id" FROM "StoreCollection" WHERE "_id" = ${collectionId}::uuid
+          FOR NO KEY UPDATE
+        `);
+        await assertStoreCollectionProductsPublished(tx, collectionId);
+      }
       const collection = await tx.storeCollection.update({
         where: { id: collectionId },
         data: updateData,
