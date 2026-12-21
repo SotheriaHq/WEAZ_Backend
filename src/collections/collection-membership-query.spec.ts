@@ -12,6 +12,9 @@ const create = (productIds: string[], initial: any[] = []) => {
   const tx = {
     $queryRaw: jest.fn().mockResolvedValue([]),
     $executeRaw: jest.fn().mockResolvedValue(1),
+    storeCollection: {
+      findUnique: jest.fn().mockResolvedValue({ status: 'DRAFT', deletedAt: null }),
+    },
     product: {
       findMany: jest
         .fn()
@@ -120,6 +123,20 @@ describe('Collection membership bulk reads', () => {
       service.addProductsToCollection(randomUUID(), ownerId, [id]),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(tx.storeCollectionProduct.findMany).not.toHaveBeenCalled();
+    expect(tx.storeCollectionProduct.createMany).not.toHaveBeenCalled();
+  });
+
+  it('does not add an unpublished product to a published collection', async () => {
+    const id = randomUUID();
+    const { service, tx, ownerId } = create([id]);
+    tx.storeCollection.findUnique.mockResolvedValue({ status: 'PUBLISHED', deletedAt: null });
+    tx.product.findMany.mockResolvedValue([
+      { id, brand: { ownerId }, publicationStatus: 'IN_REVIEW', isActive: false },
+    ]);
+    await expect(service.addProductsToCollection(randomUUID(), ownerId, [id]))
+      .rejects.toMatchObject({
+        response: { code: 'STORE_COLLECTION_PRODUCTS_NOT_PUBLISHED', hasProductsInReview: true },
+      });
     expect(tx.storeCollectionProduct.createMany).not.toHaveBeenCalled();
   });
 
