@@ -4711,7 +4711,7 @@ export class CollectionsService {
       }
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const updated = await retryDatabaseTransaction(() => this.prisma.$transaction(async (tx) => {
       await this.assertStoreCollectionUnchanged(tx, collectionId, collection, dto.draftVersion);
       if (action === 'publish') {
         await assertStoreCollectionProductsPublished(tx, collectionId);
@@ -4829,7 +4829,7 @@ export class CollectionsService {
           ...(action === 'draft' ? { lastActivityAt: now } : {}),
         },
       });
-    });
+    }));
 
     const previousIndexedTags = this.getIndexedCollectionTags(
       {
