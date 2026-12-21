@@ -70,8 +70,9 @@ module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
   try {
     await app.listen(0, '127.0.0.1');
     const base = `http://127.0.0.1:${app.getHttpServer().address().port}/fixture-content`;
-    const brand = await prisma.brand.create({ data: { id: randomUUID(), name: 'Fixture store',
-      ownerId: owner.actor.id, isStoreOpen: true } });
+    const brand = await prisma.brand.update({
+      where: { id: owner.brandId }, data: { isStoreOpen: true },
+    });
     const store = await prisma.storeCollection.create({ data: { id: randomUUID(), ownerId: owner.actor.id,
       status: 'PUBLISHED', visibility: 'PUBLIC', isAvailableInStore: true } });
     const eligibleMember = await prisma.product.create({ data: { id: randomUUID(), brandId: brand.id,
