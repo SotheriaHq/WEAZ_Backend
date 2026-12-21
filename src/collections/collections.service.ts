@@ -1,6 +1,8 @@
 import {
   eligibleProductWhere,
   eligibleStoreCollectionWhere,
+  blocksStoreCollectionPublication,
+  storeCollectionPublicationProjection,
   isEligibleProduct,
   usableProductImage,
   isPublicStoreCollectionMembership,
@@ -46,6 +48,10 @@ import {
   readProductMemberships,
   synchronizePrimaryMemberships,
 } from './collection-membership-query';
+import {
+  assertStoreCollectionProductsPublished,
+  storeCollectionPublicationConflict,
+} from './store-collection-publication';
 import { privateCollectionCountsForOwners } from './collection-counts.util';
 import { retryDatabaseTransaction } from 'src/common/transaction-retry.util';
 import {
@@ -4605,8 +4611,14 @@ export class CollectionsService {
           },
         });
         if (existing) {
+          if (dto.action === 'publish' || (!dto.action && dto.shouldPublish !== false)) {
+            const projection = storeCollectionPublicationProjection(storeStatus, existing.products);
+            if (projection.hasUnpublishedProducts)
+              throw storeCollectionPublicationConflict(projection.hasProductsInReview);
+          }
           return {
             ...existing,
+            ...storeCollectionPublicationProjection(storeStatus, existing.products),
             owner: this.mapCollectionOwner(existing.owner),
           };
         }
@@ -4701,6 +4713,9 @@ export class CollectionsService {
 
     const updated = await this.prisma.$transaction(async (tx) => {
       await this.assertStoreCollectionUnchanged(tx, collectionId, collection, dto.draftVersion);
+      if (action === 'publish') {
+        await assertStoreCollectionProductsPublished(tx, collectionId);
+      }
       const now = new Date();
       const candidates = await tx.storeCollectionProduct.findMany({
         where: {
@@ -4887,9 +4902,18 @@ export class CollectionsService {
         async (tx) => {
           await this.lockMembershipCollection(tx, collectionId);
           await lockMembershipProducts(tx, productIds);
+          const currentCollection = await tx.storeCollection.findUnique({
+            where: { id: collectionId },
+            select: { status: true, deletedAt: true },
+          });
+          if (!currentCollection || currentCollection.deletedAt)
+            throw new GoneException('Collection has been deleted');
           const products = await tx.product.findMany({
             where: { id: { in: productIds }, deletedAt: null },
-            select: { id: true, brand: { select: { ownerId: true } } },
+            select: {
+              id: true, publicationStatus: true, isActive: true,
+              deletedAt: true, archivedAt: true, brand: { select: { ownerId: true } },
+            },
           });
 
           if (products.length !== productIds.length) {
@@ -4915,6 +4939,14 @@ export class CollectionsService {
           });
           const existingCount = membershipRange._count._all;
           const newIds = productIds.filter((id) => !existingSet.has(id));
+          if (currentCollection.status === CollectionStatus.PUBLISHED) {
+            const newlyLinked = products.filter((product) => !existingSet.has(product.id));
+            if (newlyLinked.some(blocksStoreCollectionPublication)) {
+              throw storeCollectionPublicationConflict(newlyLinked.some(
+                (product) => product.publicationStatus === CollectionStatus.IN_REVIEW,
+              ));
+            }
+          }
           if (existingCount + newIds.length > this.maxProductsPerCollection) {
             throw new BadRequestException(
               `Collections can contain maximum ${this.maxProductsPerCollection} products.`,
@@ -6039,7 +6071,8 @@ export class CollectionsService {
     const isOwner = !!(requesterId && collection.ownerId === requesterId);
     if (!isOwner) await this.removePrivateCommerceTags([collection]);
     const now = new Date();
-    const allowInactiveDraftProducts = isOwner && collection.status === 'DRAFT';
+    const publication = storeCollectionPublicationProjection(collection.status, collection.products);
+    const allowInactiveDraftProducts = isOwner && publication.status !== CollectionStatus.PUBLISHED;
     const products = (collection.products || []).filter((link: any) => {
       const p = link?.product;
       if (!p) return false;
@@ -6075,6 +6108,7 @@ export class CollectionsService {
 
     return {
       ...collection,
+      ...(isOwner ? publication : {}),
       entityType: 'COLLECTION',
       owner: this.mapCollectionOwner(collection.owner),
       domain: 'STORE' as const,
@@ -6788,6 +6822,7 @@ export class CollectionsService {
       }
 
       const links = Array.isArray(c.products) ? c.products : [];
+      const publication = storeCollectionPublicationProjection(c.status, links);
       const visibleLinks = links.filter((link: any) => {
         const product = link?.product;
         if (!product) return false;
@@ -6797,7 +6832,7 @@ export class CollectionsService {
             Boolean(usableProductImage(product))
           );
         if (product.deletedAt || product.archivedAt) return false;
-        return c.status === CollectionStatus.DRAFT || product.isActive;
+        return publication.status !== CollectionStatus.PUBLISHED || product.isActive;
       });
       const rawCandidates = Array.from(
         new Set(
@@ -6929,7 +6964,7 @@ export class CollectionsService {
             ...c,
             ...(!isOwnerRequester
               ? { _count: { products: visibleCount } }
-              : {}),
+              : storeCollectionPublicationProjection(c.status, c.products ?? [])),
             entityType: 'COLLECTION',
             domain: 'STORE',
             isAvailableInStore: true,
@@ -9121,6 +9156,11 @@ export class CollectionsService {
 
       const updated = await this.prisma.$transaction(async (tx) => {
         await this.assertStoreCollectionUnchanged(tx, collectionId, existing, body.draftVersion);
+        if (existing.status === CollectionStatus.PUBLISHED &&
+            existing.visibility !== CollectionVisibility.PUBLIC &&
+            body.visibility === CollectionVisibility.PUBLIC) {
+          await assertStoreCollectionProductsPublished(tx, collectionId);
+        }
         return tx.storeCollection.update({
           where: { id: collectionId },
           data,
