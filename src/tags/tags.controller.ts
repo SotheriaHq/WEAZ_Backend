@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   Patch,
   Post,
@@ -9,6 +10,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { TagsService } from './tags.service';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
@@ -56,6 +58,15 @@ export class TagsController {
       usageCount: p.count,
       status: p.status,
     }));
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @ApiBearerAuth()
+  @Get('approved-reuse')
+  @Header('Cache-Control', 'no-store')
+  async approvedReuse(@Query('names') names = '') {
+    return { items: await this.tags.approvedReusableTagNames(names) };
   }
 
   @UseGuards(OptionalJwtAuthGuard)
