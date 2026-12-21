@@ -126,7 +126,7 @@ function fixture() {
       update: one(collection),
       count: jest.fn().mockResolvedValue(1),
     },
-    storeCollection: { findFirst: one(collection) },
+    storeCollection: { findFirst: one(collection), findMany: many(collection) },
     collectionMedia: {
       aggregate: jest.fn().mockResolvedValue({ _sum: { threadsCount: 0 } }),
     },
@@ -165,7 +165,7 @@ function fixture() {
     jest.spyOn(service, guard).mockResolvedValue(true);
   }
   jest.spyOn(service, 'assertOwner').mockResolvedValue(undefined);
-  return { service, owner };
+  return { service, owner, collection };
 }
 
 const responses: Array<[string, (service: any) => Promise<any>]> = [
@@ -231,5 +231,42 @@ describe('collection responses carry only public profile fields', () => {
       id: 'owner-brand',
       ...PUBLIC_COLUMNS.Brand,
     });
+  });
+});
+
+describe('Store collection owner draft preview', () => {
+  it('shows an inactive linked draft product and cover to the owner only', async () => {
+    const { service, collection } = fixture();
+    const thumbnail = 'https://media.example/draft-cover.webp';
+    Object.assign(collection, {
+      status: 'DRAFT',
+      visibility: 'PRIVATE',
+      products: [
+        { id: 'link', productId: 'product', product: {
+          id: 'product', publicationStatus: 'DRAFT', isActive: false,
+          deletedAt: null, archivedAt: null, thumbnail, images: [],
+        } },
+        { id: 'archived-link', productId: 'archived', product: {
+          id: 'archived', publicationStatus: 'PUBLISHED', isActive: true,
+          deletedAt: null, archivedAt: new Date(), thumbnail, images: [],
+        } },
+      ],
+    });
+
+    const ownedList = await service.getUserStoreCollections('owner', 'owner');
+    expect(ownedList.items[0]).toMatchObject({
+      itemCount: 1,
+      coverImage: thumbnail,
+      products: [{ product: { id: 'product' } }],
+    });
+    const ownedDetail = await service.getStoreCollection('collection', 'owner');
+    expect(ownedDetail).toMatchObject({
+      coverImageUrl: thumbnail,
+      products: [{ product: { id: 'product' } }],
+    });
+    expect((await service.getUserStoreCollections('owner', 'visitor')).items).toEqual([]);
+    expect(service.prisma.storeCollection.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ status: 'PUBLISHED', visibility: 'PUBLIC' }),
+    }));
   });
 });
