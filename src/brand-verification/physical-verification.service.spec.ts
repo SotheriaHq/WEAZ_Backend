@@ -8,6 +8,7 @@ import {
   NotificationType,
   PhysicalVerificationBrandResponse,
   PhysicalVerificationStatus,
+  PhysicalVerificationProofKind,
 } from '@prisma/client';
 
 import {
@@ -40,6 +41,7 @@ describe('PhysicalVerificationService', () => {
         count: jest.fn(async () => MIN_PROOFS_FOR_DECISION),
         findFirst: jest.fn(),
         create: jest.fn(),
+        update: jest.fn(),
         deleteMany: jest.fn(),
       },
       brand: { update: jest.fn(), findUnique: jest.fn(async () => ({ verificationStatus: BrandVerificationStatus.PHYSICAL_PENDING, verificationAttemptNumber: 1 })) },
@@ -125,6 +127,62 @@ describe('PhysicalVerificationService', () => {
         physicalVerificationId: 'pv_1', fileKey: 'own/photo.jpg', uploadedById: 'agent_1',
         fileName: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 100, caption: 'Workspace',
       }) });
+    });
+
+    const replacement = {
+      replaceProofId: 'proof_1',
+      expectedFileKey: 'own/old.jpg',
+      fileKey: 'own/new.jpg',
+      kind: PhysicalVerificationProofKind.PACKAGING,
+    };
+
+    const setupReplacement = (storedKey = 'own/old.jpg', ready = true) => {
+      const fixture = buildService();
+      const { prisma } = fixture;
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue({
+        ...visit, brandId: 'brand_1', status: PhysicalVerificationStatus.VISIT_COMPLETED,
+      });
+      prisma.physicalVerificationProof.findFirst.mockResolvedValueOnce({
+        id: 'proof_1', fileKey: storedKey, kind: PhysicalVerificationProofKind.PACKAGING, caption: null,
+      });
+      prisma.$queryRaw.mockResolvedValueOnce([{ id: visit.id }]).mockResolvedValueOnce(ready
+        ? [{ originalName: 'new.jpg', mimeType: 'image/jpeg', size: 100, processingStatus: 'READY', originalDeletedAt: null }]
+        : []);
+      return fixture;
+    };
+
+    it('replaces the same evidence slot using stored file metadata and audits without file keys', async () => {
+      const { service, prisma } = setupReplacement();
+      await service.addProof('pv_1', 'agent_1', replacement);
+      expect(prisma.physicalVerificationProof.update).toHaveBeenCalledWith({
+        where: { id: 'proof_1' },
+        data: expect.objectContaining({ fileKey: replacement.fileKey, fileName: 'new.jpg', kind: replacement.kind }),
+      });
+      expect(prisma.physicalVerificationProof.create).not.toHaveBeenCalled();
+      expect(prisma.physicalVerificationProof.deleteMany).not.toHaveBeenCalled();
+      const audit = prisma.adminAuditLog.create.mock.calls[0][0];
+      expect(audit.data.newState).toEqual({ operation: 'EVIDENCE_REPLACED', proofId: 'proof_1', kind: replacement.kind });
+      expect(JSON.stringify(audit)).not.toContain('own/');
+    });
+
+    it('treats the same committed replacement receipt as a no-op on retry', async () => {
+      const { service, prisma } = setupReplacement(replacement.fileKey);
+      await service.addProof('pv_1', 'agent_1', replacement);
+      expect(prisma.physicalVerificationProof.update).not.toHaveBeenCalled();
+      expect(prisma.adminAuditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('leaves newer evidence untouched if a stale replacement is submitted', async () => {
+      const { service, prisma } = setupReplacement('own/newer.jpg');
+      await expect(service.addProof('pv_1', 'agent_1', replacement)).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.physicalVerificationProof.update).not.toHaveBeenCalled();
+    });
+
+    it('leaves existing evidence untouched when the new upload is unavailable', async () => {
+      const { service, prisma } = setupReplacement('own/old.jpg', false);
+      await expect(service.addProof('pv_1', 'agent_1', replacement)).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.physicalVerificationProof.update).not.toHaveBeenCalled();
+      expect(prisma.physicalVerificationProof.deleteMany).not.toHaveBeenCalled();
     });
 
     it('checks the locked visit assignment before touching any file', async () => {
