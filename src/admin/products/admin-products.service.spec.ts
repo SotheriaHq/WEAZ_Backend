@@ -77,7 +77,6 @@ describe('Admin Products publication boundaries', () => {
       where: { id: productId }, data: { isActive: true },
     }));
     expect(tx.adminAuditLog.create).toHaveBeenCalledTimes(1);
-    expect(response.isActive).toBe(true);
-    expect(response.publicationStatus).toBe(CollectionStatus.PUBLISHED);
+    expect(response).toEqual(expect.objectContaining({ isActive: true, publicationStatus: CollectionStatus.PUBLISHED }));
   });
 });
