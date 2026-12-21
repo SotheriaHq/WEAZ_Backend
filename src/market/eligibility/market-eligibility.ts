@@ -61,6 +61,7 @@ export interface ProductEligibilityRow {
     } | null;
   } | null;
   collections?: ReadonlyArray<{
+    collectionId?: string;
     collection?: {
       status?: string | null;
       visibility?: string | null;
@@ -220,6 +221,28 @@ export function eligibleStoreCollectionWhere(
       some: { product: eligibleProductWhere(now) },
     },
   };
+}
+
+export function isProductReadyForDraftCollection(
+  product: ProductEligibilityRow | null | undefined,
+  collectionId: string,
+  now = new Date(),
+) {
+  if (!product || !Array.isArray(product.collections)) return false;
+
+  const memberships = product.collections.map((membership) => {
+    const collection = membership.collection;
+    if (membership.collectionId !== collectionId ||
+        collection?.status !== CollectionStatus.DRAFT ||
+        collection.isAvailableInStore !== true ||
+        collection.deletedAt !== null) return membership;
+
+    return {
+      ...membership,
+      collection: { ...collection, status: CollectionStatus.PUBLISHED },
+    };
+  });
+  return isEligibleProduct({ ...product, collections: memberships }, now);
 }
 
 export function eligibleBrandWhere(): Prisma.BrandWhereInput {

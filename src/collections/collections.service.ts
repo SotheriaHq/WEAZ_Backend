@@ -4,6 +4,7 @@ import {
   blocksStoreCollectionPublication,
   storeCollectionPublicationProjection,
   isEligibleProduct,
+  isProductReadyForDraftCollection,
   usableProductImage,
   isPublicStoreCollectionMembership,
   PRODUCT_ELIGIBILITY_FIELDS,
@@ -6972,7 +6973,9 @@ export class CollectionsService {
                   ).length,
                   catalogEligibleProductCount: (c.products ?? []).filter(
                     (link: any) =>
-                      isEligibleProduct(link?.product, now) &&
+                      (c.status === CollectionStatus.DRAFT
+                        ? isProductReadyForDraftCollection(link?.product, c.id, now)
+                        : isEligibleProduct(link?.product, now)) &&
                       Boolean(usableProductImage(link.product)),
                   ).length,
                 }),
