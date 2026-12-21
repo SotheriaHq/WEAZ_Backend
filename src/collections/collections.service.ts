@@ -6964,7 +6964,18 @@ export class CollectionsService {
             ...c,
             ...(!isOwnerRequester
               ? { _count: { products: visibleCount } }
-              : storeCollectionPublicationProjection(c.status, c.products ?? [])),
+              : {
+                  ...storeCollectionPublicationProjection(c.status, c.products ?? []),
+                  linkedProductCount: (c.products ?? []).filter(
+                    (link: any) =>
+                      link?.product && !link.product.deletedAt && !link.product.archivedAt,
+                  ).length,
+                  catalogEligibleProductCount: (c.products ?? []).filter(
+                    (link: any) =>
+                      isEligibleProduct(link?.product, now) &&
+                      Boolean(usableProductImage(link.product)),
+                  ).length,
+                }),
             entityType: 'COLLECTION',
             domain: 'STORE',
             isAvailableInStore: true,
