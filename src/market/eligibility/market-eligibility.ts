@@ -151,11 +151,11 @@ export function eligibleProductWhere(
 }
 
 export const STORE_COLLECTION_BLOCKING_PRODUCT_WHERE = {
+  deletedAt: null,
   OR: [
     { publicationStatus: { not: CollectionStatus.PUBLISHED } },
     { isActive: false },
     { archivedAt: { not: null } },
-    { deletedAt: { not: null } },
   ],
 } satisfies Prisma.ProductWhereInput;
 
@@ -172,8 +172,7 @@ export function blocksStoreCollectionPublication(
   return (
     product?.publicationStatus !== CollectionStatus.PUBLISHED ||
     product.isActive !== true ||
-    product.archivedAt !== null ||
-    product.deletedAt !== null
+    product.archivedAt !== null
   );
 }
 
@@ -181,10 +180,11 @@ export function storeCollectionPublicationProjection(
   storedStatus: CollectionStatus,
   links: ReadonlyArray<{ product?: StoreCollectionPublicationProduct | null }>,
 ) {
-  const hasProductsInReview = links.some(
+  const members = links.filter(({ product }) => !product?.deletedAt);
+  const hasProductsInReview = members.some(
     ({ product }) => product?.publicationStatus === CollectionStatus.IN_REVIEW,
   );
-  const hasUnpublishedProducts = links.some(({ product }) =>
+  const hasUnpublishedProducts = members.some(({ product }) =>
     blocksStoreCollectionPublication(product),
   );
   const normalLifecycle = storedStatus === CollectionStatus.DRAFT ||
@@ -192,7 +192,8 @@ export function storeCollectionPublicationProjection(
     storedStatus === CollectionStatus.IN_REVIEW;
   const publicationBlockedReason = hasProductsInReview
     ? 'PRODUCTS_IN_REVIEW'
-    : hasUnpublishedProducts ? 'PRODUCTS_NOT_PUBLISHED' : null;
+    : hasUnpublishedProducts ? 'PRODUCTS_NOT_PUBLISHED'
+      : members.length === 0 ? 'NO_PRODUCTS' : null;
 
   return {
     status: normalLifecycle && publicationBlockedReason
