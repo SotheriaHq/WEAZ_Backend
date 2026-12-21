@@ -60,6 +60,31 @@ describe('AdminCollectionsService', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
+  it('rejects admin republish when any current member is still in review', async () => {
+    const prisma = buildPrisma();
+    prisma.storeCollection.findUnique.mockResolvedValue({
+      id: 'col-1', title: 'Summer Drop', ownerId: 'owner-1',
+      status: 'ARCHIVED', isSystemGenerated: false,
+    });
+    const update = jest.fn();
+    prisma.$transaction.mockImplementation(async (fn: any) => fn({
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      storeCollectionProduct: {
+        findMany: jest.fn()
+          .mockResolvedValueOnce([{ productId: 'member-1' }])
+          .mockResolvedValueOnce([{ product: { publicationStatus: 'IN_REVIEW' } }]),
+      },
+      storeCollection: { update },
+    }));
+    const service = new AdminCollectionsService(prisma);
+    await expect(service.moderate(
+      'col-1', { action: 'REPUBLISH' }, 'admin-1', { socket: {}, headers: {} } as any,
+    )).rejects.toMatchObject({
+      response: { code: 'STORE_COLLECTION_PRODUCTS_NOT_PUBLISHED', hasProductsInReview: true },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('moderate() still moderates real collections', async () => {
     const prisma = buildPrisma();
     prisma.storeCollection.findUnique.mockResolvedValue({

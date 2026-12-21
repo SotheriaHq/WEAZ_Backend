@@ -150,6 +150,62 @@ export function eligibleProductWhere(
   };
 }
 
+export const STORE_COLLECTION_BLOCKING_PRODUCT_WHERE = {
+  deletedAt: null,
+  OR: [
+    { publicationStatus: { not: CollectionStatus.PUBLISHED } },
+    { isActive: false },
+    { archivedAt: { not: null } },
+  ],
+} satisfies Prisma.ProductWhereInput;
+
+export type StoreCollectionPublicationProduct = {
+  publicationStatus?: string | null;
+  isActive?: boolean | null;
+  archivedAt?: Date | null;
+  deletedAt?: Date | null;
+};
+
+export function blocksStoreCollectionPublication(
+  product: StoreCollectionPublicationProduct | null | undefined,
+) {
+  return (
+    product?.publicationStatus !== CollectionStatus.PUBLISHED ||
+    product.isActive !== true ||
+    product.archivedAt !== null
+  );
+}
+
+export function storeCollectionPublicationProjection(
+  storedStatus: CollectionStatus,
+  links: ReadonlyArray<{ product?: StoreCollectionPublicationProduct | null }>,
+) {
+  const members = links.filter(({ product }) => !product?.deletedAt);
+  const hasProductsInReview = members.some(
+    ({ product }) => product?.publicationStatus === CollectionStatus.IN_REVIEW,
+  );
+  const hasUnpublishedProducts = members.some(({ product }) =>
+    blocksStoreCollectionPublication(product),
+  );
+  const normalLifecycle = storedStatus === CollectionStatus.DRAFT ||
+    storedStatus === CollectionStatus.PUBLISHED ||
+    storedStatus === CollectionStatus.IN_REVIEW;
+  const publicationBlockedReason = hasProductsInReview
+    ? 'PRODUCTS_IN_REVIEW'
+    : hasUnpublishedProducts ? 'PRODUCTS_NOT_PUBLISHED'
+      : members.length === 0 ? 'NO_PRODUCTS' : null;
+
+  return {
+    status: normalLifecycle && publicationBlockedReason
+      ? hasProductsInReview ? CollectionStatus.IN_REVIEW : CollectionStatus.DRAFT
+      : storedStatus,
+    storedStatus,
+    hasProductsInReview,
+    hasUnpublishedProducts,
+    publicationBlockedReason,
+  };
+}
+
 export function eligibleStoreCollectionWhere(
   now = new Date(),
 ): Prisma.StoreCollectionWhereInput {
@@ -159,7 +215,10 @@ export function eligibleStoreCollectionWhere(
     isAvailableInStore: true,
     deletedAt: null,
     owner: { ...ownerInGoodStandingWhere(), brand: { isStoreOpen: true } },
-    products: { some: { product: eligibleProductWhere(now) } },
+    products: {
+      none: { product: STORE_COLLECTION_BLOCKING_PRODUCT_WHERE },
+      some: { product: eligibleProductWhere(now) },
+    },
   };
 }
 

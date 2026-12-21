@@ -1,3 +1,4 @@
+import { storeCollectionPublicationConflict } from 'src/collections/store-collection-publication';
 import { productStockVersion, lockProductInventory, replaceProductVariants } from './product-stock-concurrency';
 import {
   destinationConfirmationKey,
@@ -1930,6 +1931,22 @@ export class StoreService {
     return createdDefault.id;
   }
 
+  private async assertNonpublicProductCanJoinCollection(
+    tx: Prisma.TransactionClient,
+    collectionId: string,
+    productStatus: CollectionStatus,
+    productIsActive: boolean,
+  ) {
+    if (productStatus === CollectionStatus.PUBLISHED && productIsActive) return;
+    const collection = await tx.storeCollection.findUnique({
+      where: { id: collectionId },
+      select: { status: true, isSystemGenerated: true, deletedAt: true },
+    });
+    if (!collection || collection.deletedAt) throw new NotFoundException('Collection not found');
+    if (!collection.isSystemGenerated && collection.status === CollectionStatus.PUBLISHED)
+      throw storeCollectionPublicationConflict(productStatus === CollectionStatus.IN_REVIEW);
+  }
+
   private async assertCollectionCapacity(
     tx: Prisma.TransactionClient,
     collectionId: string,
@@ -2592,6 +2609,11 @@ export class StoreService {
           }
 
           if (!checkpoint) await this.lockCollectionForUpdate(tx, collectionId);
+          if (requestedCollectionId) {
+            await this.assertNonpublicProductCanJoinCollection(
+              tx, collectionId, publicationDecision.publicationStatus, createIsActive,
+            );
+          }
           if (nextIsActive) {
             await this.assertCollectionCapacity(tx, collectionId);
           }
@@ -3341,6 +3363,11 @@ export class StoreService {
           }
 
           if (!hasLink) {
+            if (resolvedCollectionId) {
+              await this.assertNonpublicProductCanJoinCollection(
+                tx, finalCollectionId, nextPublicationStatus, nextActiveState,
+              );
+            }
             if (existingLinks.length >= 3) {
               throw new ConflictException({
                 code: 'COLLECTION_MAX_MEMBERSHIP',

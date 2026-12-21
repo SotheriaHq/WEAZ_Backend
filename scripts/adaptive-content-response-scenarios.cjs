@@ -70,8 +70,21 @@ module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
   try {
     await app.listen(0, '127.0.0.1');
     const base = `http://127.0.0.1:${app.getHttpServer().address().port}/fixture-content`;
+    const brand = await prisma.brand.update({
+      where: { id: owner.brandId }, data: { isStoreOpen: true },
+    });
     const store = await prisma.storeCollection.create({ data: { id: randomUUID(), ownerId: owner.actor.id,
-      status: 'PUBLISHED', visibility: 'PUBLIC' } });
+      status: 'PUBLISHED', visibility: 'PUBLIC', isAvailableInStore: true } });
+    const eligibleMember = await prisma.product.create({ data: { id: randomUUID(), brandId: brand.id,
+      name: 'Eligible member', price: 100, isActive: true, publicationStatus: 'PUBLISHED',
+      totalStock: 3, images: ['https://example.test/product.webp'] } });
+    const reviewMember = await prisma.product.create({ data: { id: randomUUID(), brandId: brand.id,
+      name: 'Initially eligible member', price: 100, isActive: true, publicationStatus: 'PUBLISHED',
+      totalStock: 3, images: ['https://example.test/review.webp'] } });
+    for (const product of [eligibleMember, reviewMember]) {
+      await prisma.storeCollectionProduct.create({ data: { id: randomUUID(),
+        collectionId: store.id, productId: product.id } });
+    }
     const get = (route, token) => fetch(`${base}/${route}/${route === 'store' ? store.id : collection.id}`, {
       method: route === 'batch' || route === 'publicBatch' ? 'POST' : 'GET',
       headers: token ? { authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(15_000) });
@@ -130,6 +143,15 @@ module.exports = async ({ prisma, makeUser, tokenService, access, record }) => {
     assert.equal(hidden.status, 403); assert(!(await hidden.text()).includes('privateFixture'));
     record('anonymous public content stays available, but changing its visibility before emission withholds the response');
     assert.equal((await get('store')).status, 200);
+    const reviewStarted = await duringRead('store', null, () => prisma.product.update({
+      where: { id: reviewMember.id }, data: { publicationStatus: 'IN_REVIEW', isActive: false },
+    }));
+    assert.equal(reviewStarted.status, 403); assert(!(await reviewStarted.text()).includes('privateFixture'));
+    assert.equal((await get('store')).status, 403);
+    assert.equal((await get('store', owner.tokens.accessToken)).status, 200);
+    await prisma.product.update({ where: { id: reviewMember.id },
+      data: { publicationStatus: 'PUBLISHED', isActive: true } });
+    record('public store collection response is withheld when a linked product enters review before delivery');
     const hiddenStore = await duringRead('store', null,
       () => prisma.storeCollection.update({ where: { id: store.id }, data: { visibility: 'PRIVATE' } }));
     assert.equal(hiddenStore.status, 403); assert(!(await hiddenStore.text()).includes('privateFixture'));

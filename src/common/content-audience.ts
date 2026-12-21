@@ -2,6 +2,7 @@ import type { PrismaService } from 'src/prisma/prisma.service';
 import { rememberReadResource } from 'src/auth/access/read-resource-context';
 import { approvedPrivateCollectionOwners } from './private-collection-owners';
 import {
+  eligibleStoreCollectionWhere,
   isEligibleProduct,
   usableProductImage,
   PRODUCT_ELIGIBILITY_FIELDS,
@@ -114,7 +115,13 @@ export async function canViewStoreContent(
 ): Promise<boolean> {
   if (!resourceUuid.test(id)) return false;
   const collection = await prisma.storeCollection.findUnique({
-    where: { id },
+    where: {
+      id,
+      OR: [
+        ...(viewer ? [{ ownerId: viewer, deletedAt: null }] : []),
+        eligibleStoreCollectionWhere(),
+      ],
+    },
     select: { ownerId: true, status: true, visibility: true, deletedAt: true },
   });
   const allowed = Boolean(
