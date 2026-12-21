@@ -1,6 +1,8 @@
 import { CollectionStatus } from '@prisma/client';
 import {
   eligibleStoreCollectionWhere,
+  isEligibleProduct,
+  isProductReadyForDraftCollection,
   storeCollectionPublicationProjection,
 } from '../market/eligibility/market-eligibility';
 import { CollectionsService } from './collections.service';
@@ -202,6 +204,58 @@ describe('public Store Collection eligibility', () => {
       catalogEligibleProductCount: 3,
     });
     expect(result.items[0].products).toHaveLength(5);
+  });
+
+  it('counts both existing and inline-ready products in the owner draft without public promotion', async () => {
+    const { collection, service } = fixture();
+    collection.status = 'DRAFT';
+    collection.visibility = 'PRIVATE';
+    const ownDraft = {
+      collectionId: collection.id,
+      collection: { status: 'DRAFT', isAvailableInStore: true, deletedAt: null },
+    };
+    const existingMembership = {
+      collectionId: 'another-collection',
+      collection: { status: 'PUBLISHED', isAvailableInStore: true, deletedAt: null },
+    };
+    collection.products = [
+      ...Array.from({ length: 2 }, (_, index) => ({
+        product: { ...product(), id: `existing-${index}`, collections: [ownDraft, existingMembership] },
+      })),
+      ...Array.from({ length: 2 }, (_, index) => ({
+        product: { ...product(), id: `inline-${index}`, collections: [ownDraft] },
+      })),
+    ];
+    const result = await service.getUserStoreCollections('owner', 'owner');
+    expect(result.items[0]).toMatchObject({
+      status: 'DRAFT', linkedProductCount: 4, catalogEligibleProductCount: 4,
+    });
+    expect(isEligibleProduct(collection.products[2].product)).toBe(false);
+    expect(isEligibleProduct(collection.products[0].product)).toBe(true);
+  });
+
+  it('does not relax any other catalog readiness checks or an unrelated draft membership', () => {
+    const membership = {
+      collectionId: 'draft-collection',
+      collection: { status: 'DRAFT', isAvailableInStore: true, deletedAt: null },
+    };
+    const ready = { ...product(), collections: [membership] };
+    expect(isProductReadyForDraftCollection(ready, 'other-draft')).toBe(false);
+    expect(isProductReadyForDraftCollection(ready, 'draft-collection')).toBe(true);
+    for (const unavailable of [
+      { ...ready, isActive: false },
+      { ...ready, deletedAt: new Date() },
+      { ...ready, archivedAt: new Date() },
+      { ...ready, publicationStatus: 'IN_REVIEW' },
+      { ...ready, totalStock: 0 },
+      { ...ready, price: 0 },
+      { ...ready, publishAt: new Date(Date.now() + 60_000) },
+      { ...ready, brand: { ...ready.brand, isStoreOpen: false } },
+      { ...ready, images: [] },
+      { ...ready, collections: [{ ...membership, collection: { ...membership.collection, isAvailableInStore: false } }] },
+    ]) {
+      expect(isProductReadyForDraftCollection(unavailable, 'draft-collection')).toBe(false);
+    }
   });
 
   it('nonowner profile lists cannot leak draft product preview media', async () => {
