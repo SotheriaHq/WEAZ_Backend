@@ -3,6 +3,7 @@ import type { PrismaService } from 'src/prisma/prisma.service';
 import type { ReadResource, FileReadResource } from 'src/auth/access/read-resource-context';
 import { assertCurrentFileReads } from './file-read-response-access';
 import { resourceUuid } from './content-audience';
+import { eligibleStoreCollectionWhere } from 'src/market/eligibility/market-eligibility';
 import { approvedPrivateCollectionOwners } from './private-collection-owners';
 
 const chunkSize = 100;
@@ -55,10 +56,21 @@ export async function assertCurrentReadContent(prisma: PrismaService, resources:
         const rows = await prisma.storeCollection.findMany({ where: { id: { in: ids } },
           select: { id: true, ownerId: true, status: true, visibility: true, deletedAt: true } });
         const found = new Map(rows.map(row => [row.id, row]));
+        const publicIds = new Set<string>();
         for (const item of selected) {
           const row = found.get(item.id);
-          if (!row || (row.deletedAt && !(item.type !== 'FILE' && item.allowDeletedByOwner && row.ownerId === item.viewer)) || (row.ownerId !== item.viewer &&
-            (row.status !== 'PUBLISHED' || row.visibility !== 'PUBLIC'))) denied();
+          if (!row || (row.deletedAt && !(item.type !== 'FILE' && item.allowDeletedByOwner && row.ownerId === item.viewer))) {
+            denied();
+            continue;
+          }
+          if (row.ownerId !== item.viewer) publicIds.add(item.id);
+        }
+        if (publicIds.size) {
+          const visible = await prisma.storeCollection.findMany({
+            where: { id: { in: [...publicIds] }, ...eligibleStoreCollectionWhere() },
+            select: { id: true },
+          });
+          if (visible.length !== publicIds.size) denied();
         }
       } else if (type === 'COLLECTION' || type === 'DESIGN') {
         const rows = await prisma.collection.findMany({ where: { id: { in: ids } },
