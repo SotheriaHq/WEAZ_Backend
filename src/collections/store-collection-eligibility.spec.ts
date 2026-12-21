@@ -173,11 +173,32 @@ describe('public Store Collection eligibility', () => {
     expect(JSON.stringify(result)).not.toContain('Private piece');
   });
 
+  it('counts five linked products and three catalog-eligible products for the owner', async () => {
+    const { collection, service } = fixture();
+    collection.visibility = 'PRIVATE';
+    collection.products = [
+      { product: { ...product(), id: 'public-1' } },
+      { product: { ...product(), id: 'public-2' } },
+      { product: { ...product(), id: 'public-3' } },
+      { product: { ...product('DRAFT'), id: 'draft-1', isActive: false } },
+      { product: { ...product('DRAFT'), id: 'draft-2', isActive: false } },
+    ];
+    const result = await service.getUserStoreCollections('owner', 'owner');
+    expect(result.items[0]).toMatchObject({
+      visibility: 'PRIVATE',
+      linkedProductCount: 5,
+      catalogEligibleProductCount: 3,
+    });
+    expect(result.items[0].products).toHaveLength(3);
+  });
+
   it('nonowner profile lists cannot leak draft product preview media', async () => {
     const { service } = fixture();
     const result = await service.getUserStoreCollections('owner', 'shopper');
     expect(result.items[0].itemCount).toBe(1);
     expect(result.items[0]._count.products).toBe(1);
+    expect(result.items[0]).not.toHaveProperty('linkedProductCount');
+    expect(result.items[0]).not.toHaveProperty('catalogEligibleProductCount');
     expect(JSON.stringify(result)).not.toContain('DRAFT.webp');
   });
 });
