@@ -822,3 +822,46 @@ describe('published product media', () => {
     expect(write).not.toHaveBeenCalled();
   });
 });
+
+
+describe('Product update collection admission', () => {
+  const build = (count: number, systemGenerated = false) => {
+    const tx = {
+      storeCollection: {
+        findUnique: jest.fn().mockResolvedValue({ isSystemGenerated: systemGenerated, deletedAt: null }),
+      },
+      storeCollectionProduct: { count: jest.fn().mockResolvedValue(count) },
+    };
+    const service = Object.assign(Object.create(StoreService.prototype), {
+      maxProductsPerCollection: 5,
+    });
+    return { tx, admit: (hasLink: boolean) =>
+      service.assertNewCollectionMembershipCapacity(tx, 'collection-id', hasLink) };
+  };
+
+  it.each([5, 8])('does not recheck an existing membership with %i links on review resubmission', async (count) => {
+    const { tx, admit } = build(count);
+    await expect(admit(true)).resolves.toBeUndefined();
+    expect(tx.storeCollection.findUnique).not.toHaveBeenCalled();
+    expect(tx.storeCollectionProduct.count).not.toHaveBeenCalled();
+  });
+
+  it('exempts the hidden standalone bucket when a link really is new', async () => {
+    const { tx, admit } = build(12, true);
+    await expect(admit(false)).resolves.toBeUndefined();
+    expect(tx.storeCollectionProduct.count).not.toHaveBeenCalled();
+  });
+
+  it('blocks a sixth current member moving or being added to a real collection', async () => {
+    const { tx, admit } = build(5);
+    await expect(admit(false)).rejects.toThrow('Collections can contain maximum 5 products.');
+    expect(tx.storeCollectionProduct.count).toHaveBeenCalledWith({
+      where: { collectionId: 'collection-id', product: { deletedAt: null } },
+    });
+  });
+
+  it('allows a genuine add below capacity', async () => {
+    const { admit } = build(4);
+    await expect(admit(false)).resolves.toBeUndefined();
+  });
+});

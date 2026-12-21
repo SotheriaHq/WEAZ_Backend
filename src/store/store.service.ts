@@ -1973,6 +1973,29 @@ export class StoreService {
     }
   }
 
+  private async assertNewCollectionMembershipCapacity(
+    tx: Prisma.TransactionClient,
+    collectionId: string,
+    hasLink: boolean,
+  ) {
+    if (hasLink) return;
+    const collection = await tx.storeCollection.findUnique({
+      where: { id: collectionId },
+      select: { isSystemGenerated: true, deletedAt: true },
+    });
+    if (!collection || collection.deletedAt) throw new NotFoundException('Collection not found');
+    if (collection.isSystemGenerated) return;
+
+    const count = await tx.storeCollectionProduct.count({
+      where: { collectionId, product: { deletedAt: null } },
+    });
+    if (count >= this.maxProductsPerCollection) {
+      throw new BadRequestException(
+        `Collections can contain maximum ${this.maxProductsPerCollection} products.`,
+      );
+    }
+  }
+
   private canonicalStoreName(user: unknown, brand?: { name: string } | null) {
     return (brand?.name || '').trim();
   }
@@ -3352,15 +3375,7 @@ export class StoreService {
           const hasLink = existingLinks.some(
             (l) => l.collectionId === finalCollectionId,
           );
-          const shouldCheckCollectionCapacity =
-            finalIsActive &&
-            (!hasLink ||
-              !product.isActive ||
-              finalCollectionId !== product.collectionId);
-
-          if (shouldCheckCollectionCapacity) {
-            await this.assertCollectionCapacity(tx, finalCollectionId);
-          }
+          await this.assertNewCollectionMembershipCapacity(tx, finalCollectionId, hasLink);
 
           if (!hasLink) {
             if (resolvedCollectionId) {
