@@ -617,6 +617,10 @@ export class TagsService {
       }));
   }
 
+  approvedReusableTagNames(input: string) {
+    return this.tagIndex.approvedReusableTagNames(input);
+  }
+
   async searchTags(
     query: string,
     limit = 10,
