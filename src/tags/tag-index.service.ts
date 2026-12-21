@@ -65,6 +65,28 @@ export class TagIndexService {
     return sanitizeTags(safe, maxCount);
   }
 
+  async approvedReusableTagNames(input: string): Promise<string[]> {
+    if (typeof input !== 'string' || input.length > 4000) {
+      throw new BadRequestException('Provide up to 100 tag names.');
+    }
+    const raw = input.split(',');
+    if (raw.length > 100) throw new BadRequestException('Provide up to 100 tag names.');
+    const names = this.normalizeTagList(raw, 100);
+    if (!names.length) return [];
+
+    const approved = await this.prisma.tag.findMany({
+      where: {
+        normalizedName: { in: names },
+        status: TagStatus.APPROVED,
+        isBanned: false,
+        aliasOfTagId: null,
+      },
+      select: { normalizedName: true },
+    });
+    const approvedNames = new Set(approved.map(({ normalizedName }) => normalizedName));
+    return names.filter((name) => approvedNames.has(name));
+  }
+
   async registerPendingCreatorTags(
     tags: Array<string | null | undefined>,
     actorId: string,
