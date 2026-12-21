@@ -1,3 +1,8 @@
+import { CollectionStatus } from '@prisma/client';
+import {
+  eligibleStoreCollectionWhere,
+  storeCollectionPublicationProjection,
+} from '../market/eligibility/market-eligibility';
 import { CollectionsService } from './collections.service';
 
 const OWNER_IN_GOOD_STANDING = {
@@ -203,7 +208,13 @@ describe('store collection publication owns only collection state', () => {
         findUnique: jest.fn().mockResolvedValue({ ...existing, status }),
         update,
       },
-      storeCollectionProduct: { findMany: jest.fn().mockResolvedValue([row]) },
+      storeCollectionProduct: {
+        findMany: jest.fn().mockImplementation(({ where, select }) => {
+          if (select.productId) return Promise.resolve([{ productId: 'ready-product' }]);
+          if (where.product?.OR) return Promise.resolve([]);
+          return Promise.resolve([row]);
+        }),
+      },
       entityFilter: { findMany: jest.fn().mockResolvedValue([{ filterValueId: 'filter' }]) },
       product: { updateMany: jest.fn() },
     };
@@ -253,9 +264,29 @@ describe('store collection publication owns only collection state', () => {
 
   it('refuses to publish above the existing published product capacity', async () => {
     const { tx, row, publish } = publishFixture();
-    tx.storeCollectionProduct.findMany.mockResolvedValue(Array.from({ length: 6 }, () => row));
+    tx.storeCollectionProduct.findMany.mockImplementation(({ where, select }) => {
+      if (select.productId || where.product?.OR) return Promise.resolve([]);
+      return Promise.resolve(Array.from({ length: 6 }, () => row));
+    });
     await expect(publish()).rejects.toThrow('maximum 5 published products');
     expect(tx.storeCollection.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects three eligible products plus two unpublished children without a state write', async () => {
+    const { tx, row, publish } = publishFixture();
+    tx.storeCollectionProduct.findMany.mockImplementation(({ where, select }) => {
+      if (select.productId) return Promise.resolve(Array.from({ length: 5 }, (_, i) => ({ productId: String(i) })));
+      if (where.product?.OR) return Promise.resolve([
+        { product: { publicationStatus: 'DRAFT' } },
+        { product: { publicationStatus: 'IN_REVIEW' } },
+      ]);
+      return Promise.resolve([row, row, row]);
+    });
+    await expect(publish()).rejects.toMatchObject({
+      response: { code: 'STORE_COLLECTION_PRODUCTS_NOT_PUBLISHED', hasProductsInReview: true },
+    });
+    expect(tx.storeCollection.update).not.toHaveBeenCalled();
+    expect(tx.product.updateMany).not.toHaveBeenCalled();
   });
 
   it('rejects a stale publication snapshot before reading or writing members', async () => {
@@ -286,5 +317,51 @@ describe('store collection draft limit', () => {
       where: { ownerId: 'owner', status: 'DRAFT', deletedAt: null },
     });
     expect(tx.storeCollection.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('effective Store collection publication', () => {
+  const published = () => ({ product: product() });
+  const status = (value: string) => ({ product: product(value) });
+
+  it('keeps explicit drafts private and gives child review precedence', () => {
+    const threePublished = [published(), published(), published()];
+    expect(storeCollectionPublicationProjection(CollectionStatus.PUBLISHED, [
+      ...threePublished, status('DRAFT'), status('DRAFT'),
+    ])).toMatchObject({ status: 'DRAFT', storedStatus: 'PUBLISHED' });
+    expect(storeCollectionPublicationProjection(CollectionStatus.PUBLISHED, [
+      ...threePublished, status('DRAFT'), status('IN_REVIEW'),
+    ])).toMatchObject({ status: 'IN_REVIEW', publicationBlockedReason: 'PRODUCTS_IN_REVIEW' });
+    expect(storeCollectionPublicationProjection(CollectionStatus.DRAFT, threePublished).status).toBe('DRAFT');
+    expect(storeCollectionPublicationProjection(CollectionStatus.PUBLISHED, threePublished).status).toBe('PUBLISHED');
+  });
+
+  it('handles removed links, soft deletion, returned/archived products and stock separately', () => {
+    const soldOut = { product: { ...product(), totalStock: 0 } };
+    const deleted = { product: { ...product('DRAFT'), deletedAt: new Date() } };
+    const archived = { product: { ...product(), archivedAt: new Date() } };
+    expect(storeCollectionPublicationProjection(CollectionStatus.PUBLISHED, [published(), soldOut, deleted]).status).toBe('PUBLISHED');
+    expect(storeCollectionPublicationProjection(CollectionStatus.PUBLISHED, [deleted])).toMatchObject({
+      status: 'DRAFT', publicationBlockedReason: 'NO_PRODUCTS',
+    });
+    for (const blocker of [archived, status('CHANGES_REQUESTED'), status('REJECTED'), { product: { ...product(), isActive: false } }]) {
+      expect(storeCollectionPublicationProjection(CollectionStatus.PUBLISHED, [published(), blocker]).status).toBe('DRAFT');
+    }
+    expect(storeCollectionPublicationProjection(CollectionStatus.ARCHIVED, [status('IN_REVIEW')]).status).toBe('ARCHIVED');
+  });
+
+  it('requires public collections to have an eligible child and no current unpublished children', () => {
+    expect(eligibleStoreCollectionWhere()).toMatchObject({
+      status: 'PUBLISHED',
+      visibility: 'PUBLIC',
+      products: {
+        none: { product: { deletedAt: null, OR: expect.arrayContaining([
+          { publicationStatus: { not: 'PUBLISHED' } },
+          { isActive: false },
+          { archivedAt: { not: null } },
+        ]) } },
+        some: { product: { publicationStatus: 'PUBLISHED' } },
+      },
+    });
   });
 });
