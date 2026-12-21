@@ -292,6 +292,7 @@ export class PhysicalVerificationService {
           ? 'VERIFIED' : 'REUPLOAD_REQUIRED',
       })),
       proofEvidence: open ? {
+        supportsReplacement: true,
         required: MIN_PROOFS_FOR_DECISION,
         verified: verified.size,
         requiresReupload: row.proofs.some(({ fileKey }) => !verified.has(fileKey)),
