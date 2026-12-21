@@ -1,8 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from 'src/prisma/prisma.service';
-import { AdminAuditAction, NotificationType } from '@prisma/client';
+import { AdminAuditAction, CollectionStatus, NotificationType } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
+import { lockContentReviewTarget } from '../../content-integrity/content-review-lock';
 import { NotificationsService } from 'src/notifications/notifications.service';
 import {
   emptyAdminCatalogFilterMetadata,
@@ -26,6 +27,7 @@ export class AdminProductsService {
     const take = Math.min(params.limit ?? 50, 100);
     const where: Record<string, unknown> = {
       deletedAt: null,
+      publicationStatus: { not: CollectionStatus.DRAFT },
     };
 
     if (params.search) {
@@ -49,6 +51,8 @@ export class AdminProductsService {
         tags: true,
         brandId: true,
         isActive: true,
+        publicationStatus: true,
+        archivedAt: true,
         isFeatured: true,
         price: true,
         salePrice: true,
@@ -129,21 +133,6 @@ export class AdminProductsService {
     actorId: string,
     req: Request,
   ) {
-    const existing = await this.prisma.product.findUnique({
-      where: { id: productId },
-      select: {
-        id: true,
-        name: true,
-        isActive: true,
-        brand: {
-          select: {
-            ownerId: true,
-          },
-        },
-      },
-    });
-    if (!existing) throw new NotFoundException('Product not found');
-
     const action =
       dto.action ??
       (dto.isActive === false
@@ -157,7 +146,32 @@ export class AdminProductsService {
     if (!action && dto.isActive !== undefined)
       updateData.isActive = dto.isActive;
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const { existing, updated } = await this.prisma.$transaction(async (tx) => {
+      if (action === 'REPUBLISH') {
+        await lockContentReviewTarget(tx, { productId });
+      }
+      const existing = await tx.product.findUnique({
+        where: { id: productId },
+        select: {
+          id: true,
+          name: true,
+          isActive: true,
+          publicationStatus: true,
+          deletedAt: true,
+          archivedAt: true,
+          brand: { select: { ownerId: true } },
+        },
+      });
+      if (!existing) throw new NotFoundException('Product not found');
+      if (
+        action === 'REPUBLISH' &&
+        (existing.publicationStatus !== CollectionStatus.PUBLISHED ||
+          existing.isActive ||
+          existing.deletedAt ||
+          existing.archivedAt)
+      ) {
+        throw new ConflictException('Only an inactive, published product can be republished.');
+      }
       if (action === 'HARD_DELETE') {
         const deleted = await tx.product.delete({
           where: { id: productId },
@@ -190,9 +204,8 @@ export class AdminProductsService {
         });
 
         return {
-          ...deleted,
-          isActive: false,
-          updatedAt: new Date(),
+          existing,
+          updated: { ...deleted, isActive: false, updatedAt: new Date() },
         };
       }
 
@@ -203,6 +216,7 @@ export class AdminProductsService {
           id: true,
           name: true,
           isActive: true,
+          publicationStatus: true,
           updatedAt: true,
         },
       });
@@ -230,7 +244,7 @@ export class AdminProductsService {
         },
       });
 
-      return product;
+      return { existing, updated: product };
     });
 
     if (
