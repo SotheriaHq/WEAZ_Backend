@@ -3,6 +3,7 @@ import {
   Get,
   Patch,
   Param,
+  ParseUUIDPipe,
   Body,
   Query,
   UseGuards,
@@ -51,7 +52,7 @@ export class AdminProductsController {
   @Patch(':id/moderate')
   @RequirePermissions(ADMIN_PERMISSIONS.PRODUCTS_MODERATE)
   moderate(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ProductModerationDto,
     @Req() req: Request,
   ) {
