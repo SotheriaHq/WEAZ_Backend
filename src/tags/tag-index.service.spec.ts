@@ -143,3 +143,31 @@ describe('public hashtag alias visibility', () => {
     },
   );
 });
+
+describe('approved hashtag reuse projection', () => {
+  it('queries exact canonical approved names once and returns only matched names in caller order', async () => {
+    const prisma = { tag: { findMany: jest.fn().mockResolvedValue([{ normalizedName: 'adire' }, { normalizedName: 'aso-ebi' }]) } };
+    const service = new TagIndexService(prisma as any);
+    await expect(service.approvedReusableTagNames(' #Aso Ebi, pending,blocked, adire,adire,unknown'))
+      .resolves.toEqual(['aso-ebi', 'adire']);
+    expect(prisma.tag.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.tag.findMany).toHaveBeenCalledWith({
+      where: {
+        normalizedName: { in: ['aso-ebi', 'pending', 'blocked', 'adire', 'unknown'] },
+        status: TagStatus.APPROVED,
+        isBanned: false,
+        aliasOfTagId: null,
+      },
+      select: { normalizedName: true },
+    });
+  });
+
+  it('returns empty input without a query and rejects oversized batches', async () => {
+    const prisma = { tag: { findMany: jest.fn() } };
+    const service = new TagIndexService(prisma as any);
+    await expect(service.approvedReusableTagNames('')).resolves.toEqual([]);
+    await expect(service.approvedReusableTagNames(Array.from({ length: 101 }, () => 'tag').join(',')))
+      .rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.tag.findMany).not.toHaveBeenCalled();
+  });
+});
