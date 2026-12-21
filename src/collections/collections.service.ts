@@ -2493,6 +2493,8 @@ export class CollectionsService {
         );
       }
 
+      const tags = Array.isArray(dto.tags) ? sanitizeTags(dto.tags) : [];
+      await this.tagIndex?.registerPendingCreatorTags(tags, userId);
       const collectionId = uuidv4();
       const collection = await this.prisma.$transaction(async (tx) => {
         await this.assertStoreDraftCapacity(tx, ownerId);
@@ -2505,7 +2507,7 @@ export class CollectionsService {
             status: CollectionStatus.DRAFT,
             visibility: CollectionVisibility.PRIVATE,
             type: dto.type ?? CollectionType.EVERYBODY,
-            tags: Array.isArray(dto.tags) ? sanitizeTags(dto.tags) : [],
+            tags,
             categoryId: dto.categoryId || null,
             categoryTypeId: dto.categoryTypeId || null,
             draftVersion: 0,
@@ -2851,6 +2853,9 @@ export class CollectionsService {
     )
       throw new BadRequestException('Invalid Runway cursor');
     const taxonomyTag = lane === tag ? undefined : tag;
+    if (taxonomyTag && !(await this.approvedDesignTags([taxonomyTag])).has(taxonomyTag)) {
+      return { items: [], hasNextPage: false, nextCursor: null };
+    }
     const take = Number.isFinite(limit)
       ? Math.min(Math.max(Math.floor(limit), 1), 40)
       : 20;
@@ -3183,11 +3188,30 @@ export class CollectionsService {
     } as any;
   }
 
+  private async approvedDesignTags(names: readonly string[]): Promise<Set<string>> {
+    const unique = [...new Set(names)];
+    if (!unique.length || !this.prisma.tag?.findMany) return new Set();
+    const tags = await this.prisma.tag.findMany({
+      where: {
+        normalizedName: { in: unique },
+        status: 'APPROVED',
+        isBanned: false,
+        aliasOfTagId: null,
+      },
+      select: { normalizedName: true },
+    });
+    return new Set(tags.map(({ normalizedName }) => normalizedName));
+  }
+
   private async buildMarketFeedItems(
     data: any[],
     requesterId?: string,
     countsPolicy?: 'combined',
   ): Promise<any[]> {
+    const approvedTags = await this.approvedDesignTags(
+      data.flatMap((collection) => collection.tags ?? []),
+    );
+    await this.removePrivateCommerceTags(data.map((collection) => collection.owner?.brand).filter(Boolean));
     const feedRows = data
       .map((collection: any) => {
         const coverMediaId = (collection as any).coverMediaId as string | null;
@@ -3361,7 +3385,7 @@ export class CollectionsService {
               canBag: Boolean(collection.customOrderEnabled),
               isBagged: false,
             },
-            tags: collection.tags ?? [],
+            tags: (collection.tags ?? []).filter((tag: string) => approvedTags.has(tag)),
             createdAt: collection.createdAt.toISOString(),
             updatedAt: collection.updatedAt.toISOString(),
             coverMediaId: (collection as any).coverMediaId ?? media.id,
@@ -3509,7 +3533,8 @@ export class CollectionsService {
     const anchorIncluded = anchorStatus === 'INCLUDED';
     const matchedLimit = Math.max(anchorIncluded ? take - 1 : take, 1);
 
-    const matchWhere = this.buildDesignMatchWhere(normalizedQuery, matchTokens);
+    const approvedTags = await this.approvedDesignTags(matchTokens);
+    const matchWhere = this.buildDesignMatchWhere(normalizedQuery, matchTokens, approvedTags);
     const keysetWhere: Prisma.CollectionWhereInput | null = keyset
       ? {
           OR: [
@@ -3582,6 +3607,7 @@ export class CollectionsService {
   private buildDesignMatchWhere(
     normalizedQuery: string,
     tokens: string[],
+    approvedTags: ReadonlySet<string>,
   ): Prisma.CollectionWhereInput {
     const or: Prisma.CollectionWhereInput[] = [
       { title: { contains: normalizedQuery, mode: 'insensitive' } },
@@ -3599,7 +3625,8 @@ export class CollectionsService {
     ];
 
     if (tokens.length > 0) {
-      or.push({ tags: { hasSome: tokens } });
+      const tagTokens = tokens.filter((token) => approvedTags.has(token));
+      if (tagTokens.length) or.push({ tags: { hasSome: tagTokens } });
       for (const token of tokens) {
         or.push({ title: { contains: token, mode: 'insensitive' } });
         or.push({ description: { contains: token, mode: 'insensitive' } });
@@ -4610,6 +4637,14 @@ export class CollectionsService {
     const resolvedNextTags = Array.isArray(metadata.tags)
       ? sanitizeTags(metadata.tags, 30)
       : (collection.tags ?? []);
+    if (Array.isArray(metadata.tags)) {
+      const existingTags = new Set(collection.tags ?? []);
+      await this.tagIndex?.registerPendingCreatorTags(
+        resolvedNextTags.filter((tag) => !existingTags.has(tag)),
+        userId,
+        30,
+      );
+    }
     const normalizedManualFilterValueIds = this.normalizeFilterValueIds(
       metadata.filterValueIds,
     );
@@ -5880,8 +5915,12 @@ export class CollectionsService {
       });
     }
 
+    const tags: string[] = rest.tags ?? [];
+    const approvedTags = isOwner ? null : await this.approvedDesignTags(tags);
+    if (!isOwner && rest.owner?.brand) await this.removePrivateCommerceTags([rest.owner.brand]);
     return {
       ...rest,
+      tags: approvedTags ? tags.filter((tag) => approvedTags.has(tag)) : tags,
       entityType: 'DESIGN',
       designId: rest.id,
       legacyCollectionId: rest.id,
@@ -5914,6 +5953,35 @@ export class CollectionsService {
     requesterId?: string,
   ): Promise<boolean> {
     return canViewStoreContent(this.prisma, collectionId, requesterId);
+  }
+
+  private async removePrivateCommerceTags(
+    collections: Array<{
+      tags?: string[];
+      owner?: { brand?: object };
+      products?: Array<{ product?: object }>;
+    }>,
+  ) {
+    const entities = collections.flatMap((collection) => [
+      collection,
+      ...(collection.owner?.brand ? [collection.owner.brand] : []),
+      ...(collection.products ?? []).flatMap((link) => link.product ? [link.product] : []),
+    ]).filter((entry): entry is { tags: string[] } =>
+      'tags' in entry && Array.isArray(entry.tags),
+    );
+    const names = [...new Set(entities.flatMap((entry) => entry.tags ?? []))];
+    if (!names.length || !this.prisma.tag?.findMany) return;
+    const blocked = await this.prisma.tag.findMany({
+      where: {
+        normalizedName: { in: names },
+        OR: [{ status: { not: 'APPROVED' } }, { isBanned: true }],
+      },
+      select: { normalizedName: true },
+    });
+    const blockedNames = new Set(blocked.map(({ normalizedName }) => normalizedName));
+    for (const entry of entities) {
+      if (entry.tags) entry.tags = entry.tags.filter((tag) => !blockedNames.has(tag));
+    }
   }
 
   private storeCollectionProductProjection(link: any, owner: boolean) {
@@ -5969,6 +6037,7 @@ export class CollectionsService {
     if (!collection) throw new NotFoundException('Collection not found');
 
     const isOwner = !!(requesterId && collection.ownerId === requesterId);
+    if (!isOwner) await this.removePrivateCommerceTags([collection]);
     const now = new Date();
     const allowInactiveDraftProducts = isOwner && collection.status === 'DRAFT';
     const products = (collection.products || []).filter((link: any) => {
@@ -6371,6 +6440,14 @@ export class CollectionsService {
           ])
         : [new Map<string, string>(), new Map<string, string>()];
 
+    const approvedTags =
+      requesterId === resolvedOwnerId
+        ? null
+        : await this.approvedDesignTags(data.flatMap((collection) => collection.tags ?? []));
+    if (approvedTags) {
+      await this.removePrivateCommerceTags(data.map((entry: any) => entry.owner?.brand).filter(Boolean));
+    }
+
     return {
       items: data.map((c) => {
         const { collectionCollabsCount, threadsCount, ...rest } = c as any;
@@ -6407,6 +6484,7 @@ export class CollectionsService {
 
         return {
           ...rest,
+          tags: approvedTags ? (c.tags ?? []).filter((tag) => approvedTags.has(tag)) : c.tags,
           products: (c.products ?? [])
             .filter(
               (link: any) =>
@@ -6500,6 +6578,7 @@ export class CollectionsService {
 
     const hasNextPage = items.length > take;
     const data = hasNextPage ? items.slice(0, -1) : items;
+    await this.removePrivateCommerceTags(data);
     const now = new Date();
 
     return {
@@ -6668,6 +6747,7 @@ export class CollectionsService {
     const data = hasNext ? items.slice(0, -1) : items;
     const now = new Date();
     const isOwnerRequester = requesterId === userId;
+    if (!isOwnerRequester) await this.removePrivateCommerceTags(data);
 
     const isRemoteMediaValue = (value: unknown): value is string => {
       if (typeof value !== 'string') return false;
@@ -7704,6 +7784,8 @@ export class CollectionsService {
       }
     }
 
+    const approvedTags = await this.approvedDesignTags(data.flatMap((collection) => collection.tags ?? []));
+    await this.removePrivateCommerceTags(data.map((entry: any) => entry.owner?.brand).filter(Boolean));
     return {
       items: data.map((c) => {
         const coverMedias = this.toCoverOnlyMediaList(
@@ -7713,6 +7795,7 @@ export class CollectionsService {
         const { collectionCollabsCount, threadsCount, ...rest } = c as any;
         return {
           ...rest,
+          tags: (c.tags ?? []).filter((tag) => approvedTags.has(tag)),
           owner: this.mapCollectionOwner(rest.owner),
           coverMediaId: c.coverMediaId ?? coverMedias[0]?.id ?? null,
           medias: coverMedias,
@@ -8973,6 +9056,12 @@ export class CollectionsService {
       }
       if (Array.isArray(body.tags)) {
         nextTags = sanitizeTags(body.tags, 30);
+        const existingTags = new Set(previousTags);
+        await this.tagIndex?.registerPendingCreatorTags(
+          nextTags.filter((tag) => !existingTags.has(tag)),
+          ownerId,
+          30,
+        );
         data.tags = nextTags;
       }
       if (targetCategoryId) {

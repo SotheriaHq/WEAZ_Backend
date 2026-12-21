@@ -1172,9 +1172,20 @@ export class TagsService {
     const resolvedTag = requested.aliasOfTagId
       ? await (this.prisma as any).tag.findUnique({
           where: { id: requested.aliasOfTagId },
-          select: { normalizedName: true },
+          select: {
+            normalizedName: true,
+            status: true,
+            isBanned: true,
+            createdById: true,
+          },
         })
       : requested;
+    if (
+      !resolvedTag ||
+      !this.isTagVisibleToViewer(resolvedTag, viewerId, isSuperAdmin)
+    ) {
+      throw new NotFoundException('Tag not found');
+    }
 
     const bindings = await (this.prisma as any).tagBinding.findMany({
       where: { tagId: resolvedTagId },

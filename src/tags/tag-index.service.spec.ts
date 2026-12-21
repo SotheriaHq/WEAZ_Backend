@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { TagStatus } from '@prisma/client';
 
+import { TagsService } from './tags.service';
 import { TagIndexService } from './tag-index.service';
 
 describe('TagIndexService pending creator registration', () => {
@@ -9,8 +10,7 @@ describe('TagIndexService pending creator registration', () => {
   function setup(existing: any[] = []) {
     const tx = {
       tag: {
-        upsert: jest.fn().mockResolvedValue({}),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        upsert: jest.fn(async ({ create }) => create),
       },
     };
     const prisma = {
@@ -50,46 +50,47 @@ describe('TagIndexService pending creator registration', () => {
         }),
       }),
     );
-    expect(tx.tag.updateMany).toHaveBeenCalledWith({
-      where: {
-        normalizedName: { in: result },
-        status: TagStatus.PENDING,
-        createdById: null,
-      },
-      data: { createdById: actorId },
-    });
     expect((prisma.tagBinding as any).createMany).toBeUndefined();
   });
 
-  it('attributes an existing unowned pending tag without recreating it', async () => {
-    const { service, tx } = setup([
-      {
-        normalizedName: 'adire',
-        status: TagStatus.PENDING,
-        isBanned: false,
-        createdById: null,
-      },
-    ]);
+  it.each([null, 'other-creator'])(
+    'rejects another or unowned pending tag before persistence (%s)',
+    async (createdById) => {
+      const { service, prisma } = setup([
+        { normalizedName: 'adire', status: TagStatus.PENDING, isBanned: false, createdById },
+      ]);
+      await expect(service.registerPendingCreatorTags(['Adire'], actorId))
+        .rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    },
+  );
 
-    await service.registerPendingCreatorTags(['Adire'], actorId);
+  it.each([TagStatus.PENDING, TagStatus.APPROVED])(
+    'accepts the creator’s own pending tag and globally approved tags (%s)',
+    async (status) => {
+      const { service } = setup([
+        {
+          normalizedName: 'adire',
+          status,
+          isBanned: false,
+          createdById: status === TagStatus.PENDING ? actorId : 'other-creator',
+        },
+      ]);
+      await expect(service.registerPendingCreatorTags(['Adire'], actorId))
+        .resolves.toEqual(['adire']);
+    },
+  );
 
-    expect(tx.tag.upsert).not.toHaveBeenCalled();
-    expect(tx.tag.updateMany).toHaveBeenCalledTimes(1);
-  });
-
-  it('preserves the first creator of an existing pending tag', async () => {
-    const { service, prisma } = setup([
-      {
-        normalizedName: 'adire',
-        status: TagStatus.PENDING,
-        isBanned: false,
-        createdById: '5de23ae7-5664-48f6-95b2-28f98b43e766',
-      },
-    ]);
-
-    await service.registerPendingCreatorTags(['Adire'], actorId);
-
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+  it('rejects pending ownership established by a concurrent registration', async () => {
+    const { service, tx } = setup();
+    tx.tag.upsert.mockResolvedValueOnce({
+      normalizedName: 'adire',
+      status: TagStatus.PENDING,
+      isBanned: false,
+      createdById: 'other-creator',
+    });
+    await expect(service.registerPendingCreatorTags(['Adire'], actorId))
+      .rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects banned or rejected tags before design persistence', async () => {
@@ -107,4 +108,38 @@ describe('TagIndexService pending creator registration', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
+});
+
+describe('public hashtag alias visibility', () => {
+  it.each([TagStatus.PENDING, TagStatus.REJECTED])(
+    'does not expose a canonical tag in %s through an approved alias',
+    async (status) => {
+      const prisma = {
+        tag: {
+          findUnique: jest.fn()
+            .mockResolvedValueOnce({
+              id: 'alias',
+              normalizedName: 'adire',
+              aliasOfTagId: 'canonical',
+              status: TagStatus.APPROVED,
+              isBanned: false,
+            })
+            .mockResolvedValueOnce({
+              normalizedName: 'adire-global',
+              status,
+              isBanned: status === TagStatus.REJECTED,
+              createdById: 'creator',
+            }),
+        },
+        tagBinding: { findMany: jest.fn() },
+      };
+      const service = new TagsService(prisma as any, {
+        normalizeTagName: (name: string) => name,
+      } as any);
+      await expect(service.getTagFeed('adire')).rejects.toMatchObject({
+        message: 'Tag not found',
+      });
+      expect(prisma.tagBinding.findMany).not.toHaveBeenCalled();
+    },
+  );
 });

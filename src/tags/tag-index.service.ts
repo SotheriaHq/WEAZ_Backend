@@ -69,11 +69,12 @@ export class TagIndexService {
     tags: Array<string | null | undefined>,
     actorId: string,
     maxCount = 10,
+    transaction?: Prisma.TransactionClient,
   ): Promise<string[]> {
     const normalizedTags = this.normalizeTagList(tags, maxCount);
     if (normalizedTags.length === 0) return [];
 
-    const prismaClient = this.prisma as any;
+    const prismaClient = transaction ?? this.prisma;
     if (
       !this.ensureTagDelegatesAvailable(prismaClient, 'pending registration')
     ) {
@@ -81,42 +82,43 @@ export class TagIndexService {
     }
 
     try {
+      const select = {
+        normalizedName: true,
+        status: true,
+        isBanned: true,
+        createdById: true,
+      } as const;
+      const assertAvailable = (tag: {
+        normalizedName: string;
+        status: TagStatus;
+        isBanned: boolean;
+        createdById: string | null;
+      }) => {
+        if (tag.isBanned || tag.status === TagStatus.REJECTED) {
+          throw new BadRequestException(
+            `One or more tags are blocked: #${tag.normalizedName}`,
+          );
+        }
+        if (tag.status === TagStatus.PENDING && tag.createdById !== actorId) {
+          throw new BadRequestException('One or more tags are unavailable.');
+        }
+      };
       const existing = await prismaClient.tag.findMany({
         where: { normalizedName: { in: normalizedTags } },
-        select: {
-          normalizedName: true,
-          status: true,
-          isBanned: true,
-          createdById: true,
-        },
+        select,
       });
-      const blocked = existing.filter(
-        (tag: any) => tag.isBanned || tag.status === TagStatus.REJECTED,
-      );
-      if (blocked.length > 0) {
-        throw new BadRequestException(
-          `One or more tags are blocked: ${blocked.map((tag: any) => `#${tag.normalizedName}`).join(', ')}`,
-        );
-      }
-
+      existing.forEach(assertAvailable);
       const existingNames = new Set(
         existing.map((tag: any) => String(tag.normalizedName)),
       );
       const missingNames = normalizedTags.filter(
         (name) => !existingNames.has(name),
       );
-      const needsAttribution = existing.some(
-        (tag: any) =>
-          tag.status === TagStatus.PENDING && tag.createdById == null,
-      );
+      if (missingNames.length === 0) return normalizedTags;
 
-      if (missingNames.length === 0 && !needsAttribution) {
-        return normalizedTags;
-      }
-
-      await this.prisma.$transaction(async (tx) => {
-        for (const name of missingNames) {
-          await (tx as any).tag.upsert({
+      const register = async (tx: Prisma.TransactionClient) => {
+        for (const name of [...missingNames].sort()) {
+          const tag = await tx.tag.upsert({
             where: { normalizedName: name },
             create: {
               id: uuidv4(),
@@ -127,20 +129,14 @@ export class TagIndexService {
               usageCount: 0,
               isBanned: false,
             },
-            update: { displayName: name },
+            update: {},
+            select,
           });
+          assertAvailable(tag);
         }
-
-        await (tx as any).tag.updateMany({
-          where: {
-            normalizedName: { in: normalizedTags },
-            status: TagStatus.PENDING,
-            createdById: null,
-          },
-          data: { createdById: actorId },
-        });
-      });
-
+      };
+      if (transaction) await register(transaction);
+      else await this.prisma.$transaction(register);
       return normalizedTags;
     } catch (error: any) {
       if (this.isMissingTagTableError(error)) {
