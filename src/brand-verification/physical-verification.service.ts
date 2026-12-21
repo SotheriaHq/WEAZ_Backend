@@ -137,6 +137,8 @@ export interface BrandVisitReplyInput {
 }
 
 export interface RecordProofInput {
+  replaceProofId?: string;
+  expectedFileKey?: string;
   kind?: PhysicalVerificationProofKind;
   fileKey: string;
   fileName?: string;
@@ -1207,9 +1209,22 @@ export class PhysicalVerificationService {
     return this.uploads;
   }
 
-  async addProof(id: string, agentId: string, input: RecordProofInput) {
+  async addProof(
+    id: string,
+    agentId: string,
+    input: RecordProofInput,
+    context?: AdminActionContext,
+  ) {
     const fileKey = String(input.fileKey ?? '').trim();
     if (!fileKey) throw new BadRequestException('A file is required');
+    const replacing = input.replaceProofId != null;
+    const expectedFileKey = input.expectedFileKey?.trim();
+    if (replacing && (!expectedFileKey || !input.kind || expectedFileKey === fileKey)) {
+      throw new BadRequestException('Choose a new file and an evidence category to replace this file');
+    }
+    if (!replacing && input.expectedFileKey != null) {
+      throw new BadRequestException('A replacement slot is required');
+    }
 
     await withSecurityTransaction(this.prisma, async (tx) => {
       await tx.$queryRaw(Prisma.sql`
@@ -1218,10 +1233,24 @@ export class PhysicalVerificationService {
       `);
       const current = await this.mustBeInStatus(
         id,
-        PROOF_WRITABLE_STATUSES,
+        replacing ? [PhysicalVerificationStatus.VISIT_COMPLETED] : PROOF_WRITABLE_STATUSES,
         tx,
       );
       this.mustOwnVisit(current, agentId);
+      const proof = replacing
+        ? await tx.physicalVerificationProof.findFirst({
+          where: { id: input.replaceProofId, physicalVerificationId: id },
+          select: { id: true, fileKey: true, kind: true, caption: true },
+        })
+        : null;
+      if (replacing && !proof) throw new NotFoundException('Evidence slot not found');
+      if (proof?.fileKey === fileKey && proof.kind === input.kind &&
+          (input.caption === undefined || proof.caption === input.caption)) {
+        return;
+      }
+      if (proof && proof.fileKey !== expectedFileKey) {
+        throw new ConflictException('This evidence changed. Refresh the visit and try again.');
+      }
       const [file] = await tx.$queryRaw<
         Array<{
           originalName: string;
@@ -1251,6 +1280,32 @@ export class PhysicalVerificationService {
         where: { physicalVerificationId: id, fileKey },
         select: { id: true },
       });
+      if (proof) {
+        if (attached) throw new ConflictException('This file is already attached to the visit');
+        const kind = input.kind!;
+        await tx.physicalVerificationProof.update({
+          where: { id: proof.id },
+          data: {
+            kind,
+            fileKey,
+            fileName: file.originalName,
+            mimeType: file.mimeType,
+            sizeBytes: file.size,
+            caption: input.caption ?? proof.caption,
+            uploadedById: agentId,
+          },
+        });
+        await this.recordAudit(tx, {
+          actorUserId: agentId,
+          action: AdminAuditAction.ADMIN_BRAND_VERIFY,
+          visitId: id,
+          brandId: current.brandId,
+          previousState: { operation: 'EVIDENCE_REPLACED', proofId: proof.id, kind: proof.kind },
+          newState: { operation: 'EVIDENCE_REPLACED', proofId: proof.id, kind },
+          context,
+        });
+        return;
+      }
       if (attached) return;
       await tx.physicalVerificationProof.create({
         data: {
