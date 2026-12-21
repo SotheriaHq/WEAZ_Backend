@@ -6944,6 +6944,19 @@ export class CollectionsService {
               this.storeCollectionProductProjection(link, isOwnerRequester),
             ),
             itemCount: visibleCount,
+            ...(isOwnerRequester
+              ? {
+                  linkedProductCount: (c.products ?? []).filter(
+                    (link: any) =>
+                      link?.product && !link.product.deletedAt && !link.product.archivedAt,
+                  ).length,
+                  catalogEligibleProductCount: (c.products ?? []).filter(
+                    (link: any) =>
+                      isEligibleProduct(link?.product, now) &&
+                      Boolean(usableProductImage(link.product)),
+                  ).length,
+                }
+              : {}),
             collectionCollabCount: c.collectionCollabsCount,
             owner,
           };
