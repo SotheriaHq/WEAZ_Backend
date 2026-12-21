@@ -130,12 +130,14 @@ describe('CollectionsService brand catalog access', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       storeCollectionProduct: {
-        findMany: jest.fn().mockResolvedValue([]),
+        findMany: jest.fn().mockResolvedValueOnce([{ productId: '22222222-2222-4222-8222-222222222222' }]).mockResolvedValue([]),
+        updateMany: jest.fn(),
       },
       cartItem: {
         deleteMany: jest.fn(),
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(0),
       $transaction: jest.fn(async (run: (tx: unknown) => unknown) =>
         run(prisma),
       ),
@@ -154,6 +156,19 @@ describe('CollectionsService brand catalog access', () => {
       ),
     ).resolves.toEqual(expect.objectContaining({ success: true }));
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.storeCollection.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ deletedAt: expect.any(Date) }),
+    }));
+    const deletedAt = new Date('2026-12-21T11:00:00Z');
+    const deleteExpiresAt = new Date('2026-12-22T11:00:00Z');
+    prisma.storeCollection.findUnique.mockResolvedValue({
+      ownerId: 'owner_1', status: 'DRAFT', visibility: 'PUBLIC', tags: [], deletedAt, deleteExpiresAt,
+    });
+    await expect(service.deleteCollection('11111111-1111-4111-8111-111111111111', 'catalog_manager_1', 'store'))
+      .resolves.toEqual({ success: true, deletedAt: deletedAt.toISOString(), restoreBy: deleteExpiresAt.toISOString() });
+    expect(prisma.storeCollection.update).toHaveBeenCalledTimes(1);
+    expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
     expect(brandAccessService.assertCanManageCatalog).toHaveBeenCalledWith(
       'catalog_manager_1',
       'brand_1',
