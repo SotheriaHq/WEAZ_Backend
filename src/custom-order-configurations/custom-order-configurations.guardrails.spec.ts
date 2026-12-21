@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { CustomOrderSourceType, Prisma } from '@prisma/client';
 import { CustomOrderConfigurationsService } from './custom-order-configurations.service';
 
 describe('CustomOrderConfigurationsService delivery/rush guardrails (Phase 2B)', () => {
@@ -199,5 +199,64 @@ describe('CustomOrderConfigurationsService delivery/rush guardrails (Phase 2B)',
       const other = new Error('connection reset');
       await expect(creating(other)).rejects.toBe(other);
     });
+  });
+});
+
+describe('Product custom-order yard profile updates', () => {
+  const storedNotes = 'YARD_PROFILE:{"averageBaseYards":4,"sizeExtraYards":[{"sizeLabel":"XL","extraYards":1.5}]}\n\nKeep this note';
+
+  function setup() {
+    const service = Object.create(CustomOrderConfigurationsService.prototype) as any;
+    const existing = {
+      id: 'configuration', brandId: 'brand', currentVersion: 1,
+      sourceType: CustomOrderSourceType.PRODUCT, sourceId: 'product',
+      title: 'Custom jacket', notes: storedNotes, baseProductionCharge: new Prisma.Decimal(80),
+      fabricCostPerYard: new Prisma.Decimal(10), productionLeadDays: 4, deliveryMinDays: 2, deliveryMaxDays: 5,
+      deliveryScope: 'Local', revisionPolicy: 'None', returnPolicy: 'None', defectPolicy: 'Replace',
+      rules: [{ priority: 1, conditionsJson: {}, outputYards: new Prisma.Decimal(6), isFallback: true }],
+    };
+    const tx = {
+      customOrderConfiguration: {
+        update: jest.fn(async ({ data }) => ({ ...existing, ...data })),
+      },
+      customOrderConfigurationVersion: { create: jest.fn() },
+    };
+    service.prisma = {
+      customOrderConfiguration: { findFirst: jest.fn().mockResolvedValue(existing), findUnique: jest.fn().mockResolvedValue(existing) },
+      $transaction: jest.fn((work) => work(tx)),
+    };
+    service.pricingService = { validateConfigurationRules: jest.fn((rules) => rules) };
+    service.resolveBrand = jest.fn().mockResolvedValue({ id: 'brand' });
+    service.assertWithinStoreLeadTime = jest.fn();
+    service.deactivateSiblingConfigurations = jest.fn();
+    service.enableSourceCustomOrdering = jest.fn();
+    service.buildConfigurationSnapshot = jest.fn((configuration) => ({ notes: configuration.notes }));
+    return { service, tx };
+  }
+
+  it('keeps saved sizing, rule and selling rate when unrelated Product fields are patched', async () => {
+    const { service, tx } = setup();
+    await service.updateConfiguration('owner', 'configuration', { title: 'Custom jacket two' });
+    const update = tx.customOrderConfiguration.update.mock.calls[0][0].data;
+    expect(update.notes).toBe(storedNotes);
+    expect(update.fabricCostPerYard.toString()).toBe('10');
+    expect(update.baseProductionCharge.toString()).toBe('80');
+    expect(update.rules.create[0].outputYards.toString()).toBe('6');
+    expect(tx.customOrderConfigurationVersion.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ snapshotJson: { notes: storedNotes } }),
+    }));
+  });
+
+  it('keeps size extras when only the base yards are explicitly changed', async () => {
+    const { service, tx } = setup();
+    await service.updateConfiguration('owner', 'configuration', { averageBaseYards: 5.5 });
+    expect(tx.customOrderConfiguration.update.mock.calls[0][0].data.notes)
+      .toBe(storedNotes.replace('"averageBaseYards":4', '"averageBaseYards":5.5'));
+  });
+
+  it('still accepts explicit clears without removing unrelated notes', async () => {
+    const { service, tx } = setup();
+    await service.updateConfiguration('owner', 'configuration', { averageBaseYards: null, sizeExtraYards: [] });
+    expect(tx.customOrderConfiguration.update.mock.calls[0][0].data.notes).toBe('Keep this note');
   });
 });
