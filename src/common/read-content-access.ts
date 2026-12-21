@@ -63,7 +63,10 @@ export async function assertCurrentReadContent(prisma: PrismaService, resources:
             denied();
             continue;
           }
-          if (row.ownerId !== item.viewer) publicIds.add(item.id);
+          if (row.ownerId !== item.viewer) {
+            if (row.status !== 'PUBLISHED' || row.visibility !== 'PUBLIC') denied();
+            publicIds.add(item.id);
+          }
         }
         if (publicIds.size) {
           const visible = await prisma.storeCollection.findMany({
