@@ -176,10 +176,15 @@ describe('public Store Collection eligibility', () => {
   it('counts five linked products and three catalog-eligible products for the owner', async () => {
     const { collection, service } = fixture();
     collection.visibility = 'PRIVATE';
+    const membership = [{
+      collection: {
+        status: 'PUBLISHED', visibility: 'PRIVATE', isAvailableInStore: true, deletedAt: null,
+      },
+    }];
     collection.products = [
-      { product: { ...product(), id: 'public-1' } },
-      { product: { ...product(), id: 'public-2' } },
-      { product: { ...product(), id: 'public-3' } },
+      { product: { ...product(), id: 'public-1', collections: membership } },
+      { product: { ...product(), id: 'public-2', collections: membership } },
+      { product: { ...product(), id: 'public-3', collections: membership } },
       { product: { ...product('DRAFT'), id: 'draft-1', isActive: false } },
       { product: { ...product('DRAFT'), id: 'draft-2', isActive: false } },
     ];
