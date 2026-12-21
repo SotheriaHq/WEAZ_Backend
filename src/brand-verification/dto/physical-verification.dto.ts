@@ -168,6 +168,15 @@ export class FinalizeProofUploadDto {
 
 export class AddPhysicalVerificationProofDto {
   @IsOptional()
+  @IsUUID()
+  replaceProofId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  expectedFileKey?: string;
+
+  @IsOptional()
   @IsEnum(PhysicalVerificationProofKind)
   kind?: PhysicalVerificationProofKind;
 

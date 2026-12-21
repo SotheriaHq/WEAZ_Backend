@@ -207,7 +207,7 @@ export class PhysicalVerificationAdminController {
     @Body() dto: AddPhysicalVerificationProofDto,
     @Req() req: AuthedRequest,
   ) {
-    return this.service.addProof(id, actorId(req), dto);
+    return this.service.addProof(id, actorId(req), dto, actionContext(req));
   }
 
   @Delete(':id/proofs/:proofId')
