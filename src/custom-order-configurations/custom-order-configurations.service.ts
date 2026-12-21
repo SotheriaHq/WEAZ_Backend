@@ -240,6 +240,12 @@ export class CustomOrderConfigurationsService {
       }));
     const normalizedRules =
       this.pricingService.validateConfigurationRules(mergedRuleDtos);
+    const yardProfile =
+      existing.sourceType === CustomOrderSourceType.PRODUCT &&
+      (dto.sourceType ?? existing.sourceType) === CustomOrderSourceType.PRODUCT &&
+      (dto.sourceId ?? existing.sourceId) === existing.sourceId
+        ? this.readExistingYardProfile(existing.notes)
+        : null;
     const mergedConfiguration = {
       ...existing,
       ...dto,
@@ -275,8 +281,12 @@ export class CustomOrderConfigurationsService {
       defectPolicy: dto.defectPolicy ?? existing.defectPolicy,
       fabricSourcingMode: dto.fabricSourcingMode ?? existing.fabricSourcingMode,
       notes: dto.notes ?? existing.notes,
-      averageBaseYards: dto.averageBaseYards,
-      sizeExtraYards: dto.sizeExtraYards,
+      averageBaseYards: dto.averageBaseYards === undefined
+        ? yardProfile?.averageBaseYards
+        : dto.averageBaseYards,
+      sizeExtraYards: dto.sizeExtraYards === undefined
+        ? yardProfile?.sizeExtraYards
+        : dto.sizeExtraYards,
       rules: mergedRuleDtos,
     };
     this.validateConfigurationGuardrails(mergedConfiguration, mergedRuleDtos);
@@ -1117,6 +1127,34 @@ export class CustomOrderConfigurationsService {
         conditions: rule.conditions,
       })),
     } as unknown as Prisma.InputJsonValue;
+  }
+
+  private readExistingYardProfile(notes: string | null) {
+    const header = /^YARD_PROFILE:([^\r\n]*)/i.exec(notes ?? '')?.[1];
+    if (!header) return null;
+    try {
+      const parsed = JSON.parse(header) as {
+        averageBaseYards?: unknown;
+        sizeExtraYards?: Array<{ sizeLabel?: unknown; extraYards?: unknown }>;
+      } | null;
+      if (!parsed || typeof parsed !== 'object') return null;
+      const average = parsed.averageBaseYards;
+      return {
+        averageBaseYards:
+          typeof average === 'number' && Number.isFinite(average) && average > 0 ? average : undefined,
+        sizeExtraYards: Array.isArray(parsed.sizeExtraYards)
+          ? parsed.sizeExtraYards.flatMap((row) => {
+              const sizeLabel = typeof row?.sizeLabel === 'string' ? row.sizeLabel.trim() : '';
+              const extraYards = row?.extraYards;
+              return sizeLabel && typeof extraYards === 'number' && Number.isFinite(extraYards) && extraYards >= 0
+                ? [{ sizeLabel, extraYards }]
+                : [];
+            })
+          : undefined,
+      };
+    } catch {
+      return null;
+    }
   }
 
   private composeConfigurationNotes(
