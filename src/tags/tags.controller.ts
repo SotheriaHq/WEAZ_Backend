@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   Patch,
   Post,
@@ -56,6 +57,12 @@ export class TagsController {
       usageCount: p.count,
       status: p.status,
     }));
+  }
+
+  @Get('approved-reuse')
+  @Header('Cache-Control', 'no-store')
+  async approvedReuse(@Query('names') names = '') {
+    return { items: await this.tags.approvedReusableTagNames(names) };
   }
 
   @UseGuards(OptionalJwtAuthGuard)
