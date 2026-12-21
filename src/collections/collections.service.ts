@@ -6796,13 +6796,8 @@ export class CollectionsService {
             isEligibleProduct(product, now) &&
             Boolean(usableProductImage(product))
           );
-        if (product.deletedAt || product.archivedAt || !product.isActive) {
-          return false;
-        }
-        if (!isOwnerRequester && product.publishAt && product.publishAt > now) {
-          return false;
-        }
-        return true;
+        if (product.deletedAt || product.archivedAt) return false;
+        return c.status === CollectionStatus.DRAFT || product.isActive;
       });
       const rawCandidates = Array.from(
         new Set(
@@ -6970,36 +6965,30 @@ export class CollectionsService {
     const resolvedScope = this.normalizeCollectionScope(scope);
     const expectedDomain = this.scopeToDomain(resolvedScope);
     if (expectedDomain === 'STORE') {
-      await this.assertOwner(
-        collectionId,
-        requesterId,
-        'STORE',
-        BRAND_PERMISSIONS.CATALOG_DELETE,
-      );
-      const collection = await this.prisma.storeCollection.findUnique({
+      const target = await this.prisma.storeCollection.findUnique({
         where: { id: collectionId },
+        select: { ownerId: true },
       });
-      if (!collection) throw new NotFoundException('Collection not found');
-      if (collection.deletedAt) {
-        return { success: true, deletedAt: collection.deletedAt };
-      }
-
-      const previousIndexedTags = this.getIndexedCollectionTags(
-        {
-          status: collection.status,
-          visibility: collection.visibility,
-          deletedAt: collection.deletedAt,
-          tags: collection.tags ?? [],
-        },
-        collection.tags ?? [],
+      if (!target) throw new NotFoundException('Collection not found');
+      await this.assertActorCanManageLegacyOwnerCatalog(
+        requesterId,
+        target.ownerId,
+        BRAND_PERMISSIONS.CATALOG_DELETE,
       );
 
       const now = new Date();
       const deleteExpiresAt = new Date(
         now.getTime() + this.collectionDeleteWindowMs,
       );
-      const productIds = await this.prisma.$transaction(async (tx) => {
+      const { collection, alreadyDeleted } = await this.prisma.$transaction(async (tx) => {
         await this.lockMembershipCollection(tx, collectionId);
+        const current = await tx.storeCollection.findUnique({
+          where: { id: collectionId },
+          select: { status: true, visibility: true, deletedAt: true, deleteExpiresAt: true, tags: true },
+        });
+        if (!current) throw new NotFoundException('Collection not found');
+        if (current.deletedAt) return { collection: current, alreadyDeleted: true };
+
         await tx.storeCollection.update({
           where: { id: collectionId },
           data: { deletedAt: now, deleteExpiresAt },
@@ -7011,13 +7000,26 @@ export class CollectionsService {
         const ids = links.map((link) => link.productId);
         await lockMembershipProducts(tx, ids);
         await synchronizePrimaryMemberships(tx, ids);
-        return ids;
+        return { collection: current, alreadyDeleted: false };
       });
-      if (productIds.length) {
-        await this.prisma.cartItem.deleteMany({
-          where: { productId: { in: productIds } },
-        });
+
+      if (alreadyDeleted && collection.deletedAt) {
+        return {
+          success: true,
+          deletedAt: collection.deletedAt.toISOString(),
+          restoreBy: collection.deleteExpiresAt?.toISOString(),
+        };
       }
+
+      const previousIndexedTags = this.getIndexedCollectionTags(
+        {
+          status: collection.status,
+          visibility: collection.visibility,
+          deletedAt: collection.deletedAt,
+          tags: collection.tags ?? [],
+        },
+        collection.tags ?? [],
+      );
 
       if (previousIndexedTags.length > 0 && this.systemTags) {
         await this.systemTags.syncTags(previousIndexedTags, []);
