@@ -46,6 +46,14 @@ describe('HTTP authentication policy coverage', () => {
       .toEqual(['app.controller.ts:getHealth']);
   });
 
+  it('requires sign-in and an explicit request budget for approved tag reuse', () => {
+    const route = inventory.find(
+      (entry) => entry.file === 'tags/tags.controller.ts' && entry.method === 'approvedReuse',
+    );
+    expect(route).toMatchObject({ public: false, throttle: true });
+    expect(route?.guards).toContain('JwtAuthGuard');
+  });
+
   it('requires authentication for diagnostics even when running in SIT', () => {
     const diagnostics = inventory.filter(route => route.file === 'dev-tools/dev-tools.controller.ts');
     expect(diagnostics).toHaveLength(2);
