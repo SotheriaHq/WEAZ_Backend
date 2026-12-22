@@ -45,6 +45,27 @@ export class AdminRequiredReasonDto {
   reason!: string;
 }
 
+export class LegacyBuyerFeeReconcileDto extends AdminRequiredReasonDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(128)
+  expectedReference!: string;
+
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{1,64}$/)
+  expectedTransactionId!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(INT4_MAX)
+  expectedGrossMinor!: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(200_000)
+  expectedFeeMinor!: number;
+}
+
 export class LateCaptureRefundDto {
   @IsOptional()
   @IsString()

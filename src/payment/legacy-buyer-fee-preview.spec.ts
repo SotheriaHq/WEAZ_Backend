@@ -21,7 +21,7 @@ describe('Read-only legacy buyer processing fee review', () => {
       checkoutSession: {findUnique: jest.fn().mockResolvedValue({status:'PAYMENT_PROCESSING',expiresAt:new Date('2027-01-01'), lines:[]})},
       $transaction: jest.fn(),
     };
-    Object.assign(service, {prisma, verifyPaystackAttempt: jest.fn().mockResolvedValue({rawStatus:'success',legacyCustomerFeeCandidate:candidate})});
+    Object.assign(service, {prisma, ledgerService:{postBuyerFundedPaymentProviderFee:jest.fn()}, verifyPaystackAttempt: jest.fn().mockResolvedValue({rawStatus:'success',transactionId:'provider-1',legacyCustomerFeeCandidate:candidate})});
     return {service,prisma};
   };
   it('returns the actual evidence and current session status with no ledger or order mutation', async () => {
@@ -34,6 +34,13 @@ describe('Read-only legacy buyer processing fee review', () => {
     await expect(build('PAID').service.previewLegacyBuyerFeeReconciliation('reference-1')).rejects.toThrow('not eligible');
     const {service,prisma}=build('PROCESSING',{outcome:'REVIEW',reason:'MISSING_OR_INVALID_FEE'});
     expect(await service.previewLegacyBuyerFeeReconciliation('reference-1')).toMatchObject({feeProof:{outcome:'REVIEW'},requiresOperatorResolution:true,actionPerformed:false});
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+  it('refuses a changed gross or missing affirmative reference-bound operator approval before any write', async () => {
+    const {service,prisma}=build();
+    const approval={expectedReference:'reference-1',expectedTransactionId:'provider-1',expectedGrossMinor:9908631,expectedFeeMinor:158630,reason:'Verified original amount and fee'};
+    await expect(service.reconcileLegacyBuyerFee('reference-1','operator-1',approval)).rejects.toThrow('proof has changed');
+    await expect(service.reconcileLegacyBuyerFee('reference-1','operator-1',{...approval,reason:''})).rejects.toThrow('reference-bound');
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });

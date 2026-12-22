@@ -1119,6 +1119,13 @@ export class AdminFinanceService {
     return this.paymentService.previewLegacyBuyerFeeReconciliation(reference);
   }
 
+  async reconcileLegacyBuyerFee(reference: string, actorId: string, req: Request, dto: {expectedReference:string;expectedTransactionId:string;expectedGrossMinor:number;expectedFeeMinor:number;reason:string}) {
+    if (!this.paymentService) throw new ConflictException('Payment review service unavailable');
+    return this.paymentService.reconcileLegacyBuyerFee(reference, actorId, {
+      ...dto, ipAddress: req.socket?.remoteAddress ?? null, userAgent: req.headers['user-agent'] ?? null,
+    });
+  }
+
   async getPaymentAttempt(reference: string) {
     const attempt = await this.prisma.paymentAttempt.findUnique({
       where: { reference },

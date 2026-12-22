@@ -1540,6 +1540,7 @@ export class PaymentService implements OnModuleInit {
     return {
       reference: attempt.reference,
       providerStatus: verification.rawStatus,
+      providerTransactionId: verification.transactionId,
       feeProof: verification.legacyCustomerFeeCandidate ?? null,
       existingStatus: attempt.status,
       sessionStatus: session?.status ?? null,
@@ -1548,6 +1549,111 @@ export class PaymentService implements OnModuleInit {
       requiresOperatorResolution: true,
       actionPerformed: false,
     };
+  }
+
+  async reconcileLegacyBuyerFee(
+    reference: string,
+    actorId: string,
+    approval: { expectedReference: string; expectedTransactionId: string; expectedGrossMinor: number; expectedFeeMinor: number; reason: string; ipAddress?: string | null; userAgent?: string | null },
+  ) {
+    if (!actorId || approval.expectedReference !== reference || !approval.reason.trim() || !this.ledgerService?.postBuyerFundedPaymentProviderFee) {
+      throw new ConflictException('An authorized, reference-bound fee reconciliation is required.');
+    }
+    const candidate = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
+    if (!candidate || candidate.status !== 'PROCESSING' || candidate.provider !== 'PAYSTACK' ||
+      candidate.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT || candidate.paystackEnvironment !== 'test' ||
+      !candidate.checkoutSessionId || this.asObject(candidate.requestSnapshot).customerFeePolicy ||
+      process.env.PAYSTACK_CUSTOMER_FEE_POLICY !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+      process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID !== candidate.paystackMerchantId) {
+      throw new ConflictException('This attempt is not eligible for the legacy buyer-fee review.');
+    }
+    const verification = await this.verifyPaystackAttempt(candidate);
+    const proof = verification.legacyCustomerFeeCandidate;
+    if (verification.rawStatus !== 'success' || proof?.outcome !== 'PROVEN' ||
+      !verification.transactionId || verification.transactionId !== approval.expectedTransactionId ||
+      proof.grossMinor !== approval.expectedGrossMinor || proof.feeMinor !== approval.expectedFeeMinor) {
+      throw new ConflictException('Authenticated provider proof has changed or is incomplete. Review again; do not pay again.');
+    }
+    const now = new Date();
+    const result = await this.prisma.$transaction(async (tx) => {
+      const attempt = await lockPaymentAttempt(tx, reference);
+      if (!attempt || attempt.id !== candidate.id || attempt.status !== 'PROCESSING' || !attempt.buyerId ||
+        !attempt.checkoutSessionId || attempt.checkoutSessionId !== candidate.checkoutSessionId ||
+        attempt.paystackMerchantId !== candidate.paystackMerchantId || attempt.paystackEnvironment !== candidate.paystackEnvironment ||
+        attempt.currency !== 'NGN' || Number(toExactMinorUnits(attempt.amount, attempt.currency)) !== proof.orderNetMinor ||
+        this.asObject(attempt.requestSnapshot).customerFeePolicy) {
+        throw new ConflictException('The payment changed while under review; read it again.');
+      }
+      const previousSnapshot = this.asObject(attempt.responseSnapshot);
+      const review = this.asObject(previousSnapshot.providerEvidenceReview);
+      if (review.outcome !== 'DISCREPANCY' || !Array.isArray(review.reasons) ||
+        review.reasons.length !== 1 || review.reasons[0] !== 'OVERPAID') {
+        throw new ConflictException('This is not an isolated buyer-fee discrepancy.');
+      }
+      const session = await lockCheckoutSession(tx, attempt.checkoutSessionId);
+      if (!session || session.buyerId !== attempt.buyerId ||
+        ![CheckoutSessionStatus.PENDING_PAYMENT, CheckoutSessionStatus.PAYMENT_PROCESSING].some((status) => status === session.status) ||
+        session.expiresAt <= now || Number(toExactMinorUnits(session.grandTotal, session.currency)) !== proof.orderNetMinor ||
+        session.lines.length === 0 || session.lines.some((line) => line.orderId || line.customOrderId || line.status !== CheckoutSessionLineStatus.PENDING)) {
+        throw new ConflictException('The original checkout no longer has an active untouched commitment. Keep the payment under review for a refund or another authorized resolution.');
+      }
+      const [stdRefunds, customRefunds] = await Promise.all([
+        tx.standardOrderRefund.count({where:{paymentAttemptId:attempt.id}}),
+        tx.customOrderQueueRefund.count({where:{paymentAttemptId:attempt.id}}),
+      ]);
+      if (stdRefunds || customRefunds || !(await this.canAttemptStillFulfillSafely(attempt, now, {tx, requireUnexpiredTarget:true}))) {
+        throw new ConflictException('The original checkout is not safely fulfillable or has refund obligations. Keep the payment in review.');
+      }
+      const reservations = await tx.$queryRaw<Array<{checkoutSessionLineId:string|null;status:InventoryReservationStatus;expiresAt:Date;quantity:number}>>`SELECT "checkoutSessionLineId", status, "expiresAt", quantity FROM "InventoryReservation" WHERE "checkoutSessionId" = ${session.id}::uuid FOR UPDATE`;
+      for (const line of session.lines.filter((item) => item.lineType === CheckoutSessionLineType.STANDARD_ITEM)) {
+        const quantity = reservations.filter((reservation) => reservation.checkoutSessionLineId === line.id &&
+          reservation.status === InventoryReservationStatus.RESERVED && reservation.expiresAt > now)
+          .reduce((sum, reservation) => sum + reservation.quantity, 0);
+        if (quantity !== line.quantity) throw new ConflictException('The original stock reservation no longer covers this order. Keep the payment under review.');
+      }
+      const recorded = await registerCaptureEvidence(tx, {
+        attempt, providerTransactionId: verification.transactionId,
+        amount: proof.grossMinor / 100, currency: attempt.currency, disposition: 'APPLIED', source: 'admin-buyer-fee-reconcile',
+      });
+      if (!recorded) throw new ConflictException('Provider transaction is already recorded or cannot be uniquely linked.');
+      await this.ledgerService!.postBuyerFundedPaymentProviderFee(tx, {
+        paymentAttemptId: attempt.id, paymentReference: attempt.reference, currency: attempt.currency,
+        feeAmount: providerMinorToMajorDecimal(String(proof.feeMinor), attempt.currency),
+      });
+      const updated = await tx.paymentAttempt.update({
+        where: {id: attempt.id}, data: {
+          status: 'PAID', confirmedAt: now, finalizedAt: now, lastVerifiedAt: now,
+          providerTransactionId: verification.transactionId, providerReference: verification.reference,
+          failureCode: null, failureMessage: null,
+          requestSnapshot: { ...this.asObject(attempt.requestSnapshot), customerFeePolicy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, customerFeeLegacyReconciled: true } as Prisma.InputJsonValue,
+          responseSnapshot: {
+            ...previousSnapshot, providerCustomerFeeBreakdown: proof, providerVerificationStatus:'PAID',
+            providerVerificationAmount: proof.grossMinor / 100, providerVerificationFeesMinor: proof.feeMinor,
+            providerVerificationRequestedMinor: proof.orderNetMinor, providerVerificationTransactionId: verification.transactionId,
+            providerEvidenceReview: null, recoveryAction: null, recoveryMessage: null, awaitingProviderConfirmation:false,
+          } as Prisma.InputJsonValue,
+        },
+      });
+      const finalized = await this.finalizeUnifiedCheckoutInTx(tx, reference, attempt.buyerId);
+      if (!finalized || finalized.orderIds.length + finalized.customOrderIds.length === 0) {
+        throw new ConflictException('Order finalization could not be proved; no reconciliation applied.');
+      }
+      await tx.paymentEvent.create({data:{
+        paymentAttemptId: attempt.id, type:'ADMIN_BUYER_FEE_RECONCILED', source:'admin-buyer-fee-reconcile',
+        correlationId: attempt.correlationId, processedAt: now,
+        payload: {actorId, reason: approval.reason.trim(), providerTransactionId: verification.transactionId, proof} as Prisma.InputJsonValue,
+      }});
+      await tx.adminAuditLog.create({data:{
+        id: uuidv4(), actorUserId: actorId, action: AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RESOLVE,
+        targetType:'PaymentAttemptBuyerFeeReview', targetId:attempt.id,
+        previousState:{status:attempt.status, review:review.outcome} as Prisma.InputJsonValue,
+        newState:{status:'PAID', proof, reason:approval.reason.trim()} as Prisma.InputJsonValue,
+        ipAddress: approval.ipAddress ?? null, userAgent: approval.userAgent ?? null,
+      }});
+      return {updated, finalized};
+    }, {isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted});
+    await this.postUnifiedCheckoutFinalizationSideEffects(reference, result.updated.buyerId ?? '', result.finalized).catch((error) => this.logger.error(`Post-reconciliation side effects pending for ${reference}: ${this.extractErrorMessage(error)}`));
+    return {reference, status:'PAID', providerFeeBreakdown: proof, orderIds:result.finalized.orderIds,customOrderIds:result.finalized.customOrderIds};
   }
 
   async getPaymentAttemptByReference(
