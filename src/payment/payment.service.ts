@@ -74,6 +74,7 @@ import {
 } from '@prisma/client';
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { buyerPaymentStatusNotice, shouldStageBuyerReviewNotice, type BuyerPaymentNoticeState } from './payment-status-notice';
 import { getBuyerPaymentHistoryItem, listBuyerPaymentHistory } from './payment-history';
 import { mergePaymentReviewSnapshot, mergeProviderReviewEvidence } from './payment-review-state';
 import {
@@ -4672,6 +4673,15 @@ export class PaymentService implements OnModuleInit {
     });
   }
 
+  private async stageBuyerPaymentStatusNotice(
+    tx: Prisma.TransactionClient,
+    attempt: { id: string; buyerId: string | null; reference: string; provider?: string | null },
+    state: BuyerPaymentNoticeState,
+  ) {
+    const event = buyerPaymentStatusNotice(attempt, state);
+    if (event) await this.notificationsService?.stagePaymentStatusEvents?.(tx, [event]);
+  }
+
   private async recordProviderEvidenceDiscrepancy(
     attempt: { id: string; reference: string; buyerId: string | null },
     verdict: PaystackEvidenceVerdict,
@@ -4695,6 +4705,7 @@ export class PaymentService implements OnModuleInit {
       source,
       sourceEventKey,
     };
+    let duplicateEvidence = false;
     try {
       await this.prisma.paymentEvent.create({
         data: {
@@ -4714,20 +4725,28 @@ export class PaymentService implements OnModuleInit {
         error?.code === 'P2002' ||
         String(error?.message ?? '').includes('Unique constraint')
       ) {
-        return;
+        duplicateEvidence = true;
+      } else {
+        throw error;
       }
-      throw error;
     }
 
+    let reviewRecorded = false;
     await this.prisma.$transaction(async (tx) => {
       const locked = await lockPaymentAttempt(tx, attempt.reference);
       if (!locked) return;
       const snapshot = this.asObject(locked.responseSnapshot);
+      if (duplicateEvidence && snapshot.buyerPaymentReviewNoticeStaged === true) return;
+      if (shouldStageBuyerReviewNotice(snapshot)) {
+        await this.stageBuyerPaymentStatusNotice(tx, locked, 'REVIEW');
+      }
       await tx.paymentAttempt.update({
         where: { id: locked.id },
         data: {
           responseSnapshot: {
             ...snapshot,
+            buyerPaymentReviewNoticeStaged: true,
+            buyerPaymentReviewNoticeActive: true,
             providerEvidenceReview: mergeProviderReviewEvidence(snapshot, {
               outcome: verdict.outcome, reasons, transactionId: verdict.transactionId,
               recordedAt: new Date().toISOString(),
@@ -4742,6 +4761,7 @@ export class PaymentService implements OnModuleInit {
           } as Prisma.InputJsonValue,
         },
       });
+      reviewRecorded = true;
       await tx.operationalAlert?.upsert?.({
         where: { dedupeKey: `payment-evidence:${locked.id}` },
         create: {
@@ -4765,6 +4785,7 @@ export class PaymentService implements OnModuleInit {
       });
     });
 
+    if (!reviewRecorded) return;
     this.emitReliabilityAlert('PAYMENT_PROVIDER_EVIDENCE_DISCREPANCY', {
       reference: attempt.reference,
       paymentAttemptId: attempt.id,
@@ -6200,6 +6221,9 @@ export class PaymentService implements OnModuleInit {
         },
       });
 
+      if (nextStatus === 'PAID' || nextStatus === 'FAILED' || nextStatus === 'CANCELLED' || nextStatus === 'EXPIRED') {
+        await this.stageBuyerPaymentStatusNotice(tx, updated, nextStatus);
+      }
       return {
         attempt: updated,
         transitionedToPaid: nextStatus === 'PAID',
@@ -11018,6 +11042,9 @@ export class PaymentService implements OnModuleInit {
         select: {
           id: true,
           buyerId: true,
+          reference: true,
+          provider: true,
+          responseSnapshot: true,
           subjectType: true,
           status: true,
           correlationId: true,
@@ -11044,6 +11071,9 @@ export class PaymentService implements OnModuleInit {
       const compensationStatus =
         this.resolveFinalizationCompensationStatus(nextFailureCount);
 
+      const reviewSnapshot = this.asObject(attempt.responseSnapshot);
+      const shouldNotify = compensationStatus !== 'PENDING_RETRY' && shouldStageBuyerReviewNotice(reviewSnapshot);
+      if (shouldNotify) await this.stageBuyerPaymentStatusNotice(tx, attempt, 'REVIEW');
       await tx.paymentAttempt.update({
         where: { id: attempt.id },
         data: {
@@ -11054,6 +11084,7 @@ export class PaymentService implements OnModuleInit {
           finalizationLastFailedAt: now,
           finalizationLastFailureReason: reason,
           finalizationCompensationStatus: compensationStatus,
+          ...(shouldNotify ? { responseSnapshot: { ...reviewSnapshot, buyerPaymentReviewNoticeStaged: true, buyerPaymentReviewNoticeActive: true } as Prisma.InputJsonValue } : {}),
         },
       });
 
@@ -12401,6 +12432,7 @@ export class PaymentService implements OnModuleInit {
         },
       );
 
+      if (shouldStageBuyerReviewNotice(snapshot)) await this.stageBuyerPaymentStatusNotice(tx, locked, 'REVIEW');
       await tx.paymentAttempt.update({
         where: { id: locked.id },
         data: {
@@ -12409,6 +12441,8 @@ export class PaymentService implements OnModuleInit {
           lateCaptureNextCheckAt: null,
           responseSnapshot: {
             ...snapshot,
+            buyerPaymentReviewNoticeStaged: true,
+            buyerPaymentReviewNoticeActive: true,
             lateProviderCaptureDetectedAt:
               snapshot.lateProviderCaptureDetectedAt ?? nowIso,
             lateProviderCaptureAmount: payloadAmount,

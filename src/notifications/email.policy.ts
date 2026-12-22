@@ -31,6 +31,7 @@ const MVP_DEFAULT_EMAIL_NOTIFICATION_TYPES = new Set<NotificationType>([
   NotificationType.LOGOUT,
   NotificationType.ORDER_PLACED,
   NotificationType.ORDER_STATUS_UPDATED,
+  NotificationType.PAYMENT_STATUS_UPDATED,
   NT_BAG_ITEM_ADDED,
   NT_BAG_CHECKOUT_REMINDER,
   NotificationType.COLLECTION_UPLOAD,
@@ -128,6 +129,7 @@ export function getEmailPriorityForScenario(
 
   switch (notificationType) {
     case NotificationType.ORDER_PLACED:
+    case NotificationType.PAYMENT_STATUS_UPDATED:
     case NotificationType.ORDER_STATUS_UPDATED:
     case NT_BAG_ITEM_ADDED:
     case NotificationType.CUSTOM_ORDER_PAYMENT_RECEIVED:
@@ -417,6 +419,7 @@ function getNotificationSubjectPrefix(
 ): string {
   switch (notificationType) {
     case NotificationType.ORDER_PLACED:
+    case NotificationType.PAYMENT_STATUS_UPDATED:
     case NotificationType.ORDER_STATUS_UPDATED:
     case NT_BAG_ITEM_ADDED:
     case NT_BAG_CHECKOUT_REMINDER:

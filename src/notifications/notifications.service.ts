@@ -1309,6 +1309,7 @@ export class NotificationsService {
         return settings.brand.verificationPrompts;
       case NotificationType.ORDER_PLACED:
         return settings.orders.placed;
+      case NotificationType.PAYMENT_STATUS_UPDATED:
       case NotificationType.ORDER_STATUS_UPDATED:
         return settings.orders.statusChanges;
       case 'BAG_ITEM_ADDED' as NotificationType:
@@ -1883,6 +1884,13 @@ export class NotificationsService {
       NotificationType.CONTENT_REVIEW_REJECTED,
       NotificationType.CONTENT_CHANGES_REQUESTED,
     ]);
+  }
+
+  async stagePaymentStatusEvents(tx: Prisma.TransactionClient, events: NotificationEvent[]): Promise<number> {
+    if (!events.length) return 0;
+    const owners = await tx.user.findMany({ where: { id: { in: events.map(event => event.recipientId) } }, select: { id: true } });
+    const ownerIds = new Set(owners.map(owner => owner.id));
+    return this.stageSystemDecisionEvents(tx, events.filter(event => ownerIds.has(event.recipientId)), [NotificationType.PAYMENT_STATUS_UPDATED]);
   }
 
   async stageDraftExpiryEvents(tx: Prisma.TransactionClient, events: NotificationEvent[]): Promise<number> {
