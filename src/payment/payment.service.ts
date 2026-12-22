@@ -1734,7 +1734,7 @@ export class PaymentService implements OnModuleInit {
       throw new ConflictException('Original order terms require Finance review; do not pay again.');
     }
     const [line] = session.lines;
-    const [orders, linkedCustomOrders, refunds, customRefunds, captureRefunds, lateRecovery, unsettled] = await Promise.all([
+    const [orders, linkedCustomOrders, refunds, customRefunds, captureRefunds, lateRecovery, unsettled, competingAttempts, competingEvidence] = await Promise.all([
       tx.order.count({ where: { OR: [{ paymentReference: reference }, { unifiedCheckoutSessionId: session.id }] } }),
       tx.customOrder.count({ where: { paymentReference: reference } }),
       tx.standardOrderRefund.count({ where: { paymentAttemptId: attempt.id } }),
@@ -1742,8 +1742,10 @@ export class PaymentService implements OnModuleInit {
       tx.paymentCaptureRefund.count({ where: { paymentAttemptId: attempt.id } }),
       tx.lateCaptureRecovery.findUnique({ where: { paymentAttemptId: attempt.id }, select: { id: true } }),
       tx.inventoryReservation.count({ where: { checkoutSessionId: session.id, status: { in: ['RESERVED', 'COMMITTED'] } } }),
+      tx.paymentAttempt.count({ where: { checkoutSessionId: session.id, id: { not: attempt.id }, status: { in: ['PENDING', 'PROCESSING', 'REQUIRES_ACTION', 'PAID'] } } }),
+      tx.paymentCaptureEvidence.count({ where: { OR: [{ paymentAttemptId: attempt.id }, { provider: attempt.provider, environment: 'test', providerTransactionId: verified.transactionId }] } }),
     ]);
-    if (orders || linkedCustomOrders || refunds || customRefunds || captureRefunds || lateRecovery || unsettled) {
+    if (orders || linkedCustomOrders || refunds || customRefunds || captureRefunds || lateRecovery || unsettled || competingAttempts || competingEvidence) {
       throw new ConflictException('The original payment already has a separate resolution or reservation.');
     }
     const reservation = await tx.inventoryReservation.findMany({
@@ -1774,6 +1776,7 @@ export class PaymentService implements OnModuleInit {
       brand?.isStoreOpen === true && brand.verificationStatus === 'APPROVED' && !ownerRestrictsDelegates(brand.owner) &&
       shopper?.status === 'ACTIVE' && reservation.length === 1 && !!String(address.state ?? '').trim() &&
       fresh.productId === line.productId && fresh.brandId === line.brandId && fresh.currency === session.currency &&
+      fresh.productName === original.name && fresh.sizingMode === this.normalizeSizingModeValue(original.sizingMode) &&
       fresh.quantity === line.quantity && fresh.selectedSize === line.selectedSize && fresh.selectedColor === line.selectedColor &&
       fresh.selectedSize === reservation[0].reservedSize && fresh.selectedColor === reservation[0].reservedColor &&
       fresh.variantId === reservation[0].productVariantId && fresh.quantity === reservation[0].quantity &&
@@ -1828,6 +1831,13 @@ export class PaymentService implements OnModuleInit {
         } });
         await tx.paymentEvent.create({ data: { paymentAttemptId: q.attempt.id, type: 'BUYER_RELEASED_CAPTURE_REFUND_REVIEW_REQUESTED',
           source: 'buyer-recovery', correlationId: q.attempt.correlationId, payload: { buyerId, quoteId, providerTransactionId: q.providerTransactionId, grossMinor: q.proof.grossMinor } } });
+        await tx.operationalAlert.upsert({ where: { dedupeKey: `buyer-released-capture-refund-review:${q.attempt.id}` },
+          create: { dedupeKey: `buyer-released-capture-refund-review:${q.attempt.id}`, category: 'PAYMENT', severity: 'WARNING',
+            event: 'BUYER_RELEASED_CAPTURE_REFUND_REVIEW_REQUESTED', entityType: 'PaymentAttempt', entityId: q.attempt.id,
+            message: `Shopper requested refund review for reference ${reference}. No provider refund has been sent.`,
+            metadata: { reference, currency: q.attempt.currency, grossMinor: q.proof.grossMinor, feeMinor: q.proof.feeMinor } },
+          update: { lastSeenAt: now },
+        });
         return { response: { reference, status: 'REFUND_REVIEW_REQUESTED' }, finalized: null };
       }
       if (!q.view.canFulfill || !q.fresh || !this.ledgerService?.postBuyerFundedPaymentProviderFee)

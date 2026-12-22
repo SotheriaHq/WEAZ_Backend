@@ -4957,6 +4957,7 @@ describe('released original capture shopper decision', () => {
       paymentAttempt: { update: jest.fn().mockResolvedValue(attempt) },
       paymentCaptureEvidence: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
       paymentEvent: { create: jest.fn().mockResolvedValue({}) },
+      operationalAlert: { upsert: jest.fn().mockResolvedValue({}) },
       order: { findUnique: jest.fn().mockResolvedValue({ buyerId, currency: 'NGN', totalAmount: 97500, paymentReference: reference }) },
       inventoryReservation: { count: jest.fn().mockResolvedValue(1) },
     };
@@ -5011,6 +5012,7 @@ describe('released original capture shopper decision', () => {
     expect(t.finalize).not.toHaveBeenCalled();
     expect(t.tx.paymentCaptureEvidence.createMany).not.toHaveBeenCalled();
     expect(t.tx.paymentAttempt.update).toHaveBeenCalledTimes(1);
+    expect(t.tx.operationalAlert.upsert).toHaveBeenCalledTimes(1);
   });
 
   it('refuses duplicate provider capture evidence and missing final reservation proof', async () => {
