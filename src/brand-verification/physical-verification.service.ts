@@ -79,6 +79,30 @@ export const VIDEO_CALL_REQUEST_STATUSES: PhysicalVerificationStatus[] = [
 
 export const BRAND_DECLINABLE_STATUSES = VIDEO_CALL_REQUEST_STATUSES;
 
+const ADMIN_CONTACTED_VISIT_STATUSES: PhysicalVerificationStatus[] = [
+  PhysicalVerificationStatus.SCHEDULE_PROPOSED,
+  PhysicalVerificationStatus.SCHEDULE_CONFIRMED,
+  PhysicalVerificationStatus.RESCHEDULE_REQUESTED,
+  PhysicalVerificationStatus.ON_HOLD,
+];
+
+function hasAdminInitiatedVisit(row: {
+  status: PhysicalVerificationStatus;
+  scheduleProposedAt?: Date | null;
+}): boolean {
+  return Boolean(row.scheduleProposedAt) || ADMIN_CONTACTED_VISIT_STATUSES.includes(row.status);
+}
+
+function assertAdminInitiatedVisit(row: Parameters<typeof hasAdminInitiatedVisit>[0]): void {
+  if (!hasAdminInitiatedVisit(row)) {
+    throw new ConflictException({
+      code: 'VISIT_NOT_INITIATED',
+      message: 'Wait for the verification team to offer appointment times before responding.',
+    });
+  }
+}
+
+
 export const OPEN_VISIT_STATUSES: PhysicalVerificationStatus[] = [
   ...VIDEO_CALL_REQUEST_STATUSES,
   PhysicalVerificationStatus.VISIT_COMPLETED,
@@ -329,22 +353,24 @@ export class PhysicalVerificationService {
       assignedAgent: _agent,
       ...brandView
     } = summary;
-    const visibleWindows = awaitingBrand ? upcoming : offered;
+    const adminInitiated = hasAdminInitiatedVisit(row);
+    const visibleWindows = !adminInitiated ? [] : awaitingBrand ? upcoming : offered;
     return {
       ...brandView,
       proposedWindows: visibleWindows,
       proposedSlots: visibleWindows.map((window) => window.startAt),
-      canRespond: awaitingBrand && upcoming.length > 0,
+      adminInitiated,
+      canRespond: adminInitiated && awaitingBrand && upcoming.length > 0,
       offerExpired:
         awaitingBrand && offered.length > 0 && upcoming.length === 0,
       canRequestChange:
-        remainingReschedules > 0 &&
+        adminInitiated && remainingReschedules > 0 &&
         ((awaitingBrand && upcoming.length > 0) || confirmedAhead),
-      canDecline: BRAND_DECLINABLE_STATUSES.includes(row.status),
+      canDecline: adminInitiated && BRAND_DECLINABLE_STATUSES.includes(row.status),
       remainingReschedules,
       maxAlternatives: MAX_BRAND_ALTERNATIVES,
       canRequestVideoCall:
-        row.mode !== VIDEO_CALL &&
+        adminInitiated && row.mode !== VIDEO_CALL &&
         VIDEO_CALL_REQUEST_STATUSES.includes(row.status) &&
         (await this.videoCallAllowed(row.brandId)),
     };
@@ -742,6 +768,7 @@ export class PhysicalVerificationService {
         throw new ForbiddenException('This visit belongs to another brand');
       }
 
+      assertAdminInitiatedVisit(row);
       const now = new Date();
 
       if (input.response === PhysicalVerificationBrandResponse.DECLINED) {
@@ -986,6 +1013,7 @@ export class PhysicalVerificationService {
       if (row.brand.ownerId !== ownerId) {
         throw new ForbiddenException('This visit belongs to another brand');
       }
+      assertAdminInitiatedVisit(row);
       if (row.mode === VIDEO_CALL) {
         throw new ConflictException(
           'This verification is already a video call',
