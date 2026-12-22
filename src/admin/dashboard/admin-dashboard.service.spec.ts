@@ -9,6 +9,7 @@ describe('AdminDashboardService', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       brand: {
+        findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
       },
       payout: {
@@ -69,6 +70,26 @@ describe('AdminDashboardService', () => {
         },
       },
     });
+  });
+
+  it('projects event-time verification outcome without exposing audit state or current-state drift', async () => {
+    const { prisma, service } = createService();
+    const base = { action: 'ADMIN_BRAND_VERIFY', actorUserId: 'admin', createdAt: new Date() };
+    prisma.adminAuditLog.findMany.mockResolvedValue([
+      { ...base, id: 'doc', targetType: 'Brand', targetId: 'brand', newState: { verificationStatus: 'PHYSICAL_PENDING', privateReason: 'not exposed' } },
+      { ...base, id: 'visit', targetType: 'BrandPhysicalVerification', targetId: 'visit-id', newState: { status: 'PASSED' } },
+      { ...base, id: 'replacement', targetType: 'BrandPhysicalVerification', targetId: 'visit-id', newState: { operation: 'EVIDENCE_REPLACED' } },
+    ]);
+    prisma.brand.findMany.mockResolvedValue([{ id: 'brand', name: 'Brand', verificationStatus: 'APPROVED' }]);
+    const result = await service.getStats();
+    expect(result.recentLogs.find((log) => log.id === 'doc')).toMatchObject({
+      verificationDecisionStatus: 'PHYSICAL_PENDING', targetStatus: 'APPROVED',
+    });
+    expect(result.recentLogs.find((log) => log.id === 'visit')).toMatchObject({
+      verificationDecisionStatus: 'PASSED', targetRoute: '/admin/verification/visits/visit-id',
+    });
+    expect(result.recentLogs.find((log) => log.id === 'replacement')).toMatchObject({ verificationDecisionStatus: 'EVIDENCE_REPLACED' });
+    expect(JSON.stringify(result.recentLogs)).not.toContain('privateReason');
   });
 
   it('returns a cheap live-badges payload without full stats fan-out', async () => {
