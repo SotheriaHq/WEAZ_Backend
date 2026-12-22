@@ -92,3 +92,19 @@ export function buyerRefundFeeDisclosure(attempt: {
   if (!net || !gross || !fee || gross - fee !== net || net !== Math.round(Number(attempt.amount) * 100)) return undefined;
   return {scope:'CHECKOUT' as const, currency:'NGN', feeMinor:fee, quoteIncludesFee:false};
 }
+
+export function assessBuyerFeeClearing(input: {
+  policy: unknown; netMinor: unknown; grossMinor: unknown; feeMinor: unknown;
+  expectedNetMinor: number; currency: string;
+  collected: Array<{currency:string;totalAmount:unknown;metadata?:unknown}>;
+  retained: Array<{currency:string;totalAmount:unknown;metadata?:unknown}>;
+}): 'NOT_APPLICABLE' | 'MATCHED' | 'PROOF_MISMATCH' | 'CLEARING_MISMATCH' {
+  if (input.policy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY) return 'NOT_APPLICABLE';
+  const net = positiveMinor(input.netMinor), gross = positiveMinor(input.grossMinor), fee = positiveMinor(input.feeMinor);
+  if (input.currency !== 'NGN' || !net || !gross || !fee || fee > CAP_MINOR ||
+      net !== input.expectedNetMinor || gross !== net + fee) return 'PROOF_MISMATCH';
+  const matches = (rows: typeof input.collected) => rows.length === 1 && rows.every(row =>
+    row.currency === input.currency && Math.round(Number(row.totalAmount)*100) === fee &&
+    (row.metadata as {buyerFunded?:unknown} | null)?.buyerFunded === true);
+  return matches(input.collected) && matches(input.retained) ? 'MATCHED' : 'CLEARING_MISMATCH';
+}

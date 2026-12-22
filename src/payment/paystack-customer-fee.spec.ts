@@ -1,4 +1,4 @@
-import { buyerRefundFeeDisclosure, estimatePaystackLocalCustomerFee, provePaystackCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
+import { assessBuyerFeeClearing, buyerRefundFeeDisclosure, estimatePaystackLocalCustomerFee, provePaystackCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
 
 describe('Paystack provider-managed buyer fees', () => {
   const evidence = { status: 'success', amount: 9908630, requested_amount: 9750000, fees: 158630, currency: 'NGN', channel: 'card', authorization: {country_code: 'NG'} };
@@ -48,5 +48,15 @@ describe('Paystack provider-managed buyer fees', () => {
     expect(buyerRefundFeeDisclosure(attempt,false)).toBeUndefined();
     expect(buyerRefundFeeDisclosure({...attempt,status:'PROCESSING'},true)).toBeUndefined();
     expect(buyerRefundFeeDisclosure({...attempt,requestSnapshot:{}},true)).toBeUndefined();
+  });
+  it('reconciles buyer-funded fee clearing independently of net order postings', () => {
+    const posting={currency:'NGN',totalAmount:'1586.30',metadata:{buyerFunded:true}};
+    const common={policy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,netMinor:'9750000',grossMinor:'9908630',feeMinor:'158630',expectedNetMinor:9750000,currency:'NGN',collected:[posting],retained:[posting]};
+    expect(assessBuyerFeeClearing(common)).toBe('MATCHED');
+    expect(assessBuyerFeeClearing({...common,collected:[]})).toBe('CLEARING_MISMATCH');
+    expect(assessBuyerFeeClearing({...common,retained:[{...posting,metadata:{buyerFunded:false}}]})).toBe('CLEARING_MISMATCH');
+    expect(assessBuyerFeeClearing({...common,retained:[posting,posting]})).toBe('CLEARING_MISMATCH');
+    expect(assessBuyerFeeClearing({...common,grossMinor:'9908631'})).toBe('PROOF_MISMATCH');
+    expect(assessBuyerFeeClearing({...common,policy:null})).toBe('NOT_APPLICABLE');
   });
 });
