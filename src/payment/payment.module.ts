@@ -6,6 +6,7 @@ import { FxRateService } from './fx-rate.service';
 import { FinanceModule } from 'src/finance/finance.module';
 import { NotificationsModule } from 'src/notifications/notifications.module';
 import { QueueModule } from 'src/queue/queue.module';
+import { PaymentReviewSlaService } from './payment-review-sla.service';
 import { PaymentOpsCronService } from './payment-ops.cron.service';
 import { PaymentRuntimeHealthService } from './payment-runtime-health.service';
 import { LegalModule } from 'src/legal/legal.module';
@@ -27,6 +28,7 @@ import { SubscriptionsModule } from 'src/subscriptions/subscriptions.module';
     PaymentService,
     FxRateService,
     PaymentOpsCronService,
+    PaymentReviewSlaService,
     PaymentRuntimeHealthService,
   ],
   exports: [PaymentService, FxRateService, PaymentRuntimeHealthService],
