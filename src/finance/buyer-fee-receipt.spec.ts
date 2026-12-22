@@ -9,7 +9,8 @@ describe('Buyer receipt processing fee snapshot', () => {
   };
   it('records exact actual amount and fee, while settlement remains at order net', async () => {
     const {service,tx,docs}=build('PAYSTACK_NG_LOCAL_AUTO_PASS_V1');
-    await service.issueBuyerReceipt(tx as never,receipt);
+    await service.issueBuyerReceipt(tx as never,{...receipt,providerFeeBreakdown:{orderNetMinor:9750000,grossMinor:9908630,feeMinor:158630}});
+    expect(tx.paymentAttempt.findUnique).not.toHaveBeenCalled();
     expect(docs.create.mock.calls[0][0].data).toMatchObject({
       metadataJson:{orderNetAmount:97500,paymentProcessingFee:1586.3,verifiedAmountPaid:99086.3,settlementAmount:97500},
       contentHtml: expect.stringContaining('Payment processing fee'),

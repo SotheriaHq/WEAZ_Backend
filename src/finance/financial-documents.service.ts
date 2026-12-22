@@ -30,6 +30,8 @@ export class FinancialDocumentsService {
       settlementAmount?: number | null;
       issuedToName?: string | null;
       lineItems: Array<{ label: string; amount: number }>;
+      providerFeeBreakdown?: {orderNetMinor:number;feeMinor:number;grossMinor:number};
+      customOrderIds?: string[];
     },
   ) {
     const documents = (tx as any).financialDocument;
@@ -43,17 +45,10 @@ export class FinancialDocumentsService {
       return existing;
     }
 
-    const attempt = typeof tx.paymentAttempt?.findUnique === 'function'
-      ? await tx.paymentAttempt.findUnique({
-          where: { id: params.paymentAttemptId },
-          select: { status: true, currency: true, amount: true, settlementAmount: true, settlementCurrency: true, requestSnapshot: true, responseSnapshot: true },
-        })
-      : null;
-    const mode = (attempt?.requestSnapshot as Record<string, unknown> | null)?.customerFeePolicy;
-    const proof = (attempt?.responseSnapshot as Record<string, any> | null)?.providerCustomerFeeBreakdown;
-    const verifiedFee = mode === 'PAYSTACK_NG_LOCAL_AUTO_PASS_V1' && attempt?.status === 'PAID' && attempt.currency === 'NGN' && params.currency === 'NGN' &&
-      proof?.outcome === 'PROVEN' && [proof.orderNetMinor, proof.feeMinor, proof.grossMinor].every(Number.isSafeInteger) && proof.feeMinor > 0 &&
-      proof.orderNetMinor === Math.round(Number(attempt.amount) * 100) &&
+    const proof = params.providerFeeBreakdown;
+    const verifiedFee = params.currency === 'NGN' && proof &&
+      [proof.orderNetMinor, proof.feeMinor, proof.grossMinor].every(Number.isSafeInteger) && proof.feeMinor > 0 &&
+      proof.orderNetMinor === Math.round(params.grossAmount * 100) &&
       proof.grossMinor === proof.orderNetMinor + proof.feeMinor
       ? proof : null;
     const orderNetAmount = verifiedFee ? verifiedFee.orderNetMinor / 100 : null;
@@ -67,8 +62,8 @@ export class FinancialDocumentsService {
     ] : params.lineItems;
     const receiptParams = {
       ...params, lineItems: receiptItems, grossAmount: receiptGross, paymentProcessingFee,
-      settlementCurrency: verifiedFee ? attempt?.settlementCurrency ?? params.currency : params.settlementCurrency,
-      settlementAmount: verifiedFee ? Number(attempt?.settlementAmount ?? orderNetAmount) : params.settlementAmount,
+      settlementCurrency: params.settlementCurrency,
+      settlementAmount: params.settlementAmount ?? (verifiedFee ? orderNetAmount : params.grossAmount),
     };
 
     const documentNumber = this.buildDocumentNumber('RCPT');
@@ -83,6 +78,7 @@ export class FinancialDocumentsService {
         grossAmount: new Prisma.Decimal(receiptGross.toFixed(2)),
         metadataJson: {
           orderIds: params.orderIds ?? [],
+          ...(params.customOrderIds ? {customOrderIds:params.customOrderIds} : {}),
           lineItems: receiptItems,
           issuedToName: params.issuedToName ?? null,
           settlementCurrency: receiptParams.settlementCurrency ?? params.currency,

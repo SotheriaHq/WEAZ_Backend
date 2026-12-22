@@ -10549,6 +10549,8 @@ export class PaymentService implements OnModuleInit {
         );
 
         if (checkoutSession.status === CheckoutSessionStatus.COMPLETED) {
+          const feeProof = this.readVerifiedCustomerFee(attempt);
+          if (feeProof) await this.standardOrderFinanceSyncService.issueVerifiedUnifiedBuyerReceipt(tx, {paymentAttemptId:attempt.id, orderIds:existingOrderIds, customOrderIds:existingCustomOrderIds, currency:attempt.currency, settlementCurrency:attempt.settlementCurrency ?? attempt.currency, settlementAmount:Number(attempt.settlementAmount ?? attempt.amount), issuedToName:checkoutSession.customerName ?? null, proof:feeProof});
           return {
             checkoutSessionId: checkoutSession.id,
             orderIds: existingOrderIds,
@@ -11095,6 +11097,8 @@ export class PaymentService implements OnModuleInit {
           },
         });
 
+    const feeProof = this.readVerifiedCustomerFee(attempt);
+    if (feeProof) await this.standardOrderFinanceSyncService.issueVerifiedUnifiedBuyerReceipt(tx, {paymentAttemptId:attempt.id, orderIds:finalOrderIds, customOrderIds:finalCustomOrderIds, currency:attempt.currency, settlementCurrency:attempt.settlementCurrency ?? attempt.currency, settlementAmount:Number(attempt.settlementAmount ?? attempt.amount), issuedToName:checkoutSession.customerName ?? null, proof:feeProof});
     return {
       checkoutSessionId: checkoutSession.id,
       orderIds: finalOrderIds,

@@ -25,6 +25,30 @@ export class StandardOrderFinanceSyncService {
     private readonly financialDocumentsService: FinancialDocumentsService,
   ) {}
 
+  async issueVerifiedUnifiedBuyerReceipt(
+    tx: Prisma.TransactionClient,
+    params: {
+      paymentAttemptId:string; orderIds:string[]; customOrderIds:string[];
+      currency:string; settlementCurrency:string; settlementAmount:number;
+      issuedToName:string|null;
+      proof:{orderNetMinor:number;feeMinor:number;grossMinor:number};
+    },
+  ) {
+    return this.financialDocumentsService.issueBuyerReceipt(tx, {
+      paymentAttemptId:params.paymentAttemptId,
+      orderIds:params.orderIds,
+      customOrderId:params.customOrderIds.length === 1 ? params.customOrderIds[0] : null,
+      customOrderIds:params.customOrderIds,
+      currency:params.currency,
+      grossAmount:params.proof.orderNetMinor / 100,
+      settlementCurrency:params.settlementCurrency,
+      settlementAmount:params.settlementAmount,
+      issuedToName:params.issuedToName,
+      lineItems:[{label:'Order total',amount:params.proof.orderNetMinor / 100}],
+      providerFeeBreakdown:params.proof,
+    });
+  }
+
   async syncPaidOrdersByOrderIds(orderIds: string[]) {
     const normalized = Array.from(new Set(orderIds.filter(Boolean)));
     if (normalized.length === 0) {
