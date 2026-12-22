@@ -2236,9 +2236,8 @@ export class CustomOrdersService {
     const ownedPhotoIds = Array.isArray(suppliedIds) && suppliedIds.length > 0 &&
       suppliedIds.length <= 3 && suppliedIds.every(id => typeof id === 'string' && isUuid(id))
       ? [...new Set(suppliedIds as string[])] : null;
-    if (suppliedIds !== undefined && !ownedPhotoIds)
-      throw new BadRequestException('Attach between one and three photos.');
-    const legacyEvidence = !ownedPhotoIds ? this.validateAndNormalizeIssueEvidence(dto.evidenceJson) : null;
+    if (!ownedPhotoIds)
+      throw new BadRequestException('Dispute evidence must include at least one photo uploaded by you (maximum three).');
     const disputeIntakeQuestions = this.buildDisputeIntakeQuestions(dto.issueType);
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -2246,23 +2245,21 @@ export class CustomOrdersService {
       if (!disputeEligibleStates.has(current.status))
         throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
       const now = new Date();
-      if (ownedPhotoIds) {
-        if (current.paymentStatus !== PaymentStatus.PAID ||
-            (current.status === CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION &&
-              (!current.buyerAcceptanceWindowEndsAt || current.buyerAcceptanceWindowEndsAt < now))) {
-          throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
-        }
-        const files = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
-          SELECT "_id" AS id FROM "FileUpload"
-          WHERE "userId" = ${userId}::uuid AND "fileType" = 'MESSAGE_IMAGE'
-            AND "mimeType" IN ('image/jpeg', 'image/png', 'image/webp')
-            AND "processingStatus" = 'READY' AND "originalDeletedAt" IS NULL
-            AND "_id" IN (${Prisma.join(ownedPhotoIds.map(id => Prisma.sql`${id}::uuid`))})
-          ORDER BY "_id" FOR UPDATE
-        `);
-        if (files.length !== ownedPhotoIds.length)
-          throw new BadRequestException('An attached photo is unavailable. Choose your own completed upload.');
+      if (current.paymentStatus !== PaymentStatus.PAID ||
+          (current.status === CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION &&
+            (!current.buyerAcceptanceWindowEndsAt || current.buyerAcceptanceWindowEndsAt < now))) {
+        throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
       }
+      const files = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT "_id" AS id FROM "FileUpload"
+        WHERE "userId" = ${userId}::uuid AND "fileType" = 'MESSAGE_IMAGE'
+          AND "mimeType" IN ('image/jpeg', 'image/png', 'image/webp')
+          AND "processingStatus" = 'READY' AND "originalDeletedAt" IS NULL
+          AND "_id" IN (${Prisma.join(ownedPhotoIds.map(id => Prisma.sql`${id}::uuid`))})
+        ORDER BY "_id" FOR UPDATE
+      `);
+      if (files.length !== ownedPhotoIds.length)
+        throw new BadRequestException('An attached photo is unavailable. Choose your own completed upload.');
       const openDispute = await tx.customOrderDispute.findFirst({
         where: { customOrderId, status: { in: [...ACTIVE_DISPUTE_STATUSES] } },
       });
@@ -2275,7 +2272,7 @@ export class CustomOrdersService {
       await tx.customOrderIssue.create({
         data: {
           customOrderId, issueType: dto.issueType, description: dto.description.trim(),
-          evidenceJson: (ownedPhotoIds ? { photoFileIds: ownedPhotoIds, disputeId: linked.id } : legacyEvidence) as Prisma.InputJsonValue,
+          evidenceJson: { photoFileIds: ownedPhotoIds, disputeId: linked.id } as Prisma.InputJsonValue,
           openedById: userId,
         },
       });
@@ -2304,8 +2301,8 @@ export class CustomOrdersService {
                   intakeQuestions: disputeIntakeQuestions,
                   intakeEvidenceProvided: {
                     hasText: true,
-                    photoCount: ownedPhotoIds?.length ?? (Array.isArray(legacyEvidence?.photos) ? legacyEvidence.photos.length : 0),
-                    optionalFileCount: Array.isArray(legacyEvidence?.files) ? legacyEvidence.files.length : 0,
+                    photoCount: ownedPhotoIds.length,
+                    optionalFileCount: 0,
                   },
                 },
               },
@@ -5299,38 +5296,6 @@ export class CustomOrdersService {
 
   private currentChartVersionId() {
     return `chart-pack-v2-${new Date().getUTCFullYear()}Q1`;
-  }
-
-  private validateAndNormalizeIssueEvidence(
-    evidenceJson: Record<string, unknown> | undefined,
-  ): Record<string, unknown> {
-    const normalized =
-      evidenceJson &&
-      typeof evidenceJson === 'object' &&
-      !Array.isArray(evidenceJson)
-        ? { ...evidenceJson }
-        : {};
-
-    const photos = Array.isArray(normalized.photos)
-      ? normalized.photos.filter(
-          (entry) => typeof entry === 'string' && entry.trim().length > 0,
-        )
-      : [];
-    if (photos.length === 0) {
-      throw new BadRequestException(
-        'Dispute evidence must include at least one photo',
-      );
-    }
-
-    const files = Array.isArray(normalized.files)
-      ? normalized.files.filter((entry) => entry && typeof entry === 'object')
-      : [];
-
-    return {
-      ...normalized,
-      photos,
-      files,
-    };
   }
 
   private buildDisputeIntakeQuestions(issueType: CustomOrderIssueType): Array<{

@@ -643,7 +643,7 @@ describe('CustomOrdersService', () => {
     prisma.customOrder.findFirst.mockResolvedValue(
       buildOrder({
         status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
-        buyerAcceptanceWindowEndsAt: new Date('2026-03-20T08:00:00.000Z'),
+        buyerAcceptanceWindowEndsAt: new Date(Date.now() + 60 * 60 * 1000),
       }),
     );
 
@@ -664,14 +664,15 @@ describe('CustomOrdersService', () => {
       ],
     });
 
+    const photoId = "c0eaa9c1-d13c-488c-95f6-29ca8edf8292";
     const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([]),
+      $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: photoId }]),
       customOrderIssue: {
         create: jest.fn().mockResolvedValue(undefined),
       },
       customOrderDispute: {
         findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue(undefined),
+        create: jest.fn().mockResolvedValue({ id: "dispute_1" }),
       },
       customOrder: {
         findFirst: jest.fn((args) => prisma.customOrder.findFirst(args)),
@@ -690,7 +691,7 @@ describe('CustomOrdersService', () => {
     const result = await service.reportIssue('buyer_1', 'co_1', {
       issueType: CustomOrderIssueType.MEASUREMENT_NON_COMPLIANCE,
       description: 'The jacket sleeves are too short.',
-      evidenceJson: { photos: ['https://example.com/issue-1.jpg'] },
+      evidenceJson: { photoFileIds: [photoId] },
     });
 
     expect(tx.customOrderIssue.create).toHaveBeenCalledWith({
@@ -699,8 +700,8 @@ describe('CustomOrdersService', () => {
         issueType: CustomOrderIssueType.MEASUREMENT_NON_COMPLIANCE,
         description: 'The jacket sleeves are too short.',
         evidenceJson: {
-          photos: ['https://example.com/issue-1.jpg'],
-          files: [],
+          photoFileIds: [photoId],
+          disputeId: 'dispute_1',
         },
         openedById: 'buyer_1',
       },
@@ -904,7 +905,7 @@ describe('CustomOrdersService', () => {
       service.reportIssue('buyer_1', 'co_1', {
         issueType: CustomOrderIssueType.WRONG_ITEM,
         description: 'Wrong garment',
-        evidenceJson: { photos: ['https://example.com/proof.jpg'] },
+        evidenceJson: { photoFileIds: ['c0eaa9c1-d13c-488c-95f6-29ca8edf8292'] },
       }),
     ).rejects.toThrow('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
     expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
