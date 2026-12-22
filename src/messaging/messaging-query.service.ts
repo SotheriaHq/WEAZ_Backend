@@ -8,10 +8,8 @@ import {
 import { PrismaService } from 'src/prisma/prisma.service';
 import {
   canonicalUserProfileSelect,
-  resolveProfileImage,
-  resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
-import { resolveDisplayName } from 'src/common/display-name.helper';
+import { publicMessagingName, publicMessagingParticipant } from './public-messaging-identity';
 import { resolveOutgoingDeliveryStatus } from './message-delivery-status';
 
 @Injectable()
@@ -83,7 +81,7 @@ export class MessagingQueryService {
             id: true,
             username: true,
             type: true,
-            brand: { select: { name: true } },
+            brand: { select: { name: true, logo: true } },
             userProfile: { select: canonicalUserProfileSelect },
           },
         },
@@ -112,7 +110,7 @@ export class MessagingQueryService {
                 id: true,
                 username: true,
                 type: true,
-                brand: { select: { name: true } },
+                brand: { select: { name: true, logo: true } },
                 userProfile: { select: canonicalUserProfileSelect },
               },
             },
@@ -179,29 +177,15 @@ export class MessagingQueryService {
 
       return {
         ...message,
-        sender: message.sender
-          ? {
-              id: message.sender.id,
-              username: message.sender.username,
-              firstName: resolveRequiredProfileField(
-                message.sender,
-                'firstName',
-              ),
-              lastName: resolveRequiredProfileField(message.sender, 'lastName'),
-              displayName: resolveDisplayName(
-                message.sender,
-                message.senderRole === 'BRAND_OWNER' ? 'Brand' : 'User',
-              ),
-              profileImage: resolveProfileImage(message.sender).url,
-            }
-          : null,
+        sender: publicMessagingParticipant(message.sender, message.senderRole),
         quotedMessage: replyToRaw
           ? {
               id: replyToRaw.id,
               bodyText: replyToRaw.bodyText,
               senderRole: replyToRaw.senderRole,
-              senderName: resolveDisplayName(
+              senderName: publicMessagingName(
                 replyToRaw.sender,
+                replyToRaw.senderRole,
                 replyToRaw.senderRole,
               ),
             }
