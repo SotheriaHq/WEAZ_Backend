@@ -10,10 +10,8 @@ import { PatchMode, PatchStatus, NotificationType } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
   canonicalUserProfileSelect,
-  resolveBannerImage,
-  resolveNullableProfileField,
-  resolveProfileImage,
-  resolveRequiredProfileField,
+  resolveShowUsername,
+  resolveShowLocation,
 } from 'src/common/user-profile-source.helper';
 
 @Injectable()
@@ -247,28 +245,26 @@ export class PatchingService {
 
     return patchConnections.map((connection) => {
       const target = connection.target;
-      const profileImage = resolveProfileImage(target);
-      const bannerImage = resolveBannerImage(target);
-      const location =
-        target.brand?.companyLocation ||
-        [target.brand?.city, target.brand?.state, target.brand?.country]
-          .filter(Boolean)
-          .join(', ') ||
-        resolveNullableProfileField(target, 'address') ||
-        null;
+      const location = resolveShowLocation(target)
+        ? target.brand?.companyLocation ||
+          [target.brand?.city, target.brand?.state, target.brand?.country]
+            .filter(Boolean)
+            .join(', ') ||
+          null
+        : null;
 
       return {
         id: target.id,
-        username: target.username,
-        firstName: resolveRequiredProfileField(target, 'firstName'),
-        lastName: resolveRequiredProfileField(target, 'lastName'),
-        profileImage: profileImage.url,
-        brandName: target.brand?.name || target.username,
+        username: resolveShowUsername(target) ? target.username : '',
+        firstName: '',
+        lastName: '',
+        profileImage: target.brand?.logo || null,
+        brandName: target.brand?.name || 'Brand',
         brandLogo: target.brand?.logo,
         brandTitle: target.brand?.tagline || target.brand?.name || null,
         location,
         description: target.brand?.description || null,
-        bannerImage: target.brand?.banner || bannerImage.url,
+        bannerImage: target.brand?.banner || null,
         patchedAt: connection.createdAt,
       };
     });
