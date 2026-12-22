@@ -2,6 +2,7 @@ import {
   withSecurityWrite,
   withSecurityTransaction,
 } from 'src/auth/access/transactional-enforcement';
+import { generateUserUid, isProfileUid } from './profile-uid';
 import { lockSecurityAccount } from 'src/auth/access/lock-security-account';
 import { deleteDetachedContentFiles } from 'src/upload/file-deletion-query';
 import {
@@ -449,99 +450,42 @@ export class AdminUsersService {
     return mapAdminUserDisplay(updated);
   }
 
-  async forcePasswordReset(
-    targetUserId: string,
-    actorId: string,
-    req: Request,
-  ) {
-    const target = await this.prisma.user.findUnique({
-      where: { id: targetUserId },
-      select: { id: true, role: true, email: true },
-    });
-    if (!target) throw new NotFoundException('User not found');
-    if (target.role !== Role.Admin) {
-      throw new BadRequestException(
-        'Force password reset with temporary password is limited to Admin users',
-      );
-    }
-
-    const tempPassword = randomBytes(16).toString('base64url');
-    const hashedPassword =
-      await this.passwordService.hashPassword(tempPassword);
-
-    await withSecurityTransaction(this.prisma, async (tx) => {
-      await tx.user.update({
-        where: { id: targetUserId },
-        data: {
-          password: hashedPassword,
-          mustResetPassword: true,
-          authVersion: { increment: 1 },
-        },
-      });
-
-      await (tx as any).adminAuditLog.create({
-        data: {
-          id: uuidv4(),
-          actorUserId: actorId,
-          action: AdminAuditAction.ADMIN_USER_FORCE_PASSWORD_RESET,
-          targetType: 'User',
-          targetId: targetUserId,
-          ipAddress: req.socket?.remoteAddress ?? null,
-          userAgent: req.headers['user-agent'] ?? null,
-        },
-      });
-    });
-
-    await this.tokenService.revokeAllRefreshTokens(targetUserId);
-
-    return {
-      email: target.email,
-      temporaryPassword: tempPassword,
-      message:
-        'Temporary password generated. User must reset password on next login.',
-    };
-  }
-
   async reissueTempPasswordForAdmin(
     targetUserId: string,
     verification: {
       actorEmail: string;
-      actorUserIdConfirm: string;
-      targetUserIdConfirm: string;
+      actorProfileUid: string;
+      targetProfileUid: string;
     },
     actorId: string,
-    actorEmailFromToken: string,
     req: Request,
   ) {
-    if (verification.actorUserIdConfirm !== actorId) {
-      throw new ForbiddenException('Actor ID confirmation mismatch');
-    }
-    if (verification.targetUserIdConfirm !== targetUserId) {
-      throw new ForbiddenException('Target user confirmation mismatch');
-    }
+    const reject = () => new ForbiddenException('The confirmation details do not match this action.');
     if (
-      verification.actorEmail.trim().toLowerCase() !==
-      actorEmailFromToken.trim().toLowerCase()
-    ) {
-      throw new ForbiddenException('Actor email verification failed');
-    }
+      actorId === targetUserId ||
+      !isProfileUid(verification.actorProfileUid) ||
+      !isProfileUid(verification.targetProfileUid) ||
+      verification.actorProfileUid === verification.targetProfileUid
+    ) throw reject();
 
-    const target = await this.prisma.user.findUnique({
-      where: { id: targetUserId },
-      select: { id: true, role: true, email: true },
-    });
-    if (!target) throw new NotFoundException('User not found');
-    if (target.role !== Role.Admin) {
-      throw new BadRequestException(
-        'Temporary password reissue is limited to Admin users',
-      );
-    }
+    const temporaryPassword = randomBytes(16).toString('base64url');
+    const hashedPassword = await this.passwordService.hashPassword(temporaryPassword);
+    const email = await withSecurityTransaction(this.prisma, async (tx) => {
+      await lockSecurityAccount(tx, targetUserId);
+      const select = {
+        id: true, role: true, email: true, status: true,
+        userProfile: { select: { firstName: true } },
+      } as const;
+      const actor = await tx.user.findUnique({ where: { id: actorId }, select });
+      const target = await tx.user.findUnique({ where: { id: targetUserId }, select });
+      if (
+        !actor || actor.role !== Role.SuperAdmin || actor.status !== UserStatus.ACTIVE ||
+        !target || target.role !== Role.Admin || target.status === UserStatus.DEACTIVATED ||
+        actor.email.toLowerCase() !== verification.actorEmail.trim().toLowerCase() ||
+        generateUserUid(actor.id, actor.userProfile?.firstName ?? '') !== verification.actorProfileUid ||
+        generateUserUid(target.id, target.userProfile?.firstName ?? '') !== verification.targetProfileUid
+      ) throw reject();
 
-    const tempPassword = randomBytes(16).toString('base64url');
-    const hashedPassword =
-      await this.passwordService.hashPassword(tempPassword);
-
-    await withSecurityTransaction(this.prisma, async (tx) => {
       await tx.user.update({
         where: { id: targetUserId },
         data: {
@@ -550,36 +494,29 @@ export class AdminUsersService {
           authVersion: { increment: 1 },
         },
       });
-
-      await (tx as any).adminAuditLog.create({
-        data: {
-          id: uuidv4(),
-          actorUserId: actorId,
-          action: AdminAuditAction.ADMIN_USER_FORCE_PASSWORD_RESET,
-          targetType: 'User',
-          targetId: targetUserId,
-          previousState: null,
-          newState: {
-            reissuedTemporaryPassword: true,
-            securityVerification: {
-              actorEmailVerified: true,
-              actorUserIdConfirmed: true,
-              targetUserIdConfirmed: true,
-            },
+      await tx.refreshToken.deleteMany({ where: { userId: targetUserId } });
+      await tx.studioHandoffCode.deleteMany({ where: { userId: targetUserId } });
+      await this.audit.logInTransaction(tx, {
+        actorUserId: actorId,
+        action: AdminAuditAction.ADMIN_USER_FORCE_PASSWORD_RESET,
+        targetType: 'User',
+        targetId: targetUserId,
+        newState: {
+          credentialReissued: true,
+          securityVerification: {
+            actorEmailVerified: true,
+            actorProfileUidConfirmed: true,
+            targetProfileUidConfirmed: true,
           },
-          ipAddress: req.socket?.remoteAddress ?? null,
-          userAgent: req.headers['user-agent'] ?? null,
         },
-      });
+      }, req);
+      return target.email;
     });
 
-    await this.tokenService.revokeAllRefreshTokens(targetUserId);
-
     return {
-      email: target.email,
-      temporaryPassword: tempPassword,
-      message:
-        'Temporary password reissued. Share securely and rotate after first login.',
+      email,
+      temporaryPassword,
+      message: 'Temporary password reissued. Share securely and rotate after first login.',
     };
   }
 
