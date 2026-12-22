@@ -4956,6 +4956,7 @@ describe('released original capture shopper decision', () => {
       $queryRaw: jest.fn().mockResolvedValue([attempt]),
       paymentAttempt: { update: jest.fn().mockResolvedValue(attempt) },
       paymentCaptureEvidence: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      checkoutSessionLine: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       paymentEvent: { create: jest.fn().mockResolvedValue({}) },
       operationalAlert: { upsert: jest.fn().mockResolvedValue({}) },
       order: { findUnique: jest.fn().mockResolvedValue({ buyerId, currency: 'NGN', totalAmount: 97500, paymentReference: reference }) },
@@ -4991,6 +4992,7 @@ describe('released original capture shopper decision', () => {
     expect(t.verify).toHaveBeenCalledTimes(1);
     expect(t.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
     expect(t.reserve).toHaveBeenCalledWith(t.tx, 'session', 'line', t.ctx.fresh, expect.any(Date), t.ctx.inventory);
+    expect(t.tx.checkoutSessionLine.updateMany).toHaveBeenCalledWith({ where: { id: 'line', checkoutSessionId: 'session', status: 'CANCELLED' }, data: { status: 'RESERVED' } });
     expect(t.tx.paymentCaptureEvidence.createMany).toHaveBeenCalledTimes(1);
     expect(t.finalize).toHaveBeenCalledWith(t.tx, reference, buyerId);
     expect(t.tx.paymentEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'BUYER_RELEASED_CAPTURE_FULFILLED' }) }));

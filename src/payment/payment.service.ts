@@ -1725,12 +1725,12 @@ export class PaymentService implements OnModuleInit {
       throw new ConflictException('Payment needs Finance review; do not pay again.');
     }
     const session = await lockCheckoutSession(tx, attempt.checkoutSessionId);
-    if (!session || session.status !== CheckoutSessionStatus.EXPIRED || session.expiresAt > now ||
+    if (!session || session.status !== CheckoutSessionStatus.EXPIRED || session.failureReason !== 'ATTEMPT_EXPIRED' || session.expiresAt > now ||
         session.buyerId !== buyerId || session.currency !== attempt.currency ||
         toExactMinorUnits(session.grandTotal, session.currency) !== BigInt(proof.orderNetMinor) ||
         session.lines.length !== 1 || session.lines.some(line => line.lineType !== CheckoutSessionLineType.STANDARD_ITEM ||
           !line.productId || !line.brandId || line.orderId || line.customOrderId ||
-          line.status === CheckoutSessionLineStatus.CANCELLED || line.status === CheckoutSessionLineStatus.COMMITTED)) {
+          line.status !== CheckoutSessionLineStatus.CANCELLED)) {
       throw new ConflictException('Original order terms require Finance review; do not pay again.');
     }
     const [line] = session.lines;
@@ -1749,7 +1749,7 @@ export class PaymentService implements OnModuleInit {
       throw new ConflictException('The original payment already has a separate resolution or reservation.');
     }
     const reservation = await tx.inventoryReservation.findMany({
-      where: { checkoutSessionLineId: line.id, productId: line.productId!, status: { in: ['RELEASED', 'EXPIRED'] } },
+      where: { checkoutSessionLineId: line.id, productId: line.productId!, status: 'RELEASED', releaseReason: 'ATTEMPT_EXPIRED' },
       select: { productVariantId: true, quantity: true, reservedSize: true, reservedColor: true },
       take: 2,
     });
@@ -1843,6 +1843,11 @@ export class PaymentService implements OnModuleInit {
       if (!q.view.canFulfill || !q.fresh || !this.ledgerService?.postBuyerFundedPaymentProviderFee)
         throw new ConflictException('That item or its original price is no longer available. You may request a refund review.');
       await this.reserveUnifiedStandardLineInventory(tx, q.session.id, q.line.id, q.fresh, new Date(now.getTime() + 60000), q.inventory);
+      const restored = await tx.checkoutSessionLine.updateMany({
+        where: { id: q.line.id, checkoutSessionId: q.session.id, status: CheckoutSessionLineStatus.CANCELLED },
+        data: { status: CheckoutSessionLineStatus.RESERVED },
+      });
+      if (restored.count !== 1) throw new ConflictException('The original expired line changed before confirmation.');
       const recorded = await registerCaptureEvidence(tx, {
         attempt: q.attempt, providerTransactionId: q.providerTransactionId,
         amount: q.proof.grossMinor / 100, currency: q.attempt.currency, disposition: 'APPLIED', source: 'buyer-recovery',
