@@ -1537,10 +1537,15 @@ export class PaymentService implements OnModuleInit {
       where: { id: attempt.checkoutSessionId },
       select: { status: true, expiresAt: true, lines: { select: { orderId: true, customOrderId: true } } },
     });
+    const proofAvailable = verification.legacyCustomerFeeCandidate?.outcome === 'PROVEN' && Boolean(verification.transactionId);
+    const originalFulfillable = Boolean(session?.lines.length && !session.lines.some((line) => line.orderId || line.customOrderId) && session.expiresAt > new Date() && await this.canAttemptStillFulfillSafely(attempt, new Date(), {requireUnexpiredTarget:true}));
+    const recommendedAction = !proofAvailable ? 'REVIEW_PROVIDER_EVIDENCE' : originalFulfillable ? 'RECONCILE_ORIGINAL_ORDER' : 'REVIEW_REFUND';
     return {
       reference: attempt.reference,
       providerStatus: verification.rawStatus,
       providerTransactionId: verification.transactionId,
+      recommendedAction,
+      recoveryHint: recommendedAction === 'REVIEW_REFUND' ? 'The original order can no longer be fulfilled safely. Finance must review the captured amount and applicable refund terms; do not pay again.' : recommendedAction === 'REVIEW_PROVIDER_EVIDENCE' ? 'The required authenticated provider amount or fee evidence is incomplete. Keep this payment under finance review; do not pay again.' : 'An authorized finance operator can reconcile this exact capture to the original order without another payment.',
       feeProof: verification.legacyCustomerFeeCandidate ?? null,
       existingStatus: attempt.status,
       sessionStatus: session?.status ?? null,
