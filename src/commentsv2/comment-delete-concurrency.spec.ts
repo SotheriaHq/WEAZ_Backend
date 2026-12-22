@@ -74,3 +74,31 @@ it('allows the target owner to delete without changing PRODUCT counter behavior'
   expect(f.targetUpdate).not.toHaveBeenCalled();
   expect(f.counts()).toEqual({ count: 1, replies: 0 });
 });
+
+it('uses public brand names for comments and replies without owner identity', () => {
+  const service = Object.create(CommentsV2Service.prototype) as any;
+  const user = {
+    id: 'author_1',
+    type: 'BRAND',
+    username: 'hidden-handle',
+    userProfile: { showUsername: false, firstName: 'Personal', lastName: 'Alias' },
+    brand: { name: 'Public Atelier', logo: 'https://example.test/logo.png' },
+  };
+  const mapped = service.mapCommentDisplay({
+    user,
+    children: [{ user: { ...user, brand: null } }],
+  });
+  expect(mapped.user).toMatchObject({
+    firstName: 'Public Atelier',
+    lastName: '',
+    username: null,
+    profileImage: 'https://example.test/logo.png',
+  });
+  expect(mapped.children[0].user).toMatchObject({
+    firstName: 'Brand',
+    lastName: '',
+    profileImage: null,
+  });
+  expect(service.mapUserDisplay({ ...user, brand: null, type: 'USER' }))
+    .toMatchObject({ firstName: 'Personal', lastName: 'Alias' });
+});

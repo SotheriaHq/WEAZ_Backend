@@ -25,11 +25,11 @@ import {
   PatchMode,
 } from '@prisma/client';
 import {
-  canonicalUserProfileSelect,
+  publicUserProfileSelect,
   resolveProfileImage,
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
-import { publicBrandProfileSelect } from 'src/common/brand-profile-source.helper';
+import { publicBrandProfileSelect, resolveRequiredBrandField } from 'src/common/brand-profile-source.helper';
 import { canViewContent } from 'src/common/content-audience';
 
 function escapeHtml(input: string): string {
@@ -50,7 +50,9 @@ function truncatePreview(input: string, max = 84): string {
 const COMMENT_USER_DISPLAY_SELECT = {
   id: true,
   username: true,
-  userProfile: { select: canonicalUserProfileSelect },
+  type: true,
+  userProfile: { select: { ...publicUserProfileSelect, showUsername: true } },
+  brand: { select: { name: true, logo: true } },
 } as const;
 
 @Injectable()
@@ -64,6 +66,17 @@ export class CommentsV2Service {
 
   private mapUserDisplay(user: any) {
     if (!user) return null;
+    if (user.type === UserType.BRAND || user.brand) {
+      const brandFullName = resolveRequiredBrandField(user, 'brandFullName') || 'Brand';
+      return {
+        id: user.id,
+        username: user.userProfile?.showUsername === true ? user.username : null,
+        firstName: brandFullName,
+        lastName: '',
+        brandFullName,
+        profileImage: user.brand?.logo?.trim() || null,
+      };
+    }
     return {
       id: user.id,
       username: user.username,
