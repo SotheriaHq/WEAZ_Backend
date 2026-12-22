@@ -1047,6 +1047,7 @@ enum ReactionType {
 }
 
 enum NotificationType {
+  FOLLOWED_BRAND_LAUNCH
   SIGNUP
   LOGIN
   COLLECTION_UPLOAD
@@ -2695,6 +2696,7 @@ model Brand {
   name                   String
   storeNameLastChangedAt DateTime?
   customerMinimumOrders Int       @default(3)
+  followerLaunchNotificationsEnabled Boolean @default(false)
   ownerId                String    @unique @db.Uuid
   owner                  User      @relation("BrandOwner", fields: [ownerId], references: [id])
 
@@ -7492,4 +7494,14 @@ model SponsoredPlacement {
   @@index([productId])
   @@index([mediaId])
   @@index([createdAt, id])
+}
+
+model BrandLaunchPublication {
+  kind String
+  entityId String @db.Uuid
+  ownerId String @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamp(3)
+  handledAt DateTime? @db.Timestamp(3)
+
+  @@id([kind, entityId])
 }

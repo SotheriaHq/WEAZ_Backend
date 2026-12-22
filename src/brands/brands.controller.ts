@@ -5,6 +5,7 @@ import {
   Header,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Delete,
@@ -62,6 +63,20 @@ export class BrandsController {
   @Header('Cache-Control', 'private, no-store')
   async customers(@Param('id') id: string, @Req() req: any, @Query() query: BrandCustomersQueryDto) {
     return this.customersService.list(req.user.id, id, query);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('brands/:id/launch-notifications')
+  @Header('Cache-Control', 'private, no-store')
+  async launchNotifications(@Param('id', ParseUUIDPipe) id: string, @Req() req: any) {
+    return this.brandsService.launchNotifications(req.user.id, id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('brands/:id/launch-notifications')
+  async updateLaunchNotifications(@Param('id', ParseUUIDPipe) id: string, @Req() req: any, @Body() body: { enabled?: unknown }) {
+    if (typeof body?.enabled !== 'boolean') throw new BadRequestException('enabled must be a boolean');
+    return this.brandsService.updateLaunchNotifications(req.user.id, id, body.enabled);
   }
 
   @UseGuards(JwtAuthGuard)

@@ -138,6 +138,7 @@ jobs:
         run: |
           npm run test:market-eligibility
           npm run test:market-eligibility-postgres
+          node scripts/test-followed-brand-launch-postgres.cjs
 
       - name: Market schema, migration replay and writer regressions
         env:

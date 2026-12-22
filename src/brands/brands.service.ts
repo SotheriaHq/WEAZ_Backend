@@ -749,6 +749,24 @@ export class BrandsService {
     };
   }
 
+  async launchNotifications(ownerId: string, brandId: string) {
+    const brand = await this.prisma.brand.findFirst({
+      where: { id: brandId, ownerId, owner: { status: 'ACTIVE' } },
+      select: { followerLaunchNotificationsEnabled: true },
+    });
+    if (!brand) throw new NotFoundException('Brand not found');
+    return { enabled: brand.followerLaunchNotificationsEnabled };
+  }
+
+  async updateLaunchNotifications(ownerId: string, brandId: string, enabled: boolean) {
+    const changed = await this.prisma.brand.updateMany({
+      where: { id: brandId, ownerId, owner: { status: 'ACTIVE' } },
+      data: { followerLaunchNotificationsEnabled: enabled },
+    });
+    if (changed.count !== 1) throw new NotFoundException('Brand not found');
+    return { enabled };
+  }
+
   async updateBrandProfile(
     brandId: string,
     dto: UpdateBrandProfileDto,

@@ -59,15 +59,7 @@ import {
   loadProductRemovalContext,
   loadProductRemovalEffects,
 } from './product-removal-query';
-import {
-  loadProductPublications,
-  loadProductPatchers,
-  ProductPublication,
-} from './product-publication-query';
-import {
-  productPublicationNamespace,
-  recipientNotificationId,
-} from '../queue/notification-identity';
+import { dispatchFollowedBrandLaunches } from '../notifications/followed-brand-launch';
 import {
   Injectable,
   NotFoundException,
@@ -2062,104 +2054,14 @@ export class StoreService {
     return this.buildTagSet(source);
   }
 
-  private async notifyPatchersOfProduct(
-    brandOwnerId: string,
-    product: { id: string; name: string },
-  ) {
-    if (!this.notifications && !this.notificationsQueue) return;
-    const publications = await loadProductPublications(
-      this.prisma,
-      new Date(),
-      [product.id],
-    );
-    await this.dispatchProductPublications(
-      publications.filter((row) => row.ownerId === brandOwnerId),
-    );
-  }
-
-  private async dispatchProductPublications(products: ProductPublication[]) {
-    if (!products.length || (!this.notifications && !this.notificationsQueue))
-      return;
-    const ownerIds = [...new Set(products.map((product) => product.ownerId))];
-    const failed = new Set<string>();
-    let after: string | undefined;
-    for (;;) {
-      const patchers = await loadProductPatchers(this.prisma, ownerIds, after);
-      const byOwner = new Map<string, string[]>();
-      for (const patcher of patchers) {
-        const recipients = byOwner.get(patcher.ownerId) ?? [];
-        recipients.push(patcher.recipientId);
-        byOwner.set(patcher.ownerId, recipients);
-      }
-      for (const product of products) {
-        const recipientIds = byOwner.get(product.ownerId);
-        if (!recipientIds?.length) continue;
-        const namespace = productPublicationNamespace(product.id);
-        const payload = {
-          productId: product.id,
-          productName: product.name,
-          targetUrl: `/products/${product.id}`,
-          message: `${product.brandName} added a new product: ${product.name}`,
-        };
-        const target = {
-          type: 'PRODUCT' as const,
-          id: product.id,
-          preview: product.name,
-        };
-        try {
-          if (this.notificationsQueue) {
-            try {
-              await this.notificationsQueue.enqueueFanout({
-                recipientIds,
-                notificationType: NotificationType.PRODUCT_UPLOAD,
-                actorId: product.ownerId,
-                payload,
-                target,
-                notificationNamespace: namespace,
-              });
-              continue;
-            } catch (error) {
-              if (!this.notifications) throw error;
-              this.logger.warn(
-                `Product publication queue unavailable: ${product.id}`,
-              );
-            }
-          }
-          const results = await this.notifications!.createEvents(
-            recipientIds.map((recipientId) => ({
-              recipientId,
-              type: NotificationType.PRODUCT_UPLOAD,
-              opts: {
-                actorId: product.ownerId,
-                payload,
-                target,
-                notificationId: recipientNotificationId(namespace, recipientId),
-              },
-            })),
-          );
-          if (results.some((result) => result.status === 'rejected'))
-            failed.add(product.id);
-        } catch (error) {
-          failed.add(product.id);
-          this.logger.warn(
-            `Product publication handoff failed: ${product.id}`,
-            error,
-          );
-        }
-      }
-      if (patchers.length < 500) break;
-      after = patchers[patchers.length - 1].id;
+  private async dispatchDueBrandLaunches() {
+    if (!this.notifications) return;
+    try {
+      await dispatchFollowedBrandLaunches(this.prisma, this.notifications);
+    } catch (error) {
+      this.logger.warn('Followed-brand launch handoff deferred to scheduled retry', error);
     }
-    const handled = products
-      .filter((product) => !failed.has(product.id))
-      .map((product) => product.id);
-    if (handled.length)
-      await withSecurityWrite(this.prisma, async (tx) => tx.product.updateMany({
-        where: { id: { in: handled }, publishNotifiedAt: null },
-        data: { publishNotifiedAt: new Date() },
-      }));
   }
-
 
   private expiredProductDraftWhere(): Prisma.ProductWhereInput {
     return {
@@ -2200,9 +2102,7 @@ export class StoreService {
       data: { isActive: true },
     }));
 
-    if (!this.notifications && !this.notificationsQueue) return;
-    const candidates = await loadProductPublications(this.prisma, now);
-    await this.dispatchProductPublications(candidates);
+    if (this.notifications) await dispatchFollowedBrandLaunches(this.prisma, this.notifications, now);
   }
 
   @Cron(CronExpression.EVERY_6_HOURS)
@@ -2347,12 +2247,7 @@ export class StoreService {
           publicationIds.length &&
           (this.notifications || this.notificationsQueue)
         ) {
-          const publications = await loadProductPublications(
-            this.prisma,
-            new Date(),
-            publicationIds,
-          );
-          await this.dispatchProductPublications(publications);
+          await this.dispatchDueBrandLaunches();
           publicationIds.length = 0;
         }
         await this.contentIntegrity?.flushContentSubmittedNotifications(
@@ -2835,7 +2730,7 @@ export class StoreService {
 
     if (this.isProductPublished(product)) {
       if (publicationIds) publicationIds.push(product.id);
-      else await this.notifyPatchersOfProduct(brandOwnerUserId, product);
+      else await this.dispatchDueBrandLaunches();
     }
 
     if (contentSubmissionId && this.contentIntegrity) {
@@ -3693,7 +3588,7 @@ export class StoreService {
     }
 
     if (updated && !wasPublished && this.isProductPublished(updated)) {
-      await this.notifyPatchersOfProduct(brandOwnerId, updated);
+      await this.dispatchDueBrandLaunches();
     }
 
     const resolvedUpdatedTags =

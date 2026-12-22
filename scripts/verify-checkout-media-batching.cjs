@@ -735,8 +735,20 @@ async function main() {
     assert.equal(await dispatcher.dispatchPendingNotifications(1), 0, 'Atomic claim checks current availability and refuses a future event');
     assert.equal(handoffs.length, 26);
     evidence.cases.push('stale outbox scan cannot claim a notification whose availability moved into the future');
-    await prisma.product.updateMany({ data: { publishNotifiedAt: new Date() } });
-    const publicationProducts = Array.from({ length: 26 }, () => ({ id: randomUUID(), brandId, name: 'Publication fixture', price: 1000, isActive: true, publicationStatus: 'PUBLISHED' }));
+    await prisma.brand.update({ where: { id: brandId }, data: {
+      followerLaunchNotificationsEnabled: true, verificationStatus: 'APPROVED', isStoreOpen: true,
+    } });
+    await prisma.user.update({ where: { id: buyerId }, data: {
+      type: 'REGULAR', status: 'ACTIVE',
+      notificationSettings: { collections: { followedBrandLaunches: true } },
+    } });
+    await prisma.patchConnection.createMany({ data: [
+      { id: randomUUID(), requesterId: buyerId, targetId: ownerId, status: 'ACCEPTED', mode: 'USER_TO_BRAND' },
+      { id: randomUUID(), requesterId: recipientIds[0], targetId: ownerId, status: 'PENDING', mode: 'USER_TO_BRAND' },
+      { id: randomUUID(), requesterId: recipientIds[1], targetId: ownerId, status: 'ACCEPTED', mode: 'BRAND_TO_BRAND' },
+      { id: randomUUID(), requesterId: ownerId, targetId: ownerId, status: 'ACCEPTED', mode: 'USER_TO_BRAND' },
+    ] });
+    const publicationProducts = Array.from({ length: 26 }, () => ({ id: randomUUID(), brandId, name: 'Publication fixture', price: 1000, totalStock: 4, thumbnail: 'https://example.invalid/test.jpg', isActive: true, publicationStatus: 'PUBLISHED' }));
     const emptyAudienceProduct = randomUUID(), futureProduct = randomUUID(), deletedProduct = randomUUID(), draftProduct = randomUUID();
     await prisma.product.createMany({ data: [
       ...publicationProducts,
@@ -745,28 +757,25 @@ async function main() {
       { ...publicationProducts[0], id: deletedProduct, deletedAt: new Date() },
       { ...publicationProducts[0], id: draftProduct, publicationStatus: 'DRAFT' },
     ] });
-    await prisma.patchConnection.createMany({ data: [
-      { id: randomUUID(), requesterId: buyerId, targetId: ownerId, status: 'ACCEPTED', mode: 'USER_TO_BRAND' },
-      { id: randomUUID(), requesterId: recipientIds[0], targetId: ownerId, status: 'PENDING', mode: 'USER_TO_BRAND' },
-      { id: randomUUID(), requesterId: recipientIds[1], targetId: ownerId, status: 'ACCEPTED', mode: 'BRAND_TO_BRAND' },
-      { id: randomUUID(), requesterId: ownerId, targetId: ownerId, status: 'ACCEPTED', mode: 'USER_TO_BRAND' },
-    ] });
-    const publicationJobs = [];
-    store.notificationsQueue = { enqueueFanout: async job => { publicationJobs.push(job); } };
+    const publicationNotices = () => prisma.notification.findMany({
+      where: { type: 'FOLLOWED_BRAND_LAUNCH', recipientId: buyerId },
+      select: { payload: true },
+    });
     queries.length = 0;
     await store.handleScheduledProductPublishNotifications();
     evidence.productPublicationSelects = queries.filter(query => /^\s*SELECT\b/i.test(query)).length;
-    assert.equal(evidence.productPublicationSelects, 2, '26 products share one Product/Brand/User JOIN and one bounded patcher page');
-    assert.equal(publicationJobs.length, 26);
-    assert(publicationJobs.every(job => job.recipientIds.length === 1 && job.recipientIds[0] === buyerId));
-    assert.equal(await prisma.product.count({ where: { id: { in: [...publicationProducts.map(row => row.id), emptyAudienceProduct] }, publishNotifiedAt: { not: null } } }), 27);
-    assert.equal(await prisma.product.count({ where: { id: { in: [futureProduct, deletedProduct, draftProduct] }, publishNotifiedAt: null } }), 3);
+    const productNotices = await publicationNotices();
+    assert.equal(productNotices.length, 26, 'Deliver only eligible launches to the opted-in patcher');
+    assert.deepEqual(
+      new Set(productNotices.map(row => row.payload.entityId)),
+      new Set(publicationProducts.map(row => row.id)),
+    );
+    assert.equal(await prisma.notification.count({ where: { type: 'FOLLOWED_BRAND_LAUNCH' } }), 26);
     await prisma.product.update({ where: { id: publicationProducts[0].id }, data: { isActive: false, publicationStatus: 'DRAFT' } });
     await prisma.product.update({ where: { id: publicationProducts[0].id }, data: { isActive: true, publicationStatus: 'PUBLISHED', name: 'Republished name', publishAt: new Date(Date.now() - 1000) } });
-    await store.notifyPatchersOfProduct(ownerId, publicationProducts[0]);
     await store.handleScheduledProductPublishNotifications();
-    assert.equal(publicationJobs.length, 26, 'Republishing and scheduler retries do not hand off a new alert');
-    evidence.cases.push('26 first-publication products share two SELECTs, queue handoff and empty audience are marked, republishing does not notify again; future/deleted/draft products excluded');
+    assert.equal((await publicationNotices()).length, 26, 'Republishing and scheduler retries do not create a new alert');
+    evidence.cases.push('26 first-publication products notify the opted-in shopper of an opted-in brand only, without draft/deleted/future or republish leakage');
     const processor = new NotificationsProcessor(notifications);
     const durableJob = { name: NOTIFICATION_FANOUT_JOB, data: { recipientIds: [buyerId, ...recipientIds], notificationType: 'THREAD', notificationNamespace: productPublicationNamespace(randomUUID()), payload: { message: 'Durable fixture' } } };
     queries.length = 0;
