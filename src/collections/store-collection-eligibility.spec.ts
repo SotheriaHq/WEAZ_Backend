@@ -447,3 +447,19 @@ describe('effective Store collection publication', () => {
     });
   });
 });
+
+
+describe('store collection membership classification writes', () => {
+  it('preserves explicitly supplied collection classification and awaits the legacy derived write under the membership transaction', async () => {
+    const service = Object.create(CollectionsService.prototype) as any;
+    const tx = { storeCollectionProduct: { findMany: jest.fn().mockResolvedValue([{ productId: 'product-a' }]) }, entityFilter: { findMany: jest.fn().mockResolvedValue([{ filterValueId: 'product-derived' }]) } };
+    const setEntityFilters = jest.fn().mockResolvedValue([]);
+    service.categoriesService = { setEntityFilters };
+    await service.deriveMembershipClassification(tx, 'festival', true);
+    expect(setEntityFilters).not.toHaveBeenCalled();
+    expect(tx.entityFilter.findMany).not.toHaveBeenCalled();
+    await service.deriveMembershipClassification(tx, 'festival', false);
+    expect(setEntityFilters).toHaveBeenCalledWith('STORE_COLLECTION', 'festival', ['product-derived'], tx);
+    expect(tx.entityFilter.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { entityType: 'PRODUCT', entityId: { in: ['product-a'] } } }));
+  });
+});
