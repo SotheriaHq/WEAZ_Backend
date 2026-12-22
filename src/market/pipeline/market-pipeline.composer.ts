@@ -107,6 +107,20 @@ export function pipelineSectionTitle(
     return `Popular in ${context.regionalStateLabel}`;
   return spec.title;
 }
+export function marketRailTitle(
+  original: PipelineSpec,
+  effective: PipelineSpec,
+  context: PipelineContext,
+  layers: readonly PipelineSpec['filters'][],
+): string {
+  const title = pipelineSectionTitle(effective, context);
+  if (effective.template === 'NEW_RELEASES' && original.template !== effective.template &&
+      layers.some((layer) => Object.keys(layer).length > 0) && original.title !== title) {
+    return `${title} · ${original.title}`;
+  }
+  return title;
+}
+
 function active(spec: PipelineSpec, context: PipelineContext): boolean {
   return (
     spec.status === 'ACTIVE' &&
@@ -291,6 +305,7 @@ export class MarketPipelineComposer {
     const placed = new Map<string, string>();
     const planned = new Set<string>();
     const sections: PipelineSection[] = [];
+    const unscopedNewReleaseTitles = new Set<string>();
     let builtCount = 0;
     let repeats = 0;
     let partial = false;
@@ -304,6 +319,7 @@ export class MarketPipelineComposer {
       let fallbackReason: string | null = null;
       let built: PipelineSection | null = null;
       let builtRows: RankedRow[] | null = null;
+      let builtUnscopedNewReleaseTitle: string | null = null;
       while (queue.length && !builtRows) {
         const attempt = queue.shift()!;
         const spec = attempt.spec;
@@ -312,6 +328,17 @@ export class MarketPipelineComposer {
         tried.add(attemptKey);
         let reason = pipelineUnavailableReason(spec, context);
         if (context.suppression.sectionKeys.has(spec.key)) continue;
+        const title = marketRailTitle(original, spec, context, attempt.layers);
+        const unscopedNewRelease = spec.template === 'NEW_RELEASES' &&
+          attempt.layers.every((layer) => Object.keys(layer).length === 0);
+        if (unscopedNewRelease && (
+          unscopedNewReleaseTitles.has(title) ||
+          (attempt.depth > 0 && sorted.some((candidate) =>
+            candidate.key !== original.key && candidate.template === 'NEW_RELEASES' &&
+            pipelineSectionTitle(candidate, context) === title && Object.keys(candidate.filters).length === 0 &&
+            !context.suppression.sectionKeys.has(candidate.key) && !pipelineUnavailableReason(candidate, context),
+          ))
+        )) continue;
         if (!reason) {
           try {
             let windowDays = spec.params.eligibilityWindowDays;
@@ -414,6 +441,7 @@ export class MarketPipelineComposer {
               }
               if (chosen.length >= spec.capacity.minItems) {
                 builtRows = chosen.map((entry) => entry.row);
+                if (unscopedNewRelease) builtUnscopedNewReleaseTitle = title;
                 if (planning) {
                   for (const row of builtRows) planned.add(cardKey(row));
                   for (const row of ranked.slice(
@@ -434,7 +462,7 @@ export class MarketPipelineComposer {
                   built = {
                     key: original.key,
                     template: spec.template,
-                    title: pipelineSectionTitle(spec, context),
+                    title,
                     subtitle: spec.subtitle,
                     policy: spec.rankingPolicy,
                     policyVersion: 1,
@@ -505,6 +533,7 @@ export class MarketPipelineComposer {
         }
       }
       if (builtRows) {
+        if (builtUnscopedNewReleaseTitle) unscopedNewReleaseTitles.add(builtUnscopedNewReleaseTitle);
         builtCount++;
         if (built) sections.push(built);
         for (const row of builtRows) {

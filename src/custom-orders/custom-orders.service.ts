@@ -1,3 +1,4 @@
+import { assertStoreCustomOrderCapability } from 'src/store/store-custom-order-capabilities';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
 import {
   BadRequestException,
@@ -658,6 +659,7 @@ export class CustomOrdersService {
       dto.configurationId,
       dto.configurationVersionId,
     );
+    assertStoreCustomOrderCapability(configuration.brand?.policy?.shippingRules, Boolean(dto.rushSelected));
     if (!isBrandStoreVerified(configuration.brand?.verificationStatus)) {
       this.nudgeBrandUnverifiedOrderAttempt(configuration.brandId);
       throw new ForbiddenException(BRAND_ORDER_VERIFICATION_MESSAGE);
@@ -957,6 +959,7 @@ export class CustomOrdersService {
       intent.configurationId,
       intent.configurationVersionId,
     );
+    assertStoreCustomOrderCapability(configuration.configuration.brand?.policy?.shippingRules, intentSnapshot.rushSelected);
     if (this.queue)
       await this.queue.assertIntake(
         userId,
@@ -1828,6 +1831,7 @@ export class CustomOrdersService {
       existingIntent.configurationId,
       existingIntent.configurationVersionId,
     );
+    assertStoreCustomOrderCapability(configuration.configuration.brand?.policy?.shippingRules, intentSnapshot.rushSelected);
 
     const sourceConfigIds = (
       await this.prisma.customOrderConfiguration.findMany({
@@ -4750,7 +4754,7 @@ export class CustomOrdersService {
       {
         where: { id: configurationId },
         include: {
-          brand: { select: { currency: true, verificationStatus: true } },
+          brand: { select: { currency: true, verificationStatus: true, policy: { select: { shippingRules: true } } } },
           rules: { orderBy: { priority: 'asc' } },
           versions: {
             where: requestedVersionId ? { id: requestedVersionId } : undefined,
@@ -4795,7 +4799,7 @@ export class CustomOrdersService {
       {
         where: { id: configurationId },
         include: {
-          brand: { select: { currency: true, verificationStatus: true } },
+          brand: { select: { currency: true, verificationStatus: true, policy: { select: { shippingRules: true } } } },
           rules: { orderBy: { priority: 'asc' } },
           versions: { where: { id: versionId }, take: 1 },
         },

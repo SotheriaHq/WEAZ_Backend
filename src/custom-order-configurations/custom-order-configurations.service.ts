@@ -11,6 +11,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { assertStoreCustomOrderCapability, resolveStoreCustomOrderCapabilities } from 'src/store/store-custom-order-capabilities';
 import { resolveCustomOrderLeadTimeCap } from 'src/store/store-policy-constraints';
 import { CustomOrderPricingService } from 'src/custom-order-pricing/custom-order-pricing.service';
 import {
@@ -80,7 +81,7 @@ export class CustomOrderConfigurationsService {
       dto.rules,
     );
     this.validateConfigurationGuardrails(dto, dto.rules);
-    await this.assertWithinStoreLeadTime(brand.id, dto.productionLeadDays);
+    await this.assertWithinStoreLeadTime(brand.id, dto.productionLeadDays, { rushSelected: dto.rushEnabled });
 
     const created = await this.prisma.$transaction(async (tx) => {
       const resolvedFabricRuleBasisId = await this.resolveConfigurationBasisId(
@@ -293,6 +294,7 @@ export class CustomOrderConfigurationsService {
     await this.assertWithinStoreLeadTime(
       brand.id,
       mergedConfiguration.productionLeadDays,
+      { rushSelected: Boolean(mergedConfiguration.rushEnabled && (!existing.rushEnabled || mergedConfiguration.sourceId !== existing.sourceId || mergedConfiguration.sourceType !== existing.sourceType)) },
     );
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -409,7 +411,7 @@ export class CustomOrderConfigurationsService {
       {
         where: { id: configurationId },
         include: {
-          brand: { select: { ownerId: true, name: true } },
+          brand: { select: { ownerId: true, name: true, policy: { select: { shippingRules: true } } } },
           fabricRuleBasis: true,
           rules: { orderBy: { priority: 'asc' } },
           versions: { orderBy: { version: 'desc' }, take: 1 },
@@ -425,7 +427,7 @@ export class CustomOrderConfigurationsService {
       authUserId && authUserId === configuration.brand.ownerId,
     );
     if (!isOwner) {
-      if (!configuration.isActive) {
+      if (!configuration.isActive || !resolveStoreCustomOrderCapabilities(configuration.brand.policy?.shippingRules).customOrdersAllowed) {
         throw new NotFoundException('Custom order configuration not found');
       }
       const sourcePublic = await this.isSourcePubliclyReadable(
@@ -446,7 +448,7 @@ export class CustomOrderConfigurationsService {
     return {
       statusCode: 200,
       message: 'Custom order configuration retrieved',
-      data: normalizedConfiguration,
+      data: this.projectStoreCapabilities(normalizedConfiguration, isOwner),
     };
   }
 
@@ -471,7 +473,7 @@ export class CustomOrderConfigurationsService {
           : [{ isActive: true }],
       },
       include: {
-        brand: { select: { ownerId: true, name: true } },
+        brand: { select: { ownerId: true, name: true, policy: { select: { shippingRules: true } } } },
         fabricRuleBasis: true,
         rules: { orderBy: { priority: 'asc' } },
         versions: { orderBy: { version: 'desc' }, take: 1 },
@@ -487,7 +489,7 @@ export class CustomOrderConfigurationsService {
       authUserId && configuration.brand.ownerId === authUserId,
     );
     if (!isOwner) {
-      if (!configuration.isActive) {
+      if (!configuration.isActive || !resolveStoreCustomOrderCapabilities(configuration.brand.policy?.shippingRules).customOrdersAllowed) {
         throw new NotFoundException('Custom order configuration not found');
       }
       const publicOk = await this.isSourcePubliclyReadable(
@@ -508,7 +510,7 @@ export class CustomOrderConfigurationsService {
     return {
       statusCode: 200,
       message: 'Custom order configuration retrieved',
-      data: normalizedConfiguration,
+      data: this.projectStoreCapabilities(normalizedConfiguration, isOwner),
     };
   }
 
@@ -575,7 +577,7 @@ export class CustomOrderConfigurationsService {
       this.prisma.customOrderConfiguration.findMany({
         where,
         include: {
-          brand: { select: { id: true, name: true, ownerId: true } },
+          brand: { select: { id: true, name: true, ownerId: true, policy: { select: { shippingRules: true } } } },
           fabricRuleBasis: true,
           rules: { orderBy: { priority: 'asc' } },
           versions: { orderBy: { version: 'desc' }, take: 1 },
@@ -599,11 +601,11 @@ export class CustomOrderConfigurationsService {
     const visibleItems = items.filter(
       (item) =>
         (Boolean(authUserId) && item.brand.ownerId === authUserId) ||
-        (item.isActive && sourcePublic),
+        (item.isActive && sourcePublic && resolveStoreCustomOrderCapabilities(item.brand.policy?.shippingRules).customOrdersAllowed),
     );
     const points = await this.loadBuyerMeasurementPoints(visibleItems);
     const normalizedItems = visibleItems.map((item) =>
-      this.withResolvedBuyerMeasurementContract(item, points),
+      this.projectStoreCapabilities(this.withResolvedBuyerMeasurementContract(item, points), Boolean(authUserId && item.brand.ownerId === authUserId)),
     );
 
     return {
@@ -679,6 +681,16 @@ export class CustomOrderConfigurationsService {
       statusCode: 200,
       message: 'Custom fabric rule bases retrieved',
       data: items,
+    };
+  }
+
+  private projectStoreCapabilities<T extends { brand: { policy?: { shippingRules: unknown } | null }; rushEnabled: boolean }>(configuration: T, isOwner: boolean) {
+    const { policy, ...publicBrand } = configuration.brand;
+    const capabilities = resolveStoreCustomOrderCapabilities(policy?.shippingRules);
+    return {
+      ...configuration,
+      brand: publicBrand,
+      rushEnabled: configuration.rushEnabled && (isOwner || capabilities.rushAllowed),
     };
   }
 
@@ -865,11 +877,13 @@ export class CustomOrderConfigurationsService {
   private async assertWithinStoreLeadTime(
     brandId: string,
     productionLeadDays: number,
+    capability?: { rushSelected: boolean },
   ) {
     const policy = await this.prisma.storePolicy.findUnique({
       where: { brandId },
       select: { shippingRules: true },
     });
+    if (capability) assertStoreCustomOrderCapability(policy?.shippingRules, capability.rushSelected);
     const cap = resolveCustomOrderLeadTimeCap(policy?.shippingRules);
     if (!cap || productionLeadDays <= cap.maxDays) return;
     throw new BadRequestException({

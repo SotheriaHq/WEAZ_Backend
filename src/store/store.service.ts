@@ -1,4 +1,5 @@
 import { assertStoreReturnOptIn, resolveStoreReturnTerms } from './store-return-terms';
+import { assertStoreCustomOrderCapability } from './store-custom-order-capabilities';
 import { storeCollectionPublicationConflict } from 'src/collections/store-collection-publication';
 import { productStockVersion, lockProductInventory, replaceProductVariants } from './product-stock-concurrency';
 import {
@@ -231,7 +232,7 @@ const PRODUCT_VARIANT_SIZE_ALIASES: Record<string, string> = {
   '4XL': 'XXXXL',
 };
 const PRODUCT_UPDATE_INCLUDE = {
-  brand: { include: { policy: { select: { returnsAccepted: true } } } },
+  brand: { include: { policy: { select: { returnsAccepted: true, shippingRules: true } } } },
   variants: {
     select: {
       id: true,
@@ -1047,7 +1048,7 @@ export class StoreService {
 
       const brand = await this.prisma.brand.findUnique({
         where: { id: context.activeBrandId },
-        select: { id: true, currency: true, ownerId: true, policy: { select: { returnsAccepted: true } } },
+        select: { id: true, currency: true, ownerId: true, policy: { select: { returnsAccepted: true, shippingRules: true } } },
       });
       if (!brand) {
         throw new ForbiddenException(
@@ -1059,7 +1060,7 @@ export class StoreService {
 
     const brand = await this.prisma.brand.findFirst({
       where: { ownerId: actorUserId },
-      select: { id: true, currency: true, ownerId: true, policy: { select: { returnsAccepted: true } } },
+      select: { id: true, currency: true, ownerId: true, policy: { select: { returnsAccepted: true, shippingRules: true } } },
     });
     if (!brand) {
       throw new ForbiddenException(
@@ -2306,9 +2307,9 @@ export class StoreService {
 
   async prepareBulkProductCreation(actorUserId: string, collectionId: string) {
     const [brand] = await this.prisma.$queryRaw<
-      Array<{ id: string; ownerId: string; currency: string | null; returnsAccepted?: boolean | null }>
+      Array<{ id: string; ownerId: string; currency: string | null; returnsAccepted?: boolean | null; shippingRules?: Prisma.JsonValue }>
     >(Prisma.sql`
-      SELECT b."_id" AS id, b."ownerId", b.currency, p."returnsAccepted" FROM "StoreCollection" c
+      SELECT b."_id" AS id, b."ownerId", b.currency, p."returnsAccepted", p."shippingRules" FROM "StoreCollection" c
       JOIN "Brand" b ON b."ownerId" = c."ownerId"
       LEFT JOIN "StorePolicy" p ON p."brandId" = b."_id"
       WHERE c."_id" = ${collectionId}::uuid AND c."deletedAt" IS NULL
@@ -2365,7 +2366,7 @@ export class StoreService {
   private async createProductWithContext(
     brandOwnerId: string,
     dto: CreateProductDto,
-    brand: { id: string; ownerId: string; currency: string | null; policy?: { returnsAccepted?: boolean | null } | null; returnsAccepted?: boolean | null },
+    brand: { id: string; ownerId: string; currency: string | null; policy?: { returnsAccepted?: boolean | null; shippingRules?: unknown } | null; returnsAccepted?: boolean | null; shippingRules?: unknown },
     checkpoint?: BulkImportCheckpoint,
     reviewEvents?: NotificationEvent[],
     publicationIds?: string[],
@@ -2373,6 +2374,7 @@ export class StoreService {
     validateProductCommercialInput(dto);
     const returnPolicy = brand.policy ?? { returnsAccepted: brand.returnsAccepted };
     assertStoreReturnOptIn(returnPolicy, dto.returnsEligible);
+    if (dto.customOrderEnabled === true) assertStoreCustomOrderCapability(brand.policy?.shippingRules ?? brand.shippingRules);
     const brandOwnerUserId = brand.ownerId;
 
     if ((dto as any).sizingModeDeprecatedAliasUsed) {
@@ -2894,11 +2896,13 @@ export class StoreService {
     );
     const product = await this.prisma.product.findFirst({
       where: { id: productId, deletedAt: null },
-      include: { brand: true, variants: true },
+      include: { brand: { include: { policy: { select: { shippingRules: true } } } }, variants: true },
     });
     if (!product) {
       throw new NotFoundException('Product not found');
     }
+
+    if (product.customOrderEnabled === true) assertStoreCustomOrderCapability(product.brand.policy?.shippingRules);
 
     const decision = await (this.contentIntegrity?.resolvePublicationDecision(
       product.brandId,
@@ -3169,6 +3173,9 @@ export class StoreService {
       dto.customOrderEnabled !== undefined
         ? dto.customOrderEnabled === true
         : product.customOrderEnabled === true;
+    if (nextCustomOrderEnabled && (product.customOrderEnabled !== true || wantsPublish)) {
+      assertStoreCustomOrderCapability(product.brand.policy?.shippingRules);
+    }
 
     if (dto.name !== undefined) updateData.name = dto.name;
 

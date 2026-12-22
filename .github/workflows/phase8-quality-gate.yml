@@ -67,7 +67,7 @@ jobs:
           npm test -- src/auth/guard/auth-intent.coverage.spec.ts src/auth/guard/auth-intent.guard.spec.ts src/auth/auth-verification-security.spec.ts src/queue/queue.config.spec.ts --runInBand
           node scripts/verify-redis-rate-limit.cjs
       - name: Adaptive access and payout-account boundaries
-        run: npm test -- src/auth/access src/realtime src/upload/file-read-response.spec.ts src/brand-verification/physical-verification.service.spec.ts src/collections/collections.service.spec.ts src/dev-tools/metadata-only-upload.storage.spec.ts src/common/content-audience.spec.ts src/common/read-content-access.spec.ts src/store/store-payment-account-sync.spec.ts src/store/store.service.spec.ts src/store/store.controller.spec.ts src/admin/payouts/payout-outcome-authority.spec.ts --runInBand
+        run: npm test -- src/auth/access src/realtime src/upload/file-read-response.spec.ts src/brand-verification/physical-verification.service.spec.ts src/brand-verification/brand-verification.service.spec.ts src/collections/collections.service.spec.ts src/dev-tools/metadata-only-upload.storage.spec.ts src/common/content-audience.spec.ts src/common/read-content-access.spec.ts src/store/store-payment-account-sync.spec.ts src/store/store.service.spec.ts src/store/store.controller.spec.ts src/admin/payouts/payout-outcome-authority.spec.ts --runInBand
       - name: HTTP and realtime transport security headers
         run: npm test -- src/common/middleware/security-headers.spec.ts src/app.controller.spec.ts src/common/config/production-env.validation.spec.ts --runInBand
       - name: Brand content, social links, bag price, reserved names and staff reviews (Cycles F and G)
@@ -110,7 +110,7 @@ jobs:
         run: |
           npm test -- src/monitoring/monitoring.service.spec.ts src/telegram-monitoring/infra-watchdog.spec.ts src/finance/reconciliation.service.spec.ts src/admin/admin-phase0-permissions.spec.ts src/sponsored-placements/sponsored-placements.spec.ts --runInBand
           npm run test:cycle-kl-postgres
-          npm test -- src/custom-order-configurations/custom-order-lead-time-clamp.spec.ts src/custom-order-configurations/custom-order-configurations.guardrails.spec.ts src/store/store-lead-time-impact.spec.ts src/store/store-return-terms.spec.ts --runInBand
+          npm test -- src/custom-order-configurations/custom-order-lead-time-clamp.spec.ts src/custom-order-configurations/custom-order-configurations.guardrails.spec.ts src/store/store-lead-time-impact.spec.ts src/store/store-return-terms.spec.ts src/store/store-custom-order-capabilities.spec.ts --runInBand
           npm run test:custom-order-lead-time-clamp-postgres
       - name: Shared deployment lock regression
         run: |
@@ -157,6 +157,9 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
         run: npm run test:market-intelligence
+
+      - name: Market rail fallback composition regressions
+        run: npm test -- src/market/pipeline/market-pipeline.composer.spec.ts --runInBand
 
       - name: Market signal contribution and discovery attribution regressions
         env:

@@ -84,6 +84,31 @@ describe('BrandVerificationService', () => {
     prisma.$transaction.mockImplementation((callback: any) => callback(prisma));
   });
 
+  it('returns the submitted evidence roster without exposing private storage keys', async () => {
+    prisma.brand.findFirst.mockResolvedValue({
+      id: 'brand-1', ownerId: 'owner-1', name: 'Example',
+      updatedAt: new Date('2026-06-01T00:00:00Z'),
+      verificationStatus: BrandVerificationStatus.PENDING,
+      verificationAttemptNumber: 2, verificationCooldownExpiresAt: null,
+      owner: { id: 'owner-1', email: 'example@example.com', status: 'ACTIVE', userProfile: {} },
+    });
+    prisma.brand.findUnique.mockResolvedValue(storeReadyBrand);
+    prisma.storePaymentAccount.findUnique.mockResolvedValue({ status: 'ACTIVE' });
+    const submittedAt = new Date('2026-06-01T00:00:00Z');
+    prisma.brandVerificationAttempt.findFirst.mockResolvedValue({
+      id: 'attempt-2', attemptNumber: 2, status: 'PENDING', submittedAt,
+      ownerPhotoKey: 'private-photo-key', cacCertificateKey: 'private-cac-key',
+      letterOfConfirmationKey: 'private-letter-key',
+    });
+    prisma.brandVerificationAttempt.findMany.mockResolvedValue([]);
+    const status = await service.getStatus('owner-1');
+    expect(status.latestAttempt).toMatchObject({
+      attemptNumber: 2, submittedAt,
+      submittedEvidence: ['OWNER_PHOTO', 'CAC_CERTIFICATE', 'SIGNED_LETTER'],
+    });
+    expect(JSON.stringify(status)).not.toMatch(/private-photo-key|private-cac-key|private-letter-key|ownerPhotoKey/);
+  });
+
   it('writes verification identity fields to Brand and updates owner UserProfile phone only', async () => {
     prisma.brand.findFirst.mockResolvedValue({
       id: 'brand-1',
