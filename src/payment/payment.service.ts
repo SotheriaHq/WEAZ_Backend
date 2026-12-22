@@ -1,3 +1,4 @@
+import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-capabilities';
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
 import { identityControls } from '../brand-verification/paystack-identity';
 import { UnauthorizedException } from '@nestjs/common';
@@ -9688,6 +9689,7 @@ export class PaymentService implements OnModuleInit {
         brand: {
           select: {
             name: true,
+            policy: { select: { shippingRules: true } },
           },
         },
       },
@@ -9741,6 +9743,11 @@ export class PaymentService implements OnModuleInit {
       const requestSnapshot = this.asObject(
         session.checkoutIntent.requestSnapshotJson,
       );
+      const capabilityError = storeCustomOrderCapabilityError(configuration.brand?.policy?.shippingRules, requestSnapshot.rushSelected === true);
+      if (capabilityError) {
+        blocked.push({ type: 'CUSTOM_ORDER', sessionId: session.id, checkoutIntentId: session.checkoutIntent.id, sourceTitle, reason: capabilityError.code });
+        continue;
+      }
       const chartLock = this.asObject(requestSnapshot.chartLock);
       const quoteStatus = String(chartLock.quoteStatus || '')
         .trim()
