@@ -834,6 +834,30 @@ describe('CustomOrdersService', () => {
     );
   });
 
+  it('returns the saved protected issue without repeating audit or payout effects after a lost response', async () => {
+    const photoId = 'a5360034-4417-45f9-9c3b-1ff337d91035';
+    const description = 'Same already accepted report and photo.';
+    const current = buildOrder({
+      status: CustomOrderStatus.DELIVERY_ISSUE_REPORTED,
+      issues: [{ id: 'issue_1', openedById: 'buyer_1', issueType: CustomOrderIssueType.OTHER,
+        description, evidenceJson: { photoFileIds: [photoId], disputeId: 'dispute_1' } }],
+    });
+    prisma.customOrder.findFirst.mockResolvedValue(current);
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      customOrder: { findFirst: jest.fn().mockResolvedValue(current), update: jest.fn() },
+      customOrderIssue: { create: jest.fn() },
+    };
+    prisma.$transaction.mockImplementation(async (callback) => callback(tx));
+    const result = await service.reportIssue('buyer_1', 'co_1', {
+      issueType: CustomOrderIssueType.OTHER, description, evidenceJson: { photoFileIds: [photoId] },
+    });
+    expect(result.message).toBe('Custom order issue already reported');
+    expect(tx.customOrderIssue.create).not.toHaveBeenCalled();
+    expect(tx.customOrder.update).not.toHaveBeenCalled();
+    expect(sideEffects.enqueueNotification).not.toHaveBeenCalled();
+  });
+
   it('rejects a missing or foreign photo before creating a non-delay dispute', async () => {
     prisma.customOrder.findFirst.mockResolvedValue(buildOrder({ status: CustomOrderStatus.ACCEPTED }));
     const create = jest.fn();
