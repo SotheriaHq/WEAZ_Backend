@@ -504,6 +504,51 @@ describe('NotificationsService', () => {
       ).rejects.toThrow('Invalid payload for notification type LOGIN');
     });
 
+
+    it.each([
+      ['social', 'threads', NotificationType.THREAD, { postId: 'post-1' }],
+      ['social', 'patches', NotificationType.PATCH, {}],
+      ['comments', 'enabled', NotificationType.COMMENT, { collectionId: 'collection-1' }],
+      ['security', 'logout', NotificationType.LOGOUT, {}],
+      ['orders', 'placed', NotificationType.ORDER_PLACED, { orderId: 'order-1' }],
+      ['orders', 'statusChanges', NotificationType.ORDER_STATUS_UPDATED, { orderId: 'order-1', status: 'PROCESSING' }],
+      ['collections', 'lifecycle', NotificationType.WISHLIST_PRODUCT_UNAVAILABLE, { productId: 'product-1' }],
+      ['collections', 'access', NotificationType.PRIVATE_ACCESS_REQUESTED, { collectionId: 'collection-1', requesterId: 'buyer-1' }],
+      ['brand', 'patchRequests', NotificationType.BRAND_PATCH_REQUEST, {}],
+      ['brand', 'contributions', NotificationType.CONTRIBUTION_REQUEST, { collectionId: 'collection-1' }],
+      ['brand', 'verificationPrompts', NotificationType.VERIFICATION_APPROVED, { brandId: 'brand-1' }],
+      ['reviews', 'reminders', NotificationType.REVIEW_REMINDER, { orderId: 'order-1' }],
+      ['fit', 'reminders', NotificationType.SIZE_FIT_UPDATE_REMINDER, {}],
+      ['fit', 'shares', NotificationType.SIZE_FIT_SHARED, { ownerId: 'owner-1' }],
+      ['fit', 'approvals', NotificationType.SIZE_FIT_SHARE_APPROVED, { ownerId: 'owner-1' }],
+      ['messaging', 'newMessages', NotificationType.MESSAGE_RECEIVED, { threadId: '4e62f2fa-9447-4f42-80a2-e9d20e4cbd96', messageId: 'message-1' }],
+      ['messaging', 'reminders', NotificationType.MESSAGE_UNREAD_REMINDER, { threadId: '4e62f2fa-9447-4f42-80a2-e9d20e4cbd96' }],
+    ] as const)('applies %s.%s to %s inbox and channel persistence', async (section, key, type, payload) => {
+      const recipientId = '36e432af-dbf0-4a80-9527-a659a575066f';
+      const setPreference = (enabled: boolean) => mockPrisma.user.findUnique.mockResolvedValue({
+        notificationSettings: { [section]: { [key]: enabled }, push: { enabled: true } },
+      });
+      mockPrisma.notification.create.mockImplementation(async ({ data }) => ({
+        ...data,
+        recipientId,
+        actor: null,
+        actorId: null,
+        createdAt: new Date(),
+      }));
+      const opts = { payload, dedupeMs: 0, suppressEmail: true };
+
+      setPreference(false);
+      await expect(service.create(recipientId, type, opts)).resolves.toBeNull();
+      expect(mockPrisma.notification.create).not.toHaveBeenCalled();
+      expect(mockPrisma.notificationChannelOutbox.create).not.toHaveBeenCalled();
+
+      setPreference(true);
+      await expect(service.create(recipientId, type, opts))
+        .resolves.toMatchObject({ recipientId, type, isRead: false });
+      expect(mockPrisma.notification.create).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.notificationChannelOutbox.create).toHaveBeenCalledTimes(1);
+    });
+
     it('should skip TAG_MENTION from unpatched actor when disabled in settings', async () => {
       mockPrisma.user.findUnique.mockResolvedValue({
         notificationSettings: {
