@@ -181,10 +181,12 @@ describe('LateCaptureRecoveryService (CYCLE-B-REV-05)', () => {
       ...(overrides?.provider ?? {}),
     };
 
+    const notifications = { stagePaymentStatusEvents: jest.fn().mockResolvedValue(1) };
     const service = new LateCaptureRecoveryService(
       prisma,
       ledgerService,
       provider,
+      notifications as any,
     );
 
     return {
@@ -193,6 +195,7 @@ describe('LateCaptureRecoveryService (CYCLE-B-REV-05)', () => {
       prisma,
       ledgerService,
       provider,
+      notifications,
       attemptState,
       getRecoveryState: () => recoveryState,
       paymentEvents,
@@ -271,6 +274,8 @@ describe('LateCaptureRecoveryService (CYCLE-B-REV-05)', () => {
     expect(h.provider.submit).toHaveBeenCalledTimes(1);
     expect(h.ledgerService.postLateCaptureRefundSettled).toHaveBeenCalledTimes(1);
     expect(res.status).toBe(LateCaptureRecoveryStatus.REFUNDED);
+    expect(h.notifications.stagePaymentStatusEvents).toHaveBeenCalledTimes(1);
+    expect(h.notifications.stagePaymentStatusEvents.mock.calls[0][1][0]).toMatchObject({ recipientId: h.attemptState.buyerId, opts: { payload: { reference: h.attemptState.reference, status: 'REFUNDED' } } });
     expect(res.resolutionType).toBe(LateCaptureResolutionType.REFUNDED);
     expect(h.attemptState.responseSnapshot).toMatchObject({
       lateCaptureRecoveryState: 'REFUNDED',
@@ -283,6 +288,7 @@ describe('LateCaptureRecoveryService (CYCLE-B-REV-05)', () => {
       h.service.initiateRefund('TH-UC-LATE-1', 'admin-2'),
     ).rejects.toThrow('LATE_CAPTURE_REFUND_BLOCKED_IN_STATE_REFUNDED');
     expect(h.provider.submit).toHaveBeenCalledTimes(1);
+    expect(h.notifications.stagePaymentStatusEvents).toHaveBeenCalledTimes(1);
   });
 
   it('transitions async PENDING -> REFUND_PROCESSING -> pollRefund -> REFUNDED without duplicate submit', async () => {

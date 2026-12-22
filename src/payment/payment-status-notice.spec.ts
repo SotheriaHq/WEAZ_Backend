@@ -3,7 +3,7 @@ import { buyerPaymentStatusNotice, shouldStageBuyerReviewNotice } from './paymen
 describe('payment notice recovery', () => {
   it('uses exact owner and reference, no sensitive provider evidence or payment action', () => {
     const attempt = { id: 'attempt-id', buyerId: 'buyer-owner', reference: 'TH-UC-fixture-exact', provider: 'PAYSTACK', providerAccessCode: 'private', card: 'private' };
-    for (const state of ['PAID', 'FAILED', 'CANCELLED', 'EXPIRED', 'REVIEW'] as const) {
+    for (const state of ['PAID', 'FAILED', 'CANCELLED', 'EXPIRED', 'REVIEW', 'REFUNDED', 'RECONCILED_PAID'] as const) {
       const event = buyerPaymentStatusNotice(attempt, state)!;
       expect(event.recipientId).toBe('buyer-owner');
       expect(event.opts?.payload).toEqual({ reference: attempt.reference, gateway: 'PAYSTACK', status: state, targetUrl: '/bag/payment-return?reference=TH-UC-fixture-exact&gateway=PAYSTACK&statusOnly=1' });
