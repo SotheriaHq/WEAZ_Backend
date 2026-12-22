@@ -571,7 +571,10 @@ describe('scheduled event notification batching', () => {
     );
     expect(prisma.userSizeFitProfile.updateMany).toHaveBeenCalledTimes(1);
     expect(prisma.userSizeFitProfile.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ['p1'] } },
+      where: {
+        id: { in: ['p1'] },
+        OR: [{ nextReminderAt: { lte: expect.any(Date) } }, { nextReminderAt: null }],
+      },
       data: { nextReminderAt: expect.any(Date) },
     });
     expect(notify.createEvents.mock.calls[0][0][0].opts.payload.targetUrl).toBe(

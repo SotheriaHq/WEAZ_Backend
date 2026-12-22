@@ -763,9 +763,20 @@ export class SizeFitService {
 
   async updateMySizeFitSettings(userId: string, dto: UpdateSizeFitSettingsDto) {
     const profile = await this.ensureProfile(userId);
-    const reminderDays = this.normalizeReminderDays(
-      dto.requireUpdateEveryDays ?? profile.requireUpdateEveryDays,
-    );
+    const previousReminderDays = this.normalizeReminderDays(profile.requireUpdateEveryDays);
+    const reminderDays = this.normalizeReminderDays(dto.requireUpdateEveryDays ?? previousReminderDays);
+    const cadenceChanged = dto.requireUpdateEveryDays !== undefined && reminderDays !== previousReminderDays;
+    const nowMs = Date.now();
+    const lastUpdatedMs = profile.lastUpdatedAt?.getTime() ?? 0;
+    const previousDueMs = profile.nextReminderAt?.getTime() ?? 0;
+    const previousAnchorMs = previousDueMs > (lastUpdatedMs || nowMs)
+      ? previousDueMs - this.daysToMs(previousReminderDays)
+      : 0;
+    const reminderAnchorMs = Math.max(lastUpdatedMs, previousAnchorMs) || nowMs;
+    const adjustedDueMs = reminderAnchorMs + this.daysToMs(reminderDays);
+    const nextReminderAt = cadenceChanged
+      ? new Date(adjustedDueMs > nowMs ? adjustedDueMs : nowMs + this.daysToMs(reminderDays))
+      : undefined;
 
     const updated = await (this.prisma as any).userSizeFitProfile.update({
       where: { id: profile.id },
@@ -774,6 +785,7 @@ export class SizeFitService {
         sharePolicy: dto.sharePolicy ?? profile.sharePolicy,
         notifyOnShare: dto.notifyOnShare ?? profile.notifyOnShare,
         requireUpdateEveryDays: reminderDays,
+        ...(nextReminderAt ? { nextReminderAt } : {}),
         preferredLengthUnit:
           (dto.preferredLengthUnit as unknown as string | undefined) ??
           profile.preferredLengthUnit,
@@ -1233,7 +1245,7 @@ export class SizeFitService {
           payload: {
             targetUrl: '/profile?tab=fits',
             message:
-              'Please update your custom size/fits profile. We recommend refreshing it every 2 weeks.',
+              `Please update your custom size/fits profile. Your reminder is set for every ${this.normalizeReminderDays(profile.requireUpdateEveryDays)} days.`,
           },
           dedupeMs: this.daysToMs(6),
         },
@@ -1264,7 +1276,10 @@ export class SizeFitService {
     }
     for (const [days, ids] of sentByReminderDays) {
       await (this.prisma as any).userSizeFitProfile.updateMany({
-        where: { id: { in: ids } },
+        where: {
+          id: { in: ids },
+          OR: [{ nextReminderAt: { lte: now } }, { nextReminderAt: null }],
+        },
         data: { nextReminderAt: new Date(now.getTime() + this.daysToMs(days)) },
       });
     }
