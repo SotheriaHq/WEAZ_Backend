@@ -650,6 +650,49 @@ describe('StandardOrderEscrowService', () => {
     );
   });
 
+  it('releases at the saved 48-hour boundary, not one millisecond early', async () => {
+    jest.useFakeTimers();
+    try {
+      const confirmedAt = new Date('2026-05-05T10:00:00.000Z');
+      jest.setSystemTime(confirmedAt);
+      const { service, tx, holds, ledgerService } = buildHarness('HOLD');
+      await service.ensureHoldsForPaidOrders(tx, [makeOrder()], 1000, 'NGN');
+      await service.markBuyerDeliveryConfirmed(tx, 'order_1');
+
+      const eligibleAt = new Date('2026-05-07T10:00:00.000Z');
+      expect(holds[0].secondReleaseEligibleAt).toEqual(eligibleAt);
+      jest.setSystemTime(eligibleAt.getTime() - 1);
+      expect(await service.releaseEligibleFinalPortions()).toBe(0);
+      expect(holds[0].status).toBe(EscrowHoldStatus.HELD);
+      expect(ledgerService.postStandardOrderFinalRelease).not.toHaveBeenCalled();
+
+      jest.setSystemTime(eligibleAt);
+      expect(await service.releaseEligibleFinalPortions()).toBe(1);
+      expect(ledgerService.postStandardOrderFinalRelease).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not release a refund-in-progress even after its previous delay has elapsed', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-05-05T10:00:00.000Z'));
+      const { service, tx, holds, ledgerService } = buildHarness('HOLD');
+      await service.ensureHoldsForPaidOrders(tx, [makeOrder()], 1000, 'NGN');
+      await service.markBuyerDeliveryConfirmed(tx, 'order_1');
+      await service.reserveRefund(tx, { orderId: 'order_1', refundId: 'refund_1', reason: 'buyer refund' });
+      expect(holds[0].status).toBe(EscrowHoldStatus.REFUND_PENDING);
+      expect(holds[0].secondReleaseEligibleAt).toBeNull();
+      jest.setSystemTime(new Date('2026-05-07T10:00:00.000Z'));
+      expect(await service.releaseEligibleFinalPortions()).toBe(0);
+      await service.releaseFinalPortionNow(tx, 'order_1');
+      expect(ledgerService.postStandardOrderFinalRelease).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('releases eligible final portion for a HELD hold', async () => {
     const { service, tx, holds, ledgerService } = buildHarness('HOLD');
     await service.ensureHoldsForPaidOrders(tx, [makeOrder()], 1000, 'NGN');
