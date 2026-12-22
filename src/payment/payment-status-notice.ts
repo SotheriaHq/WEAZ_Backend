@@ -5,6 +5,8 @@ export type BuyerPaymentNoticeState = 'PAID' | 'FAILED' | 'CANCELLED' | 'EXPIRED
 
 export const BUYER_PAYMENT_REVIEW_MESSAGE = 'We’re confirming your payment. You don’t need to do anything right now. We’ll notify you when the status changes. Please don’t pay again.';
 
+export const BUYER_PAYMENT_REVIEW_REMINDER = 'We’re still reviewing your payment. You don’t need to do anything right now. We’ll notify you when the status changes. Please don’t pay again.';
+
 export const BUYER_PAYMENT_NOTICE_MESSAGES: Record<BuyerPaymentNoticeState, string> = {
   PAID: 'Your payment has been confirmed. Open payment status for order readiness; do not pay again.',
   FAILED: 'Your payment attempt was unsuccessful. Check its status before paying again.',
@@ -16,6 +18,7 @@ export const BUYER_PAYMENT_NOTICE_MESSAGES: Record<BuyerPaymentNoticeState, stri
 export function buyerPaymentStatusNotice(
   attempt: { id: string; buyerId: string | null; reference: string; provider?: string | null },
   state: BuyerPaymentNoticeState,
+  reviewReminder = false,
 ): NotificationEvent | null {
   const gateway = attempt.provider?.toUpperCase() ?? '';
   if (!attempt.buyerId || !/^[A-Za-z0-9._:-]{1,128}$/.test(attempt.reference) || !['PAYSTACK', 'FLUTTERWAVE', 'BANK_TRANSFER'].includes(gateway)) return null;
@@ -28,6 +31,7 @@ export function buyerPaymentStatusNotice(
       target: { type: 'SYSTEM', id: attempt.id },
       payload: {
         reference: attempt.reference, gateway, status: state,
+        ...(state === 'REVIEW' && reviewReminder ? { reviewReminder: true } : {}),
         targetUrl: '/bag/payment-return?' + params.toString(),
       },
     },
