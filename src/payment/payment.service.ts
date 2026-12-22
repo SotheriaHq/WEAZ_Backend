@@ -831,6 +831,9 @@ export class PaymentService implements OnModuleInit {
         } = currentSnapshot;
         void standardSubtotal;
         void customSubtotal;
+        if (customerFeePolicy && (dto.expectedTotalMinor == null || dto.expectedCurrency !== currentSnapshot.currency || currentSnapshot.currency !== 'NGN')) {
+          throw new ConflictException('Review the current NGN order total and payment processing fee before checkout.');
+        }
         this.assertAcceptedCheckoutTotal(dto, currentSnapshot);
         if (grandTotal > MAX_CHECKOUT_TOTAL_NGN) {
           throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
@@ -1128,7 +1131,10 @@ export class PaymentService implements OnModuleInit {
                 customLineCount: customLineDrafts.length,
                 blockedLines: blockedCustomLines,
               } as Prisma.InputJsonValue,
-              requestSnapshot: { ...paymentData, customerFeePolicy } as Prisma.InputJsonValue,
+              requestSnapshot: { ...paymentData, customerFeePolicy, ...(customerFeePolicy ? {
+                customerFeeAcceptedAt: new Date().toISOString(),
+                customerFeeEstimate: estimatePaystackLocalCustomerFee(Number(toExactMinorUnits(grandTotal, currency))),
+              } : {}) } as Prisma.InputJsonValue,
               responseSnapshot: {
                 gatewayInitializationStatus: 'PENDING',
                 gatewayInitializationQueuedAt: new Date().toISOString(),
@@ -11872,6 +11878,7 @@ export class PaymentService implements OnModuleInit {
           allowZero: true,
         }),
       ),
+      paystackCustomerFeePolicyActive: process.env.PAYSTACK_CUSTOMER_FEE_POLICY === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,
       paystackLocalFeeEstimate: snapshot.currency === 'NGN' && snapshot.grandTotal > 0
         ? estimatePaystackLocalCustomerFee(Number(toExactMinorUnits(snapshot.grandTotal, snapshot.currency)))
         : undefined,

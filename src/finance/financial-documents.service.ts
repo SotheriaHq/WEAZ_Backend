@@ -43,6 +43,34 @@ export class FinancialDocumentsService {
       return existing;
     }
 
+    const attempt = typeof tx.paymentAttempt?.findUnique === 'function'
+      ? await tx.paymentAttempt.findUnique({
+          where: { id: params.paymentAttemptId },
+          select: { status: true, currency: true, amount: true, settlementAmount: true, settlementCurrency: true, requestSnapshot: true, responseSnapshot: true },
+        })
+      : null;
+    const mode = (attempt?.requestSnapshot as Record<string, unknown> | null)?.customerFeePolicy;
+    const proof = (attempt?.responseSnapshot as Record<string, any> | null)?.providerCustomerFeeBreakdown;
+    const verifiedFee = mode === 'PAYSTACK_NG_LOCAL_AUTO_PASS_V1' && attempt?.status === 'PAID' && attempt.currency === 'NGN' && params.currency === 'NGN' &&
+      proof?.outcome === 'PROVEN' && [proof.orderNetMinor, proof.feeMinor, proof.grossMinor].every(Number.isSafeInteger) && proof.feeMinor > 0 &&
+      proof.orderNetMinor === Math.round(Number(attempt.amount) * 100) &&
+      proof.grossMinor === proof.orderNetMinor + proof.feeMinor
+      ? proof : null;
+    const orderNetAmount = verifiedFee ? verifiedFee.orderNetMinor / 100 : null;
+    const paymentProcessingFee = verifiedFee ? verifiedFee.feeMinor / 100 : null;
+    const receiptGross = verifiedFee ? verifiedFee.grossMinor / 100 : params.grossAmount;
+    // An order sync may supply one portion of a mixed checkout. The proof is
+    // attempt-wide, so never attach the whole processing fee to each item.
+    const receiptItems = verifiedFee ? [
+      { label: 'Order total', amount: verifiedFee.orderNetMinor / 100 },
+      { label: 'Payment processing fee', amount: verifiedFee.feeMinor / 100 },
+    ] : params.lineItems;
+    const receiptParams = {
+      ...params, lineItems: receiptItems, grossAmount: receiptGross, paymentProcessingFee,
+      settlementCurrency: verifiedFee ? attempt?.settlementCurrency ?? params.currency : params.settlementCurrency,
+      settlementAmount: verifiedFee ? Number(attempt?.settlementAmount ?? orderNetAmount) : params.settlementAmount,
+    };
+
     const documentNumber = this.buildDocumentNumber('RCPT');
     return documents.create({
       data: {
@@ -52,15 +80,16 @@ export class FinancialDocumentsService {
         orderId: params.orderIds?.[0] ?? null,
         customOrderId: params.customOrderId ?? null,
         currency: params.currency,
-        grossAmount: new Prisma.Decimal(params.grossAmount.toFixed(2)),
+        grossAmount: new Prisma.Decimal(receiptGross.toFixed(2)),
         metadataJson: {
           orderIds: params.orderIds ?? [],
-          lineItems: params.lineItems,
+          lineItems: receiptItems,
           issuedToName: params.issuedToName ?? null,
-          settlementCurrency: params.settlementCurrency ?? params.currency,
-          settlementAmount: params.settlementAmount ?? params.grossAmount,
+          settlementCurrency: receiptParams.settlementCurrency ?? params.currency,
+          settlementAmount: receiptParams.settlementAmount ?? receiptGross,
+          ...(verifiedFee ? {orderNetAmount, paymentProcessingFee, verifiedAmountPaid: receiptGross} : {}),
         },
-        contentHtml: this.renderBuyerReceiptHtml(documentNumber, params),
+        contentHtml: this.renderBuyerReceiptHtml(documentNumber, receiptParams),
       },
     });
   }
@@ -361,12 +390,13 @@ export class FinancialDocumentsService {
       lineItems: Array<{ label: string; amount: number }>;
       settlementCurrency?: string | null;
       settlementAmount?: number | null;
+      paymentProcessingFee?: number | null;
     },
   ) {
     return `
       <h1>Buyer Receipt ${documentNumber}</h1>
       <p>Issued to: ${this.escapeHtml(params.issuedToName ?? 'Customer')}</p>
-      <p>Total: ${params.currency} ${params.grossAmount.toFixed(2)}</p>
+      <p>${params.paymentProcessingFee != null ? 'Amount paid' : 'Total'}: ${params.currency} ${params.grossAmount.toFixed(2)}</p>
       <p>Settlement: ${params.settlementCurrency ?? params.currency} ${(params.settlementAmount ?? params.grossAmount).toFixed(2)}</p>
       <ul>
         ${params.lineItems
