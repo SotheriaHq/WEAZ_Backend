@@ -243,6 +243,10 @@ export function getPushPresentation(
     };
   }
 
+  if (value === 'PAYMENT_STATUS_UPDATED') {
+    return { channelId: PUSH_CHANNEL_IDS.orders, title: 'Payment update', hiddenBody: 'Open ARU to check your payment status.' };
+  }
+
   if (value.startsWith('ORDER_') || value.startsWith('CUSTOM_ORDER_')) {
     return {
       channelId: PUSH_CHANNEL_IDS.orders,

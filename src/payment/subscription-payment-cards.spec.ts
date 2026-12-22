@@ -161,7 +161,7 @@ describe('checkout card saving', () => {
     provider: 'PAYSTACK',
     channel: 'CARD',
     providerChannel: 'CARD',
-    requestSnapshot: { email: 'payer@example.com', saveNewCard: true },
+    requestSnapshot: { email: 'payer@example.com', saveNewCard: true, saveNewCardConsent: true },
     ...origin,
   };
   beforeEach(() => {

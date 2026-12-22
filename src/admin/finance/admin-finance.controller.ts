@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -121,6 +122,14 @@ export class AdminFinanceController {
   reconcileLegacyBuyerFee(@Param('reference') reference: string, @Body() dto: LegacyBuyerFeeReconcileDto, @Req() req: Request) {
     const actorId = (req as any).user.id ?? (req as any).user.sub;
     return this.financeService.reconcileLegacyBuyerFee(reference, actorId, req, dto);
+  }
+
+  @Get('payments/:reference/provider-fee-evidence')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Header('Cache-Control', 'no-store')
+  getProviderFeeEvidence(@Param('reference') reference: string) {
+    return this.financeService.getProviderFeeEvidence(reference);
   }
 
   @Get('payments/:reference/timeline')

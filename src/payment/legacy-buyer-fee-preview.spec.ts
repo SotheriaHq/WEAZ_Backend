@@ -23,7 +23,7 @@ describe('Read-only legacy buyer processing fee review', () => {
   const build = (status: string = 'PROCESSING', candidate: Record<string, unknown> | undefined = {outcome:'PROVEN',orderNetMinor:9750000,grossMinor:9908630,feeMinor:158630}) => {
     const service = Object.create(PaymentService.prototype) as PaymentService;
     const prisma = {
-      paymentAttempt: { findUnique: jest.fn().mockResolvedValue({reference:'reference-1', provider:'PAYSTACK', subjectType:'UNIFIED_CHECKOUT', status, checkoutSessionId:'checkout-1', requestSnapshot:{}, paystackEnvironment:'test',paystackMerchantId:'merchant-1'}) },
+      paymentAttempt: { findUnique: jest.fn().mockResolvedValue({reference:'reference-1', provider:'PAYSTACK', subjectType:'UNIFIED_CHECKOUT', status, checkoutSessionId:'checkout-1', requestSnapshot:{}, responseSnapshot:{providerEvidenceReview:{outcome:'DISCREPANCY',reasons:['OVERPAID']}},buyerId:'buyer-1', paystackEnvironment:'test',paystackMerchantId:'merchant-1'}) },
       checkoutSession: {findUnique: jest.fn().mockResolvedValue({status:'PAYMENT_PROCESSING',expiresAt:new Date('2027-01-01'), lines:[]})},
       $transaction: jest.fn(),
     };
@@ -41,6 +41,13 @@ describe('Read-only legacy buyer processing fee review', () => {
     const {service,prisma}=build('PROCESSING',{outcome:'REVIEW',reason:'MISSING_OR_INVALID_FEE'});
     expect(await service.previewLegacyBuyerFeeReconciliation('reference-1')).toMatchObject({feeProof:{outcome:'REVIEW'},requiresOperatorResolution:true,actionPerformed:false});
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+  it('keeps expired and otherwise terminal historical overpayments in read-only refund review',async()=>{
+    for(const status of ['EXPIRED','FAILED','CANCELLED']){
+      const {service,prisma}=build(status);
+      expect(await service.previewLegacyBuyerFeeReconciliation('reference-1')).toMatchObject({existingStatus:status,recommendedAction:'REVIEW_REFUND',actionPerformed:false});
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    }
   });
   it('refuses a changed gross or missing affirmative reference-bound operator approval before any write', async () => {
     const {service,prisma}=build();

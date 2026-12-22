@@ -1,3 +1,4 @@
+import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-capabilities';
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
 import { identityControls } from '../brand-verification/paystack-identity';
 import { UnauthorizedException } from '@nestjs/common';
@@ -73,6 +74,9 @@ import {
 } from '@prisma/client';
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { buyerPaymentStatusNotice, shouldStageBuyerReviewNotice, type BuyerPaymentNoticeState } from './payment-status-notice';
+import { getBuyerPaymentHistoryItem, listBuyerPaymentHistory } from './payment-history';
+import { mergePaymentReviewSnapshot, mergeProviderReviewEvidence } from './payment-review-state';
 import {
   BRAND_ORDER_VERIFICATION_MESSAGE,
   isBrandStoreVerified,
@@ -133,7 +137,7 @@ import {
 import {
   describePaystackSecretEnvKeys, hasLivePaystackSecret,
   resolvePaystackSecret as resolvePaystackSecretFromEnv,
-  assertActivePaystackOrigin, assertSandboxActor, sandboxActorGateApplies, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
+  assertActivePaystackOrigin, assertSandboxActor, sandboxActorAllowed, sandboxActorGateApplies, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
 } from 'src/common/utils/paystack-secret';
 import { resolveWebAppBaseUrl } from 'src/common/utils/web-app-url';
 import {
@@ -1522,8 +1526,11 @@ export class PaymentService implements OnModuleInit {
 
   async previewLegacyBuyerFeeReconciliation(reference: string) {
     const attempt = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
+    const reviewSnapshot = this.asObject(this.asObject(attempt?.responseSnapshot).providerEvidenceReview);
     if (!attempt || attempt.provider !== 'PAYSTACK' || attempt.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT ||
-      attempt.status !== 'PROCESSING' || !attempt.checkoutSessionId ||
+      !['PROCESSING','EXPIRED','FAILED','CANCELLED'].includes(attempt.status) || !attempt.checkoutSessionId ||
+      !sandboxActorAllowed(attempt.buyerId) ||
+      (attempt.status !== 'PROCESSING' && (reviewSnapshot.outcome !== 'DISCREPANCY' || !Array.isArray(reviewSnapshot.reasons) || !reviewSnapshot.reasons.includes('OVERPAID'))) ||
       this.asObject(attempt.requestSnapshot).customerFeePolicy ||
       attempt.paystackEnvironment !== 'test' ||
       process.env.PAYSTACK_CUSTOMER_FEE_POLICY !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
@@ -1538,7 +1545,7 @@ export class PaymentService implements OnModuleInit {
       select: { status: true, expiresAt: true, lines: { select: { orderId: true, customOrderId: true } } },
     });
     const proofAvailable = verification.legacyCustomerFeeCandidate?.outcome === 'PROVEN' && Boolean(verification.transactionId);
-    const originalFulfillable = Boolean(session?.lines.length && !session.lines.some((line) => line.orderId || line.customOrderId) && session.expiresAt > new Date() && await this.canAttemptStillFulfillSafely(attempt, new Date(), {requireUnexpiredTarget:true}));
+    const originalFulfillable = Boolean(attempt.status === 'PROCESSING' && session?.lines.length && !session.lines.some((line) => line.orderId || line.customOrderId) && session.expiresAt > new Date() && await this.canAttemptStillFulfillSafely(attempt, new Date(), {requireUnexpiredTarget:true}));
     const recommendedAction = !proofAvailable ? 'REVIEW_PROVIDER_EVIDENCE' : originalFulfillable ? 'RECONCILE_ORIGINAL_ORDER' : 'REVIEW_REFUND';
     return {
       reference: attempt.reference,
@@ -1567,7 +1574,7 @@ export class PaymentService implements OnModuleInit {
     const candidate = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
     if (!candidate || candidate.status !== 'PROCESSING' || candidate.provider !== 'PAYSTACK' ||
       candidate.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT || candidate.paystackEnvironment !== 'test' ||
-      !candidate.checkoutSessionId || this.asObject(candidate.requestSnapshot).customerFeePolicy ||
+      !sandboxActorAllowed(candidate.buyerId) || !candidate.checkoutSessionId || this.asObject(candidate.requestSnapshot).customerFeePolicy ||
       process.env.PAYSTACK_CUSTOMER_FEE_POLICY !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
       process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID !== candidate.paystackMerchantId) {
       throw new ConflictException('This attempt is not eligible for the legacy buyer-fee review.');
@@ -1638,7 +1645,7 @@ export class PaymentService implements OnModuleInit {
             ...previousSnapshot, providerCustomerFeeBreakdown: proof, providerVerificationStatus:'PAID',
             providerVerificationAmount: proof.grossMinor / 100, providerVerificationFeesMinor: proof.feeMinor,
             providerVerificationRequestedMinor: proof.orderNetMinor, providerVerificationTransactionId: verification.transactionId,
-            providerEvidenceReview: null, recoveryAction: null, recoveryMessage: null, awaitingProviderConfirmation:false,
+            providerEvidenceReview: null, recoveryAction: null, recoveryMessage: null, awaitingProviderConfirmation:false, buyerPaymentReviewNoticeActive:false,
           } as Prisma.InputJsonValue,
         },
       });
@@ -1660,6 +1667,7 @@ export class PaymentService implements OnModuleInit {
         correlationId: attempt.correlationId, processedAt: now,
         payload: {actorId, reason: approval.reason.trim(), providerTransactionId: verification.transactionId, proof} as Prisma.InputJsonValue,
       }});
+      await this.stageBuyerPaymentStatusNotice(tx, updated, 'PAID');
       await tx.adminAuditLog.create({data:{
         id: uuidv4(), actorUserId: actorId, action: AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RESOLVE,
         targetType:'PaymentAttemptBuyerFeeReview', targetId:attempt.id,
@@ -1671,6 +1679,14 @@ export class PaymentService implements OnModuleInit {
     }, {isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted});
     await this.postUnifiedCheckoutFinalizationSideEffects(reference, result.updated.buyerId ?? '', result.finalized).catch((error) => this.logger.error(`Post-reconciliation side effects pending for ${reference}: ${this.extractErrorMessage(error)}`));
     return {reference, status:'PAID', providerFeeBreakdown: proof, orderIds:result.finalized.orderIds,customOrderIds:result.finalized.customOrderIds};
+  }
+
+  async listBuyerPaymentHistory(userId: string, cursor?: string, limit?: string) {
+    return listBuyerPaymentHistory(this.prisma, userId, cursor, limit);
+  }
+
+  async getBuyerPaymentHistoryItem(userId: string, reference: string) {
+    return getBuyerPaymentHistoryItem(this.prisma, userId, reference);
   }
 
   async getPaymentAttemptByReference(
@@ -1776,7 +1792,7 @@ export class PaymentService implements OnModuleInit {
       return null;
     }
     const requestSnapshot = this.asObject(attempt.requestSnapshot);
-    if (requestSnapshot?.saveNewCard === false) {
+    if (requestSnapshot?.saveNewCard !== true || requestSnapshot?.saveNewCardConsent !== true || requestSnapshot?.useSavedCard === true) {
       return null;
     }
     const channel = String(
@@ -3624,6 +3640,7 @@ export class PaymentService implements OnModuleInit {
             ? {
                 outcome: verification.evidence.outcome,
                 reasons: verification.evidence.reasons,
+                transactionId: verification.evidence.transactionId,
               }
             : null,
           recoveryAction: underReview
@@ -4717,7 +4734,6 @@ export class PaymentService implements OnModuleInit {
         eventPayload: storedPayload,
         correlationId,
         responseSnapshotPatch: {
-          ...(this.asObject(attempt.responseSnapshot) ?? {}),
           providerWebhookGateway: 'PAYSTACK',
           providerWebhookStatus: 'PAID',
           providerWebhookSource: context.source,
@@ -4850,6 +4866,15 @@ export class PaymentService implements OnModuleInit {
     });
   }
 
+  private async stageBuyerPaymentStatusNotice(
+    tx: Prisma.TransactionClient,
+    attempt: { id: string; buyerId: string | null; reference: string; provider?: string | null },
+    state: BuyerPaymentNoticeState,
+  ) {
+    const event = buyerPaymentStatusNotice(attempt, state);
+    if (event) await this.notificationsService?.stagePaymentStatusEvents?.(tx, [event]);
+  }
+
   private async recordProviderEvidenceDiscrepancy(
     attempt: { id: string; reference: string; buyerId: string | null },
     verdict: PaystackEvidenceVerdict,
@@ -4875,6 +4900,7 @@ export class PaymentService implements OnModuleInit {
       source,
       sourceEventKey,
     };
+    let duplicateEvidence = false;
     try {
       await this.prisma.paymentEvent.create({
         data: {
@@ -4894,27 +4920,35 @@ export class PaymentService implements OnModuleInit {
         error?.code === 'P2002' ||
         String(error?.message ?? '').includes('Unique constraint')
       ) {
-        return;
+        duplicateEvidence = true;
+      } else {
+        throw error;
       }
-      throw error;
     }
 
+    let reviewRecorded = false;
     await this.prisma.$transaction(async (tx) => {
       const locked = await lockPaymentAttempt(tx, attempt.reference);
       if (!locked) return;
       const snapshot = this.asObject(locked.responseSnapshot);
+      if (duplicateEvidence && snapshot.buyerPaymentReviewNoticeStaged === true) return;
+      if (shouldStageBuyerReviewNotice(snapshot)) {
+        await this.stageBuyerPaymentStatusNotice(tx, locked, 'REVIEW');
+      }
       await tx.paymentAttempt.update({
         where: { id: locked.id },
         data: {
           responseSnapshot: {
             ...snapshot,
-            providerEvidenceReview: {
+            buyerPaymentReviewNoticeStaged: true,
+            buyerPaymentReviewNoticeActive: true,
+            providerEvidenceReview: mergeProviderReviewEvidence(snapshot, {
               outcome: verdict.outcome,
-              reasons,
+              reasons, transactionId: verdict.transactionId,
               requestedMinor: verdict.requestedMinor ?? null,
               observedFeeMinor: verdict.providerFeeMinor ?? null,
               recordedAt: new Date().toISOString(),
-            },
+            }),
             ...(this.isTerminalStatus(locked.status as PaymentAttemptStatus)
               ? {}
               : {
@@ -4925,6 +4959,7 @@ export class PaymentService implements OnModuleInit {
           } as Prisma.InputJsonValue,
         },
       });
+      reviewRecorded = true;
       await tx.operationalAlert?.upsert?.({
         where: { dedupeKey: `payment-evidence:${locked.id}` },
         create: {
@@ -4948,6 +4983,7 @@ export class PaymentService implements OnModuleInit {
       });
     });
 
+    if (!reviewRecorded) return;
     this.emitReliabilityAlert('PAYMENT_PROVIDER_EVIDENCE_DISCREPANCY', {
       reference: attempt.reference,
       paymentAttemptId: attempt.id,
@@ -5397,7 +5433,7 @@ export class PaymentService implements OnModuleInit {
           wiezChannel: 'CARD',
           payerPhone: paymentData.phone,
           source: 'wiez-checkout',
-          saveNewCard: Boolean(paymentData.saveNewCard ?? true),
+          saveNewCard: paymentData.saveNewCard === true && paymentData.saveNewCardConsent === true && paymentData.useSavedCard !== true,
         },
         ...extraPayload,
       }),
@@ -6286,10 +6322,9 @@ export class PaymentService implements OnModuleInit {
           responseSnapshot:
             responseSnapshotPatch &&
             Object.keys(responseSnapshotPatch).length > 0
-              ? ({
-                  ...(this.asObject(attempt.responseSnapshot) ?? {}),
-                  ...responseSnapshotPatch,
-                } as Prisma.InputJsonValue)
+              ? (mergePaymentReviewSnapshot(this.asObject(attempt.responseSnapshot), responseSnapshotPatch, {
+                  nextStatus, source, providerTransactionId: payload?.providerTransactionId,
+                }) as Prisma.InputJsonValue)
               : attempt.responseSnapshot,
           failureCode:
             nextStatus === 'FAILED'
@@ -6397,6 +6432,9 @@ export class PaymentService implements OnModuleInit {
         },
       });
 
+      if (nextStatus === 'PAID' || nextStatus === 'FAILED' || nextStatus === 'CANCELLED' || nextStatus === 'EXPIRED') {
+        await this.stageBuyerPaymentStatusNotice(tx, updated, nextStatus);
+      }
       return {
         attempt: updated,
         transitionedToPaid: nextStatus === 'PAID',
@@ -7823,7 +7861,7 @@ export class PaymentService implements OnModuleInit {
 
     const email = String(paymentData.email ?? '').trim();
     const rawPhone = String(paymentData.phone ?? '').trim();
-    for (const key of ['consentAccepted', 'billingSameAsShipping', 'saveNewCard', 'useSavedCard']) {
+    for (const key of ['consentAccepted', 'billingSameAsShipping', 'saveNewCard', 'saveNewCardConsent', 'useSavedCard']) {
       const value = paymentData[key];
       if (value === undefined) continue;
       if (value === 'true' || value === 'false') paymentData[key] = value === 'true';
@@ -9059,7 +9097,8 @@ export class PaymentService implements OnModuleInit {
       }
     }
 
-    next.saveNewCard = Boolean(paymentData.saveNewCard ?? true);
+    next.saveNewCard = paymentData.channel === 'CARD' && paymentData.saveNewCard === true && paymentData.saveNewCardConsent === true && paymentData.useSavedCard !== true;
+    next.saveNewCardConsent = next.saveNewCard;
     return next;
   }
 
@@ -9912,6 +9951,7 @@ export class PaymentService implements OnModuleInit {
         brand: {
           select: {
             name: true,
+            policy: { select: { shippingRules: true } },
           },
         },
       },
@@ -9965,6 +10005,11 @@ export class PaymentService implements OnModuleInit {
       const requestSnapshot = this.asObject(
         session.checkoutIntent.requestSnapshotJson,
       );
+      const capabilityError = storeCustomOrderCapabilityError(configuration.brand?.policy?.shippingRules, requestSnapshot.rushSelected === true);
+      if (capabilityError) {
+        blocked.push({ type: 'CUSTOM_ORDER', sessionId: session.id, checkoutIntentId: session.checkoutIntent.id, sourceTitle, reason: capabilityError.code });
+        continue;
+      }
       const chartLock = this.asObject(requestSnapshot.chartLock);
       const quoteStatus = String(chartLock.quoteStatus || '')
         .trim()
@@ -11231,6 +11276,9 @@ export class PaymentService implements OnModuleInit {
         select: {
           id: true,
           buyerId: true,
+          reference: true,
+          provider: true,
+          responseSnapshot: true,
           subjectType: true,
           status: true,
           correlationId: true,
@@ -11257,6 +11305,9 @@ export class PaymentService implements OnModuleInit {
       const compensationStatus =
         this.resolveFinalizationCompensationStatus(nextFailureCount);
 
+      const reviewSnapshot = this.asObject(attempt.responseSnapshot);
+      const shouldNotify = compensationStatus !== 'PENDING_RETRY' && shouldStageBuyerReviewNotice(reviewSnapshot);
+      if (shouldNotify) await this.stageBuyerPaymentStatusNotice(tx, attempt, 'REVIEW');
       await tx.paymentAttempt.update({
         where: { id: attempt.id },
         data: {
@@ -11267,6 +11318,7 @@ export class PaymentService implements OnModuleInit {
           finalizationLastFailedAt: now,
           finalizationLastFailureReason: reason,
           finalizationCompensationStatus: compensationStatus,
+          ...(shouldNotify ? { responseSnapshot: { ...reviewSnapshot, buyerPaymentReviewNoticeStaged: true, buyerPaymentReviewNoticeActive: true } as Prisma.InputJsonValue } : {}),
         },
       });
 
@@ -12637,6 +12689,7 @@ export class PaymentService implements OnModuleInit {
         },
       );
 
+      if (shouldStageBuyerReviewNotice(snapshot)) await this.stageBuyerPaymentStatusNotice(tx, locked, 'REVIEW');
       await tx.paymentAttempt.update({
         where: { id: locked.id },
         data: {
@@ -12645,6 +12698,8 @@ export class PaymentService implements OnModuleInit {
           lateCaptureNextCheckAt: null,
           responseSnapshot: {
             ...snapshot,
+            buyerPaymentReviewNoticeStaged: true,
+            buyerPaymentReviewNoticeActive: true,
             lateProviderCaptureDetectedAt:
               snapshot.lateProviderCaptureDetectedAt ?? nowIso,
             lateProviderCaptureAmount: payloadAmount,

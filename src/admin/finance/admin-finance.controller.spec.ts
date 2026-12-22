@@ -11,6 +11,7 @@ import { AdminFinanceController } from './admin-finance.controller';
 describe('AdminFinanceController — Late Capture Recovery routes & authorization', () => {
   const buildController = () => {
     const financeService: any = {
+      getProviderFeeEvidence: jest.fn().mockResolvedValue({ actionPerformed: false }),
       listLateCaptureRecoveries: jest.fn().mockResolvedValue([]),
       getLateCaptureRecovery: jest.fn().mockResolvedValue({ id: 'rec-1' }),
       refundLateCaptureRecovery: jest
@@ -34,6 +35,13 @@ describe('AdminFinanceController — Late Capture Recovery routes & authorizatio
     );
     const roles = Reflect.getMetadata(ROLES_KEY, AdminFinanceController);
     expect(roles).toEqual(expect.arrayContaining([Role.SuperAdmin, Role.Admin]));
+  });
+
+  it('requires PAYOUTS_PROCESS for read-only provider fee evidence and delegates exact reference', async () => {
+    const {controller, financeService}=buildController();
+    expect(new Reflector().get(ADMIN_PERMISSIONS_KEY,controller.getProviderFeeEvidence)).toEqual([ADMIN_PERMISSIONS.PAYOUTS_PROCESS]);
+    await expect(controller.getProviderFeeEvidence('TH-UC-example-1')).resolves.toEqual({actionPerformed:false});
+    expect(financeService.getProviderFeeEvidence).toHaveBeenCalledWith('TH-UC-example-1');
   });
 
   it('requires PAYOUTS_READ for reads and PAYOUTS_PROCESS for refund/poll/reconcile mutations and delegates actorId', async () => {

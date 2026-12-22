@@ -72,7 +72,17 @@ module.exports=async({prisma,sync,buyerId,brandId})=>{
     const receipt=await prisma.financialDocument.findFirstOrThrow({where:{paymentAttemptId:attempt.id,type:'BUYER_RECEIPT'}});
     assert.equal(receipt.grossAmount.toFixed(2),'99086.30');
     assert.equal(await prisma.adminAuditLog.count({where:{targetId:attempt.id,actorUserId:actorId}}),1);
+    const paidNotice = {recipientId:buyerId,type:'PAYMENT_STATUS_UPDATED',payload:{path:['reference'],equals:valid.reference}};
+    assert.equal(await prisma.notification.count({where:paidNotice}),1);
     const reads=providerReads;await assert.rejects(payments.reconcileLegacyBuyerFee(valid.reference,actorId,valid.approval),/not eligible/);assert.equal(providerReads,reads);
+    assert.equal(await prisma.notification.count({where:paidNotice}),1);
+    const terminal=await createFixture({expired:true});
+    await prisma.paymentAttempt.update({where:{id:terminal.attempt.id},data:{status:'EXPIRED'}});
+    assert.equal((await payments.previewLegacyBuyerFeeReconciliation(terminal.reference)).recommendedAction,'REVIEW_REFUND');
+    await assert.rejects(payments.reconcileLegacyBuyerFee(terminal.reference,actorId,terminal.approval),/not eligible/);
+    assert.equal((await prisma.paymentAttempt.findUniqueOrThrow({where:{id:terminal.attempt.id}})).status,'EXPIRED');
+    assert.equal(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:terminal.attempt.id}}),0);
+    assert.equal(await prisma.order.count({where:{paymentReference:terminal.reference}}),0);
     for(const [options,action] of [[{expired:true},'REVIEW_REFUND'],[{missingProof:true},'REVIEW_PROVIDER_EVIDENCE'],[{stockMissing:true},'REVIEW_REFUND']]){
       const f=await createFixture(options);assert.equal((await payments.previewLegacyBuyerFeeReconciliation(f.reference)).recommendedAction,action);
       await assert.rejects(payments.reconcileLegacyBuyerFee(f.reference,actorId,f.approval));await untouched(f);
