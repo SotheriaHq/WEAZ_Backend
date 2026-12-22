@@ -104,6 +104,8 @@ export function normalizeCustomOrderSettings(
 export function assertStorePolicyConstraints(input: {
   shippingRegions?: string[];
   returnWindow?: string;
+  returnConditions?: string[];
+  refundMethod?: string;
   responseTimeSla?: string;
   processingTime?: string;
   shippingRules?: Record<string, any> | null;
@@ -136,6 +138,17 @@ export function assertStorePolicyConstraints(input: {
     !ALLOWED_PROCESSING_TIMES.has(String(input.processingTime).trim())
   ) {
     throw new Error('Order processing time cannot exceed 7 days.');
+  }
+
+  if (input.returnConditions !== undefined && input.returnConditions.some((condition) => !['unworn', 'original-packaging', 'receipt', 'undamaged'].includes(condition))) {
+    throw new Error('Select supported return conditions.');
+  }
+  if (input.refundMethod !== undefined && !['original', 'store-credit', 'exchange'].includes(input.refundMethod)) {
+    throw new Error('Select a supported refund preference.');
+  }
+  const cancellationWindow = input.shippingRules?.orderSettings?.orderCancellationWindow;
+  if (cancellationWindow !== undefined && !['none', '1h', '6h', '24h'].includes(cancellationWindow)) {
+    throw new Error('Select a supported buyer cancellation window.');
   }
 
   const customOrderSettings = input.shippingRules?.customOrderSettings;
