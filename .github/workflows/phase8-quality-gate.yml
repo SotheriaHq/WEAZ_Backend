@@ -209,6 +209,11 @@ jobs:
           THREADLY_PRISMA_SKIP_SEED: "true"
         run: npm run test:pay-final-postgres
 
+      - name: Admin brand disputes disposable PostgreSQL verification
+        env:
+          ADMIN_BRAND_DISPUTES_TEST_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+        run: node scripts/test-admin-brand-disputes-postgres.cjs
+
       - name: Admin signup trend disposable PostgreSQL verification
         env:
           ADMIN_SIGNUP_TREND_TEST_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
