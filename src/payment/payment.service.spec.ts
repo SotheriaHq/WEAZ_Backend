@@ -158,7 +158,7 @@ describe('PaymentService', () => {
         email: 'buyer@example.com',
         phone: '+2348030000000',
         channel: 'CARD',
-        saveNewCard: true,
+        saveNewCard: false,
         newCardDraft: {
           cardHolderName: 'Test User',
           expiry: '12/99',
@@ -221,10 +221,17 @@ describe('PaymentService', () => {
       expect.objectContaining({
         channel: 'CARD',
         useSavedCard: false,
-        saveNewCard: true,
+        saveNewCard: false,
         newCardDraft: null,
       }),
     );
+  });
+
+  it('requires explicit new card save consent in the stored payment request', () => {
+    const data = { email:'buyer@example.com', phone:'08030000000', consentAccepted:true, billingSameAsShipping:true, channel:'CARD', useSavedCard:false, saveNewCard:true };
+    expect(service.preparePaymentRequest(PaymentMethod.PAYSTACK,data)).toMatchObject({saveNewCard:false,saveNewCardConsent:false});
+    expect(service.preparePaymentRequest(PaymentMethod.PAYSTACK,{...data,saveNewCardConsent:true})).toMatchObject({saveNewCard:true,saveNewCardConsent:true});
+    expect(service.preparePaymentRequest(PaymentMethod.PAYSTACK,{...data,saveNewCardConsent:true,useSavedCard:true,savedCardId:'00000000-0000-4000-8000-000000000001'})).toMatchObject({saveNewCard:false,saveNewCardConsent:false});
   });
 
   it('fails closed for Flutterwave initialization in live mode', async () => {
