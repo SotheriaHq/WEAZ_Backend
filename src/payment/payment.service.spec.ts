@@ -5034,10 +5034,10 @@ describe('released original capture shopper decision', () => {
       shippingAddressJson: { state: 'Lagos' },
     };
     const inventoryLine = { id: 'line', lineType: 'STANDARD_ITEM', status: 'CANCELLED', selectedSize: 'Medium', selectedColor: null,
-      itemSnapshotJson: { name: 'Fixture', sizingMode: 'ALPHA' }, productId: 'product', brandId: 'brand',
+      itemSnapshotJson: { name: 'Fixture', sizingMode: 'RTW' }, productId: 'product', brandId: 'brand',
       quantity: 1, unitPrice: 95000, cartItemId: 'cart',
     };
-    let current = { brandId: 'brand', productId: 'product', productName: 'Fixture', sizingMode: 'ALPHA', currency: 'NGN',
+    let current = { brandId: 'brand', productId: 'product', productName: 'Fixture', sizingMode: 'RTW', currency: 'NGN',
       unitPrice: 95000, selectedSize: 'Medium', selectedColor: null, quantity: 1,
       reserveInventory: true, requiredMeasurementKeys: [], variantId: 'variant' };
     const query = jest.fn();
