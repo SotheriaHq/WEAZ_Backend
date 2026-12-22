@@ -19,6 +19,7 @@ import { parseMarketCatalogRequest } from '../catalog/market-catalog-request';
 import { PipelineCandidateCache } from './market-pipeline.cache';
 import { defaultPipelineSpecs } from './market-pipeline.defaults';
 import { MarketPipelineMediaResolver } from './market-pipeline.media';
+import { marketRailTitle } from './market-pipeline.composer';
 import { buildMarketPipelinePage } from './market-pipeline.page';
 import { resolvePipelineSectionSource } from './market-pipeline.section-source';
 import { readPipelineSourceSection } from './market-pipeline.section-reader';
@@ -171,7 +172,7 @@ export class MarketPipelineService {
     const { original, effective, source } = resolved;
     const section = {
       key: original.key,
-      title: effective.title,
+      title: marketRailTitle(original, effective, resolved.context, resolved.fixedFilterLayers),
       subtitle: effective.subtitle,
       policy: effective.rankingPolicy,
       metadata: {
