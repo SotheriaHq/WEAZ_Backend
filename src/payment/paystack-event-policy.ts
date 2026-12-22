@@ -37,8 +37,6 @@ const RECEIPT_DATA_FIELDS = [
   'status',
   'reference',
   'amount',
-  'requested_amount',
-  'fees',
   'currency',
   'channel',
   'paid_at',
@@ -77,6 +75,11 @@ export function minimalPaystackReceipt(payload: Record<string, unknown>): Record
       ? (payload.data as Record<string, unknown>)
       : {};
   const minimal: Record<string, unknown> = { ...pick(data, RECEIPT_DATA_FIELDS) };
+  for (const name of ['requested_amount','fees'] as const) {
+    const raw = data[name];
+    const amount = typeof raw === 'number' || (typeof raw === 'string' && /^\d+$/.test(raw)) ? Number(raw) : Number.NaN;
+    if (Number.isSafeInteger(amount) && (name === 'fees' ? amount >= 0 : amount > 0)) minimal[name] = amount;
+  }
   const transaction = pick(data.transaction, RECEIPT_TRANSACTION_FIELDS);
   if (Object.keys(transaction).length > 0) minimal.transaction = transaction;
   const event = scalar(payload?.event);

@@ -1079,11 +1079,11 @@ export class PaymentService implements OnModuleInit {
             customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
             String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant()
           )) {
-            throw new ServiceUnavailableException('Paystack customer fee policy is not verified for this merchant.');
+            throw new ServiceUnavailableException('Payment processing fee configuration is unavailable for this checkout. Please try again later.');
           }
           if (customerFeePolicy && (dto.acceptPaystackProviderFee !== true ||
             gatewayPaymentData.useSavedCard || this.hasRawPaystackCardDetails(gatewayPaymentData))) {
-            throw new BadRequestException('Confirm the Paystack processing fee and use secure hosted checkout to review the final charge.');
+            throw new BadRequestException('Confirm the payment processing fee and use secure hosted checkout to review the final charge.');
           }
           const createdAttempt = await tx.paymentAttempt.create({
             data: {

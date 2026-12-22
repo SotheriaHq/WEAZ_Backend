@@ -47,6 +47,9 @@ describe('Paystack webhook and evidence policy', () => {
     expect(verdict).toMatchObject({ outcome: 'DISCREPANCY', reasons: ['OVERPAID'], requestedMinor: 9750000, providerFeeMinor: 158630 });
     expect(evidenceAttemptStatus(verdict.outcome)).toBe('PROCESSING');
     expect(minimalPaystackReceipt({event: 'charge.success', data})).toMatchObject({data: {requested_amount: 9750000, fees: 158630}});
+    const invalidReceipt = minimalPaystackReceipt({event:'charge.success',data:{...data,requested_amount:'untrusted text',fees:'1e5'}});
+    expect(invalidReceipt.data).not.toHaveProperty('requested_amount');
+    expect(invalidReceipt.data).not.toHaveProperty('fees');
   });
 
   it('accepts only a policy-bound authenticated buyer-funded fee proof, preserving exact identity and net', () => {
