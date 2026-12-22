@@ -346,7 +346,7 @@ describe('CustomOrderOpsCronService', () => {
         paymentStatus: 'PAID',
         buyerAcceptanceWindowEndsAt: { lte: fixedNow },
         issues: { none: {} },
-        disputes: { none: { status: { in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'] } } },
+        disputes: { none: { status: { in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW', 'AWAITING_PARTY_CONSENT'] } } },
       },
       data: {
         status: CustomOrderStatus.COMPLETED,
@@ -558,7 +558,7 @@ describe('CustomOrderOpsCronService', () => {
           disputes: {
             none: {
               status: {
-                in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW', 'AWAITING_PARTY_CONSENT'],
               },
             },
           },
