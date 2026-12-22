@@ -90,7 +90,7 @@ describe('late checkout recovery decision scaffold', () => {
 describe('authorized released buyer-fee finance review', () => {
   const reference = 'TH-UC-synthetic-fixture';
   const now = new Date('2026-12-22T14:00:00Z');
-  const env = { PAYSTACK_DEPLOYMENT: 'sit', PAYSTACK_MERCHANT_ID: 'fixture', PAYSTACK_SANDBOX_ACTOR_IDS: 'buyer-fixture' };
+  const env = { PAYSTACK_DEPLOYMENT: 'sit', PAYSTACK_MERCHANT_ID: 'fixture', PAYSTACK_SECRET_KEY: 'sk_test_' + 'f'.repeat(40), PAYSTACK_SANDBOX_ACTOR_IDS: 'buyer-fixture' };
   const approval = { expectedReference: reference, expectedTransactionId: '12345', expectedGrossMinor: 9908630, expectedFeeMinor: 158630, reason: 'Review released fixture with finance' };
   const verified = {
     reference, expectedMinor: 9750000, providerFeeProven: true,
