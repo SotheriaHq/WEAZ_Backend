@@ -2304,10 +2304,8 @@ export class CustomOrdersService {
                   intakeQuestions: disputeIntakeQuestions,
                   intakeEvidenceProvided: {
                     hasText: true,
-                    photoCount: (normalizedEvidence.photos as unknown[]).length,
-                    optionalFileCount: (
-                      (normalizedEvidence.files as unknown[]) ?? []
-                    ).length,
+                    photoCount: ownedPhotoIds?.length ?? (Array.isArray(legacyEvidence?.photos) ? legacyEvidence.photos.length : 0),
+                    optionalFileCount: Array.isArray(legacyEvidence?.files) ? legacyEvidence.files.length : 0,
                   },
                 },
               },
