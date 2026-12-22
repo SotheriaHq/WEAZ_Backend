@@ -100,6 +100,15 @@ describe('payment review SLA stages', () => {
     expect(f.tx.operationalAlert.upsert).not.toHaveBeenCalled();
   });
 
+  it('bounds work time as well as selected candidates while keeping unprocessed stages eligible next sweep', async () => {
+    const f = fixture();
+    f.prisma.$queryRaw.mockResolvedValue([candidate, {...candidate,id:'other'}]);
+    const clock = jest.spyOn(Date,'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValueOnce(46_000);
+    try {
+      expect(await f.service.sweep(later(2))).toMatchObject({ scanned:2, buyerNotices:1, deferred:1 });
+      expect(f.prisma.$transaction).toHaveBeenCalledTimes(1);
+    } finally { clock.mockRestore(); }
+  });
   it('old backlog creates only one critical alert and disabled notification is not retried', async () => {
     const f = fixture();
     f.notifications.stagePaymentStatusEvents.mockResolvedValue(0);

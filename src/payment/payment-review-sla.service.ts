@@ -26,8 +26,13 @@ export class PaymentReviewSlaService {
     const candidates = await this.prisma.$queryRaw<PaymentReviewSlaCandidate[]>(
       paymentReviewSlaCandidatesQuery(now, limit),
     );
-    const result = { scanned: candidates.length, buyerNotices: 0, adminEscalations: 0, skipped: 0, failed: 0 };
-    for (const candidate of candidates) {
+    const result = { scanned: candidates.length, buyerNotices: 0, adminEscalations: 0, skipped: 0, failed: 0, deferred: 0 };
+    const started = Date.now();
+    for (const [index, candidate] of candidates.entries()) {
+      if (Date.now() - started >= 45_000) {
+        result.deferred = candidates.length - index;
+        break;
+      }
       try {
         const staged = await this.prisma.$transaction(
           tx => this.stageDue(tx, candidate, now),

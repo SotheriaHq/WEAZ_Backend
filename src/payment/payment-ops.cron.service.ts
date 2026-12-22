@@ -97,7 +97,7 @@ export class PaymentOpsCronService {
     const service = this.paymentReviewSla;
     await this.runStage('payment-review-sla', async () => {
       const result = await service.sweep();
-      if (result.failed > 0) this.logger.warn(`Payment review SLA staging failures=${result.failed}`);
+      if (result.failed > 0) throw new Error(`Payment review SLA staging failures=${result.failed}`);
       return { ...result };
     });
   }
