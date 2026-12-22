@@ -1,3 +1,4 @@
+import { buyerRefundFeeDisclosure } from 'src/payment/paystack-customer-fee';
 import {
   BadRequestException,
   ConflictException,
@@ -876,10 +877,10 @@ export class CustomOrderQueueService {
     const order = await this.assertParticipant(userId, id);
     if (!order.lane || !WAITING.includes(order.lane))
       throw new ConflictException('CUSTOM_ORDER_NO_LONGER_WAITING');
-    return this.quoteWithSettlement(order);
+    return this.quoteWithSettlement(order, order.buyerId === userId);
   }
 
-  async quoteWithSettlement(order: Prisma.CustomOrderGetPayload<object>) {
+  async quoteWithSettlement(order: Prisma.CustomOrderGetPayload<object>, includeBuyerFee = false) {
     const quote = this.quote(order);
     const attempt = order.paymentReference
       ? await this.prisma.paymentAttempt.findUnique({
@@ -899,6 +900,7 @@ export class CustomOrderQueueService {
       : [];
     return {
       ...quote,
+      checkoutProcessingFee: buyerRefundFeeDisclosure(attempt, includeBuyerFee),
       settlement: attempt
         ? refundSettlement(attempt, quote.refundAmount, previous)
         : {

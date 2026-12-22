@@ -104,4 +104,20 @@ describe('AdminFinanceController — Late Capture Recovery routes & authorizatio
       { note: 'Intent valid' },
     );
   });
+  it('requires finance processing permission for the read-only legacy fee preview', async () => {
+    const service = { previewLegacyBuyerFeeReconciliation: jest.fn().mockResolvedValue({ actionPerformed: false }) };
+    const controller = new AdminFinanceController(service as never);
+    expect(new Reflector().get(ADMIN_PERMISSIONS_KEY, controller.previewLegacyBuyerFeeReconciliation)).toEqual([ADMIN_PERMISSIONS.PAYOUTS_PROCESS]);
+    expect(await controller.previewLegacyBuyerFeeReconciliation('reference-1')).toEqual({actionPerformed: false});
+    expect(service.previewLegacyBuyerFeeReconciliation).toHaveBeenCalledWith('reference-1');
+  });
+  it('requires finance processing permission and forwards the exact operator-bound approval', async () => {
+    const financeService={reconcileLegacyBuyerFee:jest.fn().mockResolvedValue({status:'PAID'})};
+    const controller=new AdminFinanceController(financeService as never);
+    expect(new Reflector().get(ADMIN_PERMISSIONS_KEY,controller.reconcileLegacyBuyerFee)).toEqual([ADMIN_PERMISSIONS.PAYOUTS_PROCESS]);
+    const req={user:{id:'operator-1'}} as any;
+    const dto={expectedReference:'reference-1',expectedTransactionId:'provider-1',expectedGrossMinor:9908630,expectedFeeMinor:158630,reason:'Verified provider evidence'};
+    await controller.reconcileLegacyBuyerFee('reference-1',dto,req);
+    expect(financeService.reconcileLegacyBuyerFee).toHaveBeenCalledWith('reference-1','operator-1',req,dto);
+  });
 });

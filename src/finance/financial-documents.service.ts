@@ -30,6 +30,8 @@ export class FinancialDocumentsService {
       settlementAmount?: number | null;
       issuedToName?: string | null;
       lineItems: Array<{ label: string; amount: number }>;
+      providerFeeBreakdown?: {orderNetMinor:number;feeMinor:number;grossMinor:number};
+      customOrderIds?: string[];
     },
   ) {
     const documents = (tx as any).financialDocument;
@@ -43,6 +45,27 @@ export class FinancialDocumentsService {
       return existing;
     }
 
+    const proof = params.providerFeeBreakdown;
+    const verifiedFee = params.currency === 'NGN' && proof &&
+      [proof.orderNetMinor, proof.feeMinor, proof.grossMinor].every(Number.isSafeInteger) && proof.feeMinor > 0 &&
+      proof.orderNetMinor === Math.round(params.grossAmount * 100) &&
+      proof.grossMinor === proof.orderNetMinor + proof.feeMinor
+      ? proof : null;
+    const orderNetAmount = verifiedFee ? verifiedFee.orderNetMinor / 100 : null;
+    const paymentProcessingFee = verifiedFee ? verifiedFee.feeMinor / 100 : null;
+    const receiptGross = verifiedFee ? verifiedFee.grossMinor / 100 : params.grossAmount;
+    // An order sync may supply one portion of a mixed checkout. The proof is
+    // attempt-wide, so never attach the whole processing fee to each item.
+    const receiptItems = verifiedFee ? [
+      { label: 'Order total', amount: verifiedFee.orderNetMinor / 100 },
+      { label: 'Payment processing fee', amount: verifiedFee.feeMinor / 100 },
+    ] : params.lineItems;
+    const receiptParams = {
+      ...params, lineItems: receiptItems, grossAmount: receiptGross, paymentProcessingFee,
+      settlementCurrency: params.settlementCurrency,
+      settlementAmount: params.settlementAmount ?? (verifiedFee ? orderNetAmount : params.grossAmount),
+    };
+
     const documentNumber = this.buildDocumentNumber('RCPT');
     return documents.create({
       data: {
@@ -52,15 +75,17 @@ export class FinancialDocumentsService {
         orderId: params.orderIds?.[0] ?? null,
         customOrderId: params.customOrderId ?? null,
         currency: params.currency,
-        grossAmount: new Prisma.Decimal(params.grossAmount.toFixed(2)),
+        grossAmount: new Prisma.Decimal(receiptGross.toFixed(2)),
         metadataJson: {
           orderIds: params.orderIds ?? [],
-          lineItems: params.lineItems,
+          ...(params.customOrderIds ? {customOrderIds:params.customOrderIds} : {}),
+          lineItems: receiptItems,
           issuedToName: params.issuedToName ?? null,
-          settlementCurrency: params.settlementCurrency ?? params.currency,
-          settlementAmount: params.settlementAmount ?? params.grossAmount,
+          settlementCurrency: receiptParams.settlementCurrency ?? params.currency,
+          settlementAmount: receiptParams.settlementAmount ?? receiptGross,
+          ...(verifiedFee ? {orderNetAmount, paymentProcessingFee, verifiedAmountPaid: receiptGross} : {}),
         },
-        contentHtml: this.renderBuyerReceiptHtml(documentNumber, params),
+        contentHtml: this.renderBuyerReceiptHtml(documentNumber, receiptParams),
       },
     });
   }
@@ -361,12 +386,13 @@ export class FinancialDocumentsService {
       lineItems: Array<{ label: string; amount: number }>;
       settlementCurrency?: string | null;
       settlementAmount?: number | null;
+      paymentProcessingFee?: number | null;
     },
   ) {
     return `
       <h1>Buyer Receipt ${documentNumber}</h1>
       <p>Issued to: ${this.escapeHtml(params.issuedToName ?? 'Customer')}</p>
-      <p>Total: ${params.currency} ${params.grossAmount.toFixed(2)}</p>
+      <p>${params.paymentProcessingFee != null ? 'Amount paid' : 'Total'}: ${params.currency} ${params.grossAmount.toFixed(2)}</p>
       <p>Settlement: ${params.settlementCurrency ?? params.currency} ${(params.settlementAmount ?? params.grossAmount).toFixed(2)}</p>
       <ul>
         ${params.lineItems

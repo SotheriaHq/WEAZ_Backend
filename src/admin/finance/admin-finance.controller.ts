@@ -44,6 +44,7 @@ import {
   AdminRequiredReasonDto,
   EscrowReleaseDto,
   LateCaptureReconcileDto,
+  LegacyBuyerFeeReconcileDto,
   LateCaptureRefundDto,
   ReconciliationRunDto,
   SettlementPreviewDto,
@@ -106,6 +107,21 @@ export class AdminFinanceController {
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   getPayment(@Param('reference') reference: string) {
     return this.financeService.getPaymentAttempt(reference);
+  }
+
+  @Get('payments/:reference/buyer-fee-review')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  previewLegacyBuyerFeeReconciliation(@Param('reference') reference: string) {
+    return this.financeService.previewLegacyBuyerFeeReconciliation(reference);
+  }
+
+  @Post('payments/:reference/buyer-fee-reconcile')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  reconcileLegacyBuyerFee(@Param('reference') reference: string, @Body() dto: LegacyBuyerFeeReconcileDto, @Req() req: Request) {
+    const actorId = (req as any).user.id ?? (req as any).user.sub;
+    return this.financeService.reconcileLegacyBuyerFee(reference, actorId, req, dto);
   }
 
   @Get('payments/:reference/provider-fee-evidence')

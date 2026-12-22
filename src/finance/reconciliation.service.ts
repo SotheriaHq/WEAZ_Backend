@@ -1,3 +1,4 @@
+import { assessBuyerFeeClearing, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from 'src/payment/paystack-customer-fee';
 import {
   withSecurityTransaction,
   withSecurityWrite,
@@ -957,6 +958,10 @@ export class ReconciliationService {
         webhookFeesMinor: string | null;
         verifiedAmount: string | null;
         verifiedCurrency: string | null;
+        buyerFeePolicy: string | null;
+        buyerFeeNetMinor: string | null;
+        buyerFeeGrossMinor: string | null;
+        buyerFeeActualMinor: string | null;
         sessionStatus: string | null;
       }>
     >(Prisma.sql`
@@ -967,6 +972,10 @@ export class ReconciliationService {
         a."responseSnapshot"->>'providerWebhookFeesMinor' AS "webhookFeesMinor",
         a."responseSnapshot"->>'providerVerificationAmount' AS "verifiedAmount",
         a."responseSnapshot"->>'providerVerificationCurrency' AS "verifiedCurrency",
+        a."requestSnapshot"->>'customerFeePolicy' AS "buyerFeePolicy",
+        a."responseSnapshot"->'providerCustomerFeeBreakdown'->>'orderNetMinor' AS "buyerFeeNetMinor",
+        a."responseSnapshot"->'providerCustomerFeeBreakdown'->>'grossMinor' AS "buyerFeeGrossMinor",
+        a."responseSnapshot"->'providerCustomerFeeBreakdown'->>'feeMinor' AS "buyerFeeActualMinor",
         s.status::text AS "sessionStatus"
       FROM "PaymentAttempt" a
       LEFT JOIN "CheckoutSession" s ON s.id = a."checkoutSessionId"
@@ -1016,7 +1025,8 @@ export class ReconciliationService {
         { type: 'PAYMENT_RECEIVED', referenceType: 'Order', ids: plan.flatMap((p) => p.orderIds) },
         { type: 'PAYMENT_RECEIVED', referenceType: 'CustomOrder', ids: plan.flatMap((p) => p.customIds) },
         { type: 'PROVIDER_FEE', referenceType: 'PaymentAttempt', ids: attempts.map((a) => a.id) },
-      ]),
+        { type: 'PAYMENT_RECEIVED', referenceType: 'PaymentAttempt', ids: attempts.filter(a=>a.buyerFeePolicy===PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY).map(a=>a.id) },
+      ], true),
     );
 
     const items = plan.map(({ attempt, orderIds, customIds }): ItemInput => {
@@ -1075,6 +1085,10 @@ export class ReconciliationService {
         feeStatus = 'UNKNOWN';
       }
 
+      const buyerFeeCollected = postings.get('PaymentAttempt', 'PAYMENT_RECEIVED', attempt.id);
+      const buyerFeeClearingStatus = assessBuyerFeeClearing({policy:attempt.buyerFeePolicy,netMinor:attempt.buyerFeeNetMinor,grossMinor:attempt.buyerFeeGrossMinor,feeMinor:attempt.buyerFeeActualMinor,expectedNetMinor:Math.round(Number(attempt.amount)*100),currency:attempt.currency,collected:buyerFeeCollected,retained:feePostings});
+      if (buyerFeeClearingStatus === 'PROOF_MISMATCH') issues.push('BUYER_FEE_PROOF_MISMATCH');
+      if (buyerFeeClearingStatus === 'CLEARING_MISMATCH') issues.push('BUYER_FEE_CLEARING_MISMATCH');
       const status: ReconciliationItemStatus = issues.length
         ? RECONCILIATION_ITEM_STATUS.DISCREPANCY
         : receipts.length === 0
@@ -1112,6 +1126,8 @@ export class ReconciliationService {
             expected: expectedFeeAmount,
             posted: feePostings.length ? sumPostings(feePostings).toFixed(2) : null,
             ledgerTransactionIds: feePostings.map((row) => row.id),
+            buyerFeeClearingStatus,
+            buyerFeeCollectionIds: buyerFeeCollected.map((row) => row.id),
           },
         },
       };

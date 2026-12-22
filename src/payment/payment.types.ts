@@ -204,6 +204,10 @@ export class InitializeUnifiedCheckoutDto {
   @IsString()
   @MaxLength(3)
   expectedCurrency?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  acceptPaystackProviderFee?: boolean;
 }
 
 export class UnifiedCheckoutQuoteDto {
@@ -241,6 +245,8 @@ export interface UnifiedCheckoutQuote {
   discountAmount: number;
   grandTotal: number;
   grandTotalMinor: number;
+  paystackCustomerFeePolicyActive?: boolean;
+  paystackLocalFeeEstimate?: { orderNetMinor: number; feeMinor: number; grossMinor: number };
   exceedsCheckoutLimit: boolean;
   blockedLines: Array<{
     type: 'CUSTOM_ORDER';
@@ -418,6 +424,7 @@ export interface PaymentVerifyResult {
   correlationId?: string;
   amount: number;
   currency: string;
+  providerFeeBreakdown?: { orderNetMinor: number; feeMinor: number; grossMinor: number };
   settlementCurrency: string;
   settlementAmount: number;
   exchangeRateSnapshotId?: string;
@@ -461,6 +468,7 @@ export interface PaymentAttemptSummary {
   paymentMethod: PaymentMethod;
   status: PaymentAttemptStatus;
   currency: string;
+  providerFeeBreakdown?: { orderNetMinor: number; feeMinor: number; grossMinor: number };
   settlementCurrency: string;
   settlementAmount: number;
   exchangeRateSnapshotId?: string;

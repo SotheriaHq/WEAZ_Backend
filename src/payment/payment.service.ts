@@ -137,7 +137,7 @@ import {
 import {
   describePaystackSecretEnvKeys, hasLivePaystackSecret,
   resolvePaystackSecret as resolvePaystackSecretFromEnv,
-  assertActivePaystackOrigin, assertSandboxActor, sandboxActorGateApplies, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
+  assertActivePaystackOrigin, assertSandboxActor, sandboxActorAllowed, sandboxActorGateApplies, originatingPaystackSecret, paystackMerchant, requirePaystackExecution, isPaystackSandbox,
 } from 'src/common/utils/paystack-secret';
 import { resolveWebAppBaseUrl } from 'src/common/utils/web-app-url';
 import {
@@ -183,6 +183,7 @@ import {
   type PaystackEvidenceVerdict,
 } from './paystack-evidence';
 import { minimalPaystackReceipt, paystackEventFamily } from './paystack-event-policy';
+import { estimatePaystackLocalCustomerFee, provePaystackCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, type ProviderCustomerFeeProof } from './paystack-customer-fee';
 import {
   PAYSTACK_SUBMIT_TIMEOUT_MS,
   PAYSTACK_VERIFY_TIMEOUT_MS,
@@ -566,6 +567,11 @@ export class PaymentService implements OnModuleInit {
       },
     });
     const providerMode = this.getProviderMode();
+    const configuredFeePolicy = String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY ?? '').trim();
+    const customerFeePolicy = dto.paymentMethod === PaymentMethod.PAYSTACK && providerMode !== 'mock' && configuredFeePolicy
+      ? configuredFeePolicy
+      : null;
+
 
     return this.withUnifiedCheckoutInitializationLock(
       userId,
@@ -829,6 +835,9 @@ export class PaymentService implements OnModuleInit {
         } = currentSnapshot;
         void standardSubtotal;
         void customSubtotal;
+        if (customerFeePolicy && (dto.expectedTotalMinor == null || dto.expectedCurrency !== currentSnapshot.currency || currentSnapshot.currency !== 'NGN')) {
+          throw new ConflictException('Review the current NGN order total and payment processing fee before checkout.');
+        }
         this.assertAcceptedCheckoutTotal(dto, currentSnapshot);
         if (grandTotal > MAX_CHECKOUT_TOTAL_NGN) {
           throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
@@ -1070,6 +1079,16 @@ export class PaymentService implements OnModuleInit {
             });
           }
 
+          if (customerFeePolicy && (
+            customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+            String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant()
+          )) {
+            throw new ServiceUnavailableException('Payment processing fee configuration is unavailable for this checkout. Please try again later.');
+          }
+          if (customerFeePolicy && (dto.acceptPaystackProviderFee !== true ||
+            gatewayPaymentData.useSavedCard || this.hasRawPaystackCardDetails(gatewayPaymentData))) {
+            throw new BadRequestException('Confirm the payment processing fee and use secure hosted checkout to review the final charge.');
+          }
           const createdAttempt = await tx.paymentAttempt.create({
             data: {
               buyerId: userId,
@@ -1116,7 +1135,10 @@ export class PaymentService implements OnModuleInit {
                 customLineCount: customLineDrafts.length,
                 blockedLines: blockedCustomLines,
               } as Prisma.InputJsonValue,
-              requestSnapshot: paymentData as Prisma.InputJsonValue,
+              requestSnapshot: { ...paymentData, customerFeePolicy, ...(customerFeePolicy ? {
+                customerFeeAcceptedAt: new Date().toISOString(),
+                customerFeeEstimate: estimatePaystackLocalCustomerFee(Number(toExactMinorUnits(grandTotal, currency))),
+              } : {}) } as Prisma.InputJsonValue,
               responseSnapshot: {
                 gatewayInitializationStatus: 'PENDING',
                 gatewayInitializationQueuedAt: new Date().toISOString(),
@@ -1500,6 +1522,163 @@ export class PaymentService implements OnModuleInit {
       correlationId,
     });
     return this.prisma.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId } });
+  }
+
+  async previewLegacyBuyerFeeReconciliation(reference: string) {
+    const attempt = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
+    const reviewSnapshot = this.asObject(this.asObject(attempt?.responseSnapshot).providerEvidenceReview);
+    if (!attempt || attempt.provider !== 'PAYSTACK' || attempt.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT ||
+      !['PROCESSING','EXPIRED','FAILED','CANCELLED'].includes(attempt.status) || !attempt.checkoutSessionId ||
+      !sandboxActorAllowed(attempt.buyerId) ||
+      (attempt.status !== 'PROCESSING' && (reviewSnapshot.outcome !== 'DISCREPANCY' || !Array.isArray(reviewSnapshot.reasons) || !reviewSnapshot.reasons.includes('OVERPAID'))) ||
+      this.asObject(attempt.requestSnapshot).customerFeePolicy ||
+      attempt.paystackEnvironment !== 'test' ||
+      process.env.PAYSTACK_CUSTOMER_FEE_POLICY !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+      process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID !== attempt.paystackMerchantId) {
+      throw new ConflictException('This attempt is not eligible for the legacy buyer-fee review.');
+    }
+    // Authenticated read-only provider evidence. Do not apply a status, record a
+    // capture, reserve inventory, finalize the order, or issue a refund here.
+    const verification = await this.verifyPaystackAttempt(attempt);
+    const session = await this.prisma.checkoutSession.findUnique({
+      where: { id: attempt.checkoutSessionId },
+      select: { status: true, expiresAt: true, lines: { select: { orderId: true, customOrderId: true } } },
+    });
+    const proofAvailable = verification.legacyCustomerFeeCandidate?.outcome === 'PROVEN' && Boolean(verification.transactionId);
+    const originalFulfillable = Boolean(attempt.status === 'PROCESSING' && session?.lines.length && !session.lines.some((line) => line.orderId || line.customOrderId) && session.expiresAt > new Date() && await this.canAttemptStillFulfillSafely(attempt, new Date(), {requireUnexpiredTarget:true}));
+    const recommendedAction = !proofAvailable ? 'REVIEW_PROVIDER_EVIDENCE' : originalFulfillable ? 'RECONCILE_ORIGINAL_ORDER' : 'REVIEW_REFUND';
+    return {
+      reference: attempt.reference,
+      providerStatus: verification.rawStatus,
+      providerTransactionId: verification.transactionId,
+      recommendedAction,
+      recoveryHint: recommendedAction === 'REVIEW_REFUND' ? 'The original order can no longer be fulfilled safely. Finance must review the captured amount and applicable refund terms; do not pay again.' : recommendedAction === 'REVIEW_PROVIDER_EVIDENCE' ? 'The required authenticated provider amount or fee evidence is incomplete. Keep this payment under finance review; do not pay again.' : 'An authorized finance operator can reconcile this exact capture to the original order without another payment.',
+      feeProof: verification.legacyCustomerFeeCandidate ?? null,
+      existingStatus: attempt.status,
+      sessionStatus: session?.status ?? null,
+      sessionExpiresAt: session?.expiresAt?.toISOString() ?? null,
+      alreadyFinalized: Boolean(session?.lines.some((line) => line.orderId || line.customOrderId)),
+      requiresOperatorResolution: true,
+      actionPerformed: false,
+    };
+  }
+
+  async reconcileLegacyBuyerFee(
+    reference: string,
+    actorId: string,
+    approval: { expectedReference: string; expectedTransactionId: string; expectedGrossMinor: number; expectedFeeMinor: number; reason: string; ipAddress?: string | null; userAgent?: string | null },
+  ) {
+    if (!actorId || approval.expectedReference !== reference || !approval.reason.trim() || !this.ledgerService?.postBuyerFundedPaymentProviderFee) {
+      throw new ConflictException('An authorized, reference-bound fee reconciliation is required.');
+    }
+    const candidate = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
+    if (!candidate || candidate.status !== 'PROCESSING' || candidate.provider !== 'PAYSTACK' ||
+      candidate.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT || candidate.paystackEnvironment !== 'test' ||
+      !sandboxActorAllowed(candidate.buyerId) || !candidate.checkoutSessionId || this.asObject(candidate.requestSnapshot).customerFeePolicy ||
+      process.env.PAYSTACK_CUSTOMER_FEE_POLICY !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+      process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID !== candidate.paystackMerchantId) {
+      throw new ConflictException('This attempt is not eligible for the legacy buyer-fee review.');
+    }
+    const verification = await this.verifyPaystackAttempt(candidate);
+    const proof = verification.legacyCustomerFeeCandidate;
+    if (verification.rawStatus !== 'success' || proof?.outcome !== 'PROVEN' ||
+      !verification.transactionId || verification.transactionId !== approval.expectedTransactionId ||
+      proof.grossMinor !== approval.expectedGrossMinor || proof.feeMinor !== approval.expectedFeeMinor) {
+      throw new ConflictException('Authenticated provider proof has changed or is incomplete. Review again; do not pay again.');
+    }
+    const now = new Date();
+    const result = await this.prisma.$transaction(async (tx) => {
+      const attempt = await lockPaymentAttempt(tx, reference);
+      if (!attempt || attempt.id !== candidate.id || attempt.status !== 'PROCESSING' || !attempt.buyerId ||
+        !attempt.checkoutSessionId || attempt.checkoutSessionId !== candidate.checkoutSessionId ||
+        attempt.paystackMerchantId !== candidate.paystackMerchantId || attempt.paystackEnvironment !== candidate.paystackEnvironment ||
+        attempt.currency !== 'NGN' || Number(toExactMinorUnits(attempt.amount, attempt.currency)) !== proof.orderNetMinor ||
+        this.asObject(attempt.requestSnapshot).customerFeePolicy) {
+        throw new ConflictException('The payment changed while under review; read it again.');
+      }
+      const previousSnapshot = this.asObject(attempt.responseSnapshot);
+      const review = this.asObject(previousSnapshot.providerEvidenceReview);
+      const recordedReviewTransactionId = String(review.transactionId ?? previousSnapshot.providerVerificationTransactionId ?? '').trim();
+      if (review.outcome !== 'DISCREPANCY' || !Array.isArray(review.reasons) ||
+        review.reasons.length !== 1 || review.reasons[0] !== 'OVERPAID' ||
+        review.requiresManualResolution === true ||
+        (recordedReviewTransactionId && recordedReviewTransactionId !== verification.transactionId)) {
+        throw new ConflictException('This is not an isolated buyer-fee discrepancy.');
+      }
+      const session = await lockCheckoutSession(tx, attempt.checkoutSessionId);
+      if (!session || session.buyerId !== attempt.buyerId ||
+        ![CheckoutSessionStatus.PENDING_PAYMENT, CheckoutSessionStatus.PAYMENT_PROCESSING].some((status) => status === session.status) ||
+        session.expiresAt <= now || Number(toExactMinorUnits(session.grandTotal, session.currency)) !== proof.orderNetMinor ||
+        session.lines.length === 0 || session.lines.some((line) => line.orderId || line.customOrderId || line.status !== CheckoutSessionLineStatus.PENDING)) {
+        throw new ConflictException('The original checkout no longer has an active untouched commitment. Keep the payment under review for a refund or another authorized resolution.');
+      }
+      const [stdRefunds, customRefunds] = await Promise.all([
+        tx.standardOrderRefund.count({where:{paymentAttemptId:attempt.id}}),
+        tx.customOrderQueueRefund.count({where:{paymentAttemptId:attempt.id}}),
+      ]);
+      if (stdRefunds || customRefunds || !(await this.canAttemptStillFulfillSafely(attempt, now, {tx, requireUnexpiredTarget:true}))) {
+        throw new ConflictException('The original checkout is not safely fulfillable or has refund obligations. Keep the payment in review.');
+      }
+      const reservations = await tx.$queryRaw<Array<{checkoutSessionLineId:string|null;status:InventoryReservationStatus;expiresAt:Date;quantity:number}>>`SELECT "checkoutSessionLineId", status, "expiresAt", quantity FROM "InventoryReservation" WHERE "checkoutSessionId" = ${session.id}::uuid FOR UPDATE`;
+      for (const line of session.lines.filter((item) => item.lineType === CheckoutSessionLineType.STANDARD_ITEM)) {
+        const quantity = reservations.filter((reservation) => reservation.checkoutSessionLineId === line.id &&
+          reservation.status === InventoryReservationStatus.RESERVED && reservation.expiresAt > now)
+          .reduce((sum, reservation) => sum + reservation.quantity, 0);
+        if (quantity !== line.quantity) throw new ConflictException('The original stock reservation no longer covers this order. Keep the payment under review.');
+      }
+      const recorded = await registerCaptureEvidence(tx, {
+        attempt, providerTransactionId: verification.transactionId,
+        amount: proof.grossMinor / 100, currency: attempt.currency, disposition: 'APPLIED', source: 'admin-buyer-fee-reconcile',
+      });
+      if (!recorded) throw new ConflictException('Provider transaction is already recorded or cannot be uniquely linked.');
+      await this.ledgerService!.postBuyerFundedPaymentProviderFee(tx, {
+        paymentAttemptId: attempt.id, paymentReference: attempt.reference, currency: attempt.currency,
+        feeAmount: providerMinorToMajorDecimal(String(proof.feeMinor), attempt.currency),
+      });
+      const updated = await tx.paymentAttempt.update({
+        where: {id: attempt.id}, data: {
+          status: 'PAID', confirmedAt: now, finalizedAt: now, lastVerifiedAt: now,
+          providerTransactionId: verification.transactionId, providerReference: verification.reference,
+          failureCode: null, failureMessage: null,
+          requestSnapshot: { ...this.asObject(attempt.requestSnapshot), customerFeePolicy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, customerFeeLegacyReconciled: true } as Prisma.InputJsonValue,
+          responseSnapshot: {
+            ...previousSnapshot, providerCustomerFeeBreakdown: proof, providerVerificationStatus:'PAID',
+            providerVerificationAmount: proof.grossMinor / 100, providerVerificationFeesMinor: proof.feeMinor,
+            providerVerificationRequestedMinor: proof.orderNetMinor, providerVerificationTransactionId: verification.transactionId,
+            providerEvidenceReview: null, recoveryAction: null, recoveryMessage: null, awaitingProviderConfirmation:false, buyerPaymentReviewNoticeActive:false,
+          } as Prisma.InputJsonValue,
+        },
+      });
+      const finalized = await this.finalizeUnifiedCheckoutInTx(tx, reference, attempt.buyerId);
+      if (!finalized || finalized.orderIds.length + finalized.customOrderIds.length === 0) {
+        throw new ConflictException('Order finalization could not be proved; no reconciliation applied.');
+      }
+      const [standardObligations, customObligations] = await Promise.all([
+        tx.order.findMany({where:{id:{in:finalized.orderIds},paymentReference:reference},select:{totalAmount:true,currency:true}}),
+        tx.customOrder.findMany({where:{id:{in:finalized.customOrderIds},paymentReference:reference},select:{buyerPriceSummaryJson:true,currency:true}}),
+      ]);
+      if (standardObligations.length !== finalized.orderIds.length || customObligations.length !== finalized.customOrderIds.length ||
+        [...standardObligations,...customObligations].some((order)=>order.currency!==attempt.currency)) throw new ConflictException('Final order obligations do not match the original capture.');
+      const totalObligationMinor = standardObligations.reduce((sum,order)=>sum+toExactMinorUnits(order.totalAmount,attempt.currency,{allowZero:true}),0n)
+        + customObligations.reduce((sum,order)=>sum+toExactMinorUnits(String(this.asObject(order.buyerPriceSummaryJson).grandTotal),attempt.currency,{allowZero:true}),0n);
+      if (totalObligationMinor !== BigInt(proof.orderNetMinor)) throw new ConflictException('Final order totals do not equal the verified net capture; no reconciliation applied.');
+      await tx.paymentEvent.create({data:{
+        paymentAttemptId: attempt.id, type:'ADMIN_BUYER_FEE_RECONCILED', source:'admin-buyer-fee-reconcile',
+        correlationId: attempt.correlationId, processedAt: now,
+        payload: {actorId, reason: approval.reason.trim(), providerTransactionId: verification.transactionId, proof} as Prisma.InputJsonValue,
+      }});
+      await this.stageBuyerPaymentStatusNotice(tx, updated, 'PAID');
+      await tx.adminAuditLog.create({data:{
+        id: uuidv4(), actorUserId: actorId, action: AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RESOLVE,
+        targetType:'PaymentAttemptBuyerFeeReview', targetId:attempt.id,
+        previousState:{status:attempt.status, review:review.outcome} as Prisma.InputJsonValue,
+        newState:{status:'PAID', proof, reason:approval.reason.trim()} as Prisma.InputJsonValue,
+        ipAddress: approval.ipAddress ?? null, userAgent: approval.userAgent ?? null,
+      }});
+      return {updated, finalized};
+    }, {isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted});
+    await this.postUnifiedCheckoutFinalizationSideEffects(reference, result.updated.buyerId ?? '', result.finalized).catch((error) => this.logger.error(`Post-reconciliation side effects pending for ${reference}: ${this.extractErrorMessage(error)}`));
+    return {reference, status:'PAID', providerFeeBreakdown: proof, orderIds:result.finalized.orderIds,customOrderIds:result.finalized.customOrderIds};
   }
 
   async listBuyerPaymentHistory(userId: string, cursor?: string, limit?: string) {
@@ -3452,6 +3631,9 @@ export class PaymentService implements OnModuleInit {
           providerVerificationPaidAt: verification.paidAt,
           providerVerificationMessage: verification.message,
           providerVerificationFeesMinor: verification.feesMinor,
+          providerVerificationRequestedMinor: verification.evidence?.requestedMinor ?? null,
+          providerVerificationObservedFeeMinor: verification.evidence?.providerFeeMinor ?? null,
+          providerCustomerFeeBreakdown: verification.evidence?.customerFeeProof ?? null,
           providerVerificationVerifiedAt: new Date().toISOString(),
           awaitingProviderConfirmation,
           providerEvidenceReview: underReview
@@ -4446,7 +4628,11 @@ export class PaymentService implements OnModuleInit {
       this.asObject(storedPayload.data),
       await this.paystackEvidenceExpectation(attempt),
     );
-    if (signed.outcome === 'DISCREPANCY') {
+    const signedFeeCandidate = this.asObject(attempt.requestSnapshot).customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY
+      && signed.outcome === 'DISCREPANCY'
+      && signed.rawStatus === 'success'
+      && signed.reasons.every((reason) => reason === 'OVERPAID' || reason === 'CUSTOMER_FEE_UNVERIFIED');
+    if (signed.outcome === 'DISCREPANCY' && !signedFeeCandidate) {
       await this.recordProviderEvidenceDiscrepancy(
         attempt,
         signed,
@@ -4563,6 +4749,9 @@ export class PaymentService implements OnModuleInit {
           providerVerificationAmount: verification.amount,
           providerVerificationCurrency: verification.currency,
           providerVerificationFeesMinor: verification.feesMinor,
+          providerVerificationRequestedMinor: verification.evidence?.requestedMinor ?? null,
+          providerVerificationObservedFeeMinor: verification.evidence?.providerFeeMinor ?? null,
+          providerCustomerFeeBreakdown: verification.evidence?.customerFeeProof ?? null,
           providerVerificationVerifiedAt: new Date().toISOString(),
           ...(verification.authorization
             ? {
@@ -4595,6 +4784,10 @@ export class PaymentService implements OnModuleInit {
     const recordedTransactionId = String(attempt.providerTransactionId ?? '').trim();
     if (!recordedTransactionId) return;
     const snapshot = this.asObject(attempt.responseSnapshot) ?? {};
+    if (this.asObject(attempt.requestSnapshot).customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY) {
+      // The atomic PAID transition posts the buyer-funded clearing records; never repair them as merchant expense.
+      return;
+    }
     let feesMinor: unknown =
       snapshot.providerVerificationFeesMinor ?? snapshot.providerWebhookFeesMinor;
     let captureAmount: unknown = snapshot.providerVerificationAmount ?? attempt.amount;
@@ -4702,6 +4895,8 @@ export class PaymentService implements OnModuleInit {
       currency: verdict.currency,
       amountMinor: verdict.amountMinor,
       expectedMinor: verdict.expectedMinor,
+      requestedMinor: verdict.requestedMinor ?? null,
+      providerFeeMinor: verdict.providerFeeMinor ?? null,
       source,
       sourceEventKey,
     };
@@ -4748,7 +4943,10 @@ export class PaymentService implements OnModuleInit {
             buyerPaymentReviewNoticeStaged: true,
             buyerPaymentReviewNoticeActive: true,
             providerEvidenceReview: mergeProviderReviewEvidence(snapshot, {
-              outcome: verdict.outcome, reasons, transactionId: verdict.transactionId,
+              outcome: verdict.outcome,
+              reasons, transactionId: verdict.transactionId,
+              requestedMinor: verdict.requestedMinor ?? null,
+              observedFeeMinor: verdict.providerFeeMinor ?? null,
               recordedAt: new Date().toISOString(),
             }),
             ...(this.isTerminalStatus(locked.status as PaymentAttemptStatus)
@@ -5684,6 +5882,7 @@ export class PaymentService implements OnModuleInit {
         paymentMethod: attempt.paymentMethod,
         status: attempt.status as PaymentAttemptStatus,
         currency: attempt.currency,
+        providerFeeBreakdown: this.readVerifiedCustomerFee(attempt),
         settlementCurrency: attempt.settlementCurrency,
         settlementAmount: Number(
           attempt.settlementAmount ?? attempt.amount ?? grandTotal,
@@ -6085,6 +6284,11 @@ export class PaymentService implements OnModuleInit {
         };
       }
 
+      const customerFeeMode = this.asObject(attempt.requestSnapshot).customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY;
+      const feeBreakdown = responseSnapshotPatch?.providerCustomerFeeBreakdown as Extract<ProviderCustomerFeeProof, {outcome: 'PROVEN'}> | undefined;
+      if (customerFeeMode && nextStatus === 'PAID' && (!feeBreakdown || feeBreakdown.outcome !== 'PROVEN' || feeBreakdown.orderNetMinor !== Number(toExactMinorUnits(attempt.amount, attempt.currency)) || feeBreakdown.grossMinor !== feeBreakdown.orderNetMinor + feeBreakdown.feeMinor || feeBreakdown.grossMinor !== Math.round(Number(responseSnapshotPatch?.providerVerificationAmount) * 100) || feeBreakdown.feeMinor !== responseSnapshotPatch?.providerVerificationFeesMinor || !this.ledgerService?.postBuyerFundedPaymentProviderFee)) {
+        throw new ServiceUnavailableException('Buyer-funded processor fee is awaiting verified reconciliation.');
+      }
       const settlement = await this.fxRateService.resolveSettlement({
         attempt,
         gateway: attempt.provider,
@@ -6178,7 +6382,14 @@ export class PaymentService implements OnModuleInit {
             responseSnapshotPatch?.providerWebhookCurrency ??
             updated.currency,
         });
-        if (fee && this.ledgerService?.postPaymentProviderFee) {
+        if (fee && customerFeeMode && feeBreakdown && this.ledgerService?.postBuyerFundedPaymentProviderFee) {
+          await this.ledgerService.postBuyerFundedPaymentProviderFee(tx, {
+            paymentAttemptId: updated.id,
+            paymentReference: updated.reference,
+            feeAmount: providerMinorToMajorDecimal(fee.feeMinor.toString(), fee.currency),
+            currency: fee.currency,
+          });
+        } else if (fee && this.ledgerService?.postPaymentProviderFee) {
           await this.ledgerService.postPaymentProviderFee(tx, {
             paymentAttemptId: updated.id,
             paymentReference: updated.reference,
@@ -6364,6 +6575,16 @@ export class PaymentService implements OnModuleInit {
     };
   }
 
+  private readVerifiedCustomerFee(attempt: NonNullable<PaymentAttemptRecord>) {
+    const breakdown = this.asObject(this.asObject(attempt.responseSnapshot).providerCustomerFeeBreakdown);
+    if (attempt.status !== 'PAID' || breakdown.outcome !== 'PROVEN' ||
+      this.asObject(attempt.requestSnapshot).customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+      !Number.isSafeInteger(breakdown.orderNetMinor) || !Number.isSafeInteger(breakdown.feeMinor) ||
+      !Number.isSafeInteger(breakdown.grossMinor) || breakdown.grossMinor !== breakdown.orderNetMinor + breakdown.feeMinor ||
+      breakdown.orderNetMinor !== Number(toExactMinorUnits(attempt.amount, attempt.currency))) return undefined;
+    return { orderNetMinor: breakdown.orderNetMinor as number, feeMinor: breakdown.feeMinor as number, grossMinor: breakdown.grossMinor as number };
+  }
+
   private buildUnifiedVerifyResult(
     attempt: NonNullable<PaymentAttemptRecord>,
     success: boolean,
@@ -6388,6 +6609,7 @@ export class PaymentService implements OnModuleInit {
       reference: attempt.reference,
       correlationId: attempt.correlationId ?? undefined,
       amount,
+      providerFeeBreakdown: this.readVerifiedCustomerFee(attempt),
       currency: summary?.currency ?? attempt.currency,
       settlementCurrency: attempt.settlementCurrency,
       settlementAmount: Number(
@@ -9259,6 +9481,8 @@ export class PaymentService implements OnModuleInit {
       environment: attempt.paystackEnvironment,
       authorizationSignature: savedMethod?.providerAuthorizationSignature ?? null,
       customerEmail: usesSavedCard ? null : this.normalizeCardText(request.email),
+      customerFeePolicy: attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT && attempt.provider === 'PAYSTACK'
+        ? request.customerFeePolicy ?? null : null,
     };
   }
 
@@ -9277,6 +9501,7 @@ export class PaymentService implements OnModuleInit {
     message: string | null;
     authorization: PaystackAuthorizationSnapshot | null;
     feesMinor: number | null;
+    legacyCustomerFeeCandidate?: ProviderCustomerFeeProof;
   }> {
     const secret = originatingPaystackSecret(attempt.paystackMerchantId, attempt.paystackEnvironment);
     const response = await fetch(
@@ -9315,6 +9540,9 @@ export class PaymentService implements OnModuleInit {
         amount = null;
       }
     }
+    const legacyCustomerFeeCandidate = evidence.outcome === 'DISCREPANCY' && evidence.reasons.length === 1 && evidence.reasons[0] === 'OVERPAID' && evidence.expectedMinor !== null
+      ? provePaystackCustomerFee({ policy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, currency: evidence.currency, expectedNetMinor: evidence.expectedMinor, evidence: payload.data })
+      : undefined;
     const authorization =
       evidence.outcome === 'CONFIRMED'
         ? this.extractPaystackAuthorizationSnapshot(payload?.data?.authorization)
@@ -9347,6 +9575,7 @@ export class PaymentService implements OnModuleInit {
       authorization,
       feesMinor:
         evidence.outcome === 'CONFIRMED' ? paystackFeesMinor(payload.data) : null,
+      legacyCustomerFeeCandidate,
     };
   }
 
@@ -10377,6 +10606,8 @@ export class PaymentService implements OnModuleInit {
         );
 
         if (checkoutSession.status === CheckoutSessionStatus.COMPLETED) {
+          const feeProof = this.readVerifiedCustomerFee(attempt);
+          if (feeProof) await this.standardOrderFinanceSyncService.issueVerifiedUnifiedBuyerReceipt(tx, {paymentAttemptId:attempt.id, orderIds:existingOrderIds, customOrderIds:existingCustomOrderIds, currency:attempt.currency, settlementCurrency:attempt.settlementCurrency ?? attempt.currency, settlementAmount:Number(attempt.settlementAmount ?? attempt.amount), issuedToName:checkoutSession.customerName ?? null, proof:feeProof});
           return {
             checkoutSessionId: checkoutSession.id,
             orderIds: existingOrderIds,
@@ -10923,6 +11154,8 @@ export class PaymentService implements OnModuleInit {
           },
         });
 
+    const feeProof = this.readVerifiedCustomerFee(attempt);
+    if (feeProof) await this.standardOrderFinanceSyncService.issueVerifiedUnifiedBuyerReceipt(tx, {paymentAttemptId:attempt.id, orderIds:finalOrderIds, customOrderIds:finalCustomOrderIds, currency:attempt.currency, settlementCurrency:attempt.settlementCurrency ?? attempt.currency, settlementAmount:Number(attempt.settlementAmount ?? attempt.amount), issuedToName:checkoutSession.customerName ?? null, proof:feeProof});
     return {
       checkoutSessionId: checkoutSession.id,
       orderIds: finalOrderIds,
@@ -11824,6 +12057,10 @@ export class PaymentService implements OnModuleInit {
           allowZero: true,
         }),
       ),
+      paystackCustomerFeePolicyActive: process.env.PAYSTACK_CUSTOMER_FEE_POLICY === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,
+      paystackLocalFeeEstimate: snapshot.currency === 'NGN' && snapshot.grandTotal > 0
+        ? estimatePaystackLocalCustomerFee(Number(toExactMinorUnits(snapshot.grandTotal, snapshot.currency)))
+        : undefined,
       exceedsCheckoutLimit,
       blockedLines: customLineResult.blocked,
       quotedAt: quotedAt.toISOString(),
@@ -12351,6 +12588,25 @@ export class PaymentService implements OnModuleInit {
     correlationId: string,
     discoverySource = 'webhook-reconcile',
   ): Promise<void> {
+    if (this.asObject(attempt.requestSnapshot).customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY) {
+      // A terminal late capture can require different refund funding. Preserve
+      // authenticated gross evidence but require an operator to reconcile net/fee.
+      await this.prisma.$transaction(async (tx) => {
+        const locked = await lockPaymentAttempt(tx, attempt.reference);
+        if (!locked) return;
+        await registerCaptureEvidence(tx, {
+          attempt: locked, providerTransactionId, amount: payloadAmount,
+          currency: payloadCurrency, disposition: 'UNRESOLVED_REVIEW', source: discoverySource,
+        });
+      });
+      await this.recordProviderEvidenceDiscrepancy(attempt, {
+        outcome: 'DISCREPANCY', reasons: ['CUSTOMER_FEE_UNVERIFIED'],
+        rawStatus: 'success', reference: attempt.reference, transactionId: providerTransactionId,
+        currency: payloadCurrency, amountMinor: payloadAmount == null ? null : Math.round(payloadAmount * 100),
+        expectedMinor: Number(toExactMinorUnits(attempt.amount, attempt.currency)),
+      }, discoverySource, providerEventKey, correlationId, 'BUYER_FEE_LATE_CAPTURE_REVIEW');
+      return;
+    }
     const nowIso = new Date().toISOString();
     let recordedNewCapture = false;
     await this.prisma.$transaction(async (tx) => {

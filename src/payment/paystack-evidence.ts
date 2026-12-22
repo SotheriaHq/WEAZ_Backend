@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { provePaystackCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, type ProviderCustomerFeeProof } from './paystack-customer-fee';
 import { toExactMinorUnits } from 'src/common/utils/money.util';
 
 export type PaystackEvidenceOutcome =
@@ -22,6 +23,7 @@ export type PaystackEvidenceReason =
   | 'INVALID_AMOUNT'
   | 'UNDERPAID'
   | 'OVERPAID'
+  | 'CUSTOMER_FEE_UNVERIFIED'
   | 'MISSING_AUTHORIZATION_SIGNATURE'
   | 'CUSTOMER_MISMATCH';
 
@@ -32,6 +34,7 @@ export type PaystackEvidenceExpectation = {
   environment: string | null | undefined;
   authorizationSignature?: string | null;
   customerEmail?: string | null;
+  customerFeePolicy?: unknown;
 };
 
 export type PaystackEvidenceVerdict = {
@@ -43,6 +46,9 @@ export type PaystackEvidenceVerdict = {
   currency: string | null;
   amountMinor: number | null;
   expectedMinor: number | null;
+  requestedMinor?: number | null;
+  providerFeeMinor?: number | null;
+  customerFeeProof?: Extract<ProviderCustomerFeeProof, {outcome: 'PROVEN'}>;
 };
 
 const PENDING_STATUSES = new Set([
@@ -65,6 +71,7 @@ const CONTRADICTION_REASONS = new Set<PaystackEvidenceReason>([
   'CURRENCY_MISMATCH',
   'UNDERPAID',
   'OVERPAID',
+  'CUSTOMER_FEE_UNVERIFIED',
   'CUSTOMER_MISMATCH',
 ]);
 
@@ -78,6 +85,13 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function safeMinor(value: unknown, allowZero = false): number | null {
+  if (typeof value === 'string' && !/^\d+$/.test(value)) return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && (allowZero ? parsed >= 0 : parsed > 0) ? parsed : null;
 }
 
 function expectedMinorUnits(expected: PaystackEvidenceExpectation): number | null {
@@ -117,8 +131,9 @@ export function classifyPaystackTransaction(
       : Number.NaN;
   const amountMinor =
     Number.isSafeInteger(numericAmount) && numericAmount > 0 ? numericAmount : null;
-  const fields = { rawStatus, reference, transactionId, currency, amountMinor, expectedMinor };
+  const fields = { rawStatus, reference, transactionId, currency, amountMinor, expectedMinor, requestedMinor: safeMinor(body.requested_amount), providerFeeMinor: safeMinor(body.fees, true) };
   const reasons: PaystackEvidenceReason[] = [];
+  let customerFeeProof: PaystackEvidenceVerdict['customerFeeProof'];
 
   if (!reference) reasons.push('MISSING_REFERENCE');
   else if (reference !== expected.reference) reasons.push('REFERENCE_MISMATCH');
@@ -137,7 +152,14 @@ export function classifyPaystackTransaction(
     else if (currency !== expectedCurrency) reasons.push('CURRENCY_MISMATCH');
     if (amountMinor === null || expectedMinor === null) reasons.push('INVALID_AMOUNT');
     else if (currency === expectedCurrency && amountMinor < expectedMinor) reasons.push('UNDERPAID');
-    else if (currency === expectedCurrency && amountMinor > expectedMinor) reasons.push('OVERPAID');
+    else if (currency === expectedCurrency && expected.customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY) {
+      const proof = provePaystackCustomerFee({ policy: expected.customerFeePolicy, currency: expectedCurrency, expectedNetMinor: expectedMinor, evidence: body });
+      if (proof.outcome === 'PROVEN') customerFeeProof = proof;
+      else {
+        if (amountMinor > expectedMinor) reasons.push('OVERPAID');
+        reasons.push('CUSTOMER_FEE_UNVERIFIED');
+      }
+    } else if (currency === expectedCurrency && amountMinor > expectedMinor) reasons.push('OVERPAID');
 
     const expectedSignature = text(expected.authorizationSignature);
     if (expectedSignature) {
@@ -161,7 +183,7 @@ export function classifyPaystackTransaction(
     return { outcome: 'DISCREPANCY', reasons, ...fields };
   }
   if (reasons.length > 0) return { outcome: 'INCOMPLETE', reasons, ...fields };
-  if (rawStatus === 'success') return { outcome: 'CONFIRMED', reasons, ...fields };
+  if (rawStatus === 'success') return { outcome: 'CONFIRMED', reasons, ...fields, ...(customerFeeProof ? { customerFeeProof } : {}) };
   if (rawStatus === 'failed' || rawStatus === 'reversed') {
     return { outcome: 'FAILED', reasons, ...fields };
   }

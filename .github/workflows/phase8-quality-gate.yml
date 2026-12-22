@@ -228,6 +228,9 @@ jobs:
       - name: Checkout card save consent
         run: npm test -- src/payment/checkout-card-save-consent.spec.ts --runInBand
 
+      - name: Paystack customer fee evidence and clearing contract
+        run: npm test -- src/payment/paystack-customer-fee.spec.ts src/payment/paystack-webhook-policy.spec.ts src/finance/buyer-provider-fee.spec.ts src/finance/buyer-fee-receipt.spec.ts src/payment/legacy-buyer-fee-preview.spec.ts src/admin/finance/admin-finance.controller.spec.ts --runInBand
+
       - name: Build
         run: npm run build
 

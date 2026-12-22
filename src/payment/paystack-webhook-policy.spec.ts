@@ -1,3 +1,4 @@
+import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
 import {
   classifyPaystackTransaction,
   evidenceAttemptStatus,
@@ -38,6 +39,30 @@ describe('Paystack webhook and evidence policy', () => {
     expect(verdict.outcome).toBe('CONFIRMED');
     expect(verdict.transactionId).toBe('4411');
     expect(evidenceAttemptStatus(verdict.outcome)).toBe('PAID');
+  });
+
+  it('retains exact discrepancy evidence without treating a gross overpayment as paid', () => {
+    const data = { ...success, amount: 9908630, requested_amount: 9750000, fees: 158630 };
+    const verdict = classifyPaystackTransaction(data, { ...expected, amount: '97500.00' });
+    expect(verdict).toMatchObject({ outcome: 'DISCREPANCY', reasons: ['OVERPAID'], requestedMinor: 9750000, providerFeeMinor: 158630 });
+    expect(evidenceAttemptStatus(verdict.outcome)).toBe('PROCESSING');
+    expect(minimalPaystackReceipt({event: 'charge.success', data})).toMatchObject({data: {requested_amount: 9750000, fees: 158630}});
+    const invalidReceipt = minimalPaystackReceipt({event:'charge.success',data:{...data,requested_amount:'untrusted text',fees:'1e5'}});
+    expect(invalidReceipt.data).not.toHaveProperty('requested_amount');
+    expect(invalidReceipt.data).not.toHaveProperty('fees');
+  });
+
+  it('accepts only a policy-bound authenticated buyer-funded fee proof, preserving exact identity and net', () => {
+    const data = { ...success, amount: 9908630, requested_amount: 9750000, fees: 158630, channel: 'card', authorization: {country_code: 'NG'} };
+    const expectation = { ...expected, amount: '97500.00', customerFeePolicy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY };
+    const verdict = classifyPaystackTransaction(data, expectation);
+    expect(verdict.outcome).toBe('CONFIRMED');
+    expect(verdict.customerFeeProof).toEqual({outcome: 'PROVEN', orderNetMinor: 9750000, grossMinor: 9908630, feeMinor: 158630});
+    expect(evidenceAttemptStatus(verdict.outcome)).toBe('PAID');
+    for (const changed of [{ reference: 'other' }, { domain: 'live' }, { currency: 'USD' }, { fees: null }, { requested_amount: null }, { amount: 9908631 }, { amount: 9750000 }]) {
+      expect(evidenceAttemptStatus(classifyPaystackTransaction({...data, ...changed}, expectation).outcome)).toBe('PROCESSING');
+    }
+    expect(classifyPaystackTransaction(data, {...expectation, customerFeePolicy: null}).outcome).toBe('DISCREPANCY');
   });
 
   it.each([
