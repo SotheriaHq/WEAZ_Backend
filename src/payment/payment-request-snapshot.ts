@@ -56,7 +56,7 @@ export function paymentRequestSnapshot(
   if (method === PaymentMethod.PAYSTACK) {
     Object.assign(
       result,
-      fields(input, ['useSavedCard', 'savedCardId', 'saveNewCard']),
+      fields(input, ['useSavedCard', 'savedCardId', 'saveNewCard', 'saveNewCardConsent']),
     );
     nested('savedCardDisplay', [
       'id',
