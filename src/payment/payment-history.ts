@@ -5,7 +5,7 @@ import { PrismaService } from 'src/prisma/prisma.service';
 const paymentHistorySelect = {
   id: true, reference: true, provider: true, subjectType: true, status: true,
   amount: true, currency: true, createdAt: true, updatedAt: true, orderIds: true,
-  customOrderId: true, finalizationCompensationStatus: true,
+  customOrderId: true, finalizationCompensationStatus: true, responseSnapshot: true,
   checkoutSession: { select: { status: true, lines: { select: { orderId: true, customOrderId: true } } } },
   lateCaptureRecovery: { select: { status: true } },
 } satisfies Prisma.PaymentAttemptSelect;
@@ -22,8 +22,11 @@ export function presentPaymentHistory(row: HistoryRow) {
   const orderReady = row.status === 'PAID' && orderIds.size > 0 &&
     (row.subjectType !== 'UNIFIED_CHECKOUT' || row.checkoutSession?.status === 'COMPLETED');
   const recovery = row.lateCaptureRecovery?.status;
+  const snapshot: Prisma.JsonObject = row.responseSnapshot && typeof row.responseSnapshot === 'object' && !Array.isArray(row.responseSnapshot) ? row.responseSnapshot : {};
+  const evidence = snapshot.providerEvidenceReview;
+  const evidenceReview = snapshot.recoveryAction === 'PAYMENT_UNDER_REVIEW' || (evidence && typeof evidence === 'object' && !Array.isArray(evidence) && (evidence.outcome === 'DISCREPANCY' || evidence.outcome === 'REVIEW'));
   const state = recovery === 'REFUNDED' ? 'REFUNDED'
-    : recovery && recovery !== 'RECONCILED_PAID' ? 'REVIEW'
+    : (recovery && recovery !== 'RECONCILED_PAID') || evidenceReview ? 'REVIEW'
     : orderReady ? 'ORDER_READY'
     : row.status === 'PAID' && ['ESCALATED', 'REFUND_REVIEW'].includes(row.finalizationCompensationStatus ?? '') ? 'REVIEW'
     : row.status === 'PAID' ? 'CAPTURED_AWAITING_ORDER'

@@ -13,6 +13,9 @@ describe('buyer payment history', () => {
     expect(presentPaymentHistory({ ...base, status: 'FAILED', lateCaptureRecovery: { status: 'DETECTED' } } as any).state).toBe('REVIEW');
     expect(presentPaymentHistory({ ...base, status: 'EXPIRED', lateCaptureRecovery: { status: 'REFUNDED' } } as any).state).toBe('REFUNDED');
     expect(presentPaymentHistory({ ...base, status: 'PROCESSING' } as any).state).toBe('CHECKING');
+    const review = presentPaymentHistory({ ...base, status: 'PROCESSING', responseSnapshot: { recoveryAction: 'PAYMENT_UNDER_REVIEW', providerEvidenceReview: { outcome: 'DISCREPANCY', reasons: ['OVERPAID'] }, providerVerificationCard: { secret: 'private' } } } as any);
+    expect(review.state).toBe('REVIEW');
+    expect(JSON.stringify(review)).not.toMatch(/OVERPAID|private|responseSnapshot/);
   });
   it('scopes every page to buyer and projects only safe fields with exact reference', async () => {
     const findMany = jest.fn().mockResolvedValue([{ ...base, requestSnapshot: { phone: 'private' }, responseSnapshot: { card: 'private' }, providerAccessCode: 'private' }, {...base,id:'other'}]);
