@@ -1,5 +1,5 @@
 import { resolveDisplayName, type DisplayNameSource } from 'src/common/display-name.helper';
-import { resolveProfileImage, resolveRequiredProfileField, resolveShowUsername } from 'src/common/user-profile-source.helper';
+import { resolveProfileImage, type UserProfileSource } from 'src/common/user-profile-source.helper';
 
 type Actor = NonNullable<DisplayNameSource> & {
   brand?: { name?: string | null; logo?: string | null } | null;
@@ -20,17 +20,17 @@ export function publicMessagingParticipant(actor: Actor | null | undefined, role
   const isBrand = brandActor(actor, role);
   return {
     id: actor.id,
-    username: resolveShowUsername(actor) ? actor.username ?? null : null,
-    firstName: isBrand ? '' : resolveRequiredProfileField(actor, 'firstName'),
-    lastName: isBrand ? '' : resolveRequiredProfileField(actor, 'lastName'),
+    username: (actor.userProfile?.showUsername ?? true) ? actor.username ?? null : null,
+    firstName: isBrand ? '' : (actor.userProfile?.firstName ?? ''),
+    lastName: isBrand ? '' : (actor.userProfile?.lastName ?? ''),
     displayName: publicMessagingName(actor, 'Participant', role),
-    profileImage: isBrand ? actor.brand?.logo ?? null : resolveProfileImage(actor).url,
+    profileImage: isBrand ? actor.brand?.logo ?? null : resolveProfileImage(actor as UserProfileSource).url,
   };
 }
 
 export function messageNotificationCopy(actor: Actor | null | undefined, role?: string | null): string {
   if (!actor) return 'You have a new message.';
-  const handle = resolveShowUsername(actor) ? actor.username?.trim() : '';
+  const handle = (actor.userProfile?.showUsername ?? true) ? actor.username?.trim() : '';
   const sender = brandActor(actor, role) ? publicMessagingName(actor, 'Brand', role) : handle ? `@${handle}` : null;
   return sender ? `New message from ${sender}.` : 'You have a new message.';
 }
