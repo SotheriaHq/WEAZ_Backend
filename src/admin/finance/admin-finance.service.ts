@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -85,6 +86,7 @@ type FinanceBuyerSummary = {
 
 @Injectable()
 export class AdminFinanceService {
+  private readonly overviewLogger = new Logger(AdminFinanceService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly commissionService: CommissionService,
@@ -191,6 +193,15 @@ export class AdminFinanceService {
     };
   }
 
+  private async readOverview<T>(name: string, read: () => PromiseLike<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (error) {
+      this.overviewLogger?.error(`Admin finance overview read failed: ${name}`);
+      throw error;
+    }
+  }
+
   async getOverview() {
     const [
       paidAttempts,
@@ -207,26 +218,26 @@ export class AdminFinanceService {
       queueCaptures,
       queueRefunds,
     ] = await Promise.all([
-      this.prisma.paymentAttempt.aggregate({
+      this.readOverview('paid-attempts', () => this.prisma.paymentAttempt.aggregate({
         where: { status: 'PAID' },
         _sum: { settlementAmount: true, amount: true },
-      }),
-      this.prisma.payout.aggregate({
+      })),
+      this.readOverview('paid-payouts', () => this.prisma.payout.aggregate({
         where: { status: 'PAID' },
         _sum: { amount: true },
-      }),
-      this.prisma.ledgerTransaction.aggregate({
+      })),
+      this.readOverview('refund-transactions', () => this.prisma.ledgerTransaction.aggregate({
         where: { type: 'REFUND_ISSUED' },
         _sum: { totalAmount: true },
-      }),
-      this.prisma.ledgerEntry.findMany({
+      })),
+      this.readOverview('commission-entries', () => this.prisma.ledgerEntry.findMany({
         where: {
           account: { subType: 'PLATFORM_COMMISSION' },
         },
         select: { direction: true, amount: true },
-      }),
-      (this.prisma as any).commissionRule.count({ where: { isActive: true } }),
-      (this.prisma as any).reconciliationItem.count({
+      })),
+      this.readOverview('active-commission-rules', () => (this.prisma as any).commissionRule.count({ where: { isActive: true } })),
+      this.readOverview('unresolved-reconciliation-items', () => (this.prisma as any).reconciliationItem.count({
         where: {
           status: {
             in: [
@@ -235,10 +246,10 @@ export class AdminFinanceService {
             ],
           },
         },
-      }),
-      this.reconciliationService.listRuns({ take: 5 }),
-      this.financialDocumentsService.listDocuments({ take: 6 }),
-      this.prisma.payout.count({
+      })),
+      this.readOverview('recent-reconciliation-runs', () => this.reconciliationService.listRuns({ take: 5 })),
+      this.readOverview('recent-financial-documents', () => this.financialDocumentsService.listDocuments({ take: 6 })),
+      this.readOverview('pending-payouts', () => this.prisma.payout.count({
         where: {
           status: {
             in: [
@@ -250,8 +261,8 @@ export class AdminFinanceService {
             ] as any,
           },
         },
-      }),
-      this.prisma.escrowHold.count({
+      })),
+      this.readOverview('active-escrow-holds', () => this.prisma.escrowHold.count({
         where: {
           status: {
             in: [
@@ -261,10 +272,10 @@ export class AdminFinanceService {
             ],
           },
         },
-      }),
+      })),
       this.getSettlementStateSummary(),
-      this.prisma.customOrderLedgerAllocation.aggregate({ where: { allocationType: 'PLACEMENT_CAPTURE', status: 'HELD', customOrder: { lane: { in: ['PENDING', 'UP_NEXT'] } } }, _sum: { amount: true }, _count: true }),
-      this.prisma.customOrderQueueRefund.aggregate({ where: { status: { not: 'SETTLED' } }, _sum: { amount: true } }),
+      this.readOverview('queued-custom-captures', () => this.prisma.customOrderLedgerAllocation.aggregate({ where: { allocationType: 'PLACEMENT_CAPTURE', status: 'HELD', customOrder: { lane: { in: ['PENDING', 'UP_NEXT'] } } }, _sum: { amount: true }, _count: true })),
+      this.readOverview('pending-queue-refunds', () => this.prisma.customOrderQueueRefund.aggregate({ where: { status: { not: 'SETTLED' } }, _sum: { amount: true } })),
     ]);
 
     const totalCommissions = this.roundMoney(
@@ -1510,7 +1521,7 @@ export class AdminFinanceService {
       pendingPayouts,
       paidPayouts,
     ] = await Promise.all([
-      this.prisma.escrowHold.findMany({
+      this.readOverview('settlement.standard-holds', () => this.prisma.escrowHold.findMany({
         select: {
           status: true,
           totalAmount: true,
@@ -1520,22 +1531,22 @@ export class AdminFinanceService {
           secondReleasedAt: true,
           secondReleaseEligibleAt: true,
         },
-      }),
-      this.prisma.customOrderLedgerAllocation.findMany({
+      })),
+      this.readOverview('settlement.custom-allocations', () => this.prisma.customOrderLedgerAllocation.findMany({
         select: {
           allocationType: true,
           amount: true,
           status: true,
         },
-      }),
-      this.prisma.ledgerEntry.findMany({
+      })),
+      this.readOverview('settlement.brand-wallet-entries', () => this.prisma.ledgerEntry.findMany({
         where: { account: { subType: 'BRAND_AVAILABLE' } },
         select: {
           direction: true,
           amount: true,
         },
-      }),
-      this.prisma.payout.aggregate({
+      })),
+      this.readOverview('settlement.pending-payouts', () => this.prisma.payout.aggregate({
         where: {
           status: {
             in: [
@@ -1548,11 +1559,11 @@ export class AdminFinanceService {
           },
         },
         _sum: { amount: true },
-      }),
-      this.prisma.payout.aggregate({
+      })),
+      this.readOverview('settlement.paid-payouts', () => this.prisma.payout.aggregate({
         where: { status: PayoutStatus.PAID },
         _sum: { amount: true },
-      }),
+      })),
     ]);
 
     let standardHeld = 0;
