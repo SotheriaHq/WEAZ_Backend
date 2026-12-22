@@ -240,6 +240,9 @@ jobs:
           RUN_PAYMENT_REVIEW_SLA_PG_TESTS: "1"
         run: npm test -- src/payment/payment-review-sla-postgres.integration.spec.ts --runInBand
 
+      - name: Delivery address canonical identity
+        run: npm test -- src/users/user-profile.service.spec.ts --runInBand
+
       - name: Checkout card save consent
         run: npm test -- src/payment/checkout-card-save-consent.spec.ts --runInBand
 
