@@ -484,6 +484,25 @@ describe('AdminFinanceService settlement policy management', () => {
             customOrder: {
               id: 'co_1',
               brandId: 'brand_1',
+              status: 'DISPUTED',
+              paymentStatus: 'PAID',
+              paymentReference: 'TH-CO-1',
+              cancelledAt: null,
+              disputes: [],
+            },
+          })
+          .mockResolvedValueOnce({
+            id: 'alloc_1',
+            customOrderId: 'co_1',
+            allocationType: CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+            amount: 1000,
+            commissionAmount: 100,
+            netBrandAmount: 900,
+            currency: 'NGN',
+            status: CustomOrderLedgerAllocationStatus.HELD,
+            customOrder: {
+              id: 'co_1',
+              brandId: 'brand_1',
               status: 'COMPLETED',
               paymentStatus: 'PAID',
               paymentReference: 'TH-CO-1',
@@ -524,6 +543,16 @@ describe('AdminFinanceService settlement policy management', () => {
       svc.releaseEscrowHold('alloc_1', 'admin_1', req, { holdType: 'CUSTOM_ORDER' }),
     ).rejects.toThrow('active dispute is open');
     expect(tx.customOrderLedgerAllocation.updateMany).not.toHaveBeenCalled();
+
+    expect(String(tx.$queryRaw.mock.calls[0][0])).toContain('FOR UPDATE OF o');
+    expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
+      tx.customOrderLedgerAllocation.findUnique.mock.invocationCallOrder[0],
+    );
+    await expect(
+      svc.releaseEscrowHold('alloc_1', 'admin_1', req, { holdType: 'CUSTOM_ORDER' }),
+    ).rejects.toThrow('active dispute is open');
+    expect(tx.customOrderLedgerAllocation.updateMany).not.toHaveBeenCalled();
+    expect(ledgerService.postCustomOrderFinalRelease).not.toHaveBeenCalled();
 
     const released = await svc.releaseEscrowHold('alloc_1', 'admin_1', req, {
       holdType: 'CUSTOM_ORDER',

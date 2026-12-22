@@ -1940,6 +1940,7 @@ export class AdminFinanceService {
 
     const updated = await withSecurityTransaction(this.prisma, async (tx) => {
       if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT o."id" FROM "CustomOrder" o JOIN "CustomOrderLedgerAllocation" a ON a."customOrderId" = o."id" WHERE a."id" = ${id}::uuid FOR UPDATE OF o`;
         await tx.$queryRaw`SELECT "id" FROM "CustomOrderLedgerAllocation" WHERE "id" = ${id}::uuid FOR UPDATE`;
       }
 
@@ -1985,10 +1986,6 @@ export class AdminFinanceService {
         throw new NotFoundException('Custom-order held allocation not found');
       }
 
-      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id" = ${allocation.customOrderId}::uuid FOR UPDATE`;
-      }
-
       if (allocation.customOrder.paymentStatus !== 'PAID') {
         throw new ConflictException('CUSTOM_ORDER_PAYMENT_REQUIRED');
       }
@@ -2007,7 +2004,10 @@ export class AdminFinanceService {
         );
       }
 
-      if ((allocation.customOrder.disputes?.length ?? 0) > 0) {
+      if (
+        ['DISPUTED', 'DELIVERY_ISSUE_REPORTED'].includes(String(allocation.customOrder.status || '').toUpperCase()) ||
+        (allocation.customOrder.disputes?.length ?? 0) > 0
+      ) {
         throw new ConflictException(
           'Custom-order escrow cannot be released while an active dispute is open',
         );
