@@ -43,7 +43,7 @@ export function mergePaymentReviewSnapshot(
     old.requiresManualResolution !== true && !asReasons(old.reasons).includes('ADDITIONAL_CAPTURE') &&
     (oldId ? oldId === verifiedId : old.outcome === 'INCOMPLETE');
   if (provenMatchingCapture && typeof incoming.outcome !== 'string') {
-    return { ...merged, providerEvidenceReview: null, recoveryAction: null, recoveryMessage: null };
+    return { ...merged, providerEvidenceReview: null, recoveryAction: null, recoveryMessage: null, buyerPaymentReviewNoticeActive: false };
   }
   return {
     ...merged,
