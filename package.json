@@ -174,7 +174,10 @@
       "js-yaml": "^5.5.0"
     },
     "multer": "2.5.0",
-    "effect": "3.22.5"
+    "effect": "3.22.5",
+    "prisma": {
+      "mysql2": "3.25.0"
+    }
   },
   "jest": {
     "moduleFileExtensions": [
