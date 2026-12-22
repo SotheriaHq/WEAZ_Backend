@@ -4945,3 +4945,81 @@ describe('PaymentService', () => {
     });
   });
 });
+
+
+describe('released original capture shopper decision', () => {
+  const reference = 'TH-UC-recovery-fixture';
+  const buyerId = 'buyer-fixture';
+  const make = () => {
+    const attempt = { id: 'p', buyerId, reference, currency: 'NGN', status: 'EXPIRED', orderIds: [], responseSnapshot: {}, correlationId: null };
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([attempt]),
+      paymentAttempt: { update: jest.fn().mockResolvedValue(attempt) },
+      paymentCaptureEvidence: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      paymentEvent: { create: jest.fn().mockResolvedValue({}) },
+      order: { findUnique: jest.fn().mockResolvedValue({ buyerId, currency: 'NGN', totalAmount: 97500, paymentReference: reference }) },
+      inventoryReservation: { count: jest.fn().mockResolvedValue(1) },
+    };
+    const prisma = { $transaction: jest.fn().mockImplementation(cb => cb(tx)) };
+    const service = new PaymentService(prisma as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+    const privateService = service as any;
+    privateService.ledgerService = { postBuyerFundedPaymentProviderFee: jest.fn().mockResolvedValue({}) };
+    jest.spyOn(privateService, 'loadReleasedCaptureForBuyer').mockResolvedValue(attempt);
+    const verify = jest.spyOn(privateService, 'verifyPaystackAttempt').mockResolvedValue({ reference });
+    const ctx = {
+      view: { quoteId: 'server-quote', canFulfill: true, expiresAt: 'later', deliveryTerms: 'confirmed terms' },
+      attempt: { ...attempt, provider: 'PAYSTACK', paystackEnvironment: 'test', paystackMerchantId: 'fixture' },
+      session: { id: 'session' }, line: { id: 'line', quantity: 1 },
+      providerTransactionId: '98765', proof: { grossMinor: 9908630, feeMinor: 158630, orderNetMinor: 9750000 },
+      fresh: { productId: 'product' }, snapshot: {}, inventory: new Map(),
+    };
+    jest.spyOn(privateService, 'releasedCaptureQuoteInTx').mockResolvedValue(ctx);
+    const reserve = jest.spyOn(privateService, 'reserveUnifiedStandardLineInventory').mockResolvedValue(undefined);
+    const finalize = jest.spyOn(privateService, 'finalizeUnifiedCheckoutInTx').mockResolvedValue({ orderIds: ['order'], customOrderIds: [] });
+    jest.spyOn(privateService, 'stageBuyerPaymentStatusNotice').mockResolvedValue(undefined);
+    jest.spyOn(privateService, 'postUnifiedCheckoutFinalizationSideEffects').mockResolvedValue(undefined);
+    return { service, tx, attempt, ctx, verify, reserve, finalize, prisma, privateService };
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('applies an exact accepted quote to the original capture once and never initializes another payment', async () => {
+    const t = make();
+    await expect(t.service.decideReleasedBuyerCapture(reference, buyerId, 'server-quote', 'FULFILL'))
+      .resolves.toEqual({ reference, status: 'PAID', orderIds: ['order'] });
+    expect(t.verify).toHaveBeenCalledTimes(1);
+    expect(t.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
+    expect(t.reserve).toHaveBeenCalledWith(t.tx, 'session', 'line', t.ctx.fresh, expect.any(Date), t.ctx.inventory);
+    expect(t.tx.paymentCaptureEvidence.createMany).toHaveBeenCalledTimes(1);
+    expect(t.finalize).toHaveBeenCalledWith(t.tx, reference, buyerId);
+    expect(t.tx.paymentEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'BUYER_RELEASED_CAPTURE_FULFILLED' }) }));
+    Object.assign(t.attempt, { status: 'PAID', orderIds: ['order'], responseSnapshot: { releasedBuyerDecision: 'FULFILLED' } });
+    await expect(t.service.decideReleasedBuyerCapture(reference, buyerId, 'server-quote', 'FULFILL'))
+      .resolves.toEqual({ reference, status: 'PAID', orderIds: ['order'] });
+    expect(t.reserve).toHaveBeenCalledTimes(1);
+    expect(t.finalize).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks changed terms or unavailable stock before reserving, and never finalizes a refund review', async () => {
+    const t = make();
+    await expect(t.service.decideReleasedBuyerCapture(reference, buyerId, 'old-quote', 'FULFILL')).rejects.toThrow('expired or changed');
+    t.ctx.view.canFulfill = false;
+    await expect(t.service.decideReleasedBuyerCapture(reference, buyerId, 'server-quote', 'FULFILL')).rejects.toThrow('no longer available');
+    await expect(t.service.decideReleasedBuyerCapture(reference, buyerId, 'server-quote', 'REFUND_REVIEW'))
+      .resolves.toEqual({ reference, status: 'REFUND_REVIEW_REQUESTED' });
+    expect(t.reserve).not.toHaveBeenCalled();
+    expect(t.finalize).not.toHaveBeenCalled();
+    expect(t.tx.paymentCaptureEvidence.createMany).not.toHaveBeenCalled();
+    expect(t.tx.paymentAttempt.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses duplicate provider capture evidence and missing final reservation proof', async () => {
+    const t = make();
+    t.tx.paymentCaptureEvidence.createMany.mockResolvedValueOnce({ count: 0 });
+    await expect(t.service.decideReleasedBuyerCapture(reference, buyerId, 'server-quote', 'FULFILL')).rejects.toThrow('cannot be uniquely assigned');
+    expect(t.finalize).not.toHaveBeenCalled();
+    t.tx.inventoryReservation.count.mockResolvedValueOnce(0);
+    await expect(t.service.decideReleasedBuyerCapture(reference, buyerId, 'server-quote', 'FULFILL')).rejects.toThrow('totals do not match');
+    expect(t.tx.paymentEvent.create).not.toHaveBeenCalled();
+  });
+});
