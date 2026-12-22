@@ -15,6 +15,7 @@ describe('buyer payment history', () => {
     expect(presentPaymentHistory({ ...base, status: 'PROCESSING' } as any).state).toBe('CHECKING');
     const review = presentPaymentHistory({ ...base, status: 'PROCESSING', responseSnapshot: { recoveryAction: 'PAYMENT_UNDER_REVIEW', providerEvidenceReview: { outcome: 'DISCREPANCY', reasons: ['OVERPAID'] }, providerVerificationCard: { secret: 'private' } } } as any);
     expect(review.state).toBe('REVIEW');
+    expect(presentPaymentHistory({ ...base, status: 'PROCESSING', responseSnapshot: { providerEvidenceReview: { outcome: 'INCOMPLETE' } } } as any).state).toBe('REVIEW');
     expect(JSON.stringify(review)).not.toMatch(/OVERPAID|private|responseSnapshot/);
   });
   it('reads a single exact reference with the same safe owner projection', async () => {

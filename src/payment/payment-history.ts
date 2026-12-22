@@ -24,7 +24,7 @@ export function presentPaymentHistory(row: HistoryRow) {
   const recovery = row.lateCaptureRecovery?.status;
   const snapshot: Prisma.JsonObject = row.responseSnapshot && typeof row.responseSnapshot === 'object' && !Array.isArray(row.responseSnapshot) ? row.responseSnapshot : {};
   const evidence = snapshot.providerEvidenceReview;
-  const evidenceReview = snapshot.recoveryAction === 'PAYMENT_UNDER_REVIEW' || (evidence && typeof evidence === 'object' && !Array.isArray(evidence) && (evidence.outcome === 'DISCREPANCY' || evidence.outcome === 'REVIEW'));
+  const evidenceReview = snapshot.recoveryAction === 'PAYMENT_UNDER_REVIEW' || (evidence && typeof evidence === 'object' && !Array.isArray(evidence) && (evidence.outcome === 'DISCREPANCY' || evidence.outcome === 'INCOMPLETE'));
   const state = recovery === 'REFUNDED' ? 'REFUNDED'
     : (recovery && recovery !== 'RECONCILED_PAID') || evidenceReview ? 'REVIEW'
     : orderReady ? 'ORDER_READY'
