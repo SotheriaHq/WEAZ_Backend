@@ -466,8 +466,9 @@ export class CollectionsService {
 
   private async collectStoreCollectionFilterValueIds(
     collectionId: string,
+    client: Prisma.TransactionClient = this.prisma,
   ): Promise<string[]> {
-    const links = await this.prisma.storeCollectionProduct.findMany({
+    const links = await client.storeCollectionProduct.findMany({
       where: { collectionId },
       select: { productId: true },
     });
@@ -476,7 +477,7 @@ export class CollectionsService {
     );
     if (productIds.length === 0) return [];
 
-    const rows = await this.prisma.entityFilter.findMany({
+    const rows = await client.entityFilter.findMany({
       where: {
         entityType: 'PRODUCT',
         entityId: { in: productIds },
@@ -527,15 +528,25 @@ export class CollectionsService {
     }
   }
 
-  private async syncStoreCollectionFiltersFromProducts(collectionId: string) {
+  private async syncStoreCollectionFiltersFromProducts(collectionId: string, tx?: Prisma.TransactionClient) {
     if (!this.categoriesService) return;
     const productFilterValueIds =
-      await this.collectStoreCollectionFilterValueIds(collectionId);
+      await this.collectStoreCollectionFilterValueIds(collectionId, tx);
     await this.categoriesService.setEntityFilters(
       'STORE_COLLECTION',
       collectionId,
       this.normalizeFilterValueIds(productFilterValueIds),
+      tx,
     );
+  }
+
+  private async deriveMembershipClassification(tx: Prisma.TransactionClient, collectionId: string, preserveClassification: boolean) {
+    if (preserveClassification) return;
+    try {
+      await this.syncStoreCollectionFiltersFromProducts(collectionId, tx);
+    } catch (error) {
+      if (!(error instanceof BadRequestException)) throw error;
+    }
   }
 
   private normalizeCollectionScope(scope?: string): CollectionScope {
@@ -4885,6 +4896,7 @@ export class CollectionsService {
     collectionId: string,
     ownerId: string,
     productIds: string[],
+    preserveClassification = false,
   ) {
     const collectionOwner = await this.assertOwner(
       collectionId,
@@ -4983,16 +4995,14 @@ export class CollectionsService {
           }
 
           await this.touchDraftActivity(tx, collectionId, 'STORE');
+          await this.deriveMembershipClassification(tx, collectionId, preserveClassification);
           return { success: true };
         },
         { timeout: 15000 },
       ),
     );
 
-    void Promise.allSettled([
-      this.recalculateCollectionPriceRange(collectionId),
-      this.syncStoreCollectionFiltersFromProducts(collectionId),
-    ]).catch(() => undefined);
+    void this.recalculateCollectionPriceRange(collectionId).catch(() => undefined);
     return result;
   }
 
@@ -5000,6 +5010,7 @@ export class CollectionsService {
     collectionId: string,
     ownerId: string,
     productIds: string[],
+    preserveClassification = false,
   ) {
     await this.assertOwner(collectionId, ownerId, 'STORE');
     if (!Array.isArray(productIds) || productIds.length === 0) {
@@ -5029,16 +5040,14 @@ export class CollectionsService {
           );
 
           await this.touchDraftActivity(tx, collectionId, 'STORE');
+          await this.deriveMembershipClassification(tx, collectionId, preserveClassification);
           return { success: true };
         },
         { timeout: 15000 },
       ),
     );
 
-    void Promise.allSettled([
-      this.recalculateCollectionPriceRange(collectionId),
-      this.syncStoreCollectionFiltersFromProducts(collectionId),
-    ]).catch(() => undefined);
+    void this.recalculateCollectionPriceRange(collectionId).catch(() => undefined);
     return result;
   }
 

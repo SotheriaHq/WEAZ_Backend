@@ -160,6 +160,10 @@ if [ "$pending_migrations" -gt 0 ]; then
 fi
 npx prisma migrate deploy
 
+if [ "$DEPLOY_BRANCH" = SIT ]; then
+  DEPLOY_BRANCH=SIT node scripts/prepare-market-price-cache.cjs --apply
+fi
+
 TS_NODE_TRANSPILE_ONLY=1 node scripts/prepare-payout-bank-claims.cjs --apply
 
 echo "==> [7/11] Seeding platform data (idempotent)"

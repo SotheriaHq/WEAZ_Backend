@@ -226,9 +226,7 @@ async function main() {
     assert.equal(evidence.duplicateCategoryDelegateReadsFor26Rows, 0);
     assert.equal(await prisma.product.count(), 26);
     const contextQueries = queries.filter((query) =>
-      /SELECT b\."_id" AS id, b\."ownerId", b.currency FROM "StoreCollection" c/.test(
-        query,
-      ),
+      /^\s*SELECT\s+b\."_id" AS id, b\."ownerId", b.currency(?:,\s*p\."(?:shippingRules|returnsAccepted)")*\s+FROM "StoreCollection" c\s+JOIN "Brand" b ON b\."ownerId" = c\."ownerId"/.test(query),
     );
     assert.equal(
       contextQueries.length,
@@ -236,6 +234,11 @@ async function main() {
       'Brand/collection context must load once per bounded page',
     );
     evidence.brandContextReadsFor26Rows = contextQueries.length;
+    const separatePolicyReads = queries.filter((query) =>
+      /^\s*SELECT/.test(query) && query.includes('FROM "public"."StorePolicy"'),
+    );
+    assert.equal(separatePolicyReads.length, 0, 'Store capability lookup must remain part of the bounded context query');
+    evidence.separateStorePolicyReadsFor26Rows = separatePolicyReads.length;
     const savedRows = await prisma.collectionBulkUploadRow.findMany({
       where: { jobId: batch.jobId },
     });
