@@ -1,5 +1,6 @@
 import {
   IsArray,
+  IsBoolean,
   IsInt,
   IsNumber,
   Max,
@@ -16,6 +17,10 @@ export class AddProductsDto {
   @IsArray()
   @IsString({ each: true })
   productIds: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  preserveClassification?: boolean;
 }
 
 export class RemoveProductsDto {
