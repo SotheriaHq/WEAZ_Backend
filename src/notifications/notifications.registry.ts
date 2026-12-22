@@ -1,5 +1,5 @@
 import { NotificationType } from '@prisma/client';
-import { BUYER_PAYMENT_NOTICE_MESSAGES, type BuyerPaymentNoticeState } from '../payment/payment-status-notice';
+import { BUYER_PAYMENT_NOTICE_MESSAGES, BUYER_PAYMENT_REVIEW_REMINDER, type BuyerPaymentNoticeState } from '../payment/payment-status-notice';
 import * as Joi from 'joi';
 import {
   contentReviewInboxMessage,
@@ -413,9 +413,12 @@ export class NotificationRegistry {
         reference: Joi.string().pattern(/^[A-Za-z0-9._:-]{1,128}$/).required(),
         gateway: Joi.string().valid('PAYSTACK', 'FLUTTERWAVE', 'BANK_TRANSFER').required(),
         status: Joi.string().valid('PAID', 'FAILED', 'CANCELLED', 'EXPIRED', 'REVIEW').required(),
+        reviewReminder: Joi.when('status', { is: 'REVIEW', then: Joi.boolean().optional(), otherwise: Joi.forbidden() }),
         targetUrl: Joi.string().required(),
       }),
-      formatter: (n: any) => BUYER_PAYMENT_NOTICE_MESSAGES[n.payload?.status as BuyerPaymentNoticeState] ?? 'Your payment status has changed.',
+      formatter: (n: any) => n.payload?.status === 'REVIEW' && n.payload?.reviewReminder === true
+        ? BUYER_PAYMENT_REVIEW_REMINDER
+        : BUYER_PAYMENT_NOTICE_MESSAGES[n.payload?.status as BuyerPaymentNoticeState] ?? 'Your payment status has changed.',
     });
 
     registry.register({
