@@ -5,6 +5,7 @@ const {PaymentService}=require('../src/payment/payment.service');
 const {FxRateService}=require('../src/payment/fx-rate.service');
 const {LedgerService}=require('../src/finance/ledger.service');
 const {NotificationsService}=require('../src/notifications/notifications.service');
+const {PushNotificationsService}=require('../src/notifications/push-notifications.service');
 const {PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY}=require('../src/payment/paystack-customer-fee');
 
 module.exports=async({prisma,sync,buyerId,brandId})=>{
@@ -29,7 +30,8 @@ module.exports=async({prisma,sync,buyerId,brandId})=>{
   try{
     const actorId=randomUUID();
     await prisma.user.create({data:{id:actorId,username:actorId,email:`${actorId}@example.invalid`,role:'SuperAdmin'}});
-    const notifications=new NotificationsService(prisma,{}, {del:async()=>{}},{getConfig:()=>undefined},{getAppName:()=> 'ARU',send:async()=>{}},{},{enqueue:async()=>{}},{publishOrEmit:async()=>true});
+    const registry={getConfig:()=>undefined};
+    const notifications=new NotificationsService(prisma,{}, {del:async()=>{}},registry,{getAppName:()=> 'ARU',send:async()=>{}},{},new PushNotificationsService(prisma,registry),{publishOrEmit:async()=>true});
     const payments=new PaymentService(prisma,new FxRateService(prisma),sync,{},notifications,{},undefined,undefined,undefined,undefined,undefined,undefined,`http://127.0.0.1:${server.address().port}`,undefined,undefined,undefined,new LedgerService(prisma));
     const productId=randomUUID();
     await prisma.product.create({data:{id:productId,brandId,name:'Disposable fee reconciliation fixture',price:95000,publicationStatus:'PUBLISHED',trackInventory:true,totalStock:10}});
