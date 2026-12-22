@@ -46,7 +46,10 @@ export function paymentReviewSlaCandidatesQuery(now: Date, limit: number, attemp
                 AND (line."orderId" IS NOT NULL OR line."customOrderId" IS NOT NULL)
             )
           ))
-          OR (pa."subjectType" <> 'UNIFIED_CHECKOUT' AND pa."customOrderId" IS NULL AND cardinality(pa."orderIds") = 0)
+          OR (pa."subjectType" <> 'UNIFIED_CHECKOUT' AND pa."customOrderId" IS NULL AND cardinality(pa."orderIds") = 0
+            AND NOT EXISTS (SELECT 1 FROM "Order" o WHERE o."paymentReference" = pa."reference" AND o."buyerId" = pa."buyerId" AND o."paymentStatus" = 'PAID')
+            AND NOT EXISTS (SELECT 1 FROM "CustomOrder" o WHERE o."buyerId" = pa."buyerId" AND o."paymentStatus" = 'PAID'
+              AND (o."paymentReference" = pa."reference" OR (pa."checkoutIntentId" IS NOT NULL AND o."checkoutIntentId" = pa."checkoutIntentId"))))
         )
       UNION ALL
       -- Provider-confirmed late capture remains unresolved, even if an original order expired.

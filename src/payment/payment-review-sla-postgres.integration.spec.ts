@@ -30,8 +30,10 @@ integration('payment review SLA on isolated local PostgreSQL', () => {
     const setup = new Client({ connectionString: dbUrl.toString() });
     await setup.connect();
     await setup.query(`
-      CREATE TABLE "PaymentAttempt" ("id" UUID PRIMARY KEY,"reference" TEXT NOT NULL,"buyerId" UUID,"provider" TEXT,"providerMode" TEXT,"status" TEXT,"confirmedAt" TIMESTAMP(3),"subjectType" TEXT,"customOrderId" UUID,"checkoutSessionId" UUID,"orderIds" TEXT[] NOT NULL DEFAULT '{}',"responseSnapshot" JSONB,"currency" TEXT);
+      CREATE TABLE "PaymentAttempt" ("id" UUID PRIMARY KEY,"reference" TEXT NOT NULL,"buyerId" UUID,"provider" TEXT,"providerMode" TEXT,"status" TEXT,"confirmedAt" TIMESTAMP(3),"subjectType" TEXT,"customOrderId" UUID,"checkoutSessionId" UUID,"checkoutIntentId" UUID,"orderIds" TEXT[] NOT NULL DEFAULT '{}',"responseSnapshot" JSONB,"currency" TEXT);
       CREATE TABLE "CheckoutSession" ("id" UUID PRIMARY KEY,"status" TEXT);
+      CREATE TABLE "Order" ("paymentReference" TEXT,"buyerId" UUID,"paymentStatus" TEXT);
+      CREATE TABLE "CustomOrder" ("paymentReference" TEXT,"buyerId" UUID,"paymentStatus" TEXT,"checkoutIntentId" UUID);
       CREATE TABLE "CheckoutSessionLine" ("checkoutSessionId" UUID,"status" TEXT,"orderId" UUID,"customOrderId" UUID);
       CREATE TABLE "LateCaptureRecovery" ("paymentAttemptId" UUID,"detectedAt" TIMESTAMP(3),"captureAmount" DECIMAL,"status" TEXT);
       CREATE TABLE "PaymentCaptureEvidence" ("id" UUID PRIMARY KEY,"paymentAttemptId" UUID,"createdAt" TIMESTAMP(3),"amountMinor" BIGINT,"disposition" TEXT,"providerTransactionId" TEXT);
@@ -75,6 +77,9 @@ integration('payment review SLA on isolated local PostgreSQL', () => {
     await prisma.$executeRaw`INSERT INTO "CheckoutSession" VALUES (${completedSession}::uuid,'COMPLETED')`;
     await prisma.$executeRaw`INSERT INTO "CheckoutSessionLine" VALUES (${completedSession}::uuid,'COMMITTED',${randomUUID()}::uuid,NULL)`;
     await attempt('TH-UC-success','PAID',older,{},completedSession);
+    const direct = await attempt('TH-CO-direct','PAID',older);
+    await prisma.$executeRaw`UPDATE "PaymentAttempt" SET "subjectType"='CUSTOM_ORDER' WHERE "id"=${direct}::uuid`;
+    await prisma.$executeRaw`INSERT INTO "CustomOrder" ("paymentReference","buyerId","paymentStatus") SELECT "reference","buyerId",'PAID' FROM "PaymentAttempt" WHERE "id"=${direct}::uuid`;
     const late = await attempt('TH-UC-late','EXPIRED',null);
     await prisma.$executeRaw`INSERT INTO "LateCaptureRecovery" VALUES (${late}::uuid,${older},1000,'REFUND_PENDING')`;
     const refunded = await attempt('TH-UC-refunded','EXPIRED',null);
