@@ -1007,7 +1007,7 @@ export class NotificationRegistry {
       }),
       formatter: (n: any) =>
         n.payload?.message ||
-        'Time to update your custom size/fits profile.(recommended every 2 weeks)',
+        'Time to update your custom size/fits profile.',
     });
 
     registry.register({
