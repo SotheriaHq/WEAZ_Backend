@@ -241,6 +241,7 @@ export interface UnifiedCheckoutQuote {
   discountAmount: number;
   grandTotal: number;
   grandTotalMinor: number;
+  paystackLocalFeeEstimate?: { orderNetMinor: number; feeMinor: number; grossMinor: number };
   exceedsCheckoutLimit: boolean;
   blockedLines: Array<{
     type: 'CUSTOM_ORDER';

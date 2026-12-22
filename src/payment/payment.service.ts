@@ -179,6 +179,7 @@ import {
   type PaystackEvidenceVerdict,
 } from './paystack-evidence';
 import { minimalPaystackReceipt, paystackEventFamily } from './paystack-event-policy';
+import { estimatePaystackLocalCustomerFee } from './paystack-customer-fee';
 import {
   PAYSTACK_SUBMIT_TIMEOUT_MS,
   PAYSTACK_VERIFY_TIMEOUT_MS,
@@ -11777,6 +11778,9 @@ export class PaymentService implements OnModuleInit {
           allowZero: true,
         }),
       ),
+      paystackLocalFeeEstimate: snapshot.currency === 'NGN' && snapshot.grandTotal > 0
+        ? estimatePaystackLocalCustomerFee(Number(toExactMinorUnits(snapshot.grandTotal, snapshot.currency)))
+        : undefined,
       exceedsCheckoutLimit,
       blockedLines: customLineResult.blocked,
       quotedAt: quotedAt.toISOString(),
