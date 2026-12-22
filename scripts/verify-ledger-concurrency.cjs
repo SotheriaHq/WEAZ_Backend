@@ -974,8 +974,8 @@ async function main() {
         const proof = await require('./standard-payment-provider-scenarios.cjs')({ prisma, queries, simulationUrl: process.env.STANDARD_PAYMENT_PROVIDER_SIM_URL, sync, ownerId, buyerId, brandId });
         evidence.cases.push(...proof.cases);
         evidence.standardPaymentProvider = { ...proof, cases: undefined };
-        evidence.cases.push(await require('./buyer-fee-operator-postgres.cjs')({prisma,sync,buyerId,brandId}));
       }
+      evidence.cases.push(await require('./buyer-fee-operator-postgres.cjs')({prisma,sync,buyerId,brandId}));
       }
     }
     {
