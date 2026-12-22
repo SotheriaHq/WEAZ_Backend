@@ -185,6 +185,26 @@ export class PaymentController {
     return this.paymentService.getBuyerPaymentHistoryItem(userId, reference);
   }
 
+  @Get('attempts/:reference/recovery-quote')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
+  async getReleasedBuyerCaptureQuote(@Param('reference') reference: string, @Req() req: Request) {
+    const userId = (req as any).user?.id ?? (req as any).user?.sub;
+    return this.paymentService.quoteReleasedBuyerCapture(reference, userId);
+  }
+
+  @Post('attempts/:reference/recovery-decision')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async decideReleasedBuyerCapture(@Param('reference') reference: string, @Req() req: Request, @Body() body: unknown) {
+    const userId = (req as any).user?.id ?? (req as any).user?.sub;
+    const input = (body ?? {}) as Record<string, unknown>;
+    if (typeof input.quoteId !== 'string' || !/^[0-9a-f]{64}$/.test(input.quoteId) ||
+        (input.decision !== 'FULFILL' && input.decision !== 'REFUND_REVIEW'))
+      throw new BadRequestException('An exact recovery quote and explicit decision are required.');
+    return this.paymentService.decideReleasedBuyerCapture(reference, userId, input.quoteId, input.decision);
+  }
+
   @Get('attempts/:reference')
   @UseGuards(JwtAuthGuard)
   async getAttempt(@Param('reference') reference: string, @Req() req: Request) {

@@ -1681,6 +1681,216 @@ export class PaymentService implements OnModuleInit {
     return {reference, status:'PAID', providerFeeBreakdown: proof, orderIds:result.finalized.orderIds,customOrderIds:result.finalized.customOrderIds};
   }
 
+  private async loadReleasedCaptureForBuyer(reference: string, buyerId: string) {
+    const attempt = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
+    if (!buyerId || !attempt || attempt.buyerId !== buyerId ||
+        !/^TH-UC-[A-Za-z0-9-]{1,110}$/.test(reference) ||
+        process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() !== 'sit' ||
+        attempt.provider !== 'PAYSTACK' || attempt.paystackEnvironment !== 'test' ||
+        !sandboxActorAllowed(buyerId) || attempt.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT ||
+        !attempt.checkoutSessionId || attempt.currency !== 'NGN' ||
+        process.env.PAYSTACK_CUSTOMER_FEE_POLICY !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+        process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID !== attempt.paystackMerchantId) {
+      throw new NotFoundException('Payment recovery unavailable');
+    }
+    return attempt;
+  }
+
+  private async releasedCaptureQuoteInTx(
+    tx: Prisma.TransactionClient, reference: string, buyerId: string,
+    verified: Awaited<ReturnType<PaymentService['verifyPaystackAttempt']>>, now: Date,
+  ) {
+    const attempt = await lockPaymentAttempt(tx, reference);
+    const proof = verified.legacyCustomerFeeCandidate;
+    if (!attempt || attempt.buyerId !== buyerId || !attempt.checkoutSessionId ||
+        attempt.provider !== 'PAYSTACK' || attempt.paystackEnvironment !== 'test' ||
+        attempt.paystackMerchantId !== process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ||
+        attempt.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT || attempt.currency !== 'NGN' ||
+        !sandboxActorAllowed(buyerId) || !['EXPIRED', 'PROCESSING'].includes(attempt.status) ||
+        this.asObject(attempt.requestSnapshot).customerFeePolicy || !attempt.holdReleasedAt ||
+        attempt.orderIds.length || attempt.customOrderId ||
+        verified.rawStatus !== 'success' || !verified.transactionId || proof?.outcome !== 'PROVEN' ||
+        toExactMinorUnits(attempt.amount, attempt.currency) !== BigInt(proof.orderNetMinor)) {
+      throw new ConflictException('Verified released payment is no longer eligible; do not pay again.');
+    }
+    const snapshot = this.asObject(attempt.responseSnapshot);
+    const review = this.asObject(snapshot.providerEvidenceReview);
+    const recorded = String(review.transactionId ?? snapshot.providerVerificationTransactionId ?? '').trim();
+    if (review.outcome !== 'DISCREPANCY' || !Array.isArray(review.reasons) ||
+        review.reasons.length !== 1 || review.reasons[0] !== 'OVERPAID' ||
+        review.requiresManualResolution === true || !snapshot.holdDeadlineReachedAt || snapshot.supersededAt ||
+        snapshot.hasActivePaystackDispute || snapshot.hasLostPaystackChargeback ||
+        (recorded && recorded !== verified.transactionId) ||
+        (attempt.providerTransactionId && attempt.providerTransactionId !== verified.transactionId)) {
+      throw new ConflictException('Payment needs Finance review; do not pay again.');
+    }
+    const session = await lockCheckoutSession(tx, attempt.checkoutSessionId);
+    if (!session || session.status !== CheckoutSessionStatus.EXPIRED || session.failureReason !== 'ATTEMPT_EXPIRED' || session.expiresAt > now ||
+        session.buyerId !== buyerId || session.currency !== attempt.currency ||
+        toExactMinorUnits(session.grandTotal, session.currency) !== BigInt(proof.orderNetMinor) ||
+        session.lines.length !== 1 || session.lines.some(line => line.lineType !== CheckoutSessionLineType.STANDARD_ITEM ||
+          !line.productId || !line.brandId || line.orderId || line.customOrderId ||
+          line.status !== CheckoutSessionLineStatus.CANCELLED)) {
+      throw new ConflictException('Original order terms require Finance review; do not pay again.');
+    }
+    const [line] = session.lines;
+    const [orders, linkedCustomOrders, refunds, customRefunds, captureRefunds, lateRecovery, unsettled, competingAttempts, competingEvidence] = await Promise.all([
+      tx.order.count({ where: { OR: [{ paymentReference: reference }, { unifiedCheckoutSessionId: session.id }] } }),
+      tx.customOrder.count({ where: { paymentReference: reference } }),
+      tx.standardOrderRefund.count({ where: { paymentAttemptId: attempt.id } }),
+      tx.customOrderQueueRefund.count({ where: { paymentAttemptId: attempt.id } }),
+      tx.paymentCaptureRefund.count({ where: { paymentAttemptId: attempt.id } }),
+      tx.lateCaptureRecovery.findUnique({ where: { paymentAttemptId: attempt.id }, select: { id: true } }),
+      tx.inventoryReservation.count({ where: { checkoutSessionId: session.id, status: { in: ['RESERVED', 'COMMITTED'] } } }),
+      tx.paymentAttempt.count({ where: { checkoutSessionId: session.id, id: { not: attempt.id }, status: { in: ['PENDING', 'PROCESSING', 'REQUIRES_ACTION', 'PAID'] } } }),
+      tx.paymentCaptureEvidence.count({ where: { OR: [{ paymentAttemptId: attempt.id }, { provider: attempt.provider, environment: 'test', providerTransactionId: verified.transactionId }] } }),
+    ]);
+    if (orders || linkedCustomOrders || refunds || customRefunds || captureRefunds || lateRecovery || unsettled || competingAttempts || competingEvidence) {
+      throw new ConflictException('The original payment already has a separate resolution or reservation.');
+    }
+    const reservation = await tx.inventoryReservation.findMany({
+      where: { checkoutSessionLineId: line.id, productId: line.productId!, status: 'RELEASED', releaseReason: 'ATTEMPT_EXPIRED' },
+      select: { productVariantId: true, quantity: true, reservedSize: true, reservedColor: true },
+      take: 2,
+    });
+    const original = this.asObject(line.itemSnapshotJson);
+    const refunder = String(snapshot.releasedBuyerDecision ?? '') === 'REFUND_REVIEW_REQUESTED';
+    const shippingMinor = Number(toExactMinorUnits(session.shippingCost, session.currency, { allowZero: true }));
+    const address = this.asObject(session.shippingAddressJson);
+    const inventory = await lockCheckoutProducts(tx, [line.productId!]);
+    await lockCheckoutVariants(tx, reservation.flatMap(row => row.productVariantId ? [row.productVariantId] : []));
+    const brand = await tx.brand.findUnique({ where: { id: line.brandId! }, select: { isStoreOpen: true, verificationStatus: true, owner: { select: OWNER_STANDING_SELECT } } });
+    const shopper = await tx.user.findUnique({ where: { id: buyerId }, select: { status: true } });
+    const cart = line.cartItemId
+      ? await this.loadUnifiedStandardLineDrafts(buyerId, null, tx, line.cartItemId).catch(error => {
+          if (error instanceof BadRequestException) return [];
+          throw error;
+        })
+      : [];
+    const fresh = cart.length === 1 ? cart[0] : null;
+    const sameShipping = Number(toExactMinorUnits(
+      this.resolveShippingCostForState(String(address.state ?? '')), session.currency, { allowZero: true },
+    )) === shippingMinor;
+    const unitMinor = Number(toExactMinorUnits(line.unitPrice, session.currency));
+    const canFulfill = !refunder && !!fresh && isSellableAfterLock(inventory.get(line.productId!)) &&
+      brand?.isStoreOpen === true && brand.verificationStatus === 'APPROVED' && !ownerRestrictsDelegates(brand.owner) &&
+      shopper?.status === 'ACTIVE' && reservation.length === 1 && !!String(address.state ?? '').trim() &&
+      fresh.productId === line.productId && fresh.brandId === line.brandId && fresh.currency === session.currency &&
+      fresh.productName === original.name && fresh.sizingMode === this.normalizeSizingModeValue(original.sizingMode) &&
+      fresh.quantity === line.quantity && fresh.selectedSize === line.selectedSize && fresh.selectedColor === line.selectedColor &&
+      fresh.selectedSize === reservation[0].reservedSize && fresh.selectedColor === reservation[0].reservedColor &&
+      fresh.variantId === reservation[0].productVariantId && fresh.quantity === reservation[0].quantity &&
+      fresh.reserveInventory && fresh.requiredMeasurementKeys.length === 0 && !Object.keys(this.asObject(original.sizeFitData)).length &&
+      Number(toExactMinorUnits(fresh.unitPrice, session.currency)) === unitMinor &&
+      unitMinor * line.quantity + shippingMinor === proof.orderNetMinor && sameShipping &&
+      toExactMinorUnits(session.discountAmount, session.currency, { allowZero: true }) === 0n;
+    const quote = {
+      available: true as const, canFulfill, currency: session.currency, reference,
+      grossMinor: proof.grossMinor, netMinor: proof.orderNetMinor, feeMinor: proof.feeMinor, shippingMinor,
+      items: [{ name: String(original.name ?? fresh?.productName ?? 'Item'), quantity: line.quantity, size: line.selectedSize, color: line.selectedColor, unitMinor }],
+      deliveryTerms: 'If you confirm, processing starts from the new order date. Any original delivery estimate does not carry over.',
+      fulfillmentUnavailableReason: canFulfill ? null : 'The original item, price, or delivery terms cannot be confirmed. You can request a refund review instead.',
+      recoveryState: refunder ? 'REFUND_REVIEW_REQUESTED' as const : 'DECISION_REQUIRED' as const,
+    };
+    const validUntil = new Date(Math.floor(now.getTime() / 300000) * 300000 + 300000);
+    const quoteId = createHash('sha256').update(JSON.stringify({ buyerId, transactionId: verified.transactionId, sessionId: session.id, productId: line.productId, variantId: fresh?.variantId, quote, validUntil })).digest('hex');
+    return { view: { ...quote, quoteId, expiresAt: validUntil.toISOString() }, attempt, session, line,
+      fresh, inventory, proof, providerTransactionId: verified.transactionId, snapshot };
+  }
+
+  async quoteReleasedBuyerCapture(reference: string, buyerId: string) {
+    const candidate = await this.loadReleasedCaptureForBuyer(reference, buyerId);
+    const verified = await this.verifyPaystackAttempt(candidate);
+    return this.prisma.$transaction(async tx =>
+      (await this.releasedCaptureQuoteInTx(tx, reference, buyerId, verified, new Date())).view,
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }
+
+  async decideReleasedBuyerCapture(reference: string, buyerId: string, quoteId: string, decision: 'FULFILL' | 'REFUND_REVIEW') {
+    const candidate = await this.loadReleasedCaptureForBuyer(reference, buyerId);
+    const existing = this.asObject(candidate.responseSnapshot);
+    if (candidate.status === 'PAID' && existing.releasedBuyerDecision === 'FULFILLED' && decision === 'FULFILL')
+      return { reference, status: 'PAID', orderIds: candidate.orderIds };
+    if (existing.releasedBuyerDecision === 'REFUND_REVIEW_REQUESTED' && decision === 'REFUND_REVIEW')
+      return { reference, status: 'REFUND_REVIEW_REQUESTED' };
+    const verified = await this.verifyPaystackAttempt(candidate);
+    const out = await this.prisma.$transaction(async tx => {
+      const now = new Date();
+      const locked = await lockPaymentAttempt(tx, reference);
+      const prior = this.asObject(locked?.responseSnapshot);
+      if (locked?.buyerId === buyerId && locked.status === 'PAID' && prior.releasedBuyerDecision === 'FULFILLED' && decision === 'FULFILL')
+        return { response: { reference, status: 'PAID', orderIds: locked.orderIds }, finalized: null };
+      if (locked?.buyerId === buyerId && prior.releasedBuyerDecision === 'REFUND_REVIEW_REQUESTED' && decision === 'REFUND_REVIEW')
+        return { response: { reference, status: 'REFUND_REVIEW_REQUESTED' }, finalized: null };
+      const q = await this.releasedCaptureQuoteInTx(tx, reference, buyerId, verified, now);
+      if (q.view.quoteId !== quoteId) throw new ConflictException('The recovery quote expired or changed. Review the latest terms before confirming.');
+      if (decision === 'REFUND_REVIEW') {
+        await tx.paymentAttempt.update({ where: { id: q.attempt.id }, data: {
+          responseSnapshot: { ...q.snapshot, releasedBuyerDecision: 'REFUND_REVIEW_REQUESTED', recoveryAction: 'REFUND_REVIEW',
+            recoveryMessage: 'You requested a refund review of your original payment. No refund has been sent.', buyerPaymentReviewNoticeActive: true } as Prisma.InputJsonValue,
+        } });
+        await tx.paymentEvent.create({ data: { paymentAttemptId: q.attempt.id, type: 'BUYER_RELEASED_CAPTURE_REFUND_REVIEW_REQUESTED',
+          source: 'buyer-recovery', correlationId: q.attempt.correlationId, payload: { buyerId, quoteId, providerTransactionId: q.providerTransactionId, grossMinor: q.proof.grossMinor } } });
+        await tx.operationalAlert.upsert({ where: { dedupeKey: `buyer-released-capture-refund-review:${q.attempt.id}` },
+          create: { dedupeKey: `buyer-released-capture-refund-review:${q.attempt.id}`, category: 'PAYMENT', severity: 'WARNING',
+            event: 'BUYER_RELEASED_CAPTURE_REFUND_REVIEW_REQUESTED', entityType: 'PaymentAttempt', entityId: q.attempt.id,
+            message: `Shopper requested refund review for reference ${reference}. No provider refund has been sent.`,
+            metadata: { reference, currency: q.attempt.currency, grossMinor: q.proof.grossMinor, feeMinor: q.proof.feeMinor } },
+          update: { lastSeenAt: now },
+        });
+        return { response: { reference, status: 'REFUND_REVIEW_REQUESTED' }, finalized: null };
+      }
+      if (!q.view.canFulfill || !q.fresh || !this.ledgerService?.postBuyerFundedPaymentProviderFee)
+        throw new ConflictException('That item or its original price is no longer available. You may request a refund review.');
+      await this.reserveUnifiedStandardLineInventory(tx, q.session.id, q.line.id, q.fresh, new Date(now.getTime() + 60000), q.inventory);
+      const restored = await tx.checkoutSessionLine.updateMany({
+        where: { id: q.line.id, checkoutSessionId: q.session.id, status: CheckoutSessionLineStatus.CANCELLED },
+        data: { status: CheckoutSessionLineStatus.RESERVED },
+      });
+      if (restored.count !== 1) throw new ConflictException('The original expired line changed before confirmation.');
+      const recorded = await registerCaptureEvidence(tx, {
+        attempt: q.attempt, providerTransactionId: q.providerTransactionId,
+        amount: q.proof.grossMinor / 100, currency: q.attempt.currency, disposition: 'APPLIED', source: 'buyer-recovery',
+      });
+      if (!recorded) throw new ConflictException('The original capture cannot be uniquely assigned.');
+      await this.ledgerService.postBuyerFundedPaymentProviderFee(tx, {
+        paymentAttemptId: q.attempt.id, paymentReference: reference, currency: q.attempt.currency,
+        feeAmount: providerMinorToMajorDecimal(String(q.proof.feeMinor), q.attempt.currency),
+      });
+      const updated = await tx.paymentAttempt.update({ where: { id: q.attempt.id }, data: {
+        status: 'PAID', confirmedAt: now, finalizedAt: now, lastVerifiedAt: now,
+        failureCode: null, failureMessage: null, providerTransactionId: q.providerTransactionId, providerReference: verified.reference,
+        requestSnapshot: { ...this.asObject(q.attempt.requestSnapshot), customerFeePolicy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, customerFeeLegacyReconciled: true } as Prisma.InputJsonValue,
+        responseSnapshot: { ...q.snapshot, releasedBuyerDecision: 'FULFILLED', providerCustomerFeeBreakdown: q.proof,
+          providerVerificationStatus: 'PAID', providerVerificationAmount: q.proof.grossMinor / 100,
+          providerVerificationFeesMinor: q.proof.feeMinor, providerVerificationRequestedMinor: q.proof.orderNetMinor,
+          providerVerificationTransactionId: q.providerTransactionId, providerEvidenceReview: null, recoveryAction: null,
+          recoveryMessage: null, buyerPaymentReviewNoticeActive: false, awaitingProviderConfirmation: false,
+          requiresRefundOrManualReconciliation: false } as Prisma.InputJsonValue,
+      } });
+      const finalized = await this.finalizeUnifiedCheckoutInTx(tx, reference, buyerId);
+      if (!finalized || finalized.orderIds.length !== 1 || finalized.customOrderIds.length)
+        throw new ConflictException('Expected one paid standard order from the original capture.');
+      const order = await tx.order.findUnique({ where: { id: finalized.orderIds[0] } });
+      const reservations = await tx.inventoryReservation.count({ where: {
+        checkoutSessionLineId: q.line.id, status: 'COMMITTED', quantity: q.line.quantity,
+      } });
+      if (!order || order.buyerId !== buyerId || order.currency !== q.attempt.currency ||
+          order.paymentReference !== reference || reservations !== 1 ||
+          toExactMinorUnits(order.totalAmount, order.currency) !== BigInt(q.proof.orderNetMinor))
+        throw new ConflictException('Original capture, stock, and final order totals do not match.');
+      await tx.paymentEvent.create({ data: { paymentAttemptId: q.attempt.id, type: 'BUYER_RELEASED_CAPTURE_FULFILLED',
+        source: 'buyer-recovery', correlationId: q.attempt.correlationId,
+        payload: { buyerId, quoteId, expiresAt: q.view.expiresAt, deliveryTerms: q.view.deliveryTerms,
+          providerTransactionId: q.providerTransactionId, grossMinor: q.proof.grossMinor, orderIds: finalized.orderIds } } });
+      await this.stageBuyerPaymentStatusNotice(tx, updated, 'PAID');
+      return { response: { reference, status: 'PAID', orderIds: finalized.orderIds }, finalized };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    if (out.finalized) await this.postUnifiedCheckoutFinalizationSideEffects(reference, buyerId, out.finalized)
+      .catch(error => this.logger.error(`Released checkout post-finalization side effects pending: ${this.extractErrorMessage(error)}`));
+    return out.response;
+  }
+
   async listBuyerPaymentHistory(userId: string, cursor?: string, limit?: string) {
     return listBuyerPaymentHistory(this.prisma, userId, cursor, limit);
   }
@@ -9641,9 +9851,11 @@ export class PaymentService implements OnModuleInit {
       byProductSize: Map<string, number>;
       byProductId: Map<string, number>;
     } | null,
+    db: Pick<Prisma.TransactionClient, 'cartItem'> = this.prisma,
+    exactCartItemId?: string,
   ): Promise<UnifiedCheckoutStandardLineDraft[]> {
-    const cartItems = await this.prisma.cartItem.findMany({
-      where: { userId },
+    const cartItems = await db.cartItem.findMany({
+      where: { userId, ...(exactCartItemId ? { id: exactCartItemId } : {}) },
       include: {
         product: {
           select: {
