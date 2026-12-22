@@ -1205,6 +1205,31 @@ async function main() {
       } finally { for (const [key, value] of Object.entries(savedMerchant)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
       evidence.cases.push('26 actual renewal commands read26 current agreement/scheduled-tier JOINs with zero tier reloads, create13 original-price and13 scheduled-tier invoices, retain unique periods/prices on replay after catalog price changes and perform no provider debit');
     }
+    // Buyer-funded processor fee must not reduce order/brand net receivable.
+    const buyerFeeAttemptId = randomUUID();
+    const feeParams = {paymentAttemptId:buyerFeeAttemptId,paymentReference:'synthetic-buyer-fee',currency:'NGN',feeAmount:'1586.30'};
+    const clearingBalance = async (code) => (await prisma.ledgerAccount.findUnique({where:{code_currency:{code,currency:'NGN'}}}))?.currentBalance.toFixed(2) ?? '0.00';
+    const gatewayBefore = await clearingBalance('SYSTEM:GATEWAY_RECEIVABLES');
+    const clearingBefore = await clearingBalance('SYSTEM:BUYER_PROCESSOR_FEE_CLEARING');
+    const postBuyerFee = (input) => prisma.$transaction(tx=>ledger.postBuyerFundedPaymentProviderFee(tx,input),{timeout:20000,maxWait:20000});
+    await Promise.all([postBuyerFee(feeParams),postBuyerFee(feeParams)]);
+    const feeTransactions = await prisma.ledgerTransaction.findMany({where:{referenceType:'PaymentAttempt',referenceId:buyerFeeAttemptId},include:{entries:true}});
+    assert.equal(feeTransactions.length,2);
+    assert.equal(feeTransactions.reduce((sum,row)=>sum+row.entries.length,0),4);
+    assert(feeTransactions.every(row=>row.totalAmount.toFixed(2)==='1586.30' && row.metadata?.buyerFunded===true));
+    assert.equal(await clearingBalance('SYSTEM:GATEWAY_RECEIVABLES'),gatewayBefore);
+    assert.equal(await clearingBalance('SYSTEM:BUYER_PROCESSOR_FEE_CLEARING'),clearingBefore);
+    await assert.rejects(postBuyerFee({...feeParams,feeAmount:'1586.31'}),/LEDGER_IDEMPOTENCY_CONFLICT/);
+    assert.equal(await prisma.ledgerTransaction.count({where:{referenceId:buyerFeeAttemptId}}),2);
+    const abortedFeeAttempt = randomUUID();
+    await assert.rejects(prisma.$transaction(async(tx)=>{
+      await ledger.postBuyerFundedPaymentProviderFee(tx,{...feeParams,paymentAttemptId:abortedFeeAttempt});
+      throw new Error('synthetic buyer fee rollback');
+    }),/synthetic buyer fee rollback/);
+    assert.equal(await prisma.ledgerTransaction.count({where:{referenceId:abortedFeeAttempt}}),0);
+    assert.equal(await clearingBalance('SYSTEM:GATEWAY_RECEIVABLES'),gatewayBefore);
+    assert.equal(await clearingBalance('SYSTEM:BUYER_PROCESSOR_FEE_CLEARING'),clearingBefore);
+    evidence.cases.push('buyer-funded fee clearing posts exactly two entries transactions on concurrent replay, preserves gateway net and clearing balances, rejects different fee replay and rolls back both legs');
     const { PrismaService } = require('../src/prisma/prisma.service');
     const runtimeUrl = new URL(testUrl);
     runtimeUrl.searchParams.set(
