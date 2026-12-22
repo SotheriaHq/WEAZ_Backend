@@ -158,6 +158,9 @@ jobs:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
         run: npm run test:market-intelligence
 
+      - name: Market rail fallback composition regressions
+        run: npm test -- src/market/pipeline/market-pipeline.composer.spec.ts --runInBand
+
       - name: Market signal contribution and discovery attribution regressions
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres

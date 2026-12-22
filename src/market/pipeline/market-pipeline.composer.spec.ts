@@ -454,6 +454,37 @@ describe('Market pipeline bounded composition', () => {
       sort: 'newest',
     });
   });
+  it('prefers the actual Fresh Drops destination over duplicate unscoped fallback rails', async () => {
+    const io = ports();
+    const result = await composer(io).compose([
+      spec({ key: 'hot-right-now', template: 'TREND', placement: { surface: 'HOME', order: 0 } }),
+      spec({ key: 'fresh-drops', template: 'NEW_RELEASES', placement: { surface: 'HOME', order: 1 } }),
+      spec({ key: 'popular', template: 'CATALOG_POPULAR', placement: { surface: 'HOME', order: 2 } }),
+    ], { ...context(), epoch: null });
+    const fresh = result.sections.filter((section) => section.title === 'Fresh Drops');
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0].viewAll.sectionKey).toBe('fresh-drops');
+    expect(fresh[0].metadata.fallbackUsed).toBe(false);
+  });
+
+  it('keeps only one unscoped fallback if no canonical Fresh Drops rail is configured', async () => {
+    const io = ports();
+    const result = await composer(io).compose([
+      spec({ key: 'hot-right-now', template: 'TREND', placement: { surface: 'HOME', order: 0 } }),
+      spec({ key: 'popular', template: 'CATALOG_POPULAR', placement: { surface: 'HOME', order: 1 } }),
+    ], { ...context(), epoch: null });
+    expect(result.sections.filter((section) => section.title === 'Fresh Drops')).toHaveLength(1);
+  });
+
+  it('qualifies a genuinely scoped Fresh Drops fallback without misrepresenting its source', async () => {
+    const io = ports();
+    const result = await composer(io).compose([
+      spec({ key: 'adire-trend', title: 'Adire picks', template: 'TREND', filters: { tags: ['adire'] } }),
+    ], { ...context(), epoch: null });
+    expect(result.sections[0].title).toBe('Fresh Drops · Adire picks');
+    expect(result.sections[0].scope.fixedFilterLayers).toContainEqual({ tags: ['adire'] });
+  });
+
   it('shows a public fallback to guests of a personal spec without calling a personal source', async () => {
     const io = ports();
     const result = await composer(io).compose(
