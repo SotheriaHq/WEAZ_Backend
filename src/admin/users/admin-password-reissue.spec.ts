@@ -15,7 +15,9 @@ describe('administrator password reissue', () => {
     targetProfileUid: generateUserUid(target.id, 'Musa') };
   const req = { headers: {} } as Request;
 
-  function fixture(account = target, principal = actor) {
+  type FixtureAccount = Omit<typeof target, 'role' | 'status'> & { role: Role; status: UserStatus };
+
+  function fixture(account: FixtureAccount = target, principal: FixtureAccount = actor) {
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([]),
       user: {
