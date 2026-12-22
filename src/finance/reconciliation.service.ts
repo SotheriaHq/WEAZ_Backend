@@ -534,6 +534,9 @@ export class ReconciliationService {
       if (item.status === RECONCILIATION_ITEM_STATUS.RESOLVED) {
         throw new ConflictException('Reconciliation item is already resolved');
       }
+      if (item.referenceType === 'ReleasedBuyerFeeRecoveryReview') {
+        throw new ConflictException('An approved and verified financial outcome is required before closing this review');
+      }
       this.assertOwnership(item.assignedAdminId, actorId, actorRole);
       const updated = await tx.reconciliationItem.update({
         where: { id },
@@ -557,11 +560,12 @@ export class ReconciliationService {
       Array<{
         id: string;
         status: string;
+        referenceType: string;
         assignedAdminId: string | null;
         assignedAt: Date | null;
         resolutionNote: string | null;
       }>
-    >`SELECT id, status::text AS status, "assignedAdminId", "assignedAt", "resolutionNote"
+    >`SELECT id, status::text AS status, "referenceType", "assignedAdminId", "assignedAt", "resolutionNote"
       FROM "ReconciliationItem" WHERE id = ${id}::uuid FOR UPDATE`;
     const item = rows[0];
     if (!item) throw new NotFoundException('Reconciliation item not found');

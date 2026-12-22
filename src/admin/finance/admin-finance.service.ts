@@ -38,6 +38,7 @@ import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.se
 import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.service';
 import { PaymentService } from 'src/payment/payment.service';
 import { previewSandboxProviderFeeEvidence, sandboxProviderFeePreviewAvailable } from 'src/payment/paystack-readonly-evidence-preview';
+import { fileReleasedBuyerFeeReview } from 'src/payment/released-buyer-fee-review';
 import { readCheckoutStockBalance } from 'src/payment/checkout-stock-balance-query';
 import { assertNoPaystackDisputeForReference } from 'src/finance/brand-financial-safety';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
@@ -1104,6 +1105,14 @@ export class AdminFinanceService {
       items,
       total: items.length,
     };
+  }
+
+  async fileReleasedBuyerFeeReview(reference: string, actorId: string, req: Request, dto: { expectedReference: string; expectedTransactionId: string; expectedGrossMinor: number; expectedFeeMinor: number; reason: string }) {
+    return fileReleasedBuyerFeeReview(this.prisma, reference, dto, {
+      actorId,
+      ipAddress: req.socket?.remoteAddress ?? null,
+      userAgent: req.headers['user-agent'] ?? null,
+    });
   }
 
   async previewLegacyBuyerFeeReconciliation(reference: string) {
