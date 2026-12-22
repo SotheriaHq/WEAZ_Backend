@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
 import { AdminAuditAction, Prisma } from '@prisma/client';
 import type { PrismaService } from 'src/prisma/prisma.service';
@@ -86,8 +87,8 @@ export async function fileVerifiedReleasedBuyerFeeReviewInTx(
 
   const [reserved, standardOrders, customOrders, standardRefunds, customRefunds, captureRefunds, lateRecovery, conflictingEvidence] = await Promise.all([
     tx.inventoryReservation.count({ where: { checkoutSessionId: session.id, status: { in: ['RESERVED', 'COMMITTED'] } } }),
-    tx.order.count({ where: { OR: [{ checkoutSessionId: session.id }, { paymentReference: reference }] } }),
-    tx.customOrder.count({ where: { OR: [{ checkoutSessionId: session.id }, { paymentReference: reference }] } }),
+    tx.order.count({ where: { OR: [{ unifiedCheckoutSessionId: session.id }, { paymentReference: reference }] } }),
+    tx.customOrder.count({ where: { OR: [{ unifiedCheckoutSessionId: session.id }, { paymentReference: reference }] } }),
     tx.standardOrderRefund.count({ where: { paymentAttemptId: attempt.id } }),
     tx.customOrderQueueRefund.count({ where: { paymentAttemptId: attempt.id } }),
     tx.paymentCaptureRefund.count({ where: { paymentAttemptId: attempt.id } }),
@@ -133,7 +134,7 @@ export async function fileVerifiedReleasedBuyerFeeReviewInTx(
     payload: { ...proof, reviewId: item.id, actorId: audit.actorId, paymentActionPerformed: false },
   } });
   await tx.adminAuditLog.create({ data: {
-    actorUserId: audit.actorId, action: AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RUN,
+    id: randomUUID(), actorUserId: audit.actorId, action: AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RUN,
     targetType: 'ReconciliationItem', targetId: item.id,
     previousState: { paymentAttemptStatus: attempt.status },
     newState: { ...proof, reviewStatus: item.status, reason: approval.reason.trim().slice(0, 500), paymentActionPerformed: false },
