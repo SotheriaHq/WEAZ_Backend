@@ -17,7 +17,8 @@ describe('Custom dispute refund capability', () => {
     const dto = { resolution: CustomOrderDisputeResolution.CANCEL_AND_REFUND };
     await controller.proposeDisputeResolution('case-1', req, dto);
     expect(proposeResolution).toHaveBeenCalledWith('case-1', 'admin-1', dto, { canRefund: expected });
-    const other = await controller.getQueuedDispute('case-1', { ...req, user: { id: 'other-admin', permissions: [...grants] } });
+    const otherReq = { user: { id: 'other-admin', permissions: [...grants] } } as unknown as typeof req;
+    const other = await controller.getQueuedDispute('case-1', otherReq);
     expect(other.data.viewerCapabilities.isClaimOwner).toBe(false);
   });
 });
