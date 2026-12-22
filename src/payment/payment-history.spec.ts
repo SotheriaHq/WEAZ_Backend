@@ -1,0 +1,30 @@
+import { listBuyerPaymentHistory, presentPaymentHistory } from './payment-history';
+
+const base = { id: '12345678-1234-1234-1234-123456789abc', reference: 'TH-UC-fixture-exact', provider: 'PAYSTACK',
+  subjectType: 'UNIFIED_CHECKOUT', status: 'PAID', amount: 1234.56, currency: 'NGN',
+  createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02'), orderIds: [], customOrderId: null,
+  finalizationCompensationStatus: null, lateCaptureRecovery: null, checkoutSession: { status: 'PAID', lines: [] },
+};
+describe('buyer payment history', () => {
+  it('separates capture from actual committed order readiness', () => {
+    expect(presentPaymentHistory(base as any)).toMatchObject({ state: 'CAPTURED_AWAITING_ORDER', orderCount: 0 });
+    expect(presentPaymentHistory({ ...base, finalizationCompensationStatus: 'REFUND_REVIEW' } as any).state).toBe('REVIEW');
+    expect(presentPaymentHistory({ ...base, checkoutSession: { status: 'COMPLETED', lines: [{ orderId: 'o' }] }, orderIds: ['o'] } as any)).toMatchObject({ state: 'ORDER_READY', orderCount: 1 });
+    expect(presentPaymentHistory({ ...base, status: 'FAILED', lateCaptureRecovery: { status: 'DETECTED' } } as any).state).toBe('REVIEW');
+    expect(presentPaymentHistory({ ...base, status: 'EXPIRED', lateCaptureRecovery: { status: 'REFUNDED' } } as any).state).toBe('REFUNDED');
+    expect(presentPaymentHistory({ ...base, status: 'PROCESSING' } as any).state).toBe('CHECKING');
+  });
+  it('scopes every page to buyer and projects only safe fields with exact reference', async () => {
+    const findMany = jest.fn().mockResolvedValue([{ ...base, requestSnapshot: { phone: 'private' }, responseSnapshot: { card: 'private' }, providerAccessCode: 'private' }, {...base,id:'other'}]);
+    const findFirst = jest.fn().mockResolvedValue(null);
+    const prisma = { paymentAttempt: { findMany, findFirst } } as any;
+    const page = await listBuyerPaymentHistory(prisma, 'owner', undefined, '1');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { buyerId: 'owner' }, take: 2 }));
+    expect(page).toMatchObject({ nextCursor: base.id, items: [{ reference: base.reference, amount: 1234.56 }] });
+    expect(JSON.stringify(page)).not.toMatch(/private|requestSnapshot|responseSnapshot|AccessCode/);
+    await expect(listBuyerPaymentHistory(prisma, 'other-owner', base.id)).rejects.toThrow('Payment history page unavailable');
+    expect(findFirst).toHaveBeenCalledWith({ where: { id: base.id, buyerId: 'other-owner' }, select: { id: true } });
+    expect(findMany).toHaveBeenCalledTimes(1);
+    await expect(listBuyerPaymentHistory(prisma, '')).rejects.toThrow('Payment history unavailable');
+  });
+});
