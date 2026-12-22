@@ -195,7 +195,7 @@ export class BrandVerificationService {
       this.prisma.brandVerificationAttempt.findFirst({
         where: { brandId: brand.id },
         orderBy: [{ attemptNumber: 'desc' }],
-        select: { id: true, attemptNumber: true, status: true, submittedAt: true, reviewedAt: true, cancelledAt: true, rejectionReasons: true, infoRequestedItems: true },
+        select: { id: true, attemptNumber: true, status: true, submittedAt: true, reviewedAt: true, cancelledAt: true, rejectionReasons: true, infoRequestedItems: true, ownerPhotoKey: true, idDocumentFrontKey: true, idDocumentBackKey: true, cacCertificateKey: true, authorityProofKey: true, letterOfConfirmationKey: true },
       }),
       this.prisma.brandVerificationAttempt.findMany({
         where: { brandId: brand.id },
@@ -249,7 +249,24 @@ export class BrandVerificationService {
           (attempt.rejectionReasons as RejectionReasonRecord[] | null) ?? [],
         ),
       })),
-      latestAttempt,
+      latestAttempt: latestAttempt ? {
+        id: latestAttempt.id,
+        attemptNumber: latestAttempt.attemptNumber,
+        status: latestAttempt.status,
+        submittedAt: latestAttempt.submittedAt,
+        reviewedAt: latestAttempt.reviewedAt,
+        cancelledAt: latestAttempt.cancelledAt,
+        rejectionReasons: latestAttempt.rejectionReasons,
+        infoRequestedItems: latestAttempt.infoRequestedItems,
+        submittedEvidence: [
+          latestAttempt.ownerPhotoKey ? 'OWNER_PHOTO' : null,
+          latestAttempt.idDocumentFrontKey ? 'ID_FRONT' : null,
+          latestAttempt.idDocumentBackKey ? 'ID_BACK' : null,
+          latestAttempt.cacCertificateKey ? 'CAC_CERTIFICATE' : null,
+          latestAttempt.authorityProofKey ? 'AUTHORITY_PROOF' : null,
+          latestAttempt.letterOfConfirmationKey ? 'SIGNED_LETTER' : null,
+        ].filter(Boolean),
+      } : null,
     };
   }
 
@@ -1773,7 +1790,7 @@ export class BrandVerificationService {
     ) {
       pending.push({
         code: 'paymentAccount',
-        label: 'Add and verify your payout bank account',
+        label: 'Set up and sync your payout account',
         href: '/settings?tab=billing',
       });
     }
