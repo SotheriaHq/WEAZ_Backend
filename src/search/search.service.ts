@@ -1,3 +1,4 @@
+import { UploadService } from 'src/upload/upload.service';
 import {
   eligibleProductSql,
   eligibleProductWhere,
@@ -235,6 +236,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     @Optional() searchCore?: SearchCoreService,
     @Optional()
     private readonly productIntelligence?: SearchProductIntelligence,
+    @Optional() private readonly uploadService?: UploadService,
   ) {
     this.searchCore = searchCore ?? new SearchCoreService();
   }
@@ -1464,6 +1466,54 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     return parsed;
   }
 
+  private async readPublicDesignPresentations(ids: string[]) {
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length === 0) return new Map<string, {
+      title: string | null; description: string | null; ownerId: string; brandName: string | null; imageUrl: string | null;
+    }>();
+    const rows = await this.prisma.collection.findMany({
+      where: { ...eligibleDesignWhere(), id: { in: uniqueIds } },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        ownerId: true,
+        coverMediaId: true,
+        owner: { select: { brand: { select: { name: true } } } },
+        medias: {
+          where: {
+            file: { processingStatus: 'READY', originalDeletedAt: null, s3Url: { not: '' } },
+          },
+          select: { id: true, fileUploadId: true, mediaType: true },
+          orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }],
+        },
+      },
+    });
+    const entries = rows.map(row => {
+      const image = row.medias?.find(media => media.id === row.coverMediaId) ?? row.medias?.[0];
+      return { row, cover: image?.fileUploadId ?? null, clip: /VIDEO/i.test(image?.mediaType ?? '') };
+    });
+    const approvals = entries.flatMap(({ row, cover }) => cover ? [{
+      fileId: cover,
+      source: { type: 'DESIGN' as const, id: row.id },
+    }] : []);
+    const fileIds = [...new Set(approvals.map(({ fileId }) => fileId))];
+    const originals = this.uploadService && fileIds.length
+      ? await this.uploadService.getBatchAuthorizedDisplayUrls(fileIds, approvals).catch(() => new Map<string, string>())
+      : new Map<string, string>();
+    const approved = fileIds.filter(id => originals.has(id));
+    const variants = this.uploadService && approved.length
+      ? await this.uploadService.getBatchVariantDisplayUrls(approved, 'CARD').catch(() => new Map<string, string>())
+      : new Map<string, string>();
+    return new Map(entries.map(({ row, cover, clip }) => [row.id, {
+      title: row.title,
+      description: row.description,
+      ownerId: row.ownerId,
+      brandName: row.owner?.brand?.name?.trim() || null,
+      imageUrl: cover ? variants.get(cover) ?? (clip ? null : originals.get(cover) ?? null) : null,
+    }]));
+  }
+
   private async revalidateCommerceItems(
     items: SearchItem[],
   ): Promise<SearchItem[]> {
@@ -1494,20 +1544,13 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
             select: { id: true },
           })
         : [],
-      designs.length ? this.prisma.collection.findMany({
-        where: { ...eligibleDesignWhere(), id: { in: designs } },
-        select: { id: true, title: true, description: true, ownerId: true },
-      }) : [],
+      this.readPublicDesignPresentations(designs),
     ]);
     const productMap = new Map(
       productRows
         .filter((row) => isEligibleProduct(row))
         .map((row) => [row.id, this.createProductSuggestionPayload(row)]),
     );
-    const designMap = new Map<string, SuggestionPayload>();
-    for (const row of designRows) {
-      designMap.set(row.id, this.createDesignSuggestionPayload(row));
-    }
     const brandIds = new Set(brandRows.map((row) => row.id));
     const collectionIds = new Set(collectionRows.map((row) => row.id));
     return items.flatMap((item) => {
@@ -1515,8 +1558,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       if (item.type === 'collection')
         return collectionIds.has(item.id) ? [item] : [];
       if (item.type === 'design') {
-        const design = designMap.get(item.id);
-        return design ? [{ ...item, title: design.title, description: design.description, metadata: design.metadata }] : [];
+        const design = designRows.get(item.id);
+        return design ? [{
+          ...item, title: design.title || 'Untitled design', description: design.description,
+          subtitle: design.brandName, imageUrl: design.imageUrl, metadata: { ownerId: design.ownerId },
+        }] : [];
       }
       if (item.type !== 'product') return [item];
       const current = productMap.get(item.id);
@@ -2282,8 +2328,16 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       ) ranked
     `);
 
+    const designs = await this.readPublicDesignPresentations(rows.map(row => row.id));
     return {
-      items: rows.map((row) => this.designToItem(row, query, tokens)),
+      items: rows.flatMap(row => {
+        const display = designs.get(row.id);
+        return display ? [{
+          ...this.designToItem(row, query, tokens),
+          subtitle: display.brandName,
+          imageUrl: display.imageUrl,
+        }] : [];
+      }),
       total,
     };
   }
