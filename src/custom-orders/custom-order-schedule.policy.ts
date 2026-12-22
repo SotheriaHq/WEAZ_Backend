@@ -193,7 +193,26 @@ export function resolveOrderSchedule(
   };
 }
 
-export function serializeOrderSchedule(schedule: OrderSchedule) {
+export function resolveDeliveryCountdown(
+  schedule: OrderSchedule,
+  now = new Date(),
+): Pick<OrderSchedule, 'state' | 'daysRemaining' | 'daysOverdue'> {
+  if (schedule.state === 'CLOSED' || schedule.state === 'DELIVERED' || schedule.state === 'NOT_STARTED') {
+    return { state: schedule.state, daysRemaining: null, daysOverdue: 0 };
+  }
+  if (!schedule.expectedDeliveryAt) return { state: 'NOT_STARTED', daysRemaining: null, daysOverdue: 0 };
+  const daysRemaining = daysBetween(now, schedule.expectedDeliveryAt);
+  if (now.getTime() > schedule.expectedDeliveryAt.getTime()) {
+    return { state: 'OVERDUE', daysRemaining, daysOverdue: Math.max(1, Math.abs(daysRemaining)) };
+  }
+  return {
+    state: daysRemaining <= SCHEDULE_POLICY.dueSoonDays ? 'DUE_SOON' : 'ON_TRACK',
+    daysRemaining,
+    daysOverdue: 0,
+  };
+}
+
+export function serializeOrderSchedule(schedule: OrderSchedule, now = new Date()) {
   return {
     expectedProductionAt: schedule.expectedProductionAt?.toISOString() ?? null,
     expectedDeliveryAt: schedule.expectedDeliveryAt?.toISOString() ?? null,
@@ -204,5 +223,6 @@ export function serializeOrderSchedule(schedule: OrderSchedule) {
     daysRemaining: schedule.daysRemaining,
     daysOverdue: schedule.daysOverdue,
     extensionDaysGranted: schedule.extensionDaysGranted,
+    deliveryCountdown: resolveDeliveryCountdown(schedule, now),
   };
 }
