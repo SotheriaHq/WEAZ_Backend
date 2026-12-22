@@ -1,3 +1,4 @@
+import { canDeliverFollowedBrandLaunch } from './followed-brand-launch';
 import { canDeliverMessageNotification } from 'src/messaging/message-delivery-access';
 import {
   Injectable,
@@ -1260,6 +1261,8 @@ export class NotificationsService {
         return settings.comments.enabled;
       case NotificationType.FOLLOW:
         return settings.social.follows;
+      case NotificationType.FOLLOWED_BRAND_LAUNCH:
+        return settings.collections.followedBrandLaunches;
       case NotificationType.PATCH:
         return settings.social.patches;
       case 'TAG_MENTION' as NotificationType:
@@ -2088,6 +2091,8 @@ export class NotificationsService {
     },
   ) {
     if (!(await canDeliverMessageNotification(this.prisma, recipientId, type, opts?.payload))) return null;
+    if (type === NotificationType.FOLLOWED_BRAND_LAUNCH &&
+      !(await canDeliverFollowedBrandLaunch(this.prisma, recipientId, opts?.payload))) return null;
     this.logger.debug(
       `Creating notification: type=${type}, recipient=${recipientId}, actor=${opts?.actorId}`,
     );
