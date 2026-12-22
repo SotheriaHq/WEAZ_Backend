@@ -179,7 +179,7 @@ import {
   type PaystackEvidenceVerdict,
 } from './paystack-evidence';
 import { minimalPaystackReceipt, paystackEventFamily } from './paystack-event-policy';
-import { estimatePaystackLocalCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, type ProviderCustomerFeeProof } from './paystack-customer-fee';
+import { estimatePaystackLocalCustomerFee, provePaystackCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, type ProviderCustomerFeeProof } from './paystack-customer-fee';
 import {
   PAYSTACK_SUBMIT_TIMEOUT_MS,
   PAYSTACK_VERIFY_TIMEOUT_MS,
@@ -1512,6 +1512,36 @@ export class PaymentService implements OnModuleInit {
       correlationId,
     });
     return this.prisma.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId } });
+  }
+
+  async previewLegacyBuyerFeeReconciliation(reference: string) {
+    const attempt = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
+    if (!attempt || attempt.provider !== 'PAYSTACK' || attempt.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT ||
+      attempt.status !== 'PROCESSING' || !attempt.checkoutSessionId ||
+      this.asObject(attempt.requestSnapshot).customerFeePolicy ||
+      attempt.paystackEnvironment !== 'test' ||
+      process.env.PAYSTACK_CUSTOMER_FEE_POLICY !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+      process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID !== attempt.paystackMerchantId) {
+      throw new ConflictException('This attempt is not eligible for the legacy buyer-fee review.');
+    }
+    // Authenticated read-only provider evidence. Do not apply a status, record a
+    // capture, reserve inventory, finalize the order, or issue a refund here.
+    const verification = await this.verifyPaystackAttempt(attempt);
+    const session = await this.prisma.checkoutSession.findUnique({
+      where: { id: attempt.checkoutSessionId },
+      select: { status: true, expiresAt: true, lines: { select: { orderId: true, customOrderId: true } } },
+    });
+    return {
+      reference: attempt.reference,
+      providerStatus: verification.rawStatus,
+      feeProof: verification.legacyCustomerFeeCandidate ?? null,
+      existingStatus: attempt.status,
+      sessionStatus: session?.status ?? null,
+      sessionExpiresAt: session?.expiresAt?.toISOString() ?? null,
+      alreadyFinalized: Boolean(session?.lines.some((line) => line.orderId || line.customOrderId)),
+      requiresOperatorResolution: true,
+      actionPerformed: false,
+    };
   }
 
   async getPaymentAttemptByReference(
@@ -9303,6 +9333,7 @@ export class PaymentService implements OnModuleInit {
     message: string | null;
     authorization: PaystackAuthorizationSnapshot | null;
     feesMinor: number | null;
+    legacyCustomerFeeCandidate?: ProviderCustomerFeeProof;
   }> {
     const secret = originatingPaystackSecret(attempt.paystackMerchantId, attempt.paystackEnvironment);
     const response = await fetch(
@@ -9341,6 +9372,9 @@ export class PaymentService implements OnModuleInit {
         amount = null;
       }
     }
+    const legacyCustomerFeeCandidate = evidence.outcome === 'DISCREPANCY' && evidence.reasons.length === 1 && evidence.reasons[0] === 'OVERPAID' && evidence.expectedMinor !== null
+      ? provePaystackCustomerFee({ policy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, currency: evidence.currency, expectedNetMinor: evidence.expectedMinor, evidence: payload.data })
+      : undefined;
     const authorization =
       evidence.outcome === 'CONFIRMED'
         ? this.extractPaystackAuthorizationSnapshot(payload?.data?.authorization)
@@ -9373,6 +9407,7 @@ export class PaymentService implements OnModuleInit {
       authorization,
       feesMinor:
         evidence.outcome === 'CONFIRMED' ? paystackFeesMinor(payload.data) : null,
+      legacyCustomerFeeCandidate,
     };
   }
 

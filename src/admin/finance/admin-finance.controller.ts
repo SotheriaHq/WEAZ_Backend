@@ -107,6 +107,13 @@ export class AdminFinanceController {
     return this.financeService.getPaymentAttempt(reference);
   }
 
+  @Get('payments/:reference/buyer-fee-review')
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  previewLegacyBuyerFeeReconciliation(@Param('reference') reference: string) {
+    return this.financeService.previewLegacyBuyerFeeReconciliation(reference);
+  }
+
   @Get('payments/:reference/timeline')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   getPaymentTimeline(@Param('reference') reference: string) {

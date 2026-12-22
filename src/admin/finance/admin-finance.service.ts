@@ -1114,6 +1114,11 @@ export class AdminFinanceService {
     };
   }
 
+  async previewLegacyBuyerFeeReconciliation(reference: string) {
+    if (!this.paymentService) throw new ConflictException('Payment review service unavailable');
+    return this.paymentService.previewLegacyBuyerFeeReconciliation(reference);
+  }
+
   async getPaymentAttempt(reference: string) {
     const attempt = await this.prisma.paymentAttempt.findUnique({
       where: { reference },

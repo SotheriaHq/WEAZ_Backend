@@ -96,4 +96,11 @@ describe('AdminFinanceController — Late Capture Recovery routes & authorizatio
       { note: 'Intent valid' },
     );
   });
+  it('requires finance processing permission for the read-only legacy fee preview', async () => {
+    const service = { previewLegacyBuyerFeeReconciliation: jest.fn().mockResolvedValue({ actionPerformed: false }) };
+    const controller = new AdminFinanceController(service as never);
+    expect(new Reflector().get(ADMIN_PERMISSIONS_KEY, controller.previewLegacyBuyerFeeReconciliation)).toEqual([ADMIN_PERMISSIONS.PAYOUTS_PROCESS]);
+    expect(await controller.previewLegacyBuyerFeeReconciliation('reference-1')).toEqual({actionPerformed: false});
+    expect(service.previewLegacyBuyerFeeReconciliation).toHaveBeenCalledWith('reference-1');
+  });
 });
