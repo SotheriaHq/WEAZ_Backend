@@ -207,6 +207,45 @@ describe('CustomOrdersPaymentsService', () => {
   let ledgerService: any;
   let financialDocumentsService: any;
 
+
+  describe('buyer order payment history', () => {
+    const now = new Date('2026-12-22T12:00:00Z');
+    const row = {
+      id: 'attempt', reference: 'TH-UC-test', status: 'PAID', provider: 'PAYSTACK',
+      paymentMethod: 'PAYSTACK', subjectType: 'UNIFIED_CHECKOUT', amount: decimal(97500),
+      currency: 'NGN', createdAt: now, confirmedAt: now, finalizedAt: now,
+      requestSnapshot: { customerFeePolicy: 'PAYSTACK_NG_LOCAL_AUTO_PASS_V1' },
+      responseSnapshot: { providerCustomerFeeBreakdown: { outcome: 'PROVEN', orderNetMinor: 9750000, grossMinor: 9908630, feeMinor: 158630 } },
+    };
+
+    it('finds the owned unified checkout even without a legacy intent and exposes verified checkout-wide figures', async () => {
+      prisma.customOrder.findFirst.mockResolvedValue({ id: 'co', checkoutIntentId: null, unifiedCheckoutSessionId: 'session' });
+      prisma.paymentAttempt.findMany = jest.fn().mockResolvedValue([row]);
+      const result = await service.listBuyerPaymentAttempts('buyer', 'co');
+      expect(prisma.customOrder.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'co', buyerId: 'buyer' } }));
+      expect(prisma.paymentAttempt.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { buyerId: 'buyer', OR: [{ customOrderId: 'co' }, { subjectType: 'UNIFIED_CHECKOUT', checkoutSessionId: 'session' }] },
+      }));
+      expect(result.data).toEqual([expect.objectContaining({ scope: 'CHECKOUT', amount: 97500, processingFee: 1586.3, totalCharged: 99086.3, status: 'PAID', underReview: false })]);
+    });
+
+    it('does not fetch another buyer’s attempts or publish an unproven fee', async () => {
+      prisma.customOrder.findFirst.mockResolvedValueOnce(null);
+      prisma.paymentAttempt.findMany = jest.fn();
+      await expect(service.listBuyerPaymentAttempts('other', 'co')).rejects.toThrow('Custom order not found');
+      expect(prisma.paymentAttempt.findMany).not.toHaveBeenCalled();
+      prisma.customOrder.findFirst.mockResolvedValue({ id: 'co', checkoutIntentId: 'legacy', unifiedCheckoutSessionId: null });
+      prisma.paymentAttempt.findMany.mockResolvedValue([{ ...row, status: 'PROCESSING', responseSnapshot: { recoveryAction: 'PAYMENT_UNDER_REVIEW' }, failureMessage: 'OVERPAID' }]);
+      const result = await service.listBuyerPaymentAttempts('buyer', 'co');
+      expect(prisma.paymentAttempt.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { buyerId: 'buyer', OR: [{ customOrderId: 'co' }, { checkoutIntentId: 'legacy' }, { checkoutIntentLinks: { some: { checkoutIntentId: 'legacy' } } }] },
+      }));
+      expect(result.data[0]).toMatchObject({ underReview: true, amount: 97500 });
+      expect(result.data[0]).not.toHaveProperty('processingFee');
+      expect(result.data[0]).not.toHaveProperty('failureMessage');
+    });
+  });
+
   beforeEach(async () => {
     prisma = {
       brand: {
