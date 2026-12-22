@@ -1,4 +1,4 @@
-import { listBuyerPaymentHistory, presentPaymentHistory } from './payment-history';
+import { getBuyerPaymentHistoryItem, listBuyerPaymentHistory, presentPaymentHistory } from './payment-history';
 
 const base = { id: '12345678-1234-1234-1234-123456789abc', reference: 'TH-UC-fixture-exact', provider: 'PAYSTACK',
   subjectType: 'UNIFIED_CHECKOUT', status: 'PAID', amount: 1234.56, currency: 'NGN',
@@ -16,6 +16,13 @@ describe('buyer payment history', () => {
     const review = presentPaymentHistory({ ...base, status: 'PROCESSING', responseSnapshot: { recoveryAction: 'PAYMENT_UNDER_REVIEW', providerEvidenceReview: { outcome: 'DISCREPANCY', reasons: ['OVERPAID'] }, providerVerificationCard: { secret: 'private' } } } as any);
     expect(review.state).toBe('REVIEW');
     expect(JSON.stringify(review)).not.toMatch(/OVERPAID|private|responseSnapshot/);
+  });
+  it('reads a single exact reference with the same safe owner projection', async () => {
+    const findFirst = jest.fn().mockResolvedValueOnce(base).mockResolvedValueOnce(null);
+    const prisma = { paymentAttempt: { findFirst } } as any;
+    expect(await getBuyerPaymentHistoryItem(prisma, 'owner', base.reference)).toMatchObject({ reference: base.reference });
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { buyerId: 'owner', reference: base.reference } }));
+    await expect(getBuyerPaymentHistoryItem(prisma, 'other', base.reference)).rejects.toThrow('Payment attempt not found');
   });
   it('scopes every page to buyer and projects only safe fields with exact reference', async () => {
     const findMany = jest.fn().mockResolvedValue([{ ...base, requestSnapshot: { phone: 'private' }, responseSnapshot: { card: 'private' }, providerAccessCode: 'private' }, {...base,id:'other'}]);

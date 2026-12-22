@@ -177,6 +177,14 @@ export class PaymentController {
     return this.paymentService.listBuyerPaymentHistory(userId, cursor, limit);
   }
 
+  @Get('attempts/:reference/status')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async getBuyerPaymentStatus(@Param('reference') reference: string, @Req() req: Request) {
+    const userId = (req as any).user?.id ?? (req as any).user?.sub;
+    return this.paymentService.getBuyerPaymentHistoryItem(userId, reference);
+  }
+
   @Get('attempts/:reference')
   @UseGuards(JwtAuthGuard)
   async getAttempt(@Param('reference') reference: string, @Req() req: Request) {

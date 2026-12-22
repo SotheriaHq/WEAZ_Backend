@@ -67,3 +67,12 @@ export async function listBuyerPaymentHistory(
   const page = rows.slice(0, limit);
   return { items: page.map(presentPaymentHistory), nextCursor: rows.length > limit ? page[page.length - 1].id : null };
 }
+
+export async function getBuyerPaymentHistoryItem(
+  prisma: Pick<PrismaService, 'paymentAttempt'>, buyerId: string, reference: string,
+) {
+  if (!buyerId || !reference) throw new NotFoundException('Payment attempt not found');
+  const row = await prisma.paymentAttempt.findFirst({ where: { buyerId, reference }, select: paymentHistorySelect });
+  if (!row) throw new NotFoundException('Payment attempt not found');
+  return presentPaymentHistory(row);
+}

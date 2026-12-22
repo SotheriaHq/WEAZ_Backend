@@ -73,7 +73,7 @@ import {
 } from '@prisma/client';
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { PrismaService } from 'src/prisma/prisma.service';
-import { listBuyerPaymentHistory } from './payment-history';
+import { getBuyerPaymentHistoryItem, listBuyerPaymentHistory } from './payment-history';
 import {
   BRAND_ORDER_VERIFICATION_MESSAGE,
   isBrandStoreVerified,
@@ -1501,6 +1501,10 @@ export class PaymentService implements OnModuleInit {
 
   async listBuyerPaymentHistory(userId: string, cursor?: string, limit?: string) {
     return listBuyerPaymentHistory(this.prisma, userId, cursor, limit);
+  }
+
+  async getBuyerPaymentHistoryItem(userId: string, reference: string) {
+    return getBuyerPaymentHistoryItem(this.prisma, userId, reference);
   }
 
   async getPaymentAttemptByReference(
