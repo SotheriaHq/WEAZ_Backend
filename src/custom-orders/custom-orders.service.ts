@@ -6453,7 +6453,12 @@ export class CustomOrdersService {
       retentionHoldSetAt: order.retentionHoldSetAt,
       progressEvents: order.progressEvents,
       extensionRequests: order.extensionRequests,
-      issues: order.issues,
+      issues: order.issues.map(issue => {
+        const record = issue.evidenceJson as { photoFileIds?: unknown } | null;
+        return Array.isArray(record?.photoFileIds)
+          ? { ...issue, evidenceJson: { photoCount: record.photoFileIds.length } }
+          : issue;
+      }),
       disputes: order.disputes,
       timelineEvents: order.timelineEvents,
       brandAdminNoticeAt: order.brandAdminNoticeAt ?? null,
