@@ -1147,7 +1147,6 @@ export class StoreService {
     );
 
     await withSecurityTransaction(this.prisma, async (tx) => {
-      await lockContentReviewTarget(tx, { productId });
       await tx.$queryRaw`
         SELECT 1
         FROM "Product"
