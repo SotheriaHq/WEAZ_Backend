@@ -4743,6 +4743,7 @@ model PaymentAttempt {
   lateCaptureRecovery            LateCaptureRecovery?
   captureEvidence                PaymentCaptureEvidence[]
   captureRefunds                 PaymentCaptureRefund[]
+  reviewSlaMarkers               PaymentReviewSlaMarker[]
 
   @@index([buyerId, createdAt])
   @@index([status, createdAt])
@@ -4760,6 +4761,16 @@ model PaymentAttempt {
   @@index([finalizationCompensationStatus, updatedAt])
   @@index([status, nextProbeAt])
   @@index([status, holdDeadlineAt])
+}
+
+model PaymentReviewSlaMarker {
+  paymentAttemptId String         @db.Uuid
+  paymentAttempt   PaymentAttempt @relation(fields: [paymentAttemptId], references: [id], onDelete: Cascade)
+  stage            String         @db.VarChar(24)
+  captureObservedAt DateTime
+  createdAt        DateTime       @default(now())
+
+  @@id([paymentAttemptId, stage])
 }
 
 model PaymentAttemptRetryHistory {

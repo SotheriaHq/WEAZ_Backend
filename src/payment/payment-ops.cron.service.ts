@@ -3,6 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.service';
 import { ReconciliationService } from 'src/finance/reconciliation.service';
+import { PaymentReviewSlaService } from './payment-review-sla.service';
 import { PaymentService } from './payment.service';
 import { PaymentRuntimeHealthService } from './payment-runtime-health.service';
 import { MonitoringService } from 'src/monitoring/monitoring.service';
@@ -22,6 +23,8 @@ export class PaymentOpsCronService {
     private readonly reconciliation?: ReconciliationService,
     @Optional()
     private readonly monitoring?: MonitoringService,
+    @Optional()
+    private readonly paymentReviewSla?: PaymentReviewSlaService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
@@ -84,6 +87,17 @@ export class PaymentOpsCronService {
     const service = this.reconciliation;
     await this.runStage('reconciliation-run-resume', async () => {
       const result = await service.processDueRuns();
+      return { ...result };
+    });
+  }
+
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async stagePaymentReviewSlaNotices(): Promise<void> {
+    if (!this.paymentReviewSla) return;
+    const service = this.paymentReviewSla;
+    await this.runStage('payment-review-sla', async () => {
+      const result = await service.sweep();
+      if (result.failed > 0) this.logger.warn(`Payment review SLA staging failures=${result.failed}`);
       return { ...result };
     });
   }

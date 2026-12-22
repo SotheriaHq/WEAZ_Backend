@@ -1,3 +1,4 @@
+import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { canDeliverMessageNotification } from 'src/messaging/message-delivery-access';
 import {
   Injectable,
@@ -15,6 +16,7 @@ import {
   NotificationType,
   Notification,
   PatchStatus,
+  Role,
   Prisma,
 } from '@prisma/client';
 import {
@@ -1891,6 +1893,32 @@ export class NotificationsService {
     const owners = await tx.user.findMany({ where: { id: { in: events.map(event => event.recipientId) } }, select: { id: true } });
     const ownerIds = new Set(owners.map(owner => owner.id));
     return this.stageSystemDecisionEvents(tx, events.filter(event => ownerIds.has(event.recipientId)), [NotificationType.PAYMENT_STATUS_UPDATED]);
+  }
+
+  async stageFinancePaymentReviewEscalation(tx: Prisma.TransactionClient, alert: {
+    id: string; title: string; message: string; severity: string; event: string;
+  }): Promise<number> {
+    const recipients = await tx.user.findMany({
+      where: {
+        role: { in: [Role.SuperAdmin, Role.Admin] },
+        OR: [{ role: Role.SuperAdmin }, { adminPermissionGrants: { some: { permissionCode: ADMIN_PERMISSIONS.PAYOUTS_READ } } }],
+      },
+      orderBy: [{ role: 'desc' }, { id: 'asc' }],
+      take: 25,
+      select: { id: true },
+    });
+    return this.stageSystemDecisionEvents(tx, recipients.map<NotificationEvent>(recipient => ({
+      recipientId: recipient.id, type: NotificationType.ADMIN_ACTION,
+      opts: {
+        actorId: null, suppressEmail: true, suppressPush: true,
+        target: { type: 'SYSTEM', id: alert.id },
+        payload: {
+          action: 'PAYMENT_REVIEW_SLA_ESCALATION', operationalAlertId: alert.id,
+          alertSeverity: alert.severity, alertCategory: 'PAYMENT', alertEvent: alert.event,
+          message: alert.message, targetUrl: '/admin/finance',
+        },
+      },
+    })), [NotificationType.ADMIN_ACTION]);
   }
 
   async stageDraftExpiryEvents(tx: Prisma.TransactionClient, events: NotificationEvent[]): Promise<number> {
