@@ -13,6 +13,7 @@ import {
   CollectionStatus,
   NotificationType,
   PaymentStatus,
+  Prisma,
   UserType,
 } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
@@ -28,8 +29,6 @@ import {
 } from '../admin-user-display.helper';
 
 const ADMIN_BRAND_OVERVIEW_SLICE = 25;
-
-const ADMIN_BRAND_DISPUTE_SCAN_LIMIT = 2000;
 
 const BRAND_ORDER_REMINDER_TYPES: NotificationType[] = [
   NotificationType.ORDER_FULFILLMENT_REMINDER,
@@ -261,56 +260,52 @@ export class AdminBrandsService {
         }),
       ]);
 
-    const [orderIdRows, customOrderIdRows] = await Promise.all([
-      this.prisma.order.findMany({
-        where: { brandId },
-        select: { id: true },
-        orderBy: { createdAt: 'desc' },
-        take: ADMIN_BRAND_DISPUTE_SCAN_LIMIT,
-      }),
-      this.prisma.customOrder.findMany({
-        where: { brandId },
-        select: { id: true },
-        orderBy: { createdAt: 'desc' },
-        take: ADMIN_BRAND_DISPUTE_SCAN_LIMIT,
-      }),
-    ]);
-    const orderIds = orderIdRows.map((row) => row.id);
-    const customOrderIds = customOrderIdRows.map((row) => row.id);
-
-    const disputeRows =
-      orderIds.length === 0 && customOrderIds.length === 0
-        ? []
-        : await this.prisma.dispute.findMany({
-            where: {
-              OR: [
-                ...(orderIds.length
-                  ? [{ targetType: 'ORDER', targetId: { in: orderIds } }]
-                  : []),
-                ...(customOrderIds.length
-                  ? [
-                      {
-                        targetType: 'CUSTOM_ORDER',
-                        targetId: { in: customOrderIds },
-                      },
-                    ]
-                  : []),
-              ],
-            },
-            select: {
-              id: true,
-              type: true,
-              status: true,
-              description: true,
-              targetType: true,
-              targetId: true,
-              resolution: true,
-              resolvedAt: true,
-              createdAt: true,
-            },
-            orderBy: { createdAt: 'desc' },
-            take: ADMIN_BRAND_OVERVIEW_SLICE,
-          });
+    const disputeRows = await this.prisma.$queryRaw<Array<{
+      id: string;
+      type: string;
+      status: string;
+      description: string;
+      targetType: string;
+      targetId: string;
+      resolution: string | null;
+      resolvedAt: Date | null;
+      createdAt: Date;
+      source: 'ADMIN' | 'CUSTOM_ORDER';
+      isOpen: boolean;
+      totalCount: bigint;
+      openCount: bigint;
+    }>>(Prisma.sql`
+      WITH brand_cases AS (
+        SELECT d."_id" AS id, d."type"::text AS type, d."status"::text AS status,
+          d."description", d."targetType", d."targetId", d."resolution",
+          d."resolvedAt", d."createdAt", 'ADMIN' AS source,
+          d."status"::text IN (${Prisma.join(OPEN_DISPUTE_STATUSES)}) AS "isOpen"
+        FROM "Dispute" d
+        WHERE (
+          d."targetType" = 'ORDER' AND EXISTS (
+            SELECT 1 FROM "Order" o WHERE o."_id" = d."targetId" AND o."brandId" = ${brandId}::uuid
+          )
+        ) OR (
+          d."targetType" = 'CUSTOM_ORDER' AND EXISTS (
+            SELECT 1 FROM "CustomOrder" o WHERE o."id" = d."targetId" AND o."brandId" = ${brandId}::uuid
+          )
+        )
+        UNION ALL
+        SELECT d."id", d."reasonType"::text, d."status"::text,
+          INITCAP(REPLACE(LOWER(d."reasonType"::text), '_', ' ')),
+          'CUSTOM_ORDER', d."customOrderId", d."resolution"::text,
+          d."resolvedAt", d."openedAt", 'CUSTOM_ORDER',
+          d."status"::text IN ('OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW', 'AWAITING_PARTY_CONSENT')
+        FROM "CustomOrderDispute" d
+        JOIN "CustomOrder" o ON o."id" = d."customOrderId"
+        WHERE o."brandId" = ${brandId}::uuid
+      )
+      SELECT *, COUNT(*) OVER () AS "totalCount",
+        COUNT(*) FILTER (WHERE "isOpen") OVER () AS "openCount"
+      FROM brand_cases
+      ORDER BY "isOpen" DESC, "createdAt" DESC, source ASC, id ASC
+      LIMIT ${ADMIN_BRAND_OVERVIEW_SLICE}
+    `);
 
     const toNumber = (value: unknown): number => {
       const parsed = Number(value ?? 0);
@@ -443,6 +438,10 @@ export class AdminBrandsService {
         items: transactions.slice(0, ADMIN_BRAND_OVERVIEW_SLICE),
       },
       reminders,
+      disputeCounts: {
+        total: Number(disputeRows[0]?.totalCount ?? 0),
+        open: Number(disputeRows[0]?.openCount ?? 0),
+      },
       disputes: disputeRows.map((row) => ({
         id: row.id,
         type: row.type,
@@ -453,7 +452,8 @@ export class AdminBrandsService {
         resolution: row.resolution,
         resolvedAt: row.resolvedAt,
         createdAt: row.createdAt.toISOString(),
-        isOpen: OPEN_DISPUTE_STATUSES.includes(row.status),
+        source: row.source,
+        isOpen: row.isOpen,
       })),
     };
   }
