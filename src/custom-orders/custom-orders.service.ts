@@ -2235,7 +2235,7 @@ export class CustomOrdersService {
     const suppliedIds = dto.evidenceJson?.photoFileIds;
     const ownedPhotoIds = Array.isArray(suppliedIds) && suppliedIds.length > 0 &&
       suppliedIds.length <= 3 && suppliedIds.every(id => typeof id === 'string' && isUuid(id))
-      ? [...new Set(suppliedIds as string[])] : null;
+      ? [...new Set((suppliedIds as string[]).map(id => id.toLowerCase()))].sort() : null;
     if (!ownedPhotoIds)
       throw new BadRequestException('Dispute evidence must include at least one photo uploaded by you (maximum three).');
     const disputeIntakeQuestions = this.buildDisputeIntakeQuestions(dto.issueType);
@@ -2250,6 +2250,13 @@ export class CustomOrdersService {
             (!current.buyerAcceptanceWindowEndsAt || current.buyerAcceptanceWindowEndsAt < now))) {
         throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
       }
+      const replayed = current.issues.some(issue => {
+        const saved = issue.evidenceJson as { photoFileIds?: string[]; disputeId?: string } | null;
+        return issue.openedById === userId && issue.issueType === dto.issueType &&
+          issue.description === dto.description.trim() && Boolean(saved?.disputeId) &&
+          JSON.stringify(saved?.photoFileIds) === JSON.stringify(ownedPhotoIds);
+      });
+      if (replayed) return { order: current, replayed: true };
       const files = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
         SELECT "_id" AS id FROM "FileUpload"
         WHERE "userId" = ${userId}::uuid AND "fileType" = 'MESSAGE_IMAGE'
@@ -2329,8 +2336,10 @@ export class CustomOrdersService {
         },
       });
 
-      return next;
+      return { order: next, replayed: false };
     });
+
+    if (updated.replayed) return { statusCode: 200, message: 'Custom order issue already reported', data: this.mapDetail(updated.order) };
 
     await this.queueBrandNotification(
       order.brandId,
@@ -2353,7 +2362,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Custom order issue reported',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated.order),
     };
   }
 
