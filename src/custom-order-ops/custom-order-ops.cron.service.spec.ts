@@ -6,6 +6,7 @@ import {
   NotificationType,
   PaymentSubjectType,
 } from '@prisma/client';
+import { clearActiveAdminIdsCache } from 'src/custom-orders/custom-order-admin-attention';
 import { CustomOrdersPaymentsService } from 'src/custom-orders/custom-orders-payments.service';
 import { CustomOrderRefundService } from 'src/custom-orders/custom-order-refund.service';
 import { CustomOrderSideEffectsService } from 'src/custom-orders/custom-order-side-effects.service';
@@ -25,6 +26,7 @@ describe('CustomOrderOpsCronService', () => {
   const fixedNow = new Date('2026-03-12T12:00:00.000Z');
 
   beforeEach(async () => {
+    clearActiveAdminIdsCache();
     jest.useFakeTimers().setSystemTime(fixedNow);
 
     prisma = {
@@ -114,6 +116,42 @@ describe('CustomOrderOpsCronService', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('expires an unanswered extension at the response deadline without changing the promised date', async () => {
+    const current = {
+      targetType: 'PRODUCTION', requestedExtraDays: 2, respondByAt: fixedNow,
+      buyerResponseStatus: 'OPEN', buyerId: 'buyer_1', ownerId: 'owner_1',
+      status: CustomOrderStatus.IN_PRODUCTION, anonymizedAt: null,
+    };
+    prisma.customOrderExtensionRequest = { findMany: jest.fn().mockResolvedValue([{
+      id: 'extension_1', customOrderId: 'order_1', requestedExtraDays: 2,
+      customOrder: { id: 'order_1', brandId: 'brand_1', buyerId: 'buyer_1', anonymizedAt: null },
+    }]) };
+    prisma.user.findMany.mockResolvedValue([]);
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([current]),
+      customOrderExtensionRequest: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      customOrder: { update: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      customOrderTimelineEvent: { create: jest.fn().mockResolvedValue({}) },
+    };
+    prisma.$transaction.mockImplementation(async (run: (trx: typeof tx) => Promise<void>) => run(tx));
+
+    await service.expireOpenExtensionRequests();
+
+    expect(tx.customOrderExtensionRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ buyerResponseStatus: 'EXPIRED', resolvedAt: fixedNow }),
+    }));
+    expect(tx.customOrder.update).toHaveBeenCalledWith({
+      where: { id: 'order_1' },
+      data: { adminInterventionAt: fixedNow, adminInterventionReason: 'EXTENSION_UNANSWERED', adminInterventionResolvedAt: null, adminInterventionResolvedById: null },
+    });
+    expect(tx.customOrderTimelineEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ eventType: 'EXTENSION_EXPIRED', payloadJson: expect.objectContaining({ reason: 'NO_BUYER_RESPONSE' }) }),
+    }));
+    expect(sideEffects.enqueueNotification).toHaveBeenCalledWith(expect.objectContaining({
+      recipientIds: ['buyer_1'], payload: expect.objectContaining({ response: 'EXPIRED' }),
+    }), tx);
   });
 
   it('queues acceptance SLA reminders for both buyer and brand owner', async () => {

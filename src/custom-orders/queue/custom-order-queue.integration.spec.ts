@@ -1,3 +1,4 @@
+import { AdminBrandsService } from 'src/admin/brands/admin-brands.service';
 import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -572,7 +573,7 @@ integration('paid queue PostgreSQL transaction integration', () => {
     );
   }, 30000);
 
-  it('reserves only the agreed partial amount, preserves the lane, and later refunds only the remainder', async () => {
+  it('reserves only the agreed partial amount, preserves the lane, and refunds the remainder despite a brand suspension', async () => {
     const order = await paidOrder();
     await prisma.brand.update({
       where: { id: brandId },
@@ -702,7 +703,26 @@ integration('paid queue PostgreSQL transaction integration', () => {
             },
       }),
     })) as any;
-    await (refunds as any).processOne(records[1].id);
+    const actorId = randomUUID();
+    await prisma.user.create({
+      data: { id: actorId, username: 'refund-fixture-admin-' + actorId, email: actorId + '@example.invalid', type: 'REGULAR', role: 'SuperAdmin' },
+    });
+    const beforeSanction = await prisma.brand.findUniqueOrThrow({
+      where: { id: brandId }, select: { isStoreOpen: true },
+    });
+    const adminBrands = new AdminBrandsService(prisma as any, {} as any, {} as any, {} as any);
+    expect((await prisma.customOrder.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('REFUND_IN_PROGRESS');
+    try {
+      await adminBrands.suspendBrand(brandId, 'Isolated order refund fixture', actorId, { socket: {}, headers: {} } as any);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: ownerId } })).status).toBe('SUSPENDED');
+      expect((await prisma.brand.findUniqueOrThrow({ where: { id: brandId } })).isStoreOpen).toBe(false);
+      expect((await prisma.customOrder.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('REFUND_IN_PROGRESS');
+      await (refunds as any).processOne(records[1].id);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: ownerId } })).status).toBe('SUSPENDED');
+    } finally {
+      await prisma.brand.update({ where: { id: brandId }, data: beforeSanction });
+      await prisma.user.update({ where: { id: ownerId }, data: { status: 'ACTIVE', adminSuspendedAt: null, adminSuspendedReason: null } });
+    }
     expect(
       (await prisma.customOrder.findUniqueOrThrow({ where: { id: order.id } }))
         .status,
