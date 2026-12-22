@@ -82,7 +82,7 @@ import {
   resolveOrderSchedule,
   serializeOrderSchedule,
 } from './custom-order-schedule.policy';
-import { resolveClaimDueAt } from './custom-order-dispute-resolution.policy';
+import { ACTIVE_DISPUTE_STATUSES, resolveClaimDueAt } from './custom-order-dispute-resolution.policy';
 import {
   AcceptCustomOrderDto,
   BrandRespondToCustomOrderExtensionCounterDto,
@@ -2232,50 +2232,53 @@ export class CustomOrdersService {
       return this.openDelayDispute(userId, order, dto, now);
     }
 
-    const normalizedEvidence = this.validateAndNormalizeIssueEvidence(
-      dto.evidenceJson,
-    );
-    const disputeIntakeQuestions = this.buildDisputeIntakeQuestions(
-      dto.issueType,
-    );
+    const suppliedIds = dto.evidenceJson?.photoFileIds;
+    const ownedPhotoIds = Array.isArray(suppliedIds) && suppliedIds.length > 0 &&
+      suppliedIds.length <= 3 && suppliedIds.every(id => typeof id === 'string' && isUuid(id))
+      ? [...new Set(suppliedIds as string[])] : null;
+    if (suppliedIds !== undefined && !ownedPhotoIds)
+      throw new BadRequestException('Attach between one and three photos.');
+    const legacyEvidence = !ownedPhotoIds ? this.validateAndNormalizeIssueEvidence(dto.evidenceJson) : null;
+    const disputeIntakeQuestions = this.buildDisputeIntakeQuestions(dto.issueType);
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const current = await this.lockBuyerOrderForIssue(
-        tx,
-        userId,
-        customOrderId,
-      );
+      const current = await this.lockBuyerOrderForIssue(tx, userId, customOrderId);
       if (!disputeEligibleStates.has(current.status))
         throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
       const now = new Date();
-
+      if (ownedPhotoIds) {
+        if (current.paymentStatus !== PaymentStatus.PAID ||
+            (current.status === CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION &&
+              (!current.buyerAcceptanceWindowEndsAt || current.buyerAcceptanceWindowEndsAt < now))) {
+          throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
+        }
+        const files = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+          SELECT "_id" AS id FROM "FileUpload"
+          WHERE "userId" = ${userId}::uuid AND "fileType" = 'MESSAGE_IMAGE'
+            AND "mimeType" IN ('image/jpeg', 'image/png', 'image/webp')
+            AND "processingStatus" = 'READY' AND "originalDeletedAt" IS NULL
+            AND "_id" IN (${Prisma.join(ownedPhotoIds.map(id => Prisma.sql`${id}::uuid`))})
+          ORDER BY "_id" FOR UPDATE
+        `);
+        if (files.length !== ownedPhotoIds.length)
+          throw new BadRequestException('An attached photo is unavailable. Choose your own completed upload.');
+      }
+      const openDispute = await tx.customOrderDispute.findFirst({
+        where: { customOrderId, status: { in: [...ACTIVE_DISPUTE_STATUSES] } },
+      });
+      const linked = openDispute ?? await tx.customOrderDispute.create({
+        data: {
+          customOrderId, openedById: userId, reasonType: dto.issueType,
+          buyerStatement: dto.description.trim(), claimDueAt: resolveClaimDueAt(now),
+        },
+      });
       await tx.customOrderIssue.create({
         data: {
-          customOrderId,
-          issueType: dto.issueType,
-          description: dto.description.trim(),
-          evidenceJson: normalizedEvidence as Prisma.InputJsonValue,
+          customOrderId, issueType: dto.issueType, description: dto.description.trim(),
+          evidenceJson: (ownedPhotoIds ? { photoFileIds: ownedPhotoIds, disputeId: linked.id } : legacyEvidence) as Prisma.InputJsonValue,
           openedById: userId,
         },
       });
-
-      const openDispute = await tx.customOrderDispute.findFirst({
-        where: {
-          customOrderId,
-          status: { in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'] },
-        },
-      });
-      if (!openDispute) {
-        await tx.customOrderDispute.create({
-          data: {
-            customOrderId,
-            openedById: userId,
-            reasonType: dto.issueType,
-            buyerStatement: dto.description.trim(),
-            claimDueAt: resolveClaimDueAt(new Date()),
-          },
-        });
-      }
 
       const next = await tx.customOrder.update({
         where: { id: customOrderId },

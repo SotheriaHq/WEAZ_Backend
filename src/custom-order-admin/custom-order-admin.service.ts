@@ -1,3 +1,4 @@
+import { UploadService } from 'src/upload/upload.service';
 import {
   BadRequestException,
   ConflictException,
@@ -81,7 +82,32 @@ export class CustomOrderAdminService {
     private readonly customOrdersService: CustomOrdersService,
     private readonly brandBalance: BrandBalanceService,
     @Optional() private readonly queue?: CustomOrderQueueService,
+    @Optional() private readonly evidenceUploads?: UploadService,
   ) {}
+
+  async getClaimedDisputeEvidence(disputeId: string, adminId: string) {
+    const dispute = await this.prisma.customOrderDispute.findFirst({
+      where: { id: disputeId, claimedByAdminId: adminId },
+      select: { customOrderId: true, customOrder: { select: { buyerId: true } } },
+    });
+    if (!dispute || !this.evidenceUploads) throw new NotFoundException('Dispute evidence is not available');
+    const evidence = await this.prisma.$queryRaw<{ id: string; s3Key: string }[]>(Prisma.sql`
+      SELECT DISTINCT files."_id" AS id, files."s3Key"
+      FROM "CustomOrderIssue" issue
+      JOIN "CustomOrderDispute" linked ON linked.id = ${disputeId}::uuid AND linked."claimedByAdminId" = ${adminId}::uuid
+      JOIN "FileUpload" files ON issue."evidenceJson"->'photoFileIds' ? files."_id"::text
+      WHERE issue."customOrderId" = linked."customOrderId" AND issue."customOrderId" = ${dispute.customOrderId}::uuid
+        AND issue."openedById" = ${dispute.customOrder.buyerId}::uuid
+        AND issue."evidenceJson"->>'disputeId' = ${disputeId}
+        AND files."userId" = issue."openedById" AND files."fileType" = 'MESSAGE_IMAGE'
+        AND files."processingStatus" = 'READY' AND files."originalDeletedAt" IS NULL
+      ORDER BY files."_id" LIMIT 15
+    `);
+    const photos = await Promise.all(evidence.map(async file => ({
+      id: file.id, url: await this.evidenceUploads!.getTemporarySignedDisplayUrl(file, 120),
+    })));
+    return { photos: photos.filter(photo => photo.url) };
+  }
 
   async getPendingBases() {
     const items = await this.prisma.customFabricRuleBasis.findMany({

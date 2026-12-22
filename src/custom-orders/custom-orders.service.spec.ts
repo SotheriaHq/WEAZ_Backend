@@ -751,7 +751,7 @@ describe('CustomOrdersService', () => {
   it('sets admin attention and notifies admins when a dispute/issue is opened', async () => {
     prisma.customOrder.findFirst.mockResolvedValue(
       buildOrder({
-        status: CustomOrderStatus.IN_PRODUCTION,
+        status: CustomOrderStatus.ACCEPTED,
       }),
     );
     prisma.brand.findUnique.mockResolvedValue({ ownerId: 'owner_1' });
@@ -760,12 +760,13 @@ describe('CustomOrdersService', () => {
       { id: 'admin_2' },
     ]);
 
+    const photoId = "a5360034-4417-45f9-9c3b-1ff337d91035";
     const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([]),
+      $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: photoId }]),
       customOrderIssue: { create: jest.fn() },
       customOrderDispute: {
         findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn(),
+        create: jest.fn().mockResolvedValue({ id: "dispute_1" }),
       },
       customOrder: {
         findFirst: jest.fn((args) => prisma.customOrder.findFirst(args)),
@@ -786,9 +787,13 @@ describe('CustomOrdersService', () => {
 
     await service.reportIssue('buyer_1', 'co_1', {
       issueType: CustomOrderIssueType.WRONG_ITEM,
-      description: 'Wrong item delivered.',
-      evidenceJson: { photos: ['https://example.com/p.jpg'] },
+      description: 'A photo documents the issue on this order.',
+      evidenceJson: { photoFileIds: [photoId] },
     });
+
+    expect(tx.customOrderIssue.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      evidenceJson: { photoFileIds: [photoId], disputeId: "dispute_1" },
+    }) }));
 
     await new Promise<void>((resolve, reject) => {
       const started = Date.now();
@@ -826,6 +831,22 @@ describe('CustomOrdersService', () => {
         }),
       }),
     );
+  });
+
+  it('rejects a missing or foreign photo before creating a non-delay dispute', async () => {
+    prisma.customOrder.findFirst.mockResolvedValue(buildOrder({ status: CustomOrderStatus.ACCEPTED }));
+    const create = jest.fn();
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      customOrder: { findFirst: jest.fn((args) => prisma.customOrder.findFirst(args)) },
+      customOrderDispute: { create }, customOrderIssue: { create },
+    };
+    prisma.$transaction.mockImplementation(async (callback) => callback(tx));
+    await expect(service.reportIssue('buyer_1', 'co_1', {
+      issueType: CustomOrderIssueType.OTHER, description: 'This proposed evidence belongs elsewhere.',
+      evidenceJson: { photoFileIds: ['a5360034-4417-45f9-9c3b-1ff337d91035'] },
+    })).rejects.toThrow('attached photo is unavailable');
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('rejects issue reporting when the buyer acceptance window is not open', async () => {
