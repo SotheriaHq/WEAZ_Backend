@@ -1000,6 +1000,17 @@ export class NotificationRegistry {
     });
 
     registry.register({
+      type: NotificationType.FOLLOWED_BRAND_LAUNCH,
+      schema: Joi.object({
+        kind: Joi.string().valid('PRODUCT', 'DESIGN').required(),
+        entityId: Joi.string().guid().required(),
+        targetUrl: Joi.string().required(),
+        message: Joi.string().required(),
+      }),
+      formatter: (n: any) => n.payload?.message || 'A brand you follow launched something new',
+    });
+
+    registry.register({
       type: NT_SIZE_FIT_UPDATE_REMINDER,
       schema: Joi.object({
         message: Joi.string().optional(),

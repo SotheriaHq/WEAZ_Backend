@@ -4522,50 +4522,6 @@ export class CollectionsService {
     }
 
     if (newStatus === 'PUBLISHED' && this.notifications) {
-      const patchers = await this.prisma.patchConnection.findMany({
-        where: {
-          targetId: collection.ownerId,
-          status: PatchStatus.ACCEPTED,
-          mode: PatchMode.USER_TO_BRAND,
-        },
-        select: { requesterId: true },
-      });
-      const recipientIds = patchers
-        .map((p) => p.requesterId)
-        .filter((id) => id && id !== collection.ownerId);
-
-      if (recipientIds.length > 0 && this.notificationsQueue) {
-        try {
-          await this.notificationsQueue.enqueueFanout({
-            recipientIds,
-            notificationType: NotificationType.COLLECTION_UPLOAD,
-            actorId: userId,
-            payload: {
-              collectionId: publishedCollection.id,
-              collectionTitle: publishedCollection.title,
-              targetUrl: `/collections/${publishedCollection.id}`,
-              message: `${publishedOwner?.brandFullName || publishedOwner?.username} created a new collection: ${publishedCollection.title}`,
-            },
-          });
-        } catch (e) {
-          console.warn('Failed to enqueue collection publish fanout', e);
-        }
-      } else if (recipientIds.length > 0) {
-        await this.notifications.createForRecipients(
-          recipientIds,
-          NotificationType.COLLECTION_UPLOAD,
-          {
-            actorId: userId,
-            payload: {
-              collectionId: publishedCollection.id,
-              collectionTitle: publishedCollection.title,
-              targetUrl: `/collections/${publishedCollection.id}`,
-              message: `${publishedOwner?.brandFullName || publishedOwner?.username} created a new collection: ${publishedCollection.title}`,
-            },
-          },
-        );
-      }
-
       try {
         await this.notifications.create(
           userId,
