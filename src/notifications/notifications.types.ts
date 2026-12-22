@@ -53,6 +53,7 @@ export interface NotificationSettings {
   };
   collections: {
     lifecycle: boolean;
+    followedBrandLaunches: boolean;
     access: boolean;
   };
   brand: {
@@ -119,6 +120,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   },
   collections: {
     lifecycle: true,
+    followedBrandLaunches: false,
     access: true,
   },
   brand: {

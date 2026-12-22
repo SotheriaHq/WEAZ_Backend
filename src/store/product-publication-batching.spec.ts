@@ -1,187 +1,61 @@
-import { StoreService } from './store.service';
-import {
-  productPublicationNamespace,
-  recipientNotificationId,
-} from '../queue/notification-identity';
+import { canDeliverFollowedBrandLaunch, dispatchFollowedBrandLaunches, followedBrandLaunchId } from '../notifications/followed-brand-launch';
 
-const publication = (id: string, ownerId = 'owner') => ({
-  id,
-  ownerId,
-  name: id,
-  brandName: 'Brand',
-});
-function fixture(
-  products = [publication('product')],
-  pages: any[][] = [
-    [{ id: 'patch', ownerId: 'owner', recipientId: 'shopper' }],
-  ],
-) {
-  const raw = jest.fn().mockResolvedValueOnce(products);
-  for (const page of pages) raw.mockResolvedValueOnce(page);
-  const prisma = {
-    $queryRaw: raw,
-    product: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-  };
-  const notifications = {
-    createEvents: jest
-      .fn()
-      .mockImplementation(async (events) =>
-        events.map(() => ({ status: 'fulfilled', value: null })),
-      ),
-  };
-  const service: any = new StoreService(
-    prisma as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    notifications as any,
-  );
-  jest.spyOn(service.logger, 'warn').mockImplementation(() => {});
-  return { service, prisma, notifications };
-}
+const product = 'a8308c27-4245-47aa-8956-583912b84cc1';
+const design = '1b53402b-32a0-4468-aaad-030468ad3076';
+const owner = 'b7f2c0f0-399e-4fae-8614-cf35b9d51f2d';
+const shopper = '734e613f-94c3-4e79-b820-f32d0b9568ff';
+const now = new Date('2026-12-22T09:00:00Z');
+const row = (kind: 'PRODUCT' | 'DESIGN', entityId: string, title: string | null) =>
+  ({ kind, entityId, title, ownerId: owner, brandName: title ? 'Verified Studio' : null });
 
-describe('first product publication alerts', () => {
-  it('loads one shared audience page for products of the same brand and stamps empty audiences too', async () => {
-    const { service, prisma, notifications } = fixture([
-      publication('one'),
-      publication('two'),
-      publication('empty', 'other'),
-    ]);
-    await service.handleScheduledProductPublishNotifications();
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
-    expect(notifications.createEvents).toHaveBeenCalledTimes(2);
-    expect(notifications.createEvents.mock.calls[0][0][0]).toMatchObject({
-      recipientId: 'shopper',
-      type: 'PRODUCT_UPLOAD',
-      opts: {
-        actorId: 'owner',
-        payload: {
-          productId: 'one',
-          message: 'Brand added a new product: one',
-        },
-        notificationId: recipientNotificationId(
-          productPublicationNamespace('one'),
-          'shopper',
-        ),
-      },
-    });
-    expect(prisma.product.updateMany).toHaveBeenLastCalledWith({
-      where: { id: { in: ['one', 'two', 'empty'] }, publishNotifiedAt: null },
-      data: { publishNotifiedAt: expect.any(Date) },
-    });
-  });
-
-  it('marks a queued handoff handled and permits queue-only operation', async () => {
-    const { service, prisma, notifications } = fixture();
-    const queue = { enqueueFanout: jest.fn().mockResolvedValue(undefined) };
-    service.notificationsQueue = queue;
-    service.notifications = undefined;
-    await service.handleScheduledProductPublishNotifications();
-    expect(queue.enqueueFanout).toHaveBeenCalledWith(
-      expect.objectContaining({
-        notificationNamespace: productPublicationNamespace('product'),
-        recipientIds: ['shopper'],
-      }),
-    );
-    expect(notifications.createEvents).not.toHaveBeenCalled();
-    expect(prisma.product.updateMany).toHaveBeenCalledTimes(2);
-  });
-
-  it('uses the same recipient identity for fallback and retries, leaving only failed products pending', async () => {
-    const { service, prisma, notifications } = fixture([
-      publication('failed'),
-      publication('success'),
-    ]);
-    service.notificationsQueue = {
-      enqueueFanout: jest
-        .fn()
-        .mockRejectedValue(new Error('queue unavailable')),
+describe('followed-brand publication events', () => {
+  it('sends canonical Product and Design links only to selected qualifying recipients', async () => {
+    const db = {
+      $queryRaw: jest.fn().mockResolvedValueOnce([
+        row('PRODUCT', product, 'Kaftan'),
+        row('DESIGN', design, 'Ceremony'),
+        row('DESIGN', 'ineligible', null),
+      ]).mockResolvedValue([{ id: 'patch', recipientId: shopper }]),
+      $executeRaw: jest.fn(),
     };
-    notifications.createEvents.mockResolvedValueOnce([
-      { status: 'rejected', reason: new Error('database unavailable') },
-    ]);
-    await service.handleScheduledProductPublishNotifications();
-    expect(prisma.product.updateMany).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        where: { id: { in: ['success'] }, publishNotifiedAt: null },
-      }),
-    );
-    const id =
-      notifications.createEvents.mock.calls[0][0][0].opts.notificationId;
-    prisma.$queryRaw
-      .mockResolvedValueOnce([publication('failed')])
-      .mockResolvedValueOnce([
-        { id: 'patch', ownerId: 'owner', recipientId: 'shopper' },
-      ]);
-    await service.notifyPatchersOfProduct('owner', {
-      id: 'failed',
-      name: 'ignored stale name',
-    });
-    expect(
-      notifications.createEvents.mock.calls[2][0][0].opts.notificationId,
-    ).toBe(id);
+    const createEvents = jest.fn().mockResolvedValue([{ status: 'fulfilled' }]);
+    await dispatchFollowedBrandLaunches(db, { createEvents }, now);
+    expect(createEvents.mock.calls).toHaveLength(2);
+    expect(createEvents.mock.calls.map(([events]) => events[0].opts.payload.targetUrl))
+      .toEqual([`/products/${product}`, `/designs/${design}`]);
+    for (const [events] of createEvents.mock.calls) {
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ recipientId: shopper, type: 'FOLLOWED_BRAND_LAUNCH' });
+      expect(events[0].opts.suppressEmail).toBe(true);
+    }
+    expect(db.$executeRaw).toHaveBeenCalledTimes(3);
+    const audienceSql = db.$queryRaw.mock.calls[1][0].text;
+    expect(audienceSql).toContain("pc.status = 'ACCEPTED'");
+    expect(audienceSql).toContain("pc.mode = 'USER_TO_BRAND'");
+    expect(audienceSql).toContain("'true'::jsonb");
+    expect(audienceSql).toContain('followedBrandLaunches');
   });
 
-  it('does not read audiences or send again for an already handled or ineligible product', async () => {
-    const { service, prisma, notifications } = fixture([]);
-    await service.notifyPatchersOfProduct('owner', {
-      id: 'product',
-      name: 'stale',
-    });
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(prisma.product.updateMany).not.toHaveBeenCalled();
-    expect(notifications.createEvents).not.toHaveBeenCalled();
-  });
-
-  it('does not notify under an obsolete owner identity', async () => {
-    const { service, prisma, notifications } = fixture([
-      publication('product', 'new-owner'),
-    ]);
-    await service.notifyPatchersOfProduct('old-owner', {
-      id: 'product',
-      name: 'stale',
-    });
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(notifications.createEvents).not.toHaveBeenCalled();
-  });
-
-  it('pages audiences at 500 and keeps a failed handoff pending even if later pages succeed', async () => {
-    const first = Array.from({ length: 500 }, (_, index) => ({
-      id: `patch-${index}`,
-      ownerId: 'owner',
-      recipientId: `shopper-${index}`,
-    }));
-    const { service, prisma } = fixture(
-      [publication('product')],
-      [first, [{ id: 'last', ownerId: 'owner', recipientId: 'last-shopper' }]],
-    );
-    service.notifications = undefined;
-    const queue = {
-      enqueueFanout: jest
-        .fn()
-        .mockRejectedValueOnce(new Error('queue unavailable'))
-        .mockResolvedValue(undefined),
+  it('does not finalize a failed handoff and derives stable notification identity', async () => {
+    const db = {
+      $queryRaw: jest.fn().mockResolvedValueOnce([row('DESIGN', design, 'Ceremony')])
+        .mockResolvedValue([{ id: 'patch', recipientId: shopper }]),
+      $executeRaw: jest.fn(),
     };
-    service.notificationsQueue = queue;
-    await service.handleScheduledProductPublishNotifications();
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
-    expect(
-      queue.enqueueFanout.mock.calls.map((call) => call[0].recipientIds.length),
-    ).toEqual([500, 1]);
-    expect(prisma.product.updateMany).toHaveBeenCalledTimes(1); // activation only
+    const createEvents = jest.fn().mockResolvedValue([{ status: 'rejected', reason: new Error('retry') }]);
+    await dispatchFollowedBrandLaunches(db, { createEvents }, now);
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+    expect(createEvents.mock.calls[0][0][0].opts.notificationId).toBe(followedBrandLaunchId('DESIGN', design, shopper));
+    expect(followedBrandLaunchId('DESIGN', design, shopper)).not.toBe(followedBrandLaunchId('PRODUCT', design, shopper));
   });
 
-  it('never marks a partial audience scan complete after a database error', async () => {
-    const first = Array.from({ length: 500 }, (_, index) => ({
-      id: `patch-${index}`,
-      ownerId: 'owner',
-      recipientId: `shopper-${index}`,
-    }));
-    const { service, prisma } = fixture([publication('product')], [first]);
-    prisma.$queryRaw.mockRejectedValueOnce(new Error('scan failed'));
-    await expect(
-      service.handleScheduledProductPublishNotifications(),
-    ).rejects.toThrow('scan failed');
-    expect(prisma.product.updateMany).toHaveBeenCalledTimes(1);
+  it.each([false, true])('uses live preference/visibility/patch authority at delivery (%s)', async (allowed) => {
+    const db = { $queryRaw: jest.fn().mockResolvedValue([{ allowed }]), $executeRaw: jest.fn() };
+    await expect(canDeliverFollowedBrandLaunch(db, shopper, { kind: 'DESIGN', entityId: design })).resolves.toBe(allowed);
+    const query = db.$queryRaw.mock.calls[0][0].text;
+    expect(query).toContain('followerLaunchNotificationsEnabled');
+    expect(query).toContain('followedBrandLaunches');
+    expect(query).toContain("c.visibility = 'PUBLIC'");
+    expect(query).toContain("pc.status = 'ACCEPTED'");
   });
 });

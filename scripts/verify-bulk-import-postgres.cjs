@@ -629,9 +629,12 @@ async function main() {
     assert.equal(evidence.recoveredReviewPolicySelectsFor26, 2, 'Recovered review notices share one policy read per 25-row import page');
     evidence.bulkPublicationMetadataReadsFor26 = queries.filter(query => /COALESCE\(NULLIF\(b.name/.test(query)).length;
     evidence.bulkPublicationAudienceReadsFor26 = queries.filter(query => /FROM "PatchConnection" pc/.test(query)).length;
-    assert.equal(evidence.bulkPublicationMetadataReadsFor26, 2);
-    assert(evidence.bulkPublicationAudienceReadsFor26 <= 2, 'At most one audience read per page; publication handoffs committed before the interrupted review flush are reused');
-    assert.equal(await prisma.product.count({ where: { id: { in: savedRows.map(row => row.createdProductId) }, publishNotifiedAt: { not: null } } }), 26);
+    assert.equal(evidence.bulkPublicationMetadataReadsFor26, 0, 'The legacy follower fanout does not run during bulk retry');
+    assert.equal(evidence.bulkPublicationAudienceReadsFor26, 0, 'An unconfigured brand does not read or notify a follower audience');
+    assert.equal(await prisma.brandLaunchPublication.count({ where: {
+      kind: 'PRODUCT', entityId: { in: savedRows.map(row => row.createdProductId) }, handledAt: { not: null },
+    } }), 26);
+    assert.equal(await prisma.notification.count({ where: { type: 'FOLLOWED_BRAND_LAUNCH' } }), 0);
     const reviewNotices = await prisma.notification.findMany({ where: { type: 'CONTENT_SUBMITTED_FOR_REVIEW' } });
     assert.equal(reviewNotices.length, 26);
     assert.equal(await prisma.notificationChannelOutbox.count({ where: { notification: { type: 'CONTENT_SUBMITTED_FOR_REVIEW' } } }), 26);

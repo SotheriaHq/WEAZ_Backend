@@ -1,3 +1,4 @@
+import { canDeliverFollowedBrandLaunch } from './followed-brand-launch';
 import { canDeliverMessageNotification } from 'src/messaging/message-delivery-access';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -371,6 +372,10 @@ export class PushNotificationsService {
       subTargetId: payload?.subTargetId ?? payload?.commentId ?? null,
       ...this.extractRoutingFields(args.notification, payload),
       ...messageRoutingData,
+      ...(String(args.notification.type) === 'FOLLOWED_BRAND_LAUNCH' ? {
+        kind: payload?.kind,
+        entityId: payload?.entityId,
+      } : {}),
     };
     return {
       title: presentation.title,
@@ -750,6 +755,12 @@ export class PushNotificationsService {
       const deliveryData = this.toRecord(row.dataJson) ?? {};
       if (!(await canDeliverMessageNotification(this.prisma, row.recipientId, String(deliveryData.type ?? ''), deliveryData))) {
         await this.markOutboxSent(row, now, 'thread-access-revoked');
+        return 'SKIPPED';
+      }
+
+      if (deliveryData.type === 'FOLLOWED_BRAND_LAUNCH' &&
+          !(await canDeliverFollowedBrandLaunch(this.prisma, row.recipientId, deliveryData))) {
+        await this.markOutboxSent(row, now, 'publication-preference-or-access-revoked');
         return 'SKIPPED';
       }
 
