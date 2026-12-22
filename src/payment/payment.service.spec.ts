@@ -5017,6 +5017,59 @@ describe('released original capture shopper decision', () => {
     expect(t.tx.operationalAlert.upsert).toHaveBeenCalledTimes(1);
   });
 
+  it('quotes the actual system-expired line and rejects order cancellation, unavailable stock and price drift', async () => {
+    const t = make();
+    const env = process.env;
+    process.env = { ...env, PAYSTACK_DEPLOYMENT: 'sit', PAYSTACK_MERCHANT_ID: 'fixture',
+      PAYSTACK_SECRET_KEY: 'sk_test_' + 'a'.repeat(40), PAYSTACK_SANDBOX_ACTOR_IDS: buyerId,
+      PAYSTACK_CUSTOMER_FEE_MERCHANT_ID: 'fixture' };
+    const now = new Date('2026-12-22T12:00:00Z');
+    const expiredBefore = new Date('2026-12-22T11:00:00Z');
+    const expectedAttempt = { ...t.ctx.attempt, subjectType: 'UNIFIED_CHECKOUT',
+      checkoutSessionId: 'session', amount: 97500, holdReleasedAt: expiredBefore, requestSnapshot: {},
+      responseSnapshot: { holdDeadlineReachedAt: expiredBefore.toISOString(), providerEvidenceReview: { outcome: 'DISCREPANCY', reasons: ['OVERPAID'] } },
+    };
+    const expectedSession = { id: 'session', buyerId, status: 'EXPIRED', failureReason: 'ATTEMPT_EXPIRED',
+      expiresAt: expiredBefore, currency: 'NGN', grandTotal: 97500, shippingCost: 2500, discountAmount: 0,
+      shippingAddressJson: { state: 'Lagos' },
+    };
+    const inventoryLine = { id: 'line', lineType: 'STANDARD_ITEM', status: 'CANCELLED', selectedSize: 'Medium', selectedColor: null,
+      itemSnapshotJson: { name: 'Fixture', sizingMode: 'ALPHA' }, productId: 'product', brandId: 'brand',
+      quantity: 1, unitPrice: 95000, cartItemId: 'cart',
+    };
+    let current = { brandId: 'brand', productId: 'product', productName: 'Fixture', sizingMode: 'ALPHA', currency: 'NGN',
+      unitPrice: 95000, selectedSize: 'Medium', selectedColor: null, quantity: 1,
+      reserveInventory: true, requiredMeasurementKeys: [], variantId: 'variant' };
+    const query = jest.fn();
+    const zero = { count: jest.fn().mockResolvedValue(0) };
+    const db = { $queryRaw: query, order: zero, customOrder: zero, standardOrderRefund: zero, customOrderQueueRefund: zero,
+      paymentCaptureRefund: zero, paymentAttempt: zero, paymentCaptureEvidence: zero,
+      lateCaptureRecovery: { findUnique: jest.fn().mockResolvedValue(null) },
+      checkoutSessionLine: { findMany: jest.fn().mockResolvedValue([inventoryLine]) },
+      inventoryReservation: { ...zero, findMany: jest.fn().mockResolvedValue([{ reservedSize: 'Medium', reservedColor: null, quantity: 1, productVariantId: 'variant' }]) },
+      product: { findMany: jest.fn().mockResolvedValue([{ id: 'product', deletedAt: null, archivedAt: null, isActive: true, publishAt: null, standardCheckoutEnabled: true }]) },
+      user: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE' }) },
+      brand: { findUnique: jest.fn().mockResolvedValue({ isStoreOpen: true, verificationStatus: 'APPROVED', owner: { status: 'ACTIVE' } }) },
+    };
+    const verification = { rawStatus: 'success', transactionId: '98765', legacyCustomerFeeCandidate: { outcome: 'PROVEN', ...t.ctx.proof } };
+    t.privateService.releasedCaptureQuoteInTx.mockRestore();
+    jest.spyOn(t.privateService, 'loadUnifiedStandardLineDrafts').mockImplementation(async () => current ? [current] : []);
+    const quote = (session = expectedSession) => {
+      query.mockReset().mockResolvedValueOnce([expectedAttempt]).mockResolvedValueOnce([session]).mockResolvedValue([]);
+      return t.privateService.releasedCaptureQuoteInTx(db, reference, buyerId, verification, now);
+    };
+    try {
+      const offered = await quote();
+      expect(offered.view).toMatchObject({ canFulfill: true, grossMinor: 9908630, netMinor: 9750000, feeMinor: 158630 });
+      expect((await quote()).view.quoteId).toBe(offered.view.quoteId);
+      await expect(quote({ ...expectedSession, failureReason: 'ATTEMPT_CANCELLED' })).rejects.toThrow('Original order terms');
+      current = { ...current, unitPrice: 96000 };
+      expect((await quote()).view.canFulfill).toBe(false);
+      current = null as any;
+      expect((await quote()).view.canFulfill).toBe(false);
+    } finally { process.env = env; }
+  });
+
   it('refuses duplicate provider capture evidence and missing final reservation proof', async () => {
     const t = make();
     t.tx.paymentCaptureEvidence.createMany.mockResolvedValueOnce({ count: 0 });
