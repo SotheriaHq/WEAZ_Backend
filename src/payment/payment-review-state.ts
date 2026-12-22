@@ -1,3 +1,4 @@
+import { BUYER_PAYMENT_REVIEW_MESSAGE } from './payment-status-notice';
 type Snapshot = Record<string, unknown>;
 function asObject(value: unknown): Snapshot {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Snapshot : {};
@@ -8,7 +9,7 @@ function asId(value: unknown): string | null {
 function asReasons(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((reason): reason is string => typeof reason === 'string') : [];
 }
-const REVIEW_MESSAGE = 'We are confirming this payment with the provider. Do not pay again; we will update this order once the review is complete.';
+const REVIEW_MESSAGE = BUYER_PAYMENT_REVIEW_MESSAGE;
 
 export function isPaymentReviewActive(snapshot: Snapshot): boolean {
   return snapshot.recoveryAction === 'PAYMENT_UNDER_REVIEW' || typeof asObject(snapshot.providerEvidenceReview).outcome === 'string';

@@ -3,12 +3,14 @@ import type { NotificationEvent } from '../notifications/notification-batch-quer
 
 export type BuyerPaymentNoticeState = 'PAID' | 'FAILED' | 'CANCELLED' | 'EXPIRED' | 'REVIEW';
 
+export const BUYER_PAYMENT_REVIEW_MESSAGE = 'We’re confirming your payment. You don’t need to do anything right now. We’ll notify you when the status changes. Please don’t pay again.';
+
 export const BUYER_PAYMENT_NOTICE_MESSAGES: Record<BuyerPaymentNoticeState, string> = {
   PAID: 'Your payment has been confirmed. Open payment status for order readiness; do not pay again.',
   FAILED: 'Your payment attempt was unsuccessful. Check its status before paying again.',
   CANCELLED: 'Your payment attempt was cancelled. Check its status before paying again.',
   EXPIRED: 'Your payment attempt expired. Check its status before paying again.',
-  REVIEW: 'Your payment is under review. Do not pay again. Open payment status for updates.',
+  REVIEW: BUYER_PAYMENT_REVIEW_MESSAGE,
 };
 
 export function buyerPaymentStatusNotice(

@@ -1,6 +1,13 @@
 import { PaymentService } from './payment.service';
-import { buyerPaymentStatusNotice, shouldStageBuyerReviewNotice } from './payment-status-notice';
+import { buyerPaymentStatusNotice, shouldStageBuyerReviewNotice, BUYER_PAYMENT_NOTICE_MESSAGES, BUYER_PAYMENT_REVIEW_MESSAGE } from './payment-status-notice';
 describe('payment notice recovery', () => {
+  it('uses neutral no-action shopper guidance, not admin discrepancy details',()=>{
+    expect(BUYER_PAYMENT_NOTICE_MESSAGES.REVIEW).toBe(BUYER_PAYMENT_REVIEW_MESSAGE);
+    expect(BUYER_PAYMENT_REVIEW_MESSAGE).toContain('You don’t need to do anything right now');
+    expect(BUYER_PAYMENT_REVIEW_MESSAGE).toContain('We’ll notify you when the status changes');
+    expect(BUYER_PAYMENT_REVIEW_MESSAGE).toContain('Please don’t pay again');
+    expect(BUYER_PAYMENT_REVIEW_MESSAGE).not.toMatch(/discrepancy|provider|mismatch|overpaid/i);
+  });
   it('uses exact owner and reference, no sensitive provider evidence or payment action', () => {
     const attempt = { id: 'attempt-id', buyerId: 'buyer-owner', reference: 'TH-UC-fixture-exact', provider: 'PAYSTACK', providerAccessCode: 'private', card: 'private' };
     for (const state of ['PAID', 'FAILED', 'CANCELLED', 'EXPIRED', 'REVIEW'] as const) {

@@ -74,7 +74,7 @@ import {
 } from '@prisma/client';
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { PrismaService } from 'src/prisma/prisma.service';
-import { buyerPaymentStatusNotice, shouldStageBuyerReviewNotice, type BuyerPaymentNoticeState } from './payment-status-notice';
+import { buyerPaymentStatusNotice, shouldStageBuyerReviewNotice, BUYER_PAYMENT_REVIEW_MESSAGE, type BuyerPaymentNoticeState } from './payment-status-notice';
 import { getBuyerPaymentHistoryItem, listBuyerPaymentHistory } from './payment-history';
 import { mergePaymentReviewSnapshot, mergeProviderReviewEvidence } from './payment-review-state';
 import {
@@ -3649,7 +3649,7 @@ export class PaymentService implements OnModuleInit {
               ? 'WAIT_FOR_PROVIDER_CONFIRMATION'
               : null,
           recoveryMessage: underReview
-            ? 'We are confirming this payment with the provider. Do not pay again; we will update this order once the review is complete.'
+            ? BUYER_PAYMENT_REVIEW_MESSAGE
             : awaitingProviderConfirmation
               ? 'Payment is still awaiting provider callback or settlement confirmation.'
               : null,
@@ -4954,7 +4954,7 @@ export class PaymentService implements OnModuleInit {
               : {
                   recoveryAction: 'PAYMENT_UNDER_REVIEW',
                   recoveryMessage:
-                    'We are confirming this payment with the provider. Do not pay again; we will update this order once the review is complete.',
+                    BUYER_PAYMENT_REVIEW_MESSAGE,
                 }),
           } as Prisma.InputJsonValue,
         },
