@@ -31,6 +31,19 @@ describe('buyer payment history', () => {
     expect(presentPaymentHistory({ ...base, status: 'PROCESSING', responseSnapshot: { providerEvidenceReview: { outcome: 'INCOMPLETE' } } } as any).state).toBe('REVIEW');
     expect(JSON.stringify(review)).not.toMatch(/OVERPAID|private|responseSnapshot/);
   });
+  it('shows only proven checkout-wide fee and confirmed gross, without changing net or review state', () => {
+    const proof = {
+      ...base, amount: 97500,
+      requestSnapshot: {customerFeePolicy:'PAYSTACK_NG_LOCAL_AUTO_PASS_V1', unsafe:'private'},
+      responseSnapshot: {providerCustomerFeeBreakdown:{outcome:'PROVEN',orderNetMinor:9750000,grossMinor:9908630,feeMinor:158630}},
+      checkoutSession:{status:'COMPLETED',lines:[{customOrderId:'co'}]},
+    };
+    const result = presentPaymentHistory(proof as any);
+    expect(result).toMatchObject({state:'ORDER_READY', amount:97500, processingFee:1586.30,totalCharged:99086.30,orderCount:1});
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(presentPaymentHistory({...proof,status:'PROCESSING'} as any)).not.toHaveProperty('processingFee');
+    expect(presentPaymentHistory({...proof,responseSnapshot:{}} as any)).not.toHaveProperty('totalCharged');
+  });
   it('reads a single exact reference with the same safe owner projection', async () => {
     const findFirst = jest.fn().mockResolvedValueOnce(base).mockResolvedValueOnce(null);
     const prisma = { paymentAttempt: { findFirst } } as any;
