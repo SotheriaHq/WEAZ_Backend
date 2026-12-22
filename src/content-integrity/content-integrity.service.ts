@@ -12,6 +12,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -40,6 +41,7 @@ import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import type { NotificationEvent } from 'src/notifications/notification-batch-query';
 import { MonitoringService } from 'src/monitoring/monitoring.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
+import { dispatchFollowedBrandLaunches } from 'src/notifications/followed-brand-launch';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { LegalAcceptancePayload, LegalService } from 'src/legal/legal.service';
 import { UploadService } from 'src/upload/upload.service';
@@ -2476,6 +2478,20 @@ export class ContentIntegrityService {
       { timeout: 15000 },
     );
 
+    if (args.action === 'approve' && this.notifications) {
+      const target = submission.productId
+        ? { kind: 'PRODUCT' as const, entityId: submission.productId }
+        : submission.designId
+          ? { kind: 'DESIGN' as const, entityId: submission.designId }
+          : null;
+      if (target) {
+        try {
+          await dispatchFollowedBrandLaunches(this.prisma, this.notifications, new Date(), target);
+        } catch (error) {
+          Logger.warn('Approved launch handoff deferred to scheduled retry', error, ContentIntegrityService.name);
+        }
+      }
+    }
     return this.getSubmission(submission.id);
   }
 

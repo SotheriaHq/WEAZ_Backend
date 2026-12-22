@@ -51,13 +51,14 @@ export async function canDeliverFollowedBrandLaunch(db: Db, recipientId: string,
   return rows[0]?.allowed === true;
 }
 
-export async function dispatchFollowedBrandLaunches(db: Db, notify: Pick<NotificationsService, 'createEvents'>, now = new Date()) {
+export async function dispatchFollowedBrandLaunches(db: Db, notify: Pick<NotificationsService, 'createEvents'>, now = new Date(), target?: { kind: Kind; entityId: string }) {
   const launches = await db.$queryRaw<Launch[]>(Prisma.sql`
     SELECT lp.kind, lp."entityId", lp."ownerId", listed.title, listed."brandName"
     FROM "BrandLaunchPublication" lp
     LEFT JOIN (${publicLaunches(now)}) listed ON listed.kind = lp.kind
       AND listed."entityId" = lp."entityId" AND listed."ownerId" = lp."ownerId"
     WHERE lp."handledAt" IS NULL
+    ${target ? Prisma.sql`AND lp.kind = ${target.kind} AND lp."entityId" = ${target.entityId}::uuid` : Prisma.empty}
     ORDER BY lp."createdAt", lp.kind, lp."entityId" LIMIT 50
   `);
   for (const launch of launches) {

@@ -76,6 +76,10 @@ async function main() {
       }
       return results;
     } };
+    await dispatchFollowedBrandLaunches(adapter, notifications, new Date(), { kind: 'DESIGN', entityId: underReview });
+    assert.equal(sent.length, 0);
+    await dispatchFollowedBrandLaunches(adapter, notifications, new Date(), { kind: 'DESIGN', entityId: design });
+    assert.deepEqual(sent.map(e => e.opts.payload.targetUrl), [`/designs/${design}`]);
     await dispatchFollowedBrandLaunches(adapter, notifications);
     await dispatchFollowedBrandLaunches(adapter, notifications);
     assert.deepEqual(sent.map(e => e.recipientId), [accepted, accepted]);
