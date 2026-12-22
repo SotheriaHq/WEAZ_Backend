@@ -15,6 +15,8 @@ import { Request } from 'express';
 import { randomUUID } from 'node:crypto';
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { lockPaymentAttempt } from 'src/payment/payment-attempt-query';
+import { buyerPaymentStatusNotice } from 'src/payment/payment-status-notice';
+import { NotificationsService } from 'src/notifications/notifications.service';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { assertSharedCaptureRefundCeiling } from './capture-refund-ceiling';
 import { LedgerService } from './ledger.service';
@@ -146,6 +148,8 @@ export class LateCaptureRecoveryService {
     private readonly ledgerService: LedgerService,
     @Optional()
     private readonly provider: RefundProviderClient = new RefundProviderClient(),
+    @Optional()
+    private readonly notifications?: NotificationsService,
   ) {}
 
   private asObject(value: unknown): Record<string, any> {
@@ -886,6 +890,11 @@ export class LateCaptureRecoveryService {
             } as Prisma.InputJsonValue,
           },
         });
+
+        if (recovery.status !== LateCaptureRecoveryStatus.REFUNDED) {
+          const notice = buyerPaymentStatusNotice(attempt, 'REFUNDED');
+          if (notice) await this.notifications?.stagePaymentStatusEvents?.(tx, [notice]);
+        }
 
         await tx.paymentEvent.create({
           data: {

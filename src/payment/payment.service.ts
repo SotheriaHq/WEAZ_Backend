@@ -12725,6 +12725,10 @@ export class PaymentService implements OnModuleInit {
           },
         });
 
+        if (recovery.status !== LateCaptureRecoveryStatus.RECONCILED_PAID) {
+          await this.stageBuyerPaymentStatusNotice(tx, updatedAttempt, 'RECONCILED_PAID');
+        }
+
         await tx.paymentEvent.create({
           data: {
             paymentAttemptId: attempt.id,
