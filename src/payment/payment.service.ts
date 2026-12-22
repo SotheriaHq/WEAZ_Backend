@@ -1591,8 +1591,11 @@ export class PaymentService implements OnModuleInit {
       }
       const previousSnapshot = this.asObject(attempt.responseSnapshot);
       const review = this.asObject(previousSnapshot.providerEvidenceReview);
+      const recordedReviewTransactionId = String(review.transactionId ?? previousSnapshot.providerVerificationTransactionId ?? '').trim();
       if (review.outcome !== 'DISCREPANCY' || !Array.isArray(review.reasons) ||
-        review.reasons.length !== 1 || review.reasons[0] !== 'OVERPAID') {
+        review.reasons.length !== 1 || review.reasons[0] !== 'OVERPAID' ||
+        review.requiresManualResolution === true ||
+        (recordedReviewTransactionId && recordedReviewTransactionId !== verification.transactionId)) {
         throw new ConflictException('This is not an isolated buyer-fee discrepancy.');
       }
       const session = await lockCheckoutSession(tx, attempt.checkoutSessionId);

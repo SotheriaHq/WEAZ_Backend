@@ -49,9 +49,9 @@ describe('Read-only legacy buyer processing fee review', () => {
     await expect(service.reconcileLegacyBuyerFee('reference-1','operator-1',{...approval,reason:''})).rejects.toThrow('reference-bound');
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
-  function buildReconciliation({expired=false,duplicate=false} = {}) {
+  function buildReconciliation({expired=false,duplicate=false,manualReview=false,reviewTransactionId='provider-1'} = {}) {
     const proof={outcome:'PROVEN',orderNetMinor:9750000,grossMinor:9908630,feeMinor:158630};
-    const candidate={id:'attempt-1',reference:'reference-1',buyerId:'buyer-1',provider:'PAYSTACK',subjectType:'UNIFIED_CHECKOUT',status:'PROCESSING',checkoutSessionId:'checkout-1',requestSnapshot:{},responseSnapshot:{providerEvidenceReview:{outcome:'DISCREPANCY',reasons:['OVERPAID']}},paystackEnvironment:'test',paystackMerchantId:'merchant-1',currency:'NGN',amount:97500};
+    const candidate={id:'attempt-1',reference:'reference-1',buyerId:'buyer-1',provider:'PAYSTACK',subjectType:'UNIFIED_CHECKOUT',status:'PROCESSING',checkoutSessionId:'checkout-1',requestSnapshot:{},responseSnapshot:{providerEvidenceReview:{outcome:'DISCREPANCY',reasons:['OVERPAID'],requiresManualResolution:manualReview,transactionId:reviewTransactionId}},paystackEnvironment:'test',paystackMerchantId:'merchant-1',currency:'NGN',amount:97500};
     const session={id:'checkout-1',buyerId:'buyer-1',status:'PAYMENT_PROCESSING',expiresAt:new Date(Date.now()+(expired?-1000:60000)),grandTotal:97500,currency:'NGN',lines:[{id:'line-1',lineType:'STANDARD_ITEM',status:'PENDING',quantity:1,orderId:null,customOrderId:null}]};
     (lockPaymentAttempt as jest.Mock).mockResolvedValue(candidate);
     (lockCheckoutSession as jest.Mock).mockResolvedValue(session);
@@ -74,7 +74,7 @@ describe('Read-only legacy buyer processing fee review', () => {
     expect(tx.paymentEvent.create).toHaveBeenCalledTimes(1);
   });
   it('refuses expired original sessions and duplicate provider capture without a ledger post or state update',async()=>{
-    for(const options of [{expired:true},{duplicate:true}]){
+    for(const options of [{expired:true},{duplicate:true},{manualReview:true},{reviewTransactionId:'different-provider-id'}]){
       const {service,tx,ledgerService,approval}=buildReconciliation(options);
       await expect(service.reconcileLegacyBuyerFee('reference-1','operator-1',approval)).rejects.toThrow();
       expect(ledgerService.postBuyerFundedPaymentProviderFee).not.toHaveBeenCalled();
