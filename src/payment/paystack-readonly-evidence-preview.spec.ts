@@ -1,11 +1,18 @@
-import { previewSandboxProviderFeeEvidence } from './paystack-readonly-evidence-preview';
+import { previewSandboxProviderFeeEvidence, sandboxProviderFeePreviewAvailable } from './paystack-readonly-evidence-preview';
 
 describe('SIT-only read-only provider fee evidence preview',()=>{
  const reference='TH-UC-example-123';
  const env={PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_MERCHANT_ID:'fixture',PAYSTACK_SECRET_KEY:'sk_test_'+'f'.repeat(40),PAYSTACK_SANDBOX_ACTOR_IDS:'buyer-fixture'};
- const attempt={reference,subjectType:'UNIFIED_CHECKOUT',buyerId:'buyer-fixture',provider:'PAYSTACK',paystackEnvironment:'test',paystackMerchantId:'fixture',currency:'NGN',amount:97500,status:'PROCESSING',requestSnapshot:{},responseSnapshot:{providerEvidenceReview:{outcome:'DISCREPANCY',reasons:['OVERPAID']}},checkoutSession:{status:'PAYMENT_PROCESSING',expiresAt:new Date('2030-01-01')}};
+ const attempt={reference,subjectType:'UNIFIED_CHECKOUT',buyerId:'buyer-fixture',provider:'PAYSTACK',paystackEnvironment:'test',paystackMerchantId:'fixture',currency:'NGN',amount:97500,status:'PROCESSING',requestSnapshot:{},responseSnapshot:{providerEvidenceReview:{outcome:'DISCREPANCY',reasons:['OVERPAID']}},checkoutSessionId:'checkout-1',checkoutSession:{status:'PAYMENT_PROCESSING',expiresAt:new Date('2030-01-01')}};
  const data={reference,domain:'test',currency:'NGN',status:'success',id:12345,amount:9908630,requested_amount:9750000,fees:158630,channel:'card',customer:{email:'not-for-output@example.invalid'},authorization:{authorization_code:'secret-not-for-output'}};
  const build=(row:unknown=attempt,payload:unknown={status:true,data})=>({db:{paymentAttempt:{findUnique:jest.fn().mockResolvedValue(row)}} as any,fetcher:jest.fn().mockResolvedValue({ok:true,json:async()=>payload})});
+ it('only advertises the Admin detail button for an authorized existing sandbox overpayment',()=>{
+   expect(sandboxProviderFeePreviewAvailable(attempt,env)).toBe(true);
+   expect(sandboxProviderFeePreviewAvailable({...attempt,paystackEnvironment:'live'},env)).toBe(false);
+   expect(sandboxProviderFeePreviewAvailable(attempt,{...env,PAYSTACK_DEPLOYMENT:'production'})).toBe(false);
+   expect(sandboxProviderFeePreviewAvailable({...attempt,buyerId:'other'},env)).toBe(false);
+   expect(sandboxProviderFeePreviewAvailable({...attempt,checkoutSessionId:null},env)).toBe(false);
+ });
  it('reports exact provider fields as evidence only, without disclosing sensitive raw fields or performing writes',async()=>{
    const {db,fetcher}=build();
    const result=await previewSandboxProviderFeeEvidence(db,reference,fetcher,env);

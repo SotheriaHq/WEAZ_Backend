@@ -17,6 +17,20 @@ function record(value: unknown): Record<string, unknown> {
 const allowedStatuses = new Set(['success','failed','reversed','abandoned','pending','ongoing','processing','queued','send_pin','send_otp','send_phone','send_birthday','send_address','open_url','pay_offline']);
 const allowedChannels = new Set(['card','bank','bank_transfer','ussd','qr','mobile_money','eft','apple_pay']);
 
+export function sandboxProviderFeePreviewAvailable(
+  attempt: { reference?: string; subjectType?: string; buyerId?: string | null; provider?: string; paystackEnvironment?: string | null; paystackMerchantId?: string | null; currency?: string; checkoutSessionId?: string | null; responseSnapshot?: unknown } | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (!attempt || env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() !== 'sit' ||
+      !/^TH-UC-[A-Za-z0-9-]{1,110}$/.test(attempt.reference ?? '')) return false;
+  const review = record(record(attempt.responseSnapshot).providerEvidenceReview);
+  if (attempt.subjectType !== 'UNIFIED_CHECKOUT' || attempt.provider !== 'PAYSTACK' ||
+      attempt.paystackEnvironment !== 'test' || !sandboxActorAllowed(attempt.buyerId,env) ||
+      attempt.currency !== 'NGN' || !attempt.checkoutSessionId ||
+      review.outcome !== 'DISCREPANCY' || !Array.isArray(review.reasons) || !review.reasons.includes('OVERPAID')) return false;
+  try { return attempt.paystackMerchantId === paystackMerchant(env); } catch { return false; }
+}
+
 export async function previewSandboxProviderFeeEvidence(
   db: Pick<PrismaService, 'paymentAttempt'>,
   reference: string,
@@ -33,15 +47,11 @@ export async function previewSandboxProviderFeeEvidence(
   }
   const attempt = await db.paymentAttempt.findUnique({ where: { reference }, select: {
     reference:true, subjectType:true, buyerId:true, provider:true, paystackEnvironment:true, paystackMerchantId:true,
-    currency:true, amount:true, status:true, requestSnapshot:true, responseSnapshot:true,
+    currency:true, amount:true, status:true, requestSnapshot:true, responseSnapshot:true, checkoutSessionId:true,
     checkoutSession:{select:{status:true,expiresAt:true}},
   } });
-  const review = record(record(attempt?.responseSnapshot).providerEvidenceReview);
-  if (!attempt || attempt.reference !== reference || attempt.subjectType !== 'UNIFIED_CHECKOUT' ||
-      attempt.provider !== 'PAYSTACK' || attempt.paystackEnvironment !== 'test' ||
-      attempt.paystackMerchantId !== merchant || !sandboxActorAllowed(attempt.buyerId,env) ||
-      attempt.currency !== 'NGN' || !attempt.checkoutSession ||
-      review.outcome !== 'DISCREPANCY' || !Array.isArray(review.reasons) || !review.reasons.includes('OVERPAID')) {
+  if (!attempt || attempt.reference !== reference || !attempt.checkoutSession ||
+      !sandboxProviderFeePreviewAvailable(attempt,env)) {
     throw new NotFoundException('Payment evidence preview unavailable');
   }
   let payload: Record<string, unknown>;

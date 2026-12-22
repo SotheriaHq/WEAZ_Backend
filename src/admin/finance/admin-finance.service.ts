@@ -36,7 +36,7 @@ import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.service';
 import { PaymentService } from 'src/payment/payment.service';
-import { previewSandboxProviderFeeEvidence } from 'src/payment/paystack-readonly-evidence-preview';
+import { previewSandboxProviderFeeEvidence, sandboxProviderFeePreviewAvailable } from 'src/payment/paystack-readonly-evidence-preview';
 import { readCheckoutStockBalance } from 'src/payment/checkout-stock-balance-query';
 import { assertNoPaystackDisputeForReference } from 'src/finance/brand-financial-safety';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
@@ -1198,6 +1198,7 @@ export class AdminFinanceService {
       reference: attempt.reference,
       gateway: attempt.provider,
       providerMode: attempt.providerMode,
+      providerFeeEvidencePreviewAvailable: sandboxProviderFeePreviewAvailable(attempt),
       paymentMethod: attempt.paymentMethod,
       channel: attempt.channel,
       status: attempt.status,
