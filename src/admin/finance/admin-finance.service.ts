@@ -36,6 +36,7 @@ import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.service';
 import { PaymentService } from 'src/payment/payment.service';
+import { previewSandboxProviderFeeEvidence } from 'src/payment/paystack-readonly-evidence-preview';
 import { readCheckoutStockBalance } from 'src/payment/checkout-stock-balance-query';
 import { assertNoPaystackDisputeForReference } from 'src/finance/brand-financial-safety';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
@@ -102,6 +103,10 @@ export class AdminFinanceService {
     @Optional()
     private readonly excessCaptureRefunds?: ExcessCaptureRefundsService,
   ) {}
+
+  getProviderFeeEvidence(reference: string) {
+    return previewSandboxProviderFeeEvidence(this.prisma, reference);
+  }
 
   private requireExcessCaptureRefunds() {
     if (!this.excessCaptureRefunds) {
