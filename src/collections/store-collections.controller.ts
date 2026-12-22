@@ -207,6 +207,7 @@ export class StoreCollectionsController {
       collectionId,
       req.user.id,
       dto.productIds,
+      dto.preserveClassification === true,
     );
   }
 
@@ -221,6 +222,7 @@ export class StoreCollectionsController {
       collectionId,
       req.user.id,
       dto.productIds,
+      dto.preserveClassification === true,
     );
   }
 
