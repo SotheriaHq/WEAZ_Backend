@@ -1,3 +1,4 @@
+import { DesignMediaManifestDto } from '../../collections/dto/create-collection.dto';
 import { Type } from 'class-transformer';
 import {
   IsArray,
@@ -15,6 +16,11 @@ import {
 } from './design-metadata.dto';
 
 export class FinalizeDesignUploadDto {
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => DesignMediaManifestDto)
+  mediaManifest?: DesignMediaManifestDto;
+
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
