@@ -1,3 +1,4 @@
+import { assertStoreCustomOrderCapability } from 'src/store/store-custom-order-capabilities';
 import {
   eligibleProductWhere,
   eligibleStoreCollectionWhere,
@@ -452,7 +453,7 @@ export class CollectionsService {
           isActive: true,
           brand: { ownerId },
         },
-        select: { id: true },
+        select: { id: true, brand: { select: { policy: { select: { shippingRules: true } } } } },
       });
 
     if (!activeConfiguration) {
@@ -460,6 +461,7 @@ export class CollectionsService {
         'Finish the custom-order setup for this design before publishing.',
       );
     }
+    assertStoreCustomOrderCapability(activeConfiguration.brand?.policy?.shippingRules);
   }
 
   private async collectStoreCollectionFilterValueIds(
