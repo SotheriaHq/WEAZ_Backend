@@ -43,6 +43,8 @@ export type PaystackEvidenceVerdict = {
   currency: string | null;
   amountMinor: number | null;
   expectedMinor: number | null;
+  requestedMinor?: number | null;
+  providerFeeMinor?: number | null;
 };
 
 const PENDING_STATUSES = new Set([
@@ -78,6 +80,13 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function safeMinor(value: unknown, allowZero = false): number | null {
+  if (typeof value === 'string' && !/^\d+$/.test(value)) return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && (allowZero ? parsed >= 0 : parsed > 0) ? parsed : null;
 }
 
 function expectedMinorUnits(expected: PaystackEvidenceExpectation): number | null {
@@ -117,7 +126,7 @@ export function classifyPaystackTransaction(
       : Number.NaN;
   const amountMinor =
     Number.isSafeInteger(numericAmount) && numericAmount > 0 ? numericAmount : null;
-  const fields = { rawStatus, reference, transactionId, currency, amountMinor, expectedMinor };
+  const fields = { rawStatus, reference, transactionId, currency, amountMinor, expectedMinor, requestedMinor: safeMinor(body.requested_amount), providerFeeMinor: safeMinor(body.fees, true) };
   const reasons: PaystackEvidenceReason[] = [];
 
   if (!reference) reasons.push('MISSING_REFERENCE');

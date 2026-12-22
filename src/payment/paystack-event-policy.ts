@@ -37,6 +37,8 @@ const RECEIPT_DATA_FIELDS = [
   'status',
   'reference',
   'amount',
+  'requested_amount',
+  'fees',
   'currency',
   'channel',
   'paid_at',

@@ -40,6 +40,14 @@ describe('Paystack webhook and evidence policy', () => {
     expect(evidenceAttemptStatus(verdict.outcome)).toBe('PAID');
   });
 
+  it('retains exact discrepancy evidence without treating a gross overpayment as paid', () => {
+    const data = { ...success, amount: 9908630, requested_amount: 9750000, fees: 158630 };
+    const verdict = classifyPaystackTransaction(data, { ...expected, amount: '97500.00' });
+    expect(verdict).toMatchObject({ outcome: 'DISCREPANCY', reasons: ['OVERPAID'], requestedMinor: 9750000, providerFeeMinor: 158630 });
+    expect(evidenceAttemptStatus(verdict.outcome)).toBe('PROCESSING');
+    expect(minimalPaystackReceipt({event: 'charge.success', data})).toMatchObject({data: {requested_amount: 9750000, fees: 158630}});
+  });
+
   it.each([
     [{ ...success, reference: 'TH-UC-2' }, 'DISCREPANCY', 'REFERENCE_MISMATCH'],
     [{ ...success, domain: 'live' }, 'DISCREPANCY', 'ENVIRONMENT_MISMATCH'],

@@ -3441,6 +3441,8 @@ export class PaymentService implements OnModuleInit {
           providerVerificationPaidAt: verification.paidAt,
           providerVerificationMessage: verification.message,
           providerVerificationFeesMinor: verification.feesMinor,
+          providerVerificationRequestedMinor: verification.evidence?.requestedMinor ?? null,
+          providerVerificationObservedFeeMinor: verification.evidence?.providerFeeMinor ?? null,
           providerVerificationVerifiedAt: new Date().toISOString(),
           awaitingProviderConfirmation,
           providerEvidenceReview: underReview
@@ -4682,6 +4684,8 @@ export class PaymentService implements OnModuleInit {
       currency: verdict.currency,
       amountMinor: verdict.amountMinor,
       expectedMinor: verdict.expectedMinor,
+      requestedMinor: verdict.requestedMinor ?? null,
+      providerFeeMinor: verdict.providerFeeMinor ?? null,
       source,
       sourceEventKey,
     };
@@ -4721,6 +4725,8 @@ export class PaymentService implements OnModuleInit {
             providerEvidenceReview: {
               outcome: verdict.outcome,
               reasons,
+              requestedMinor: verdict.requestedMinor ?? null,
+              observedFeeMinor: verdict.providerFeeMinor ?? null,
               recordedAt: new Date().toISOString(),
             },
             ...(this.isTerminalStatus(locked.status as PaymentAttemptStatus)
