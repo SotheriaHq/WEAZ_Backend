@@ -74,6 +74,8 @@ import {
 } from '@prisma/client';
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { getBuyerPaymentHistoryItem, listBuyerPaymentHistory } from './payment-history';
+import { mergePaymentReviewSnapshot, mergeProviderReviewEvidence } from './payment-review-state';
 import {
   BRAND_ORDER_VERIFICATION_MESSAGE,
   isBrandStoreVerified,
@@ -1497,6 +1499,14 @@ export class PaymentService implements OnModuleInit {
       correlationId,
     });
     return this.prisma.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId } });
+  }
+
+  async listBuyerPaymentHistory(userId: string, cursor?: string, limit?: string) {
+    return listBuyerPaymentHistory(this.prisma, userId, cursor, limit);
+  }
+
+  async getBuyerPaymentHistoryItem(userId: string, reference: string) {
+    return getBuyerPaymentHistoryItem(this.prisma, userId, reference);
   }
 
   async getPaymentAttemptByReference(
@@ -3447,6 +3457,7 @@ export class PaymentService implements OnModuleInit {
             ? {
                 outcome: verification.evidence.outcome,
                 reasons: verification.evidence.reasons,
+                transactionId: verification.evidence.transactionId,
               }
             : null,
           recoveryAction: underReview
@@ -4536,7 +4547,6 @@ export class PaymentService implements OnModuleInit {
         eventPayload: storedPayload,
         correlationId,
         responseSnapshotPatch: {
-          ...(this.asObject(attempt.responseSnapshot) ?? {}),
           providerWebhookGateway: 'PAYSTACK',
           providerWebhookStatus: 'PAID',
           providerWebhookSource: context.source,
@@ -4718,11 +4728,10 @@ export class PaymentService implements OnModuleInit {
         data: {
           responseSnapshot: {
             ...snapshot,
-            providerEvidenceReview: {
-              outcome: verdict.outcome,
-              reasons,
+            providerEvidenceReview: mergeProviderReviewEvidence(snapshot, {
+              outcome: verdict.outcome, reasons, transactionId: verdict.transactionId,
               recordedAt: new Date().toISOString(),
-            },
+            }),
             ...(this.isTerminalStatus(locked.status as PaymentAttemptStatus)
               ? {}
               : {
@@ -6088,10 +6097,9 @@ export class PaymentService implements OnModuleInit {
           responseSnapshot:
             responseSnapshotPatch &&
             Object.keys(responseSnapshotPatch).length > 0
-              ? ({
-                  ...(this.asObject(attempt.responseSnapshot) ?? {}),
-                  ...responseSnapshotPatch,
-                } as Prisma.InputJsonValue)
+              ? (mergePaymentReviewSnapshot(this.asObject(attempt.responseSnapshot), responseSnapshotPatch, {
+                  nextStatus, source, providerTransactionId: payload?.providerTransactionId,
+                }) as Prisma.InputJsonValue)
               : attempt.responseSnapshot,
           failureCode:
             nextStatus === 'FAILED'
