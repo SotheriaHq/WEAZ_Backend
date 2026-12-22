@@ -1,3 +1,4 @@
+import { resolveStoreReturnTerms } from 'src/store/store-return-terms';
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
 import { identityControls } from '../brand-verification/paystack-identity';
 import { UnauthorizedException } from '@nestjs/common';
@@ -314,6 +315,7 @@ type UnifiedCheckoutStandardLineDraft = {
   sizeFitData: Record<string, any> | null;
   sizeRecommendationSnapshot: Record<string, any> | null;
   sourceSection: string | null;
+  returnPolicySnapshot?: ReturnType<typeof resolveStoreReturnTerms>;
   variantId: string | null;
   reserveInventory: boolean;
   sourceProduct: {
@@ -1008,6 +1010,7 @@ export class PaymentService implements OnModuleInit {
                   sizeFitData: line.sizeFitData,
                   sizeRecommendationSnapshot: line.sizeRecommendationSnapshot,
                   sourceSection: line.sourceSection,
+                  ...(line.returnPolicySnapshot ? { returnPolicySnapshot: line.returnPolicySnapshot } : {}),
                 } as Prisma.InputJsonValue,
                 sizeRecommendationSnapshot:
                   line.sizeRecommendationSnapshot &&
@@ -9396,6 +9399,7 @@ export class PaymentService implements OnModuleInit {
             isActive: true,
             deletedAt: true,
             standardCheckoutEnabled: true,
+            returnsEligible: true,
             sizes: true,
             colors: true,
             totalStock: true,
@@ -9410,6 +9414,7 @@ export class PaymentService implements OnModuleInit {
                 ownerId: true,
                 isStoreOpen: true,
                 verificationStatus: true,
+                policy: { select: { returnsAccepted: true, returnWindow: true, returnConditions: true, refundMethod: true, shippingRules: true } },
                 owner: { select: OWNER_STANDING_SELECT },
               },
             },
@@ -9622,6 +9627,7 @@ export class PaymentService implements OnModuleInit {
             ? sizeRecommendationSnapshot
             : null,
         sourceSection: resolveDiscoveryAttribution(item).sourceSection,
+        returnPolicySnapshot: resolveStoreReturnTerms(product.brand.policy, product.returnsEligible),
         variantId: selectedVariant?.id ?? null,
         reserveInventory,
         sourceProduct: {
@@ -10533,6 +10539,7 @@ export class PaymentService implements OnModuleInit {
                 snapshot.requiredMeasurementKeys,
               ),
               sizeFitSnapshot: this.asObject(snapshot.sizeFitData),
+              ...(snapshot.returnPolicySnapshot && typeof snapshot.returnPolicySnapshot === 'object' ? { returnPolicySnapshot: this.asObject(snapshot.returnPolicySnapshot) } : {}),
               sizeRecommendationSnapshot: this.asObject(
                 line.sizeRecommendationSnapshot ??
                   snapshot.sizeRecommendationSnapshot,
@@ -11885,6 +11892,7 @@ export class PaymentService implements OnModuleInit {
         unitPriceMinor: Number(toExactMinorUnits(line.unitPrice, line.currency)),
         lineTotalMinor: Number(toExactMinorUnits(line.lineTotal, line.currency)),
         currency: String(line.currency || currency).toUpperCase(),
+        ...(line.returnPolicySnapshot ? { returnPolicySnapshot: line.returnPolicySnapshot } : {}),
       }))
       .sort((a, b) =>
         this.stableJsonSerialize(a).localeCompare(this.stableJsonSerialize(b)),

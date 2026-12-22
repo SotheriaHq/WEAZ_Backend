@@ -1,3 +1,4 @@
+import { assertStoreReturnOptIn, resolveStoreReturnTerms } from './store-return-terms';
 import { storeCollectionPublicationConflict } from 'src/collections/store-collection-publication';
 import { productStockVersion, lockProductInventory, replaceProductVariants } from './product-stock-concurrency';
 import {
@@ -230,7 +231,7 @@ const PRODUCT_VARIANT_SIZE_ALIASES: Record<string, string> = {
   '4XL': 'XXXXL',
 };
 const PRODUCT_UPDATE_INCLUDE = {
-  brand: true,
+  brand: { include: { policy: { select: { returnsAccepted: true } } } },
   variants: {
     select: {
       id: true,
@@ -1046,7 +1047,7 @@ export class StoreService {
 
       const brand = await this.prisma.brand.findUnique({
         where: { id: context.activeBrandId },
-        select: { id: true, currency: true, ownerId: true },
+        select: { id: true, currency: true, ownerId: true, policy: { select: { returnsAccepted: true } } },
       });
       if (!brand) {
         throw new ForbiddenException(
@@ -1058,7 +1059,7 @@ export class StoreService {
 
     const brand = await this.prisma.brand.findFirst({
       where: { ownerId: actorUserId },
-      select: { id: true, currency: true, ownerId: true },
+      select: { id: true, currency: true, ownerId: true, policy: { select: { returnsAccepted: true } } },
     });
     if (!brand) {
       throw new ForbiddenException(
@@ -2305,10 +2306,11 @@ export class StoreService {
 
   async prepareBulkProductCreation(actorUserId: string, collectionId: string) {
     const [brand] = await this.prisma.$queryRaw<
-      Array<{ id: string; ownerId: string; currency: string | null }>
+      Array<{ id: string; ownerId: string; currency: string | null; returnsAccepted?: boolean | null }>
     >(Prisma.sql`
-      SELECT b."_id" AS id, b."ownerId", b.currency FROM "StoreCollection" c
+      SELECT b."_id" AS id, b."ownerId", b.currency, p."returnsAccepted" FROM "StoreCollection" c
       JOIN "Brand" b ON b."ownerId" = c."ownerId"
+      LEFT JOIN "StorePolicy" p ON p."brandId" = b."_id"
       WHERE c."_id" = ${collectionId}::uuid AND c."deletedAt" IS NULL
     `);
     if (!brand)
@@ -2363,12 +2365,14 @@ export class StoreService {
   private async createProductWithContext(
     brandOwnerId: string,
     dto: CreateProductDto,
-    brand: { id: string; ownerId: string; currency: string | null },
+    brand: { id: string; ownerId: string; currency: string | null; policy?: { returnsAccepted?: boolean | null } | null; returnsAccepted?: boolean | null },
     checkpoint?: BulkImportCheckpoint,
     reviewEvents?: NotificationEvent[],
     publicationIds?: string[],
   ) {
     validateProductCommercialInput(dto);
+    const returnPolicy = brand.policy ?? { returnsAccepted: brand.returnsAccepted };
+    assertStoreReturnOptIn(returnPolicy, dto.returnsEligible);
     const brandOwnerUserId = brand.ownerId;
 
     if ((dto as any).sizingModeDeprecatedAliasUsed) {
@@ -2707,7 +2711,7 @@ export class StoreService {
               publicationStatus: publicationDecision.publicationStatus,
               isPhysicalProduct: dto.isPhysicalProduct ?? true,
               customsRegion: dto.customsRegion || null,
-              returnsEligible: dto.returnsEligible ?? true,
+              returnsEligible: dto.returnsEligible ?? (returnPolicy.returnsAccepted !== false),
               metaTitle: dto.metaTitle || null,
               metaDescription: dto.metaDescription || null,
               publishAt: dto.publishAt ? new Date(dto.publishAt) : null,
@@ -3337,8 +3341,10 @@ export class StoreService {
     if (dto.customsRegion !== undefined)
       updateData.customsRegion = dto.customsRegion || null;
 
-    if (dto.returnsEligible !== undefined)
+    if (dto.returnsEligible !== undefined) {
+      assertStoreReturnOptIn(product.brand.policy, dto.returnsEligible, product.returnsEligible);
       updateData.returnsEligible = dto.returnsEligible;
+    }
 
     if (dto.metaTitle !== undefined)
       updateData.metaTitle = dto.metaTitle || null;
@@ -4936,6 +4942,7 @@ export class StoreService {
             currency: true,
             ownerId: true,
             verificationStatus: true,
+            policy: { select: { returnsAccepted: true, returnWindow: true, returnConditions: true, refundMethod: true, shippingRules: true } },
             ...PRODUCT_ELIGIBILITY_BRAND_FIELDS,
           },
         },
@@ -4990,7 +4997,8 @@ export class StoreService {
     const withMedia = await this.attachProductMedia(productData, {
       includeOwnerFinancials: Boolean(isOwner),
     });
-    return { ...withMedia, isWishlisted };
+    const returnPolicy = resolveStoreReturnTerms(product.brand.policy, product.returnsEligible);
+    return { ...withMedia, isWishlisted, returnPolicy, returnsEligible: isOwner ? product.returnsEligible : returnPolicy.returnsEligible };
   }
 
   async getProductBagStatus(
@@ -7122,6 +7130,7 @@ export class StoreService {
                 ([key]) =>
                   key !== 'owner' &&
                   key !== 'verificationStatus' &&
+                  key !== 'policy' &&
                   !PRIVATE_BRAND_IDENTITY_FIELDS.has(key),
               ),
             ),
@@ -10359,6 +10368,8 @@ export class StoreService {
       assertStorePolicyConstraints({
         shippingRegions: dto.shippingRegions,
         returnWindow: dto.returnWindow,
+        returnConditions: dto.returnConditions,
+        refundMethod: dto.refundMethod,
         responseTimeSla: dto.responseTimeSla,
         processingTime: dto.processingTime,
         shippingRules: dto.shippingRules as Record<string, any> | null,
