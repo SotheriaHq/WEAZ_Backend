@@ -1602,7 +1602,7 @@ export class PaymentService implements OnModuleInit {
       return null;
     }
     const requestSnapshot = this.asObject(attempt.requestSnapshot);
-    if (requestSnapshot?.saveNewCard === false) {
+    if (requestSnapshot?.saveNewCard !== true || requestSnapshot?.saveNewCardConsent !== true || requestSnapshot?.useSavedCard === true) {
       return null;
     }
     const channel = String(
@@ -5205,7 +5205,7 @@ export class PaymentService implements OnModuleInit {
           wiezChannel: 'CARD',
           payerPhone: paymentData.phone,
           source: 'wiez-checkout',
-          saveNewCard: Boolean(paymentData.saveNewCard ?? true),
+          saveNewCard: paymentData.saveNewCard === true && paymentData.saveNewCardConsent === true && paymentData.useSavedCard !== true,
         },
         ...extraPayload,
       }),
@@ -7607,7 +7607,7 @@ export class PaymentService implements OnModuleInit {
 
     const email = String(paymentData.email ?? '').trim();
     const rawPhone = String(paymentData.phone ?? '').trim();
-    for (const key of ['consentAccepted', 'billingSameAsShipping', 'saveNewCard', 'useSavedCard']) {
+    for (const key of ['consentAccepted', 'billingSameAsShipping', 'saveNewCard', 'saveNewCardConsent', 'useSavedCard']) {
       const value = paymentData[key];
       if (value === undefined) continue;
       if (value === 'true' || value === 'false') paymentData[key] = value === 'true';
@@ -8843,7 +8843,8 @@ export class PaymentService implements OnModuleInit {
       }
     }
 
-    next.saveNewCard = Boolean(paymentData.saveNewCard ?? true);
+    next.saveNewCard = paymentData.channel === 'CARD' && paymentData.saveNewCard === true && paymentData.saveNewCardConsent === true && paymentData.useSavedCard !== true;
+    next.saveNewCardConsent = next.saveNewCard;
     return next;
   }
 
