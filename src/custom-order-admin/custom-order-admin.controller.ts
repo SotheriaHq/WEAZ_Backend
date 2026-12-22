@@ -51,6 +51,9 @@ import {
 } from './dto/custom-order-dispute-admin.dto';
 import { CustomOrderDisputeService } from 'src/custom-orders/custom-order-dispute.service';
 
+const hasExplicitDisputeRefund = (permissions?: readonly string[]) =>
+  Boolean(permissions?.includes(ADMIN_PERMISSIONS.DISPUTES_REFUND));
+
 @Controller('admin')
 @UseGuards(JwtAuthGuard, RolesGuard, AdminPermissionGuard)
 @Roles(Role.SuperAdmin, Role.Admin)
@@ -342,8 +345,21 @@ export class CustomOrderAdminController {
 
   @Get('dispute-queue/:id')
   @RequirePermissions(ADMIN_PERMISSIONS.DISPUTES_READ)
-  async getQueuedDispute(@Param('id') id: string) {
-    return this.disputes.getDispute(id);
+  async getQueuedDispute(
+    @Param('id') id: string,
+    @Req() req: Request & { user: { id: string; permissions?: string[] } },
+  ) {
+    const result = await this.disputes.getDispute(id);
+    return {
+      ...result,
+      data: {
+        ...result.data,
+        viewerCapabilities: {
+          isClaimOwner: result.data.claimedByAdminId === req.user.id,
+          canRefund: hasExplicitDisputeRefund(req.user.permissions),
+        },
+      },
+    };
   }
 
   @Post('dispute-queue/:id/claim')
@@ -431,9 +447,7 @@ export class CustomOrderAdminController {
     dto: ProposeDisputeResolutionDto,
   ) {
     return this.disputes.proposeResolution(id, req.user.id, dto, {
-      canRefund: Boolean(
-        req.user.permissions?.includes(ADMIN_PERMISSIONS.DISPUTES_REFUND),
-      ),
+      canRefund: hasExplicitDisputeRefund(req.user.permissions),
     });
   }
 
