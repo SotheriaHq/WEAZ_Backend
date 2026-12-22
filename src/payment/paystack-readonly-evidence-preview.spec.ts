@@ -1,4 +1,4 @@
-import { previewSandboxProviderFeeEvidence, sandboxProviderFeePreviewAvailable } from './paystack-readonly-evidence-preview';
+import { assessSandboxLateCheckoutRecovery, previewSandboxProviderFeeEvidence, sandboxProviderFeePreviewAvailable } from './paystack-readonly-evidence-preview';
 
 describe('SIT-only read-only provider fee evidence preview',()=>{
  const reference='TH-UC-example-123';
@@ -43,4 +43,45 @@ describe('SIT-only read-only provider fee evidence preview',()=>{
    fetcher.mockRejectedValueOnce(new Error('secret-not-for-output'));
    await expect(previewSandboxProviderFeeEvidence(db,reference,fetcher,env)).rejects.toThrow('Authenticated provider evidence unavailable');
  });
+});
+
+
+describe('late checkout recovery decision scaffold', () => {
+  const now = new Date('2026-12-22T12:00:00Z');
+  const expiresAt = new Date('2026-12-22T13:00:00Z');
+  const checkout = {
+    status: 'PAYMENT_PROCESSING', originalNetMinor: 9750000, expiresAt,
+    lines: [{ id: 'line', lineType: 'STANDARD_ITEM', status: 'PENDING', quantity: 1, orderId: null, customOrderId: null }],
+    inventoryReservations: [{ checkoutSessionLineId: 'line', status: 'RESERVED', expiresAt, quantity: 1 }],
+  };
+  const original = {
+    originalNetMinor: 9750000, providerFeeProven: true, attemptStatus: 'PROCESSING', holdReleased: false,
+    disputeOrChargeback: false, refundRecords: 0, recoveryStatus: null, checkout, now,
+  };
+
+  it('offers only further review even when exact untouched terms and reservations match', () => {
+    expect(assessSandboxLateCheckoutRecovery(original)).toEqual({
+      disposition: 'CHECK_EXISTING_RECONCILIATION', reasons: [], actionPerformed: false,
+    });
+  });
+
+  it('blocks expired/released, mixed, cancelled, price-changed and missing stock commitments', () => {
+    const changed = {
+      ...original, attemptStatus: 'EXPIRED', holdReleased: true,
+      checkout: { ...checkout, originalNetMinor: 1, lines: [...checkout.lines, { ...checkout.lines[0], id: 'custom', lineType: 'CUSTOM_ORDER', status: 'CANCELLED' }], inventoryReservations: [] },
+    };
+    expect(assessSandboxLateCheckoutRecovery(changed)).toMatchObject({
+      disposition: 'REFUND_OR_NEW_COMMITMENT_REVIEW', actionPerformed: false,
+      reasons: expect.arrayContaining([
+        'ORIGINAL_HOLD_RELEASED', 'ORIGINAL_COMMITMENT_NOT_ACTIVE', 'ORIGINAL_AMOUNT_NOT_MATCHED',
+        'ORIGINAL_LINES_NOT_UNCHANGED', 'CUSTOM_OR_MIXED_COMMITMENT_REQUIRES_REVIEW', 'EXACT_ORIGINAL_RESERVATION_MISSING',
+      ]),
+    });
+  });
+
+  it('keeps unknown capture evidence, existing refunds and existing orders on separate read-only paths', () => {
+    expect(assessSandboxLateCheckoutRecovery({ ...original, providerFeeProven: false }).disposition).toBe('VERIFY_CAPTURE_EVIDENCE');
+    expect(assessSandboxLateCheckoutRecovery({ ...original, refundRecords: 1 }).disposition).toBe('EXISTING_OUTCOME_REVIEW');
+    expect(assessSandboxLateCheckoutRecovery({ ...original, attemptStatus: 'PAID' }).reasons).toContain('ALREADY_FINALIZED_OR_REFUNDED');
+  });
 });
