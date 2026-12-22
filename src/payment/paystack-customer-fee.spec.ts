@@ -1,4 +1,4 @@
-import { estimatePaystackLocalCustomerFee, provePaystackCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
+import { buyerRefundFeeDisclosure, estimatePaystackLocalCustomerFee, provePaystackCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
 
 describe('Paystack provider-managed buyer fees', () => {
   const evidence = { status: 'success', amount: 9908630, requested_amount: 9750000, fees: 158630, currency: 'NGN', channel: 'card', authorization: {country_code: 'NG'} };
@@ -38,5 +38,15 @@ describe('Paystack provider-managed buyer fees', () => {
   it('does not apply the buyer fee proof to legacy or unknown policy attempts', () => {
     expect(proof({}, null)).toEqual({outcome: 'REVIEW', reason: 'UNSUPPORTED_POLICY'});
     expect(proof({}, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, 'USD')).toEqual({outcome: 'REVIEW', reason: 'UNSUPPORTED_POLICY'});
+  });
+  it('discloses one checkout-wide fee to the buyer without attributing it to individual refunds', () => {
+    const attempt = {status:'PAID',currency:'NGN',amount:'97500.00',requestSnapshot:{customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY},responseSnapshot:{providerCustomerFeeBreakdown:{outcome:'PROVEN',orderNetMinor:9750000,grossMinor:9908630,feeMinor:158630}}};
+    const fee=buyerRefundFeeDisclosure(attempt,true);
+    const partialOrderRefunds=[{refundAmount:12500},{refundAmount:30000}].map((quote)=>({...quote,checkoutProcessingFee:fee}));
+    expect(partialOrderRefunds.map((quote)=>quote.refundAmount)).toEqual([12500,30000]);
+    expect(fee).toEqual({scope:'CHECKOUT',currency:'NGN',feeMinor:158630,quoteIncludesFee:false});
+    expect(buyerRefundFeeDisclosure(attempt,false)).toBeUndefined();
+    expect(buyerRefundFeeDisclosure({...attempt,status:'PROCESSING'},true)).toBeUndefined();
+    expect(buyerRefundFeeDisclosure({...attempt,requestSnapshot:{}},true)).toBeUndefined();
   });
 });

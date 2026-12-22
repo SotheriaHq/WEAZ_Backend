@@ -75,3 +75,20 @@ export function provePaystackCustomerFee(input: {
   }
   return { outcome: 'PROVEN', orderNetMinor: expectedNetMinor, grossMinor, feeMinor };
 }
+
+/** Buyer-only checkout-wide disclosure; never an order-specific refund deduction. */
+export function buyerRefundFeeDisclosure(attempt: {
+  status?: unknown;
+  currency?: unknown;
+  amount?: unknown;
+  requestSnapshot?: unknown;
+  responseSnapshot?: unknown;
+} | null | undefined, buyerAuthorized: boolean) {
+  if (!buyerAuthorized || !attempt || attempt.status !== 'PAID' || attempt.currency !== 'NGN') return undefined;
+  const request = attempt.requestSnapshot as {customerFeePolicy?:unknown} | null;
+  const breakdown = (attempt.responseSnapshot as {providerCustomerFeeBreakdown?: Record<string,unknown>} | null)?.providerCustomerFeeBreakdown;
+  if (request?.customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY || breakdown?.outcome !== 'PROVEN') return undefined;
+  const net = positiveMinor(breakdown.orderNetMinor), gross = positiveMinor(breakdown.grossMinor), fee = positiveMinor(breakdown.feeMinor);
+  if (!net || !gross || !fee || gross - fee !== net || net !== Math.round(Number(attempt.amount) * 100)) return undefined;
+  return {scope:'CHECKOUT' as const, currency:'NGN', feeMinor:fee, quoteIncludesFee:false};
+}
