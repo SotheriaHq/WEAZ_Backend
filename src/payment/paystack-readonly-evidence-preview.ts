@@ -155,22 +155,36 @@ export async function previewSandboxProviderFeeEvidence(
       checkoutNetMinor = Number(toExactMinorUnits(attempt.checkoutSession.grandTotal, attempt.currency));
     }
   } catch { checkoutNetMinor = null; }
+  const now = new Date();
+  const heldOrSuperseded = Boolean(attempt.holdReleasedAt || response.holdDeadlineReachedAt || response.supersededAt);
+  const providerDispute = response.hasActivePaystackDispute === true || response.hasLostPaystackChargeback === true;
+  const existingRefunds = (attempt._count?.captureRefunds ?? 0) + (attempt._count?.queueRefunds ?? 0) + (attempt._count?.standardOrderRefunds ?? 0);
+  const lines = attempt.checkoutSession.lines ?? [];
+  const reservations = attempt.checkoutSession.inventoryReservations ?? [];
+  const canRequestReleasedFeeReview = providerFeeProven && !request.customerFeePolicy &&
+    ['PROCESSING', 'EXPIRED', 'FAILED'].includes(attempt.status) &&
+    Boolean(attempt.holdReleasedAt || response.holdDeadlineReachedAt) &&
+    !providerDispute && !existingRefunds && !attempt.lateCaptureRecovery &&
+    attempt.checkoutSession.status !== 'COMPLETED' && attempt.checkoutSession.expiresAt <= now &&
+    checkoutNetMinor === expectedMinor && lines.length > 0 &&
+    lines.every(line => line.lineType === 'STANDARD_ITEM' && !line.orderId && !line.customOrderId && line.status !== 'COMMITTED') &&
+    reservations.every(reservation => reservation.status !== 'RESERVED' && reservation.status !== 'COMMITTED');
   const recoveryAssessment = assessSandboxLateCheckoutRecovery({
     originalNetMinor: expectedMinor,
     providerFeeProven,
     attemptStatus: attempt.status,
-    holdReleased: Boolean(attempt.holdReleasedAt || response.holdDeadlineReachedAt || response.supersededAt),
-    disputeOrChargeback: response.hasActivePaystackDispute === true || response.hasLostPaystackChargeback === true,
-    refundRecords: (attempt._count?.captureRefunds ?? 0) + (attempt._count?.queueRefunds ?? 0) + (attempt._count?.standardOrderRefunds ?? 0),
+    holdReleased: heldOrSuperseded,
+    disputeOrChargeback: providerDispute,
+    refundRecords: existingRefunds,
     recoveryStatus: attempt.lateCaptureRecovery?.status ?? null,
-    checkout: { ...attempt.checkoutSession, originalNetMinor: checkoutNetMinor, lines: attempt.checkoutSession.lines ?? [], inventoryReservations: attempt.checkoutSession.inventoryReservations ?? [] },
-    now: new Date(),
+    checkout: { ...attempt.checkoutSession, originalNetMinor: checkoutNetMinor, lines, inventoryReservations: reservations },
+    now,
   });
   return {
     reference, existingStatus: attempt.status, currency:'NGN', expectedMinor,
     provider:{status:rawStatus,transactionId,channel,amountMinor:grossMinor,requestedMinor,feesMinor},
     evidenceOutcome:verdict.outcome, evidenceReasons:verdict.reasons,
-    amountAndFeeArithmeticMatches, providerFeeProven, recoveryAssessment, checkoutStatus:attempt.checkoutSession.status, checkoutExpiresAt:attempt.checkoutSession.expiresAt.toISOString(),
+    amountAndFeeArithmeticMatches, providerFeeProven, recoveryAssessment, canRequestReleasedFeeReview, checkoutStatus:attempt.checkoutSession.status, checkoutExpiresAt:attempt.checkoutSession.expiresAt.toISOString(),
     actionPerformed:false, recoveryHint:'Keep this payment under finance review. Do not pay again. This preview does not authorize capture, fulfillment or refund.',
   };
 }
