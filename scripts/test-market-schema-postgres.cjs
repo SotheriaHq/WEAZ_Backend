@@ -6,6 +6,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { Client } = require('pg');
 const { backfillMarketProducts } = require('./lib/market-product-backfill.cjs');
+const { prepareMarketPriceCache } = require('./prepare-market-price-cache.cjs');
 const { checkDiscoverySchema } = require('./lib/market-schema-assertions.cjs');
 const {
   checkMarketIndexPlans,
@@ -353,6 +354,8 @@ async function main() {
           await checkMarketIndexPlans(db, brand);
           await checkPrivacyIndexPlans(db);
         } else assert.equal(dry.scanned, 0);
+        assert.equal((await prepareMarketPriceCache(db)).alreadyReady, false);
+        assert.deepEqual(await prepareMarketPriceCache(db), { written: 0, alreadyReady: true });
         runTool('validate-market-schema.cjs', ['--confirm-database=' + name]);
         const preflight = JSON.parse(runTool('market-schema-preflight.cjs'));
         assert.equal(preflight.mutations, false);

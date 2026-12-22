@@ -213,6 +213,7 @@ export class AdminDashboardService {
       targetId: string | null;
       createdAt: Date;
       actorUserId: string;
+      newState?: unknown;
     }>,
   ) {
     const actorIds = new Set<string>();
@@ -343,6 +344,18 @@ export class AdminDashboardService {
         }
       }
 
+      const state = log.newState && typeof log.newState === 'object' && !Array.isArray(log.newState)
+        ? log.newState as Record<string, unknown> : {};
+      const verificationDecisionStatus = log.action === 'ADMIN_BRAND_VERIFY'
+        ? ['PHYSICAL_PENDING', 'APPROVED', 'REJECTED'].includes(String(state.verificationStatus))
+          ? String(state.verificationStatus)
+          : ['PASSED', 'FAILED'].includes(String(state.status))
+            ? String(state.status)
+            : state.operation === 'EVIDENCE_REPLACED' ? 'EVIDENCE_REPLACED' : null
+        : null;
+      if ((log.targetType || '').toLowerCase() === 'brandphysicalverification' && log.targetId) {
+        targetRoute = `/admin/verification/visits/${log.targetId}`;
+      }
       return {
         id: log.id,
         action: log.action,
@@ -355,6 +368,7 @@ export class AdminDashboardService {
         targetName,
         targetImage,
         targetStatus,
+        verificationDecisionStatus,
         targetRoute,
       };
     });

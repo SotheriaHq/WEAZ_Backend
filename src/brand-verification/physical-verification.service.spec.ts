@@ -542,6 +542,49 @@ describe('PhysicalVerificationService', () => {
     const paidPlan = () => ({ brandSubscription: { count: jest.fn(async () => 1) } });
     const callTimes = () => [futureSlot(2), futureSlot(3)];
 
+    it.each([
+      PhysicalVerificationStatus.PENDING_ASSIGNMENT,
+      PhysicalVerificationStatus.ASSIGNED,
+    ])('keeps a new %s visit read-only until the team sends an offer', async (status) => {
+      const { service, prisma, notifications } = buildService(freePlan());
+      const row = proposedRow({ status, scheduleProposedAt: null, proposedSlots: null,
+        assignedAgentId: status === PhysicalVerificationStatus.ASSIGNED ? 'agent_1' : null,
+        createdAt: new Date(), mode: 'IN_PERSON' });
+      prisma.brandPhysicalVerification.findUnique.mockResolvedValue(row);
+      prisma.brandPhysicalVerification.findFirst.mockResolvedValue(row);
+      expect(await service.getForBrandOwner('owner_1')).toMatchObject({
+        adminInitiated: false, canRespond: false, canDecline: false,
+        canRequestChange: false, canRequestVideoCall: false,
+      });
+      await expect(service.requestVideoCall('owner_1', 'pv_1')).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'VISIT_NOT_INITIATED' }),
+      });
+      for (const response of [
+        PhysicalVerificationBrandResponse.AGREED,
+        PhysicalVerificationBrandResponse.DECLINED,
+        PhysicalVerificationBrandResponse.RESCHEDULE_REQUESTED,
+      ]) {
+        await expect(service.submitBrandReply('owner_1', 'pv_1', { response })).rejects.toMatchObject({
+          response: expect.objectContaining({ code: 'VISIT_NOT_INITIATED' }),
+        });
+      }
+      expect(prisma.brandPhysicalVerification.update).not.toHaveBeenCalled();
+      expect(prisma.brand.update).not.toHaveBeenCalled();
+      expect(notifications.createForRecipients).not.toHaveBeenCalled();
+    });
+
+    it('preserves a prior admin offer across reassignment and the video preference reset', async () => {
+      const { service, prisma } = buildService(freePlan());
+      prisma.brandPhysicalVerification.findFirst.mockResolvedValue(proposedRow({
+        status: PhysicalVerificationStatus.ASSIGNED, scheduleProposedAt: new Date(),
+        proposedSlots: null, mode: 'VIDEO_CALL', createdAt: new Date(),
+      }));
+      expect(await service.getForBrandOwner('owner_1')).toMatchObject({
+        adminInitiated: true, canRespond: false, canDecline: true,
+        canRequestVideoCall: false,
+      });
+    });
+
     it('a free brand can swap the visit for a video call: times cleared, agent told', async () => {
       const { service, prisma, notifications } = buildService(freePlan());
       prisma.brandPhysicalVerification.findUnique.mockResolvedValue(
