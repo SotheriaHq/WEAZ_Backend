@@ -1643,6 +1643,15 @@ export class PaymentService implements OnModuleInit {
       if (!finalized || finalized.orderIds.length + finalized.customOrderIds.length === 0) {
         throw new ConflictException('Order finalization could not be proved; no reconciliation applied.');
       }
+      const [standardObligations, customObligations] = await Promise.all([
+        tx.order.findMany({where:{id:{in:finalized.orderIds},paymentReference:reference},select:{totalAmount:true,currency:true}}),
+        tx.customOrder.findMany({where:{id:{in:finalized.customOrderIds},paymentReference:reference},select:{buyerPriceSummaryJson:true,currency:true}}),
+      ]);
+      if (standardObligations.length !== finalized.orderIds.length || customObligations.length !== finalized.customOrderIds.length ||
+        [...standardObligations,...customObligations].some((order)=>order.currency!==attempt.currency)) throw new ConflictException('Final order obligations do not match the original capture.');
+      const totalObligationMinor = standardObligations.reduce((sum,order)=>sum+toExactMinorUnits(order.totalAmount,attempt.currency,{allowZero:true}),0n)
+        + customObligations.reduce((sum,order)=>sum+toExactMinorUnits(String(this.asObject(order.buyerPriceSummaryJson).grandTotal),attempt.currency,{allowZero:true}),0n);
+      if (totalObligationMinor !== BigInt(proof.orderNetMinor)) throw new ConflictException('Final order totals do not equal the verified net capture; no reconciliation applied.');
       await tx.paymentEvent.create({data:{
         paymentAttemptId: attempt.id, type:'ADMIN_BUYER_FEE_RECONCILED', source:'admin-buyer-fee-reconcile',
         correlationId: attempt.correlationId, processedAt: now,

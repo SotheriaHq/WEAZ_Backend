@@ -56,7 +56,7 @@ describe('Read-only legacy buyer processing fee review', () => {
     (lockPaymentAttempt as jest.Mock).mockResolvedValue(candidate);
     (lockCheckoutSession as jest.Mock).mockResolvedValue(session);
     (registerCaptureEvidence as jest.Mock).mockClear().mockResolvedValue(!duplicate);
-    const tx={standardOrderRefund:{count:jest.fn().mockResolvedValue(0)},customOrderQueueRefund:{count:jest.fn().mockResolvedValue(0)},$queryRaw:jest.fn().mockResolvedValue([{checkoutSessionLineId:'line-1',status:'RESERVED',expiresAt:new Date(Date.now()+60000),quantity:1}]),paymentAttempt:{update:jest.fn().mockResolvedValue({...candidate,status:'PAID'})},paymentEvent:{create:jest.fn()},adminAuditLog:{create:jest.fn()}};
+    const tx={standardOrderRefund:{count:jest.fn().mockResolvedValue(0)},customOrderQueueRefund:{count:jest.fn().mockResolvedValue(0)},$queryRaw:jest.fn().mockResolvedValue([{checkoutSessionLineId:'line-1',status:'RESERVED',expiresAt:new Date(Date.now()+60000),quantity:1}]),paymentAttempt:{update:jest.fn().mockResolvedValue({...candidate,status:'PAID'})},paymentEvent:{create:jest.fn()},adminAuditLog:{create:jest.fn()},order:{findMany:jest.fn().mockResolvedValue([{totalAmount:97500,currency:'NGN'}])},customOrder:{findMany:jest.fn().mockResolvedValue([])}};
     const prisma={paymentAttempt:{findUnique:jest.fn().mockResolvedValue(candidate)},$transaction:jest.fn().mockImplementation((callback)=>callback(tx))};
     const ledgerService={postBuyerFundedPaymentProviderFee:jest.fn()};
     const finalized={orderIds:['order-1'],customOrderIds:[],summary:{},checkoutSessionId:'checkout-1'};
