@@ -1001,6 +1001,58 @@ export class LedgerService {
     });
   }
 
+  async postBuyerFundedPaymentProviderFee(
+    tx: Prisma.TransactionClient,
+    params: {
+      paymentAttemptId: string;
+      paymentReference: string;
+      feeAmount: LedgerAmount;
+      currency: string;
+    },
+  ) {
+    const receivable = {
+      code: 'SYSTEM:GATEWAY_RECEIVABLES',
+      name: 'Gateway Receivables',
+      type: LedgerAccountType.ASSET,
+      subType: 'GATEWAY_RECEIVABLES',
+      isSystemAccount: true,
+    };
+    const clearing = {
+      code: 'SYSTEM:BUYER_PROCESSOR_FEE_CLEARING',
+      name: 'Buyer Processor Fee Clearing',
+      type: LedgerAccountType.LIABILITY,
+      subType: 'BUYER_PROCESSOR_FEE_CLEARING',
+      isSystemAccount: true,
+    };
+    const common = {
+      referenceType: 'PaymentAttempt',
+      referenceId: params.paymentAttemptId,
+      totalAmount: params.feeAmount,
+      currency: params.currency,
+      metadata: { paymentReference: params.paymentReference, buyerFunded: true } as Prisma.InputJsonValue,
+    };
+    await this.postTransaction(tx, {
+      ...common,
+      idempotencyKey: `ledger:buyer-fee-collected:${params.paymentAttemptId}`,
+      type: LedgerTransactionType.PAYMENT_RECEIVED,
+      description: `Buyer-funded processor fee collected for ${params.paymentReference}`,
+      lines: [
+        { ...receivable, direction: LedgerEntryDirection.DEBIT, amount: params.feeAmount },
+        { ...clearing, direction: LedgerEntryDirection.CREDIT, amount: params.feeAmount },
+      ],
+    });
+    return this.postTransaction(tx, {
+      ...common,
+      idempotencyKey: `ledger:payment-fee:${params.paymentAttemptId}`,
+      type: LedgerTransactionType.PROVIDER_FEE,
+      description: `Buyer-funded processor fee retained for ${params.paymentReference}`,
+      lines: [
+        { ...clearing, direction: LedgerEntryDirection.DEBIT, amount: params.feeAmount },
+        { ...receivable, direction: LedgerEntryDirection.CREDIT, amount: params.feeAmount },
+      ],
+    });
+  }
+
   async postPaymentProviderFee(
     tx: Prisma.TransactionClient,
     params: {

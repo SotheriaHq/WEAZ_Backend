@@ -179,7 +179,7 @@ import {
   type PaystackEvidenceVerdict,
 } from './paystack-evidence';
 import { minimalPaystackReceipt, paystackEventFamily } from './paystack-event-policy';
-import { estimatePaystackLocalCustomerFee } from './paystack-customer-fee';
+import { estimatePaystackLocalCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, type ProviderCustomerFeeProof } from './paystack-customer-fee';
 import {
   PAYSTACK_SUBMIT_TIMEOUT_MS,
   PAYSTACK_VERIFY_TIMEOUT_MS,
@@ -563,6 +563,11 @@ export class PaymentService implements OnModuleInit {
       },
     });
     const providerMode = this.getProviderMode();
+    const configuredFeePolicy = String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY ?? '').trim();
+    const customerFeePolicy = dto.paymentMethod === PaymentMethod.PAYSTACK && providerMode !== 'mock' && configuredFeePolicy
+      ? configuredFeePolicy
+      : null;
+
 
     return this.withUnifiedCheckoutInitializationLock(
       userId,
@@ -1067,6 +1072,16 @@ export class PaymentService implements OnModuleInit {
             });
           }
 
+          if (customerFeePolicy && (
+            customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+            String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant()
+          )) {
+            throw new ServiceUnavailableException('Paystack customer fee policy is not verified for this merchant.');
+          }
+          if (customerFeePolicy && (dto.acceptPaystackProviderFee !== true ||
+            gatewayPaymentData.useSavedCard || this.hasRawPaystackCardDetails(gatewayPaymentData))) {
+            throw new BadRequestException('Confirm the Paystack processing fee and use secure hosted checkout to review the final charge.');
+          }
           const createdAttempt = await tx.paymentAttempt.create({
             data: {
               buyerId: userId,
@@ -1113,7 +1128,7 @@ export class PaymentService implements OnModuleInit {
                 customLineCount: customLineDrafts.length,
                 blockedLines: blockedCustomLines,
               } as Prisma.InputJsonValue,
-              requestSnapshot: paymentData as Prisma.InputJsonValue,
+              requestSnapshot: { ...paymentData, customerFeePolicy } as Prisma.InputJsonValue,
               responseSnapshot: {
                 gatewayInitializationStatus: 'PENDING',
                 gatewayInitializationQueuedAt: new Date().toISOString(),
@@ -3443,6 +3458,7 @@ export class PaymentService implements OnModuleInit {
           providerVerificationFeesMinor: verification.feesMinor,
           providerVerificationRequestedMinor: verification.evidence?.requestedMinor ?? null,
           providerVerificationObservedFeeMinor: verification.evidence?.providerFeeMinor ?? null,
+          providerCustomerFeeBreakdown: verification.evidence?.customerFeeProof ?? null,
           providerVerificationVerifiedAt: new Date().toISOString(),
           awaitingProviderConfirmation,
           providerEvidenceReview: underReview
@@ -4436,7 +4452,11 @@ export class PaymentService implements OnModuleInit {
       this.asObject(storedPayload.data),
       await this.paystackEvidenceExpectation(attempt),
     );
-    if (signed.outcome === 'DISCREPANCY') {
+    const signedFeeCandidate = this.asObject(attempt.requestSnapshot).customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY
+      && signed.outcome === 'DISCREPANCY'
+      && signed.rawStatus === 'success'
+      && signed.reasons.every((reason) => reason === 'OVERPAID' || reason === 'CUSTOMER_FEE_UNVERIFIED');
+    if (signed.outcome === 'DISCREPANCY' && !signedFeeCandidate) {
       await this.recordProviderEvidenceDiscrepancy(
         attempt,
         signed,
@@ -4554,6 +4574,9 @@ export class PaymentService implements OnModuleInit {
           providerVerificationAmount: verification.amount,
           providerVerificationCurrency: verification.currency,
           providerVerificationFeesMinor: verification.feesMinor,
+          providerVerificationRequestedMinor: verification.evidence?.requestedMinor ?? null,
+          providerVerificationObservedFeeMinor: verification.evidence?.providerFeeMinor ?? null,
+          providerCustomerFeeBreakdown: verification.evidence?.customerFeeProof ?? null,
           providerVerificationVerifiedAt: new Date().toISOString(),
           ...(verification.authorization
             ? {
@@ -4586,6 +4609,10 @@ export class PaymentService implements OnModuleInit {
     const recordedTransactionId = String(attempt.providerTransactionId ?? '').trim();
     if (!recordedTransactionId) return;
     const snapshot = this.asObject(attempt.responseSnapshot) ?? {};
+    if (this.asObject(attempt.requestSnapshot).customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY) {
+      // The atomic PAID transition posts the buyer-funded clearing records; never repair them as merchant expense.
+      return;
+    }
     let feesMinor: unknown =
       snapshot.providerVerificationFeesMinor ?? snapshot.providerWebhookFeesMinor;
     let captureAmount: unknown = snapshot.providerVerificationAmount ?? attempt.amount;
@@ -5660,6 +5687,7 @@ export class PaymentService implements OnModuleInit {
         paymentMethod: attempt.paymentMethod,
         status: attempt.status as PaymentAttemptStatus,
         currency: attempt.currency,
+        providerFeeBreakdown: this.readVerifiedCustomerFee(attempt),
         settlementCurrency: attempt.settlementCurrency,
         settlementAmount: Number(
           attempt.settlementAmount ?? attempt.amount ?? grandTotal,
@@ -6061,6 +6089,11 @@ export class PaymentService implements OnModuleInit {
         };
       }
 
+      const customerFeeMode = this.asObject(attempt.requestSnapshot).customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY;
+      const feeBreakdown = responseSnapshotPatch?.providerCustomerFeeBreakdown as Extract<ProviderCustomerFeeProof, {outcome: 'PROVEN'}> | undefined;
+      if (customerFeeMode && nextStatus === 'PAID' && (!feeBreakdown || feeBreakdown.outcome !== 'PROVEN' || feeBreakdown.orderNetMinor !== Number(toExactMinorUnits(attempt.amount, attempt.currency)) || feeBreakdown.grossMinor !== feeBreakdown.orderNetMinor + feeBreakdown.feeMinor || feeBreakdown.grossMinor !== Math.round(Number(responseSnapshotPatch?.providerVerificationAmount) * 100) || feeBreakdown.feeMinor !== responseSnapshotPatch?.providerVerificationFeesMinor || !this.ledgerService?.postBuyerFundedPaymentProviderFee)) {
+        throw new ServiceUnavailableException('Buyer-funded processor fee is awaiting verified reconciliation.');
+      }
       const settlement = await this.fxRateService.resolveSettlement({
         attempt,
         gateway: attempt.provider,
@@ -6155,7 +6188,14 @@ export class PaymentService implements OnModuleInit {
             responseSnapshotPatch?.providerWebhookCurrency ??
             updated.currency,
         });
-        if (fee && this.ledgerService?.postPaymentProviderFee) {
+        if (fee && customerFeeMode && feeBreakdown && this.ledgerService?.postBuyerFundedPaymentProviderFee) {
+          await this.ledgerService.postBuyerFundedPaymentProviderFee(tx, {
+            paymentAttemptId: updated.id,
+            paymentReference: updated.reference,
+            feeAmount: providerMinorToMajorDecimal(fee.feeMinor.toString(), fee.currency),
+            currency: fee.currency,
+          });
+        } else if (fee && this.ledgerService?.postPaymentProviderFee) {
           await this.ledgerService.postPaymentProviderFee(tx, {
             paymentAttemptId: updated.id,
             paymentReference: updated.reference,
@@ -6338,6 +6378,16 @@ export class PaymentService implements OnModuleInit {
     };
   }
 
+  private readVerifiedCustomerFee(attempt: NonNullable<PaymentAttemptRecord>) {
+    const breakdown = this.asObject(this.asObject(attempt.responseSnapshot).providerCustomerFeeBreakdown);
+    if (attempt.status !== 'PAID' || breakdown.outcome !== 'PROVEN' ||
+      this.asObject(attempt.requestSnapshot).customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+      !Number.isSafeInteger(breakdown.orderNetMinor) || !Number.isSafeInteger(breakdown.feeMinor) ||
+      !Number.isSafeInteger(breakdown.grossMinor) || breakdown.grossMinor !== breakdown.orderNetMinor + breakdown.feeMinor ||
+      breakdown.orderNetMinor !== Number(toExactMinorUnits(attempt.amount, attempt.currency))) return undefined;
+    return { orderNetMinor: breakdown.orderNetMinor as number, feeMinor: breakdown.feeMinor as number, grossMinor: breakdown.grossMinor as number };
+  }
+
   private buildUnifiedVerifyResult(
     attempt: NonNullable<PaymentAttemptRecord>,
     success: boolean,
@@ -6362,6 +6412,7 @@ export class PaymentService implements OnModuleInit {
       reference: attempt.reference,
       correlationId: attempt.correlationId ?? undefined,
       amount,
+      providerFeeBreakdown: this.readVerifiedCustomerFee(attempt),
       currency: summary?.currency ?? attempt.currency,
       settlementCurrency: attempt.settlementCurrency,
       settlementAmount: Number(
@@ -9232,6 +9283,8 @@ export class PaymentService implements OnModuleInit {
       environment: attempt.paystackEnvironment,
       authorizationSignature: savedMethod?.providerAuthorizationSignature ?? null,
       customerEmail: usesSavedCard ? null : this.normalizeCardText(request.email),
+      customerFeePolicy: attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT && attempt.provider === 'PAYSTACK'
+        ? request.customerFeePolicy ?? null : null,
     };
   }
 
@@ -12314,6 +12367,25 @@ export class PaymentService implements OnModuleInit {
     correlationId: string,
     discoverySource = 'webhook-reconcile',
   ): Promise<void> {
+    if (this.asObject(attempt.requestSnapshot).customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY) {
+      // A terminal late capture can require different refund funding. Preserve
+      // authenticated gross evidence but require an operator to reconcile net/fee.
+      await this.prisma.$transaction(async (tx) => {
+        const locked = await lockPaymentAttempt(tx, attempt.reference);
+        if (!locked) return;
+        await registerCaptureEvidence(tx, {
+          attempt: locked, providerTransactionId, amount: payloadAmount,
+          currency: payloadCurrency, disposition: 'UNRESOLVED_REVIEW', source: discoverySource,
+        });
+      });
+      await this.recordProviderEvidenceDiscrepancy(attempt, {
+        outcome: 'DISCREPANCY', reasons: ['CUSTOMER_FEE_UNVERIFIED'],
+        rawStatus: 'success', reference: attempt.reference, transactionId: providerTransactionId,
+        currency: payloadCurrency, amountMinor: payloadAmount == null ? null : Math.round(payloadAmount * 100),
+        expectedMinor: Number(toExactMinorUnits(attempt.amount, attempt.currency)),
+      }, discoverySource, providerEventKey, correlationId, 'BUYER_FEE_LATE_CAPTURE_REVIEW');
+      return;
+    }
     const nowIso = new Date().toISOString();
     let recordedNewCapture = false;
     await this.prisma.$transaction(async (tx) => {
