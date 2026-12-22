@@ -28,6 +28,8 @@ import { CustomOrderThreadBootstrapService } from 'src/messaging/custom-order-th
 import { VerifyCustomOrderPaymentDto } from './dto/custom-orders.dto';
 import { CustomOrderQueueService } from './queue/custom-order-queue.service';
 import { loadCustomPaymentOrder } from './custom-payment-order-query';
+import { buyerRefundFeeDisclosure } from 'src/payment/paystack-customer-fee';
+import { isPaymentReviewActive } from 'src/payment/payment-review-state';
 import { minorUnitsEqual } from 'src/common/utils/money.util';
 
 const ACTIVE_PAYMENT_ATTEMPT_STATUSES = new Set([
@@ -1213,7 +1215,7 @@ export class CustomOrdersPaymentsService {
   async listBuyerPaymentAttempts(userId: string, customOrderId: string) {
     const order = await this.prisma.customOrder.findFirst({
       where: { id: customOrderId, buyerId: userId },
-      select: { id: true, checkoutIntentId: true },
+      select: { id: true, checkoutIntentId: true, unifiedCheckoutSessionId: true },
     });
     if (!order) {
       throw new NotFoundException('Custom order not found');
@@ -1224,6 +1226,9 @@ export class CustomOrdersPaymentsService {
         buyerId: userId,
         OR: [
           { customOrderId: order.id },
+          ...(order.unifiedCheckoutSessionId
+            ? [{ subjectType: PaymentSubjectType.UNIFIED_CHECKOUT, checkoutSessionId: order.unifiedCheckoutSessionId }]
+            : []),
           ...(order.checkoutIntentId
             ? [
                 { checkoutIntentId: order.checkoutIntentId },
@@ -1242,22 +1247,30 @@ export class CustomOrdersPaymentsService {
     return {
       statusCode: 200,
       message: 'Custom order payment attempts retrieved',
-      data: attempts.map((attempt) => ({
-        id: attempt.id,
-        reference: attempt.reference,
-        status: attempt.status,
-        provider: attempt.provider,
-        paymentMethod: attempt.paymentMethod,
-        channel: attempt.channel ?? attempt.providerChannel ?? null,
-        amount: Number(attempt.amount),
-        currency: attempt.currency,
-        failureCode: attempt.failureCode,
-        failureMessage: attempt.failureMessage,
-        createdAt: attempt.createdAt.toISOString(),
-        confirmedAt: attempt.confirmedAt?.toISOString() ?? null,
-        finalizedAt: attempt.finalizedAt?.toISOString() ?? null,
-        lastVerifiedAt: attempt.lastVerifiedAt?.toISOString() ?? null,
-      })),
+      data: attempts.map((attempt) => {
+        const fee = buyerRefundFeeDisclosure(attempt, true);
+        const amount = Number(attempt.amount);
+        const snapshot = attempt.responseSnapshot && typeof attempt.responseSnapshot === 'object' && !Array.isArray(attempt.responseSnapshot)
+          ? attempt.responseSnapshot : {};
+        const underReview = isPaymentReviewActive(snapshot);
+        return {
+          id: attempt.id,
+          reference: attempt.reference,
+          status: attempt.status,
+          provider: attempt.provider,
+          paymentMethod: attempt.paymentMethod,
+          channel: attempt.channel ?? attempt.providerChannel ?? null,
+          amount,
+          currency: attempt.currency,
+          scope: attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT ? 'CHECKOUT' : 'ORDER',
+          underReview,
+          ...(fee ? { processingFee: fee.feeMinor / 100, totalCharged: (Math.round(amount * 100) + fee.feeMinor) / 100 } : {}),
+          createdAt: attempt.createdAt.toISOString(),
+          confirmedAt: attempt.confirmedAt?.toISOString() ?? null,
+          finalizedAt: attempt.finalizedAt?.toISOString() ?? null,
+          lastVerifiedAt: attempt.lastVerifiedAt?.toISOString() ?? null,
+        };
+      }),
     };
   }
 

@@ -114,6 +114,71 @@ describe('AdminFinanceService settlement policy management', () => {
     );
   });
 
+
+  describe('unified payment administration read models', () => {
+    const now = new Date('2026-12-22T13:00:00Z');
+    const paid = {
+      id: 'attempt', reference: 'TH-UC-fixture', subjectType: 'UNIFIED_CHECKOUT',
+      provider: 'PAYSTACK', status: 'PAID', amount: 97500, currency: 'NGN', buyerId: null,
+      orderIds: [], customOrderId: null, createdAt: now,
+      checkoutSession: { status: 'COMPLETED', lines: [
+        { status: 'COMMITTED', orderId: 'std', customOrderId: null },
+        { status: 'COMMITTED', orderId: null, customOrderId: 'co1' },
+        { status: 'COMMITTED', orderId: null, customOrderId: 'co2' },
+        { status: 'COMMITTED', orderId: 'std', customOrderId: null },
+        { status: 'RESERVED', orderId: 'uncommitted', customOrderId: null },
+      ] },
+      requestSnapshot: { customerFeePolicy: 'PAYSTACK_NG_LOCAL_AUTO_PASS_V1', cardNumber: 'hidden-card' },
+      responseSnapshot: { providerCustomerFeeBreakdown: { outcome: 'PROVEN', orderNetMinor: 9750000, grossMinor: 9908630, feeMinor: 158630 }, providerAccessCode: 'secret-code' },
+      nextAction: { type: 'REDIRECT', url: 'https://secret.example' }, bankAccount: { bankName: 'Example', accountNumber: 'hidden-account' },
+    };
+    const customOrders = [
+      { id: 'co1', sourceTitleSnapshot: 'One', buyerId: null, brand: { id: 'b1', name: 'One' } },
+      { id: 'co2', sourceTitleSnapshot: 'Two', buyerId: null, brand: { id: 'b2', name: 'Two' } },
+    ];
+    function fixture(attempt = paid) {
+      prisma.paymentAttempt.findUnique = jest.fn().mockResolvedValue(attempt);
+      prisma.paymentAttempt.findMany = jest.fn().mockResolvedValue([attempt]);
+      prisma.order = { findMany: jest.fn().mockResolvedValue([{ id:'std', totalAmount: 25000, currency:'NGN', brand: {id:'b1',name:'One'} }]) };
+      prisma.customOrder = { findMany: jest.fn().mockResolvedValue(customOrders) };
+      prisma.paymentEvent = { findMany: jest.fn().mockResolvedValue([{ id:'event', type:'VERIFIED', source:'provider', createdAt: now, payload: {status:'success', amountMinor:9908630, authorization:{token:'secret'}, rawCard:'secret'} }]) };
+      prisma.user = { findMany: jest.fn().mockResolvedValue([]) };
+      prisma.settlementSnapshot.findMany.mockImplementation(async ({where}: any) => where.customOrderId ? [
+        { id:'s1',customOrderId:'co1',grossAmount:40000, commissionAmount:4000,brandNetAmount:36000 },
+        { id:'s2',customOrderId:'co2',grossAmount:32500, commissionAmount:3250,brandNetAmount:29250 },
+      ] : []);
+      prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
+        {customOrderId:'co1', allocationType:'FINAL_COMPLETION_PORTION',status:'HELD',amount:36000},
+        {customOrderId:'co2', allocationType:'FINAL_COMPLETION_PORTION',status:'HELD',amount:29250},
+      ]);
+    }
+    it('lists committed mixed order links and independently projected settlement splits with proven captured fee', async () => {
+      fixture();
+      const list = await service.listPaymentAttempts();
+      expect(list.items[0]).toMatchObject({orderCount:3, amount:97500, processingFee:1586.30,totalCharged:99086.30});
+      expect(list.items[0].brands).toHaveLength(2);
+      expect(list.items[0].orders.map(order => order.id).sort()).toEqual(['co1','co2','std']);
+      const detail = await service.getPaymentAttempt(paid.reference);
+      expect(detail.customOrders.map(order => order.id)).toEqual(['co1','co2']);
+      expect(detail.settlementDetails).toEqual(expect.arrayContaining([
+        expect.objectContaining({orderId:'std',settlementAvailable:false}),
+        expect.objectContaining({customOrderId:'co1',grossAmount:40000,commissionAmount:4000,finalHeldAmount:36000,releaseStatus:'HELD'}),
+        expect.objectContaining({customOrderId:'co2',grossAmount:32500,commissionAmount:3250,finalHeldAmount:29250,releaseStatus:'HELD'}),
+      ]));
+      expect(detail.requestSnapshot).toMatchObject({customerFeePolicy:'PAYSTACK_NG_LOCAL_AUTO_PASS_V1'});
+      expect(JSON.stringify(detail)).not.toMatch(/hidden-card|secret-code|secret.example|hidden-account|rawCard/);
+      expect(detail.events[0].payload).toEqual({status:'success',amountMinor:9908630});
+    });
+    it('does not infer fee proof or committed links for a pending checkout; direct orders still work', async () => {
+      fixture({...paid, status:'PROCESSING', checkoutSession:{...paid.checkoutSession,status:'PAYMENT_PROCESSING'}, orderIds:['std']});
+      const list = await service.listPaymentAttempts();
+      expect(list.items[0]).toMatchObject({orderCount:1, amount:97500});
+      expect(list.items[0]).not.toHaveProperty('processingFee');
+      expect(list.items[0].orders).toEqual([expect.objectContaining({id:'std'})]);
+      expect(prisma.customOrder.findMany).not.toHaveBeenCalled();
+    });
+  });
+
   it('lists settlement policies with filters', async () => {
     const result = await service.listSettlementPolicies({
       orderType: SettlementOrderType.CUSTOM_ORDER,

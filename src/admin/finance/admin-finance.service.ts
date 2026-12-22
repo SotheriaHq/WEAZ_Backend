@@ -1,3 +1,4 @@
+import { adminPaymentCheckoutLinkSelect, confirmedPaymentFigures, linkedAdminPaymentOrders, safeAdminPaymentSnapshot } from './admin-payment-presentation';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import {
   BadRequestException,
@@ -961,19 +962,21 @@ export class AdminFinanceService {
         lastVerifiedAt: true,
         createdAt: true,
         buyerId: true,
+        requestSnapshot: true,
+        responseSnapshot: true,
+        checkoutSession: { select: adminPaymentCheckoutLinkSelect },
       },
     });
 
     const orderIds = Array.from(
       new Set(
-        attempts.flatMap((attempt) => attempt.orderIds ?? []).filter(Boolean),
+        attempts.flatMap((attempt) => linkedAdminPaymentOrders(attempt).orderIds).filter(Boolean),
       ),
     );
     const customOrderIds = Array.from(
       new Set(
         attempts
-          .map((attempt) => attempt.customOrderId)
-          .filter((value): value is string => Boolean(value)),
+          .flatMap((attempt) => linkedAdminPaymentOrders(attempt).customOrderIds),
       ),
     );
     const attemptBuyerIds = Array.from(
@@ -1037,28 +1040,20 @@ export class AdminFinanceService {
 
     const items = attempts
       .map((attempt) => {
-        const linkedOrders = (attempt.orderIds ?? [])
+        const links = linkedAdminPaymentOrders(attempt);
+        const linkedOrders = links.orderIds
           .map((orderId) => ordersById.get(orderId))
           .filter((order): order is NonNullable<typeof order> =>
             Boolean(order),
           );
-        const linkedCustomOrder = attempt.customOrderId
-          ? customOrdersById.get(attempt.customOrderId)
-          : null;
-
-        const brands = linkedCustomOrder
-          ? [linkedCustomOrder.brand]
-          : Array.from(
-              new Map(
-                linkedOrders
-                  .filter((order) => order.brand?.id)
-                  .map((order) => [String(order.brand?.id), order.brand]),
-              ).values(),
-            );
+        const linkedCustomOrders = links.customOrderIds.map(id => customOrdersById.get(id)).filter((order): order is NonNullable<typeof order> => Boolean(order));
+        const brands = Array.from(new Map([...linkedOrders, ...linkedCustomOrders]
+          .filter(order => order.brand?.id)
+          .map(order => [String(order.brand?.id), order.brand])).values());
 
         const buyer =
-          (linkedCustomOrder?.buyerId
-            ? buyersById.get(linkedCustomOrder.buyerId)
+          (linkedCustomOrders[0]?.buyerId
+            ? buyersById.get(linkedCustomOrders[0].buyerId)
             : null) ??
           (attempt.buyerId ? buyersById.get(attempt.buyerId) : null) ??
           null;
@@ -1072,6 +1067,7 @@ export class AdminFinanceService {
           channel: attempt.channel,
           status: attempt.status,
           amount: Number(attempt.amount ?? 0),
+          ...confirmedPaymentFigures(attempt),
           currency: attempt.currency,
           settlementAmount: Number(
             attempt.settlementAmount ?? attempt.amount ?? 0,
@@ -1090,20 +1086,11 @@ export class AdminFinanceService {
               id: brand.id,
               name: brand.name,
             })),
-          orderCount: linkedOrders.length + (linkedCustomOrder ? 1 : 0),
-          orders: linkedCustomOrder
-            ? [
-                {
-                  id: linkedCustomOrder.id,
-                  type: 'CUSTOM_ORDER',
-                  title: this.formatCustomOrderTitle(linkedCustomOrder),
-                },
-              ]
-            : linkedOrders.map((order) => ({
-                id: order.id,
-                type: 'ORDER',
-                title: `Order #${order.id.slice(0, 8).toUpperCase()}`,
-              })),
+          orderCount: linkedOrders.length + linkedCustomOrders.length,
+          orders: [
+            ...linkedCustomOrders.map(order => ({ id: order.id, type: 'CUSTOM_ORDER', title: this.formatCustomOrderTitle(order) })),
+            ...linkedOrders.map(order => ({ id: order.id, type: 'ORDER', title: `Order #${order.id.slice(0, 8).toUpperCase()}` })),
+          ],
         };
       })
       .filter((item) => {
@@ -1134,16 +1121,18 @@ export class AdminFinanceService {
   async getPaymentAttempt(reference: string) {
     const attempt = await this.prisma.paymentAttempt.findUnique({
       where: { reference },
+      include: { checkoutSession: { select: adminPaymentCheckoutLinkSelect } },
     });
 
     if (!attempt) {
       throw new NotFoundException('Payment attempt not found');
     }
 
-    const [orders, customOrder, events] = await Promise.all([
-      attempt.orderIds?.length
+    const links = linkedAdminPaymentOrders(attempt);
+    const [orders, customOrders, events] = await Promise.all([
+      links.orderIds.length
         ? this.prisma.order.findMany({
-            where: { id: { in: attempt.orderIds } },
+            where: { id: { in: links.orderIds } },
             select: {
               id: true,
               customerName: true,
@@ -1158,9 +1147,9 @@ export class AdminFinanceService {
             },
           })
         : Promise.resolve([]),
-      attempt.customOrderId
-        ? this.prisma.customOrder.findUnique({
-            where: { id: attempt.customOrderId },
+      links.customOrderIds.length
+        ? this.prisma.customOrder.findMany({
+            where: { id: { in: links.customOrderIds } },
             select: {
               id: true,
               sourceTitleSnapshot: true,
@@ -1173,7 +1162,7 @@ export class AdminFinanceService {
               },
             },
           })
-        : Promise.resolve(null),
+        : Promise.resolve([]),
       this.prisma.paymentEvent.findMany({
         where: { paymentAttemptId: attempt.id },
         orderBy: { createdAt: 'desc' },
@@ -1182,7 +1171,7 @@ export class AdminFinanceService {
     ]);
     const buyerIds = Array.from(
       new Set(
-        [attempt.buyerId, customOrder?.buyerId].filter(
+        [attempt.buyerId, ...customOrders.map(order => order.buyerId)].filter(
           (value): value is string => Boolean(value),
         ),
       ),
@@ -1199,11 +1188,7 @@ export class AdminFinanceService {
         return [display.id, display] as const;
       }),
     );
-    const settlementDetails = await this.buildPaymentSettlementDetails(
-      attempt,
-      orders,
-      customOrder,
-    );
+    const settlementDetails = await this.buildPaymentSettlementDetails(orders, customOrders);
 
     return {
       id: attempt.id,
@@ -1215,6 +1200,7 @@ export class AdminFinanceService {
       channel: attempt.channel,
       status: attempt.status,
       amount: Number(attempt.amount ?? 0),
+      ...confirmedPaymentFigures(attempt),
       currency: attempt.currency,
       settlementAmount: Number(attempt.settlementAmount ?? attempt.amount ?? 0),
       settlementCurrency: attempt.settlementCurrency,
@@ -1222,22 +1208,18 @@ export class AdminFinanceService {
       createdAt: attempt.createdAt,
       confirmedAt: attempt.confirmedAt,
       lastVerifiedAt: attempt.lastVerifiedAt,
-      requestSnapshot: attempt.requestSnapshot,
-      responseSnapshot: attempt.responseSnapshot,
-      nextAction: attempt.nextAction,
-      bankAccount: attempt.bankAccount,
+      requestSnapshot: safeAdminPaymentSnapshot(attempt.requestSnapshot, 'request'),
+      responseSnapshot: safeAdminPaymentSnapshot(attempt.responseSnapshot, 'response'),
+      nextAction: safeAdminPaymentSnapshot(attempt.nextAction, 'next'),
+      bankAccount: safeAdminPaymentSnapshot(attempt.bankAccount, 'bank'),
       failureCode: attempt.failureCode,
       failureMessage: attempt.failureMessage,
       buyer: attempt.buyerId ? (buyersById.get(attempt.buyerId) ?? null) : null,
       orders,
-      customOrder: customOrder
-        ? {
-            ...customOrder,
-            buyer: buyersById.get(customOrder.buyerId) ?? null,
-          }
-        : null,
+      customOrder: customOrders[0] ? { ...customOrders[0], buyer: buyersById.get(customOrders[0].buyerId) ?? null } : null,
+      customOrders: customOrders.map(order => ({ ...order, buyer: buyersById.get(order.buyerId) ?? null })),
       settlementDetails,
-      events,
+      events: events.map(event => ({ id: event.id, type: event.type, source: event.source, createdAt: event.createdAt, payload: safeAdminPaymentSnapshot(event.payload, 'event') })),
     };
   }
 
@@ -2275,28 +2257,24 @@ export class AdminFinanceService {
   }
 
   private async buildPaymentSettlementDetails(
-    attempt: {
-      orderIds: string[] | null;
-      customOrderId: string | null;
-    },
     orders: Array<{
       id: string;
       totalAmount: Prisma.Decimal;
       currency: string;
       brand: { id: string; name: string | null } | null;
     }>,
-    customOrder: {
+    customOrders: Array<{
       id: string;
       brand: { id: string; name: string | null } | null;
-    } | null,
+    }>,
   ) {
-    const orderIds = attempt.orderIds ?? [];
-    const customOrderId = attempt.customOrderId;
+    const orderIds = orders.map(order => order.id);
+    const customOrderIds = customOrders.map(order => order.id);
 
     const [
       standardSnapshots,
       standardHolds,
-      customSnapshot,
+      customSnapshots,
       customAllocations,
     ] = await Promise.all([
       orderIds.length
@@ -2309,14 +2287,14 @@ export class AdminFinanceService {
             where: { orderId: { in: orderIds } },
           })
         : Promise.resolve([]),
-      customOrderId
-        ? this.prisma.settlementSnapshot.findFirst({
-            where: { customOrderId },
+      customOrderIds.length
+        ? this.prisma.settlementSnapshot.findMany({
+            where: { customOrderId: { in: customOrderIds } },
           })
-        : Promise.resolve(null),
-      customOrderId
+        : Promise.resolve([]),
+      customOrderIds.length
         ? this.prisma.customOrderLedgerAllocation.findMany({
-            where: { customOrderId },
+            where: { customOrderId: { in: customOrderIds } },
             orderBy: { createdAt: 'asc' },
           })
         : Promise.resolve([]),
@@ -2350,6 +2328,7 @@ export class AdminFinanceService {
         orderId: order.id,
         customOrderId: null,
         brand: order.brand,
+        settlementAvailable: Boolean(snapshot || hold),
         grossAmount: Number(
           snapshot?.grossAmount ?? hold?.totalAmount ?? order.totalAmount ?? 0,
         ),
@@ -2370,40 +2349,47 @@ export class AdminFinanceService {
       };
     });
 
-    if (!customOrderId) {
-      return standardDetails;
+    const snapshotsByCustomId = new Map(customSnapshots.map(snapshot => [snapshot.customOrderId, snapshot]));
+    const allocationsByCustomId = new Map<string, typeof customAllocations>();
+    for (const allocation of customAllocations) {
+      const group = allocationsByCustomId.get(allocation.customOrderId) ?? [];
+      group.push(allocation);
+      allocationsByCustomId.set(allocation.customOrderId, group);
     }
 
-    const acceptanceAllocation =
-      customAllocations.find(
+    const customDetails = customOrders.map(customOrder => {
+      const customOrderId = customOrder.id;
+      const customSnapshot = snapshotsByCustomId.get(customOrderId) ?? null;
+      const allocations = allocationsByCustomId.get(customOrderId) ?? [];
+      const acceptanceAllocation =
+      allocations.find(
         (allocation) =>
           allocation.allocationType ===
           CustomOrderLedgerAllocationType.BRAND_ACCEPTANCE_PORTION,
       ) ?? null;
     const finalAllocation =
-      customAllocations.find(
+      allocations.find(
         (allocation) =>
           allocation.allocationType ===
           CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
       ) ?? null;
 
-    return [
-      ...standardDetails,
-      {
+      return {
         orderType: SettlementOrderType.CUSTOM_ORDER,
         orderId: null,
         customOrderId,
-        brand: customOrder?.brand ?? null,
+        brand: customOrder.brand,
+        settlementAvailable: Boolean(customSnapshot || allocations.length),
         grossAmount: Number(
           customSnapshot?.grossAmount ??
-            customAllocations.reduce(
+            allocations.reduce(
               (sum, allocation) => sum + Number(allocation.amount ?? 0),
               0,
             ),
         ),
         commissionAmount: Number(
           customSnapshot?.commissionAmount ??
-            customAllocations.reduce(
+            allocations.reduce(
               (sum, allocation) =>
                 sum + Number(allocation.commissionAmount ?? 0),
               0,
@@ -2411,7 +2397,7 @@ export class AdminFinanceService {
         ),
         brandNetAmount: Number(
           customSnapshot?.brandNetAmount ??
-            customAllocations.reduce(
+            allocations.reduce(
               (sum, allocation) => sum + Number(allocation.netBrandAmount ?? 0),
               0,
             ),
@@ -2436,8 +2422,9 @@ export class AdminFinanceService {
         settlementPolicyId: customSnapshot?.settlementPolicyId ?? null,
         commissionRuleId: customSnapshot?.commissionRuleId ?? null,
         releaseStatus: finalAllocation?.status ?? 'NO_ALLOCATION',
-      },
-    ];
+      };
+    });
+    return [...standardDetails, ...customDetails];
   }
 
   private async recordAudit(

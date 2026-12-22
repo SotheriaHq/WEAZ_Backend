@@ -1,12 +1,13 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { buyerRefundFeeDisclosure } from './paystack-customer-fee';
 import { isPaymentReviewActive } from './payment-review-state';
 
 const paymentHistorySelect = {
   id: true, reference: true, provider: true, subjectType: true, status: true,
   amount: true, currency: true, createdAt: true, updatedAt: true, orderIds: true,
-  customOrderId: true, finalizationCompensationStatus: true, responseSnapshot: true,
+  customOrderId: true, finalizationCompensationStatus: true, requestSnapshot: true, responseSnapshot: true,
   checkoutSession: { select: { status: true, lines: { select: { orderId: true, customOrderId: true } } } },
   lateCaptureRecovery: { select: { status: true } },
 } satisfies Prisma.PaymentAttemptSelect;
@@ -35,7 +36,9 @@ export function presentPaymentHistory(row: HistoryRow) {
     : row.status === 'EXPIRED' ? 'EXPIRED'
     : row.status === 'REQUIRES_ACTION' ? 'ACTION_REQUIRED'
     : 'CHECKING';
+  const fee = buyerRefundFeeDisclosure(row, true);
   return {
+    ...(fee ? { processingFee: fee.feeMinor / 100, totalCharged: (Math.round(Number(row.amount) * 100) + fee.feeMinor) / 100 } : {}),
     reference: row.reference, gateway: row.provider, subjectType: row.subjectType,
     status: row.status, state, amount: Number(row.amount), currency: row.currency,
     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
