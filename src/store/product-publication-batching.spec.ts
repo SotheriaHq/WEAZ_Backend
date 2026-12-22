@@ -1,3 +1,4 @@
+import { loadProductPatchers, loadProductPublications } from './product-publication-query';
 import { StoreService } from './store.service';
 import {
   productPublicationNamespace,
@@ -41,6 +42,36 @@ function fixture(
 }
 
 describe('first product publication alerts', () => {
+  it('hands off exact canonical links only to the returned patch audience', async () => {
+    const { service, notifications } = fixture(
+      [publication('launch')],
+      [[{ id: 'patch', ownerId: 'owner', recipientId: 'accepted-patcher' }]],
+    );
+    await service.handleScheduledProductPublishNotifications();
+    const [events] = notifications.createEvents.mock.calls[0];
+    expect(events.map((event: any) => event.recipientId)).toEqual(['accepted-patcher']);
+    expect(events[0].opts).toMatchObject({
+      target: { type: 'PRODUCT', id: 'launch' },
+      payload: { targetUrl: '/products/launch' },
+    });
+  });
+
+  it('queries only published due products and accepted non-self shopper patch connections', async () => {
+    const query = jest.fn().mockResolvedValue([]);
+    const db = { $queryRaw: query };
+    await loadProductPublications(db, new Date('2026-12-22T10:00:00Z'));
+    await loadProductPatchers(db, ['6b89a4bf-8ffe-4b87-95d5-479bbe5dd1a9']);
+    const [published, patchers] = query.mock.calls.map(([sql]) => sql.text);
+    expect(published).toContain(`p."publicationStatus" = 'PUBLISHED'`);
+    expect(published).toContain('p."publishNotifiedAt" IS NULL');
+    expect(published).toContain('p."publishAt" <=');
+    expect(published).toContain('p."deletedAt" IS NULL');
+    expect(published).toContain('p."archivedAt" IS NULL');
+    expect(patchers).toContain("pc.status = 'ACCEPTED'");
+    expect(patchers).toContain("pc.mode = 'USER_TO_BRAND'");
+    expect(patchers).toContain('pc."requesterId" <> pc."targetId"');
+  });
+
   it('loads one shared audience page for products of the same brand and stamps empty audiences too', async () => {
     const { service, prisma, notifications } = fixture([
       publication('one'),
@@ -57,6 +88,7 @@ describe('first product publication alerts', () => {
         actorId: 'owner',
         payload: {
           productId: 'one',
+          targetUrl: '/products/one',
           message: 'Brand added a new product: one',
         },
         notificationId: recipientNotificationId(
