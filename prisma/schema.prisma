@@ -2695,6 +2695,7 @@ model Brand {
   name                   String
   storeNameLastChangedAt DateTime?
   customerMinimumOrders Int       @default(3)
+  followerLaunchNotificationsEnabled Boolean @default(false)
   ownerId                String    @unique @db.Uuid
   owner                  User      @relation("BrandOwner", fields: [ownerId], references: [id])
 
