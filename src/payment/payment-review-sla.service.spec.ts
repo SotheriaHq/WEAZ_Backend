@@ -1,3 +1,6 @@
+import { EmailPriority, NotificationType } from '@prisma/client';
+import { NotificationRegistry } from 'src/notifications/notifications.registry';
+import { getEmailPriorityForScenario, getEmailScenarioKey, isEmailScenarioEnabledByDefault, renderNotificationEmail } from 'src/notifications/email.policy';
 import { PaymentReviewSlaService } from './payment-review-sla.service';
 import { duePaymentReviewStages, paymentReviewSlaCandidatesQuery } from './payment-review-sla-query';
 import { buyerPaymentStatusNotice, BUYER_PAYMENT_REVIEW_REMINDER } from './payment-status-notice';
@@ -26,6 +29,22 @@ describe('payment review SLA stages', () => {
     expect(event).toMatchObject({ recipientId: 'buyer-owner', opts: { payload: { status:'REVIEW', reviewReminder:true, targetUrl: '/bag/payment-return?reference=TH-UC-review-fixture&gateway=PAYSTACK&statusOnly=1' } } });
     expect(buyerPaymentStatusNotice(attempt, 'PAID', true)?.opts?.payload).not.toHaveProperty('reviewReminder');
     expect(buyerPaymentStatusNotice({ ...attempt, buyerId:null }, 'REVIEW', true)).toBeNull();
+  });
+
+  it('registers the reminder as a permitted transactional notification and email without exposing technical evidence', () => {
+    const event = buyerPaymentStatusNotice(attempt, 'REVIEW', true)!;
+    const config = NotificationRegistry.createDefault().getConfig(NotificationType.PAYMENT_STATUS_UPDATED)!;
+    const validated = config.schema.validate(event.opts!.payload);
+    expect(validated.error).toBeUndefined();
+    const message = config.formatter({ payload: validated.value });
+    expect(message).toBe(BUYER_PAYMENT_REVIEW_REMINDER);
+    const scenario = getEmailScenarioKey(NotificationType.PAYMENT_STATUS_UPDATED, validated.value);
+    expect(isEmailScenarioEnabledByDefault(scenario)).toBe(true);
+    expect(getEmailPriorityForScenario(NotificationType.PAYMENT_STATUS_UPDATED, scenario)).toBe(EmailPriority.P1_TRANSACTIONAL);
+    const email = renderNotificationEmail({ appName:'ARU', heading:'Payment status updated', message, notificationType: NotificationType.PAYMENT_STATUS_UPDATED, payload:validated.value, targetUrl:'https://example.invalid/bag/payment-return?reference=TH-UC-review-fixture&statusOnly=1' });
+    expect(email.text).toContain('still reviewing your payment');
+    expect(email.text).toContain('Please don’t pay again');
+    expect(config.schema.validate({...validated.value,status:'PAID'}).error).toBeDefined();
   });
 
   it('bounds candidates and includes only persisted capture evidence/current unresolved state', () => {
