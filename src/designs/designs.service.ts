@@ -155,6 +155,7 @@ export class DesignsService {
         userId,
         dto.files,
         'design',
+        dto.manifestEdit === true,
       );
     return this.legacyAdapter.fromLegacyInitializeResponse(result);
   }
