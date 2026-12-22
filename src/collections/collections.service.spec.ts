@@ -29,6 +29,50 @@ describe('CollectionsService brand catalog access', () => {
       brandAccessService,
     );
 
+  it('projects only authoritative brand identity in consumer views', async () => {
+    const service = createService({}) as any;
+    const account = {
+      id: 'owner_1',
+      type: 'BRAND',
+      username: 'private-handle',
+      userProfile: {
+        firstName: 'Personal',
+        lastName: 'Alias',
+        showUsername: false,
+        profileImage: 'https://images.example.test/personal.png',
+        profileImageFile: { id: 'personal-file' },
+      },
+      brand: { id: 'brand_1', name: 'Public Atelier' },
+    };
+
+    expect(service.mapPublicCollectionOwner(account)).toMatchObject({
+      brandFullName: 'Public Atelier',
+      firstName: '',
+      lastName: '',
+      username: null,
+      profileImage: null,
+      profileImageId: null,
+      profileImageFile: null,
+    });
+    await expect(service.buildFeedBrandAvatar(account)).resolves.toBeNull();
+    expect(service.mapCollectionOwner(account)).toMatchObject({
+      firstName: 'Personal',
+      lastName: 'Alias',
+      username: 'private-handle',
+    });
+    expect(service.mapPublicCollectionOwner({ ...account, type: 'USER', brand: null }))
+      .toMatchObject({ firstName: 'Personal', lastName: 'Alias' });
+    expect(service.mapPublicCollectionOwner({
+      ...account,
+      brand: { ...account.brand, logo: 'https://images.example.test/logo.png' },
+      userProfile: { ...account.userProfile, showUsername: true },
+    })).toMatchObject({
+      username: 'private-handle',
+      profileImage: 'https://images.example.test/logo.png',
+      profileImageFile: null,
+    });
+  });
+
   it('parses quoted bulk CSV fields and trims surrounding whitespace', () => {
     const rows = (createService({}) as any).parseBulkCsv({
       buffer: Buffer.from(' name ,description\n"Aso, blue", soft cotton \n\n'),
