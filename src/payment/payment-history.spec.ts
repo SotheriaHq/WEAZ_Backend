@@ -1,3 +1,4 @@
+import { mergePaymentReviewSnapshot, mergeProviderReviewEvidence, isPaymentReviewActive } from './payment-review-state';
 import { getBuyerPaymentHistoryItem, listBuyerPaymentHistory, presentPaymentHistory } from './payment-history';
 
 const base = { id: '12345678-1234-1234-1234-123456789abc', reference: 'TH-UC-fixture-exact', provider: 'PAYSTACK',
@@ -6,6 +7,18 @@ const base = { id: '12345678-1234-1234-1234-123456789abc', reference: 'TH-UC-fix
   finalizationCompensationStatus: null, lateCaptureRecovery: null, checkoutSession: { status: 'PAID', lines: [] },
 };
 describe('buyer payment history', () => {
+  it('retains review on pending and requires matching authoritative capture to clear it', () => {
+    const current = { providerEvidenceReview:{outcome:'DISCREPANCY',reasons:['OVERPAID'],transactionId:'tx-one'}, recoveryAction:'PAYMENT_UNDER_REVIEW' };
+    const patch = { providerEvidenceReview:null,recoveryAction:'WAIT_FOR_PROVIDER_CONFIRMATION' };
+    expect(isPaymentReviewActive(mergePaymentReviewSnapshot(current,patch,{nextStatus:'PROCESSING',source:'verify',providerTransactionId:'tx-one'}))).toBe(true);
+    expect(isPaymentReviewActive(mergePaymentReviewSnapshot(current,patch,{nextStatus:'PAID',source:'webhook',providerTransactionId:'tx-two'}))).toBe(true);
+    expect(isPaymentReviewActive(mergePaymentReviewSnapshot(current,patch,{nextStatus:'PAID',source:'webhook',providerTransactionId:'tx-one'}))).toBe(false);
+    expect(isPaymentReviewActive(mergePaymentReviewSnapshot(current,{ providerWebhookVerified:true },{nextStatus:'PAID',source:'webhook',providerTransactionId:'tx-one'}))).toBe(false);
+    expect(isPaymentReviewActive(mergePaymentReviewSnapshot(current,patch,{nextStatus:'FAILED',source:'verify',providerTransactionId:'tx-one'}))).toBe(true);
+    const additional = { ...current, providerEvidenceReview:mergeProviderReviewEvidence(current,{outcome:'CONFIRMED',reasons:['ADDITIONAL_CAPTURE'],transactionId:'tx-two'}) };
+    expect(isPaymentReviewActive(mergePaymentReviewSnapshot(additional,patch,{nextStatus:'PAID',source:'verify',providerTransactionId:'tx-two'}))).toBe(true);
+    expect(presentPaymentHistory({...base,responseSnapshot:additional} as any).state).toBe('REVIEW');
+  });
   it('separates capture from actual committed order readiness', () => {
     expect(presentPaymentHistory(base as any)).toMatchObject({ state: 'CAPTURED_AWAITING_ORDER', orderCount: 0 });
     expect(presentPaymentHistory({ ...base, finalizationCompensationStatus: 'REFUND_REVIEW' } as any).state).toBe('REVIEW');

@@ -1,6 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { isPaymentReviewActive } from './payment-review-state';
 
 const paymentHistorySelect = {
   id: true, reference: true, provider: true, subjectType: true, status: true,
@@ -23,8 +24,7 @@ export function presentPaymentHistory(row: HistoryRow) {
     (row.subjectType !== 'UNIFIED_CHECKOUT' || row.checkoutSession?.status === 'COMPLETED');
   const recovery = row.lateCaptureRecovery?.status;
   const snapshot: Prisma.JsonObject = row.responseSnapshot && typeof row.responseSnapshot === 'object' && !Array.isArray(row.responseSnapshot) ? row.responseSnapshot : {};
-  const evidence = snapshot.providerEvidenceReview;
-  const evidenceReview = snapshot.recoveryAction === 'PAYMENT_UNDER_REVIEW' || (evidence && typeof evidence === 'object' && !Array.isArray(evidence) && (evidence.outcome === 'DISCREPANCY' || evidence.outcome === 'INCOMPLETE'));
+  const evidenceReview = isPaymentReviewActive(snapshot);
   const state = recovery === 'REFUNDED' ? 'REFUNDED'
     : (recovery && recovery !== 'RECONCILED_PAID') || evidenceReview ? 'REVIEW'
     : orderReady ? 'ORDER_READY'
@@ -50,10 +50,10 @@ export async function listBuyerPaymentHistory(
   requestedLimit?: string,
 ) {
   if (!buyerId) throw new NotFoundException('Payment history unavailable');
-  const limit = requestedLimit === undefined ? 20 : Number(requestedLimit);
+  const limit = requestedLimit === undefined ? 20 : typeof requestedLimit === 'string' ? Number(requestedLimit) : NaN;
   if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new BadRequestException('Limit must be between 1 and 50');
   if (cursor) {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursor) ||
+    if (typeof cursor !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursor) ||
       !await prisma.paymentAttempt.findFirst({ where: { id: cursor, buyerId }, select: { id: true } }))
       throw new NotFoundException('Payment history page unavailable');
   }
