@@ -124,3 +124,11 @@ export function presentSubscriptionPaymentBreakdown(
       : ['PAID_REVIEW','PAYMENT_REVIEW'].includes(String(invoice.status)) ? 'REVIEW' : 'UNAVAILABLE',
   };
 }
+
+/** One applied capture wins; a sole unapplied capture may still disclose its original debit.
+ * Never aggregate duplicate debit amounts into an invoice transaction. */
+export function chooseInvoiceCapture<T extends { status: unknown }>(captures: T[] | null | undefined): T | undefined {
+  if (!Array.isArray(captures)) return undefined;
+  const applied = captures.filter(capture => capture.status === 'APPLIED');
+  return applied.length === 1 ? applied[0] : applied.length === 0 && captures.length === 1 ? captures[0] : undefined;
+}
