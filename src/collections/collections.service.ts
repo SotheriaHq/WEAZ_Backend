@@ -3227,6 +3227,7 @@ export class CollectionsService {
     data: any[],
     requesterId?: string,
     countsPolicy?: 'combined',
+    preferredMediaId?: string,
   ): Promise<any[]> {
     const approvedTags = await this.approvedDesignTags(
       data.flatMap((collection) => collection.tags ?? []),
@@ -3236,6 +3237,7 @@ export class CollectionsService {
       .map((collection: any) => {
         const coverMediaId = (collection as any).coverMediaId as string | null;
         const coverMedia =
+          (preferredMediaId ? collection.medias.find((media: any) => media.id === preferredMediaId) : null) ??
           (coverMediaId
             ? collection.medias.find((media: any) => media.id === coverMediaId)
             : null) ??
@@ -3451,6 +3453,7 @@ export class CollectionsService {
   async getRunwayPinnedFeed(options: {
     query?: string;
     anchorDesignId?: string;
+    anchorMediaId?: string;
     cursor?: string;
     limit?: number;
     requesterId?: string;
@@ -3460,6 +3463,7 @@ export class CollectionsService {
     const analysis = this.searchCore.analyzeQuery(rawQuery);
     const normalizedQuery = analysis.normalizedQuery;
     const matchTokens = this.searchCore.significantTokens(analysis.tokens);
+    const anchorId = options.anchorDesignId?.trim();
 
     const buildResponse = (params: {
       items: any[];
@@ -3488,7 +3492,7 @@ export class CollectionsService {
       },
     });
 
-    if (!normalizedQuery) {
+    if (!normalizedQuery && (!anchorId || options.cursor)) {
       return buildResponse({
         items: [],
         nextCursor: null,
@@ -3524,7 +3528,6 @@ export class CollectionsService {
 
     let anchorItem: any = null;
     let anchorStatus: RunwayAnchorStatus = 'NONE';
-    const anchorId = options.anchorDesignId?.trim();
     if (!keyset && anchorId) {
       if (!isUuid(anchorId)) {
         anchorStatus = 'NOT_VISIBLE';
@@ -3537,6 +3540,8 @@ export class CollectionsService {
           const built = await this.buildMarketFeedItems(
             [anchorRow],
             options.requesterId,
+            undefined,
+            options.anchorMediaId,
           );
           if (built.length > 0) {
             anchorItem = built[0];
@@ -3551,6 +3556,17 @@ export class CollectionsService {
     }
 
     const anchorIncluded = anchorStatus === 'INCLUDED';
+    if (!normalizedQuery) {
+      return buildResponse({
+        items: anchorItem ? [anchorItem] : [],
+        nextCursor: null,
+        hasMore: false,
+        anchorIncluded,
+        anchorStatus,
+        exhaustedReason: anchorIncluded ? 'NO_MORE_MATCHES' : 'ANCHOR_NOT_VISIBLE',
+      });
+    }
+
     const matchedLimit = Math.max(anchorIncluded ? take - 1 : take, 1);
 
     const approvedTags = await this.approvedDesignTags(matchTokens);

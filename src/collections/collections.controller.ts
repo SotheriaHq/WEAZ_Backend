@@ -388,12 +388,14 @@ export class CollectionsController {
     @Query('feedMode') feedMode?: string,
     @Query('query') query?: string,
     @Query('anchorDesignId') anchorDesignId?: string,
+    @Query('anchorMediaId') anchorMediaId?: string,
     @Req() req?: any,
   ) {
     if (feedMode === 'searchPinned') {
       return this.collectionsService.getRunwayPinnedFeed({
         query,
         anchorDesignId,
+        anchorMediaId,
         cursor,
         limit: limit ? parseInt(limit, 10) : undefined,
         requesterId: req?.user?.id,
