@@ -1,3 +1,4 @@
+import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -202,7 +203,7 @@ export class FinancialDocumentsService {
     paymentAttemptId?: string;
     take?: number;
   }) {
-    return (this.prisma as any).financialDocument.findMany({
+    const documents = await (this.prisma as any).financialDocument.findMany({
       where: {
         ...(params?.type ? { type: params.type } : {}),
         ...(params?.payoutId ? { payoutId: params.payoutId } : {}),
@@ -213,10 +214,24 @@ export class FinancialDocumentsService {
       orderBy: { issuedAt: 'desc' },
       take: Math.min(params?.take ?? 50, 200),
     });
+    return this.withBuyerPaymentBreakdowns(documents);
   }
 
   async getDocument(id: string) {
-    return (this.prisma as any).financialDocument.findUnique({ where: { id } });
+    const document = await (this.prisma as any).financialDocument.findUnique({ where: { id } });
+    return document ? (await this.withBuyerPaymentBreakdowns([document]))[0] : null;
+  }
+
+  private async withBuyerPaymentBreakdowns<T extends { type: string; paymentAttemptId?: string | null }>(documents: T[]) {
+    const ids = [...new Set(documents.filter(doc => doc.type === FINANCIAL_DOCUMENT_TYPE.BUYER_RECEIPT).map(doc => doc.paymentAttemptId).filter((id): id is string => !!id))];
+    if (!ids.length) return documents;
+    const attempts = await this.prisma.paymentAttempt.findMany({ where: { id: { in: ids } }, select: {
+      id: true, reference: true, provider: true, providerMode: true, providerTransactionId: true,
+      status: true, currency: true, amount: true, requestSnapshot: true, responseSnapshot: true,
+    } });
+    const byId = new Map(attempts.map(attempt => [attempt.id, presentPaymentBreakdown(attempt)]));
+    return documents.map(doc => doc.type === FINANCIAL_DOCUMENT_TYPE.BUYER_RECEIPT && doc.paymentAttemptId
+      ? { ...doc, paymentBreakdown: byId.get(doc.paymentAttemptId) } : doc);
   }
 
   private async buildPayoutCoverage(
