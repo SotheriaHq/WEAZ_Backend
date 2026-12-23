@@ -1,0 +1,36 @@
+name: Standard Capture Recovery Draft PostgreSQL
+on:
+  pull_request:
+    paths:
+      - 'src/payment/standard-capture-recovery-*.ts'
+      - '.github/workflows/standard-capture-recovery-draft.yml'
+permissions:
+  contents: read
+jobs:
+  recovery-contract:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-disposable-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Draft recovery contract and real PostgreSQL fences
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+          RUN_PAYMENT_REVIEW_SLA_PG_TESTS: "1"
+        run: npm test -- src/payment/standard-capture-recovery-v2.spec.ts src/payment/standard-capture-recovery-postgres.integration.spec.ts --runInBand

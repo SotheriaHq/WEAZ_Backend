@@ -1,4 +1,5 @@
 import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-capabilities';
+import { captureStandardCheckoutSelectionV1, firstReleasedCaptureMismatch, RELEASED_CAPTURE_FULFILLMENT_REASONS } from './released-capture-fulfillment-evidence';
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
 import { identityControls } from '../brand-verification/paystack-identity';
 import { UnauthorizedException } from '@nestjs/common';
@@ -1022,6 +1023,7 @@ export class PaymentService implements OnModuleInit {
                   sizeFitData: line.sizeFitData,
                   sizeRecommendationSnapshot: line.sizeRecommendationSnapshot,
                   sourceSection: line.sourceSection,
+                  recoverySelection: captureStandardCheckoutSelectionV1(line),
                 } as Prisma.InputJsonValue,
                 sizeRecommendationSnapshot:
                   line.sizeRecommendationSnapshot &&
@@ -1773,24 +1775,34 @@ export class PaymentService implements OnModuleInit {
       this.resolveShippingCostForState(String(address.state ?? '')), session.currency, { allowZero: true },
     )) === shippingMinor;
     const unitMinor = Number(toExactMinorUnits(line.unitPrice, session.currency));
-    const canFulfill = !refunder && !!fresh && isSellableAfterLock(inventory.get(line.productId!)) &&
-      brand?.isStoreOpen === true && brand.verificationStatus === 'APPROVED' && !ownerRestrictsDelegates(brand.owner) &&
-      shopper?.status === 'ACTIVE' && reservation.length === 1 && !!String(address.state ?? '').trim() &&
-      fresh.productId === line.productId && fresh.brandId === line.brandId && fresh.currency === session.currency &&
-      fresh.productName === original.name && fresh.sizingMode === this.normalizeSizingModeValue(original.sizingMode) &&
-      fresh.quantity === line.quantity && fresh.selectedSize === line.selectedSize && fresh.selectedColor === line.selectedColor &&
-      fresh.selectedSize === reservation[0].reservedSize && fresh.selectedColor === reservation[0].reservedColor &&
-      fresh.variantId === reservation[0].productVariantId && fresh.quantity === reservation[0].quantity &&
-      fresh.reserveInventory && fresh.requiredMeasurementKeys.length === 0 && !Object.keys(this.asObject(original.sizeFitData)).length &&
-      Number(toExactMinorUnits(fresh.unitPrice, session.currency)) === unitMinor &&
-      unitMinor * line.quantity + shippingMinor === proof.orderNetMinor && sameShipping &&
-      toExactMinorUnits(session.discountAmount, session.currency, { allowZero: true }) === 0n;
+    const fulfillmentUnavailableCode = firstReleasedCaptureMismatch([
+      ['REVIEW_ALREADY_REQUESTED', () => !refunder],
+      ['ITEM_NOT_ORDERABLE', () => isSellableAfterLock(inventory.get(line.productId!))],
+      ['SELLER_UNAVAILABLE', () => brand?.isStoreOpen === true && brand.verificationStatus === 'APPROVED' && !ownerRestrictsDelegates(brand.owner)],
+      ['SHOPPER_UNAVAILABLE', () => shopper?.status === 'ACTIVE'],
+      ['ORIGINAL_SELECTION_UNCONFIRMED', () => reservation.length === 1],
+      ['DELIVERY_UNCONFIRMED', () => !!String(address.state ?? '').trim() && sameShipping],
+      ['ORIGINAL_BAG_ITEM_UNCONFIRMED', () => fresh !== null],
+      ['PRODUCT_DETAILS_CHANGED', () => !!fresh && fresh.productId === line.productId && fresh.brandId === line.brandId && fresh.currency === session.currency &&
+        fresh.productName === original.name && fresh.sizingMode === this.normalizeSizingModeValue(original.sizingMode)],
+      ['SELECTION_CHANGED', () => !!fresh && fresh.quantity === line.quantity && fresh.selectedSize === line.selectedSize && fresh.selectedColor === line.selectedColor &&
+        fresh.selectedSize === reservation[0].reservedSize && fresh.selectedColor === reservation[0].reservedColor &&
+        fresh.variantId === reservation[0].productVariantId && fresh.quantity === reservation[0].quantity],
+      ['FITTING_TERMS_UNCONFIRMED', () => !!fresh && fresh.reserveInventory && fresh.requiredMeasurementKeys.length === 0 &&
+        !Object.keys(this.asObject(original.sizeFitData)).length],
+      ['PRICE_CHANGED', () => !!fresh && Number(toExactMinorUnits(fresh.unitPrice, session.currency)) === unitMinor],
+      ['TOTAL_UNCONFIRMED', () => unitMinor * line.quantity + shippingMinor === proof.orderNetMinor &&
+        toExactMinorUnits(session.discountAmount, session.currency, { allowZero: true }) === 0n],
+    ]);
+    const canFulfill = fulfillmentUnavailableCode === null;
     const quote = {
       available: true as const, canFulfill, currency: session.currency, reference,
       grossMinor: proof.grossMinor, netMinor: proof.orderNetMinor, feeMinor: proof.feeMinor, shippingMinor,
       items: [{ name: String(original.name ?? fresh?.productName ?? 'Item'), quantity: line.quantity, size: line.selectedSize, color: line.selectedColor, unitMinor }],
-      deliveryTerms: 'If you confirm, processing starts from the new order date. Any original delivery estimate does not carry over.',
-      fulfillmentUnavailableReason: canFulfill ? null : 'The original item, price, or delivery terms cannot be confirmed. You can request a refund review instead.',
+      deliveryTerms: canFulfill ? 'If you confirm, processing starts from the new order date. Any original delivery estimate does not carry over.' : null,
+      fulfillmentUnavailableCode,
+      fulfillmentUnavailableReason: fulfillmentUnavailableCode === null ? null
+        : RELEASED_CAPTURE_FULFILLMENT_REASONS[fulfillmentUnavailableCode],
       recoveryState: refunder ? 'REFUND_REVIEW_REQUESTED' as const : 'DECISION_REQUIRED' as const,
     };
     const validUntil = new Date(Math.floor(now.getTime() / 300000) * 300000 + 300000);
