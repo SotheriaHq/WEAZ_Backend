@@ -462,7 +462,6 @@ export class BrandsService {
         const rightTime = right.messageThread?.lastMessageAt?.getTime() ?? 0;
         return rightTime - leftTime;
       })
-      .slice(0, 3)
       .forEach((order) => {
         const lastMessageAt =
           order.messageThread?.lastMessageAt ??
@@ -488,7 +487,6 @@ export class BrandsService {
       .sort(
         (left, right) => left.createdAt.getTime() - right.createdAt.getTime(),
       )
-      .slice(0, 2)
       .forEach((order) => {
         actions.push({
           type: 'ORDER_PENDING',
@@ -507,7 +505,6 @@ export class BrandsService {
       .sort(
         (left, right) => left.updatedAt.getTime() - right.updatedAt.getTime(),
       )
-      .slice(0, 2)
       .forEach((order) => {
         actions.push({
           type: 'ORDER_TIMELINE',
@@ -526,7 +523,6 @@ export class BrandsService {
       .sort(
         (left, right) => left.updatedAt.getTime() - right.updatedAt.getTime(),
       )
-      .slice(0, 2)
       .forEach((order) => {
         actions.push({
           type: 'DELIVERY_DELAY',
@@ -552,7 +548,6 @@ export class BrandsService {
           (left.deliveredAt as Date).getTime() -
           (right.deliveredAt as Date).getTime(),
       )
-      .slice(0, 1)
       .forEach((order) => {
         actions.push({
           type: 'DELIVERY_CONFIRMATION',
@@ -568,7 +563,6 @@ export class BrandsService {
           product.totalStock <=
           Math.max(1, Number(product.lowStockThreshold ?? 5)),
       )
-      .slice(0, 2)
       .forEach((product) => {
         actions.push({
           type: 'LOW_STOCK',
@@ -592,7 +586,7 @@ export class BrandsService {
       });
     }
 
-    return actions.slice(0, 8);
+    return actions;
   }
 
   async getDashboardActivityFeed(brandId: string, limit = 12) {
@@ -1546,8 +1540,21 @@ export class BrandsService {
     return brand;
   }
 
-  async getDashboardOverview(brandId: string) {
+  async getDashboardOverview(brandId: string, range = 'all') {
+    if (!['all', '7d', '30d', 'ytd'].includes(range)) {
+      throw new BadRequestException('Unsupported dashboard range');
+    }
     const brand = await this.resolveDashboardBrand(brandId);
+    const now = new Date();
+    const startDate = range === '7d' || range === '30d'
+      ? new Date(now.getTime() - (range === '7d' ? 7 : 30) * 86_400_000)
+      : range === 'ytd'
+        ? new Date(Date.UTC(now.getUTCFullYear(), 0, 1))
+        : null;
+    const createdWindow = startDate ? { createdAt: { gte: startDate, lte: now } } : {};
+    const customCreatedWindow = startDate
+      ? Prisma.sql`AND "createdAt" >= ${startDate} AND "createdAt" <= ${now}`
+      : Prisma.empty;
 
     const [
       standardOrderCount,
@@ -1561,18 +1568,21 @@ export class BrandsService {
       recentOrders,
       actionRequired,
     ] = await Promise.all([
-      this.prisma.order.count({ where: { brandId: brand.id } }),
-      this.prisma.customOrder.count({ where: { brandId: brand.id } }),
+      this.prisma.order.count({ where: { brandId: brand.id, ...createdWindow } }),
+      this.prisma.customOrder.count({ where: { brandId: brand.id, ...createdWindow } }),
       this.prisma.order.aggregate({
-        where: { brandId: brand.id, paymentStatus: 'PAID' },
+        where: { brandId: brand.id, paymentStatus: 'PAID', ...createdWindow },
         _sum: { totalAmount: true },
+        _count: { _all: true, totalAmount: true },
       }),
-      // Cost-efficient grandTotal sum via JSON path (no full row payload).
-      this.prisma.$queryRaw<Array<{ total: Prisma.Decimal | number | null }>>`
-        SELECT COALESCE(SUM(("buyerPriceSummaryJson"->>'grandTotal')::numeric), 0) AS total
+      this.prisma.$queryRaw<Array<{ total: Prisma.Decimal | number | null; paidCount: number; paidAmountCount: number }>>`
+        SELECT COALESCE(SUM(("buyerPriceSummaryJson"->>'grandTotal')::numeric), 0) AS total,
+               COUNT(*)::int AS "paidCount",
+               COUNT(("buyerPriceSummaryJson"->>'grandTotal')::numeric)::int AS "paidAmountCount"
         FROM "CustomOrder"
         WHERE "brandId" = ${brand.id}::uuid
           AND "paymentStatus" = 'PAID'
+          ${customCreatedWindow}
       `,
       this.prisma.order.count({
         where: { brandId: brand.id, status: 'PENDING' },
@@ -1621,7 +1631,9 @@ export class BrandsService {
     const standardSales = Number(totalSalesResult._sum.totalAmount || 0);
     const totalSales = standardSales + customSales;
     const totalOrders = standardOrderCount + customOrderCount;
-    const avgOrderValue = totalOrders > 0 ? totalSales / totalOrders : 0;
+    const paidOrders = totalSalesResult._count._all + Number(customSalesAgg?.[0]?.paidCount ?? 0);
+    const paidAmountCount = totalSalesResult._count.totalAmount + Number(customSalesAgg?.[0]?.paidAmountCount ?? 0);
+    const avgOrderValue = paidOrders > 0 && paidAmountCount === paidOrders ? totalSales / paidOrders : null;
 
     const recentActivity = this.mapNotificationsToRecentActivity(
       recentNotifications as any,
@@ -1637,6 +1649,8 @@ export class BrandsService {
         standardSales,
         customSales,
         avgOrderValue,
+        paidOrders,
+        paidAmountCount,
         pendingOrders,
         patches: patchesCount,
         activeProducts,
@@ -1649,6 +1663,9 @@ export class BrandsService {
       recentOrders,
       recentActivity,
       actionRequired,
+      range,
+      rangeStart: startDate,
+      rangeEnd: now,
       currency: brand.currency,
     };
   }

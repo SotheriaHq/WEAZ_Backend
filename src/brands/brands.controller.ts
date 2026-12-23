@@ -364,13 +364,17 @@ export class BrandsController {
 
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
   @Get('brands/:id/dashboard/overview')
-  async getDashboardOverview(@Param('id') brandId: string, @Req() req: any) {
+  async getDashboardOverview(
+    @Param('id') brandId: string,
+    @Req() req: any,
+    @Query('range') range = 'all',
+  ) {
     const resolved =
       await this.brandAccessService.assertBrandOwnerAndResolve(
         req.user.id,
         brandId,
       );
-    return this.brandsService.getDashboardOverview(resolved.ownerId);
+    return this.brandsService.getDashboardOverview(resolved.ownerId, range);
   }
 
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
