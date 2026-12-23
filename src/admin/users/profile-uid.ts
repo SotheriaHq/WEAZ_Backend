@@ -15,8 +15,8 @@ function nextDigit(state: number): [number, number] {
   return [next % 10, next];
 }
 
-export const USER_UID_PREFIX = 'WIE';
-export const USER_UID_SUFFIX = 'Z';
+export const USER_UID_PREFIX = 'AR';
+export const USER_UID_SUFFIX = 'U';
 const USER_UID_DIGIT_COUNT = 10;
 
 export function generateUserUid(userId: string, firstName?: string | null): string {
@@ -34,7 +34,12 @@ export function generateUserUid(userId: string, firstName?: string | null): stri
   return `${USER_UID_PREFIX}${initial}${digits}${USER_UID_SUFFIX}`;
 }
 
-export const PROFILE_UID_PATTERN = /^WIE[A-Z][0-9]{10}Z$/;
+export const PROFILE_UID_PATTERN = /^(?:AR[A-Z][0-9]{10}U|WIE[A-Z][0-9]{10}Z)$/;
+
+export function canonicalProfileUid(value: unknown): string | null {
+  if (!isProfileUid(value)) return null;
+  return value.startsWith('WIE') ? `AR${value.slice(3, -1)}U` : value;
+}
 
 export function isProfileUid(value: unknown): value is string {
   return typeof value === 'string' && PROFILE_UID_PATTERN.test(value);
