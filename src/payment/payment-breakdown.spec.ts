@@ -24,6 +24,7 @@ describe('canonical Paystack payment disclosure', () => {
   it('shows verified zero surcharge when original debit equals net, including cents; merchant fees are not buyer fees', () => {
     expect(presentPaymentBreakdown({...base,amount:1234.56,responseSnapshot:{...base.responseSnapshot,providerVerificationAmount:1234.56}})).toMatchObject({
       processingFeeMinor:0, transactionNetMinor:123456,totalDebitedMinor:123456,differenceMinor:0,evidence:'VERIFIED'});
+    expect(presentPaymentBreakdown({...base,requestSnapshot:{customerFeePolicy:policy}})).toMatchObject({processingFeeMinor:0,totalDebitedMinor:9750000,evidence:'REVIEW'});
   });
   it('does not infer a historical fee or debit from a paid flag, estimate, or missing provider verification', () => {
     expect(presentPaymentBreakdown({...base,responseSnapshot:{},requestSnapshot:{customerFeeEstimate:{feeMinor:200000}}})).toMatchObject({
