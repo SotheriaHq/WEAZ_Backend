@@ -29,7 +29,7 @@ import {
 import { UpdateStoreNameDto } from './dto/update-store-name.dto';
 import { UpdateStoreProfileDto } from './dto/update-store-profile.dto';
 import { UpdateWorkingHoursDto } from './dto/update-working-hours.dto';
-import { UpdateStorePoliciesDto } from './dto/update-store-policies.dto';
+import { UpdateStandardDeliveryRulesDto, UpdateStorePoliciesDto } from './dto/update-store-policies.dto';
 import { UpdateStorePaymentAccountDto } from './dto/update-store-payment-account.dto';
 import { VerifyStorePaymentAccountDto } from './dto/verify-store-payment-account.dto';
 import { IsPublic } from '../auth/decorator/is-public.decorator';
@@ -675,6 +675,23 @@ export class StoreController {
   @Get('store/policies')
   async getStorePolicies(@Req() req: any) {
     return this.storeService.getStorePolicies(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))
+  @Get('store/policies/standard-delivery-options')
+  async getStandardDeliverySettings(@Req() req: Request & { user: { id: string } }) {
+    return this.storeService.getStandardDeliverySettings(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND), EmailVerifiedGuard)
+  @Patch('store/policies/standard-delivery-options')
+  async updateStandardDeliverySettings(
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
+    dto: UpdateStandardDeliveryRulesDto,
+    @Req() req: Request & { user: { id: string } },
+  ) {
+    await this.storeService.updateStorePolicies(req.user.id, dto);
+    return this.storeService.getStandardDeliverySettings(req.user.id);
   }
 
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))

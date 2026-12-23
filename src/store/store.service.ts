@@ -1,3 +1,4 @@
+import { sellerRulesFitSettingsContract, standardDeliverySettingsContract } from './standard-delivery-settings';
 import { parseSellerDeliveryRules } from './standard-delivery-terms';
 import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { assertStoreCustomOrderCapability } from './store-custom-order-capabilities';
@@ -10245,6 +10246,17 @@ export class StoreService {
     };
   }
 
+  async getStandardDeliverySettings(ownerId: string) {
+    const accessible = await this.getStorePolicies(ownerId);
+    const policy = await this.prisma.storePolicy.findUnique({ where: { brandId: accessible.brandId } });
+    return standardDeliverySettingsContract(policy, this.standardDeliverySettingsConfig());
+  }
+
+  private standardDeliverySettingsConfig() {
+    return { enabled: process.env.STANDARD_DELIVERY_SETTINGS_ENABLED === 'true',
+      destinationCatalog: process.env.STANDARD_DELIVERY_DESTINATION_CATALOG };
+  }
+
   async updateStorePolicies(ownerId: string, dto: UpdateStorePoliciesDto) {
     await this.assertEmailVerifiedForStoreSetup(ownerId, 'continue');
 
@@ -10347,11 +10359,14 @@ export class StoreService {
       createData.shippingRules = normalizedShippingRules;
     }
 
-    if (dto.standardDeliveryRules !== undefined) {
-      const rules = parseSellerDeliveryRules(dto.standardDeliveryRules);
-      if (!rules) throw new BadRequestException('Invalid or duplicate destination and method delivery rules.');
-      updateData.standardDeliveryRules = rules;
-      createData.standardDeliveryRules = rules;
+    const deliveryRules = dto.standardDeliveryRules === undefined ? undefined : parseSellerDeliveryRules(dto.standardDeliveryRules);
+    if (deliveryRules === null) throw new BadRequestException('Invalid or duplicate destination and method delivery rules.');
+    if (deliveryRules !== undefined && (dto.shippingMethods !== undefined || dto.shippingRegions !== undefined)) {
+      throw new BadRequestException('Save regions and methods before editing their delivery rules.');
+    }
+    if (deliveryRules !== undefined) {
+      updateData.standardDeliveryRules = deliveryRules;
+      createData.standardDeliveryRules = deliveryRules;
     }
 
     if (Object.keys(updateData).length === 0) {
@@ -10359,6 +10374,18 @@ export class StoreService {
     }
 
     await withSecurityTransaction(this.prisma, async (tx) => {
+      if (deliveryRules !== undefined) {
+        await tx.$queryRaw`SELECT "_id" FROM "StorePolicy" WHERE "brandId" = ${brand.id}::uuid FOR UPDATE`;
+        const persisted = await tx.storePolicy.findUnique({ where: { brandId: brand.id } });
+        const contract = standardDeliverySettingsContract(persisted, this.standardDeliverySettingsConfig());
+        if (!contract.enabled || !contract.revision || contract.revision !== dto.standardDeliveryRulesExpectedRevision) {
+          throw new ConflictException({ code: 'STANDARD_DELIVERY_RULES_CHANGED',
+            message: 'Delivery options or rules changed. Reload and review before saving.' });
+        }
+        if (!sellerRulesFitSettingsContract(deliveryRules, contract)) {
+          throw new BadRequestException('Select a configured shipping destination and method for each delivery rule.');
+        }
+      }
       await tx.storePolicy.upsert({ where: { brandId: brand.id }, create: createData, update: updateData });
       if (dto.shippingRules !== undefined) {
         await clampCustomOrderProductionToStoreLeadTime(tx, {

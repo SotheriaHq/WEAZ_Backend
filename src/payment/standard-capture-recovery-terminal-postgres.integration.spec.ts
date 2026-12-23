@@ -1,0 +1,146 @@
+import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PaymentService } from './payment.service';
+import { LedgerService } from 'src/finance/ledger.service';
+import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
+import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
+import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
+import { FinancialDocumentsService } from 'src/finance/financial-documents.service';
+import { SettlementSnapshotService } from 'src/finance/settlement-snapshot.service';
+import { SettlementCalculatorService } from 'src/finance/settlement-calculator.service';
+import { SettlementPolicyService } from 'src/finance/settlement-policy.service';
+import { CommissionService } from 'src/finance/commission.service';
+import { BrandBalanceService } from 'src/finance/brand-balance.service';
+import { SystemConfigService } from 'src/admin/system-config/system-config.service';
+import { LegalService } from 'src/legal/legal.service';
+import { acceptDurableStandardDeliveryQuote, saveStandardDeliveryQuote } from './standard-delivery-quote-ledger';
+import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, provePaystackCustomerFee } from './paystack-customer-fee';
+
+const { Client } = require('pg');
+const integration = process.env.RUN_PAYMENT_REVIEW_SLA_PG_TESTS === '1' ? describe : describe.skip;
+
+integration('actual terminal seller delivery capture handler on disposable migrated DB', () => {
+  jest.setTimeout(240000);
+  let database = '';
+  let admin: any;
+  let prisma: PrismaClient;
+  let created = false;
+  const env = process.env;
+  beforeAll(async () => {
+    const source = new URL(process.env.DATABASE_URL ?? '');
+    if (!['localhost','127.0.0.1','[::1]'].includes(source.hostname)) throw Error('Fixture requires local disposable DB');
+    database = 'wiez_terminal_capture_' + randomUUID().replaceAll('-', '');
+    source.pathname = '/postgres';
+    admin = new Client({ connectionString: source.toString() });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${database}"`);
+    created = true;
+    source.pathname = '/' + database;
+    execFileSync('npx',['prisma','migrate','deploy'],{
+      cwd:process.cwd(),env:{...process.env,DATABASE_URL:source.toString()},stdio:'pipe',timeout:180000,
+    });
+    prisma = new PrismaClient({adapter:new PrismaPg({connectionString:source.toString()}),
+      transactionOptions:{maxWait:30000,timeout:30000}} as any);
+  });
+  afterAll(async () => {
+    process.env=env;
+    await prisma?.$disconnect();
+    if(created)await admin.query(`DROP DATABASE "${database}" WITH (FORCE)`);
+    await admin?.end();
+    jest.restoreAllMocks();
+  });
+
+  it('keeps changed promise in real liability, adopts exact recorded capture only once when terms match',async()=>{
+    const buyerId=randomUUID(),ownerId=randomUUID(),sellerId=randomUUID(),itemId=randomUUID(),variantId=randomUUID(),cartId=randomUUID();
+    const sessionId=randomUUID(),quoteId=randomUUID(),lineId=randomUUID(),attemptId=randomUUID(),providerId=randomUUID();
+    const reference='TH-UC-disposable-'+randomUUID(), addressId='owned-fixture';
+    const address={id:addressId,street:'Fixture Street',apartment:'',city:'Ikeja',state:'Lagos',country:'Nigeria',postalCode:'',phone:'+2348030000000'};
+    const rule={countryCode:'NG',subdivisionCode:'LA',methodId:'standard',currency:'NGN',calendar:'CALENDAR_DAYS',
+      timeZone:'Africa/Lagos',dispatchMinDays:1,dispatchMaxDays:2,transitMinDays:3,transitMaxDays:4,rateMinor:250000};
+    process.env={...env,STANDARD_DELIVERY_CHECKOUT_ENABLED:'true',STANDARD_DELIVERY_RECOVERY_ENABLED:'true',
+      STANDARD_DELIVERY_DESTINATION_CATALOG:JSON.stringify([{id:'ng-la',countryCode:'NG',subdivisionCode:'LA',
+        countryLabels:['Nigeria'],subdivisionLabels:['Lagos'],timeZones:['Africa/Lagos']}]),
+      PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_SANDBOX_ACTOR_IDS:buyerId,PAYSTACK_MERCHANT_ID:'fixture-merchant',
+      PAYSTACK_SECRET_KEY:'sk_test_'+'a'.repeat(40),
+      PAYSTACK_CUSTOMER_FEE_MERCHANT_ID:'fixture-merchant',PAYSTACK_CUSTOMER_FEE_POLICY:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,
+      PAYMENTS_MODE:'live'};
+    const blockedNetwork=jest.spyOn(globalThis,'fetch').mockRejectedValue(new Error('Network intentionally prohibited in fixture'));
+    await prisma.user.createMany({data:[{id:buyerId,email:'buyer@example.test',username:'buyer_fixture',status:'ACTIVE'},
+      {id:ownerId,email:'seller@example.test',username:'brand_fixture',status:'ACTIVE',type:'BRAND'}]});
+    await prisma.userProfile.create({data:{userId:buyerId,firstName:'Fixture',lastName:'Buyer',deliveryAddresses:[address]}});
+    await prisma.brand.create({data:{id:sellerId,ownerId,name:'Fixture Atelier',isStoreOpen:true,verificationStatus:'APPROVED'}});
+    await prisma.storePolicy.create({data:{id:randomUUID(),brandId:sellerId,shippingMethods:['standard'],shippingRegions:['Nigeria'],
+      returnsAccepted:false,shippingRules:{orderSettings:{orderCancellationWindow:'none'}},standardDeliveryRules:[rule]}});
+    const now=new Date();
+    await prisma.product.create({data:{id:itemId,brandId:sellerId,name:'Fixture Outfit',price:95000,sizes:['M'],colors:['Indigo'],
+      publicationStatus:'PUBLISHED',isActive:true,totalStock:5,trackInventory:true,allowBackorders:false,firstPublishedAt:now}});
+    await prisma.productVariant.create({data:{id:variantId,productId:itemId,size:'M',color:'Indigo',stock:5,price:95000}});
+    await prisma.cartItem.create({data:{id:cartId,userId:buyerId,productId:itemId,quantity:1,selectedSize:'M',selectedColor:'Indigo'}});
+    const ledger=new LedgerService(prisma as never), system=new SystemConfigService(prisma as never);
+    const calc=new SettlementCalculatorService(new SettlementPolicyService(prisma as never,system),new CommissionService(prisma as never,system));
+    const escrow=new StandardOrderEscrowService(prisma as never,system,ledger,calc,
+      new SettlementSnapshotService(prisma as never),new BrandBalanceService(prisma as never));
+    const finance=new StandardOrderFinanceSyncService(prisma as never,escrow,new FinancialDocumentsService(prisma as never));
+    const service=Object.create(PaymentService.prototype) as any;
+    Object.assign(service,{prisma,ledgerService:ledger,lateCaptureRecovery:new LateCaptureRecoveryService(prisma as never,ledger),
+      standardOrderFinanceSyncService:finance,legalService:new LegalService(prisma as never),
+      logger:{warn:jest.fn(),error:jest.fn(),log:jest.fn()},stageBuyerPaymentStatusNotice:jest.fn().mockResolvedValue(undefined),
+      emitReliabilityAlert:jest.fn(),postUnifiedCheckoutFinalizationSideEffects:jest.fn().mockResolvedValue(undefined)});
+    const lines=await service.loadUnifiedStandardLineDrafts(buyerId);
+    expect(lines).toHaveLength(1);
+    const selection={addressId,destinationId:'ng-la',sellers:[{sellerId,methodId:'standard'}]};
+    const rated=await service.buildSellerDeliveryOffer(prisma,buyerId,selection,lines,quoteId,now);
+    expect(rated).not.toBeNull();
+    await saveStandardDeliveryQuote(prisma,addressId,rated);
+    await prisma.checkoutSession.create({data:{id:sessionId,buyerId,idempotencyKey:randomUUID(),status:'PAYMENT_PROCESSING',
+      shippingAddressJson:address,customerName:'Fixture Buyer',subtotal:95000,shippingCost:2500,grandTotal:97500,
+      summaryJson:{standardDeliveryQuoteId:quoteId},expiresAt:new Date(now.getTime()+60000)}});
+    await prisma.$transaction(tx=>acceptDurableStandardDeliveryQuote(tx,{buyerId,addressId,sessionId,quoteId,now:new Date()},rated));
+    await prisma.checkoutSessionLine.create({data:{id:lineId,checkoutSessionId:sessionId,lineType:'STANDARD_ITEM',status:'CANCELLED',
+      brandId:sellerId,productId:itemId,cartItemId:cartId,unitPrice:95000,lineTotal:95000,quantity:1,selectedSize:'M',selectedColor:'Indigo',
+      itemSnapshotJson:{name:'Fixture Outfit',sizingMode:'NONE'}}});
+    await prisma.checkoutSession.update({where:{id:sessionId},data:{status:'EXPIRED',failureReason:'ATTEMPT_EXPIRED',expiresAt:new Date(now.getTime()-1000)}});
+    await prisma.inventoryReservation.create({data:{checkoutSessionId:sessionId,checkoutSessionLineId:lineId,productId:itemId,
+      productVariantId:variantId,quantity:1,reservedSize:'M',reservedColor:'Indigo',status:'RELEASED',expiresAt:now,
+      releasedAt:now,releaseReason:'ATTEMPT_EXPIRED'}});
+    const attempt=await prisma.paymentAttempt.create({data:{id:attemptId,buyerId,checkoutSessionId:sessionId,
+      subjectType:'UNIFIED_CHECKOUT',status:'EXPIRED',provider:'PAYSTACK',providerMode:'test',paystackEnvironment:'test',
+      paystackMerchantId:'fixture-merchant',paymentMethod:'PAYSTACK',reference,amount:97500,currency:'NGN',
+      settlementAmount:97500,settlementCurrency:'NGN',holdReleasedAt:now,orderIds:[],
+      requestSnapshot:{customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY}}});
+    const terms=rated.offer.terms;
+    const providerEvidence={id:providerId,reference,status:'success',currency:'NGN',channel:'card',authorization:{country_code:'NG'},
+      amount:terms.grossMinor,requested_amount:terms.netMinor,fees:terms.feeMinor};
+    const proof=provePaystackCustomerFee({policy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,currency:'NGN',expectedNetMinor:terms.netMinor,
+      evidence:providerEvidence});
+    expect(proof.outcome).toBe('PROVEN');
+    service.verifyPaystackAttempt=jest.fn().mockResolvedValue({reference,transactionId:providerId,currency:'NGN',
+      evidence:{outcome:'CONFIRMED',customerFeeProof:proof}});
+    const receive=(suffix='repeat')=>service.recordLatePaymentOnTerminalAttempt(attempt,'PAYSTACK',{},terms.grossMinor/100,
+      'NGN',providerId,'evt-'+suffix,'corr','webhook-reconcile');
+    await prisma.storePolicy.update({where:{brandId:sellerId},data:{standardDeliveryRules:[{...rule,transitMaxDays:6}]}});
+    await receive('first');
+    const held=await prisma.lateCaptureRecovery.findUnique({where:{paymentAttemptId:attemptId}});
+    expect(held?.status).toBe('DETECTED');
+    expect(held?.unappliedLedgerTxId).toBeTruthy();
+    expect(await prisma.order.count({where:{paymentReference:reference}})).toBe(0);
+    expect(await prisma.standardDeliveryCheckoutQuote.findUnique({where:{id:quoteId}})).not.toBeNull();
+    await prisma.storePolicy.update({where:{brandId:sellerId},data:{standardDeliveryRules:[rule]}});
+    await Promise.all([receive(),receive(),receive()]);
+    const orders=await prisma.order.findMany({where:{paymentReference:reference}});
+    expect(orders).toHaveLength(1);
+    expect(orders[0].paymentStatus).toBe('PAID');
+    expect(Number(orders[0].totalAmount)).toBe(97500);
+    expect(orders[0].deliveryPromise).toMatchObject({sellerId,methodId:'standard',rateMinor:250000});
+    expect(await prisma.inventoryReservation.count({where:{checkoutSessionLineId:lineId,status:'COMMITTED'}})).toBe(1);
+    expect((await prisma.productVariant.findUnique({where:{id:variantId}}))?.stock).toBe(4);
+    expect(await prisma.escrowHold.count({where:{orderId:orders[0].id}})).toBe(1);
+    expect(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId,disposition:'APPLIED'}})).toBe(1);
+    expect(await prisma.ledgerTransaction.count({where:{idempotencyKey:`ledger:late-capture:${attemptId}:reconcile_reversal`}})).toBe(1);
+    expect((await prisma.lateCaptureRecovery.findUnique({where:{paymentAttemptId:attemptId}}))?.status).toBe('RECONCILED_PAID');
+    expect(await prisma.standardDeliveryCheckoutQuote.findUnique({where:{id:quoteId}})).toBeNull();
+    expect(blockedNetwork).not.toHaveBeenCalled();
+  });
+});

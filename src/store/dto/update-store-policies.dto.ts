@@ -5,10 +5,23 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  Matches,
   ValidateIf,
 } from 'class-validator';
 
+export class UpdateStandardDeliveryRulesDto {
+  @IsArray()
+  standardDeliveryRules!: unknown;
+
+  @Matches(/^[a-f0-9]{64}$/)
+  standardDeliveryRulesExpectedRevision!: string;
+}
+
 export class UpdateStorePoliciesDto {
+  @IsOptional()
+  @Matches(/^[a-f0-9]{64}$/)
+  standardDeliveryRulesExpectedRevision?: string;
+
   @ValidateIf((_, value) => value !== undefined)
   @IsArray()
   standardDeliveryRules?: unknown;

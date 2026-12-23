@@ -3878,7 +3878,7 @@ describe('PaymentService', () => {
         const line = { ...standardLine(seller, 10000), variantId: 'variant-fixture', reserveInventory: true,
           requiredMeasurementKeys: [], sizeFitData: null };
         const target = quoteService([line], []);
-        const selection = { addressId: 'owned', destinationId: 'ng-la', sellers: [{ sellerId: seller, methodId: 'ground' }] };
+        const selection = { addressId: 'owned', destinationId: 'ng-la', sellers: [{ sellerId: seller, methodId: 'standard' }] };
         delete process.env.STANDARD_DELIVERY_CHECKOUT_ENABLED;
         const disabled = await target.quoteUnifiedCheckout('buyer-1', 'Lagos', selection);
         expect(disabled).toMatchObject({ payable: false, standardDelivery: { status: 'UNAVAILABLE' } });
@@ -3891,13 +3891,14 @@ describe('PaymentService', () => {
         process.env.PAYSTACK_CUSTOMER_FEE_POLICY = 'PAYSTACK_NG_LOCAL_AUTO_PASS_V1';
         process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID = 'fixture';
         process.env.STANDARD_DELIVERY_DESTINATION_CATALOG = JSON.stringify([{ id: 'ng-la', countryCode: 'NG', subdivisionCode: 'LA',
-          countryLabels: ['Nigeria'], subdivisionLabels: ['Lagos'] }]);
+          countryLabels: ['Nigeria'], subdivisionLabels: ['Lagos'], timeZones: ['Africa/Lagos'] }]);
         target.prisma.userProfile = { findUnique: jest.fn().mockResolvedValue({ deliveryAddresses: [{ id: 'owned',
           street: 'Fixture street', city: 'Ikeja', country: 'Nigeria', state: 'Lagos' }] }) };
         target.prisma.storePolicy = { findMany: jest.fn().mockResolvedValue([{
-          brandId: seller, returnsAccepted: false, returnWindow: null, returnConditions: [], refundMethod: null,
+          brandId: seller, updatedAt: new Date(), shippingMethods: ['standard'], shippingRegions: ['Nigeria'],
+          returnsAccepted: false, returnWindow: null, returnConditions: [], refundMethod: null,
           shippingRules: { orderSettings: { orderCancellationWindow: 'none' } },
-          standardDeliveryRules: [{ countryCode: 'NG', subdivisionCode: 'LA', methodId: 'ground', currency: 'NGN',
+          standardDeliveryRules: [{ countryCode: 'NG', subdivisionCode: 'LA', methodId: 'standard', currency: 'NGN',
             calendar: 'CALENDAR_DAYS', timeZone: 'Africa/Lagos', dispatchMinDays: 1, dispatchMaxDays: 2,
             transitMinDays: 3, transitMaxDays: 5, rateMinor: 32100 }],
         }]) };
@@ -3908,7 +3909,7 @@ describe('PaymentService', () => {
         expect(quote).toMatchObject({ payable: true, shippingCost: 321, shippingRatePerBrand: null,
           standardDelivery: { status: 'AVAILABLE', shippingMinor: 32100, netMinor: 1032100, feeEstimated: true,
             sellerTerms: [{ sellerId: seller, cancellation: 'none', returns: { accepted: false } }],
-            windows: [{ sellerId: seller, methodId: 'ground', calendar: 'CALENDAR_DAYS', rateMinor: 32100 }] } });
+            windows: [{ sellerId: seller, methodId: 'standard', calendar: 'CALENDAR_DAYS', rateMinor: 32100 }] } });
         expect(target.prisma.standardDeliveryCheckoutQuote.create).toHaveBeenCalledTimes(1);
 
         jest.spyOn(target, 'loadUnifiedCustomLineDrafts').mockResolvedValue({ lines: [customLine(1000)], blocked: [] });
@@ -4013,6 +4014,39 @@ describe('PaymentService', () => {
         (target as any).ledgerService = ledgerService;
         return { tx, target, ledgerService };
       }
+
+      it('keeps seller-rated late recovery off by default and invokes only canonical verified liability when explicitly enabled', async () => {
+        const buyerId='35dfdb06-4ad6-4cd2-b166-48388f30f34a';
+        const terminal={...paidAttempt,buyerId,status:'EXPIRED',checkoutSessionId:'synthetic-session',
+          providerTransactionId:'fixture-capture',requestSnapshot:{customerFeePolicy:'PAYSTACK_NG_LOCAL_AUTO_PASS_V1'}};
+        const off=captureService(terminal);
+        delete process.env.STANDARD_DELIVERY_RECOVERY_ENABLED;
+        const denyVerify=jest.spyOn(off.target as any,'verifyPaystackAttempt');
+        jest.spyOn(off.target as any,'recordProviderEvidenceDiscrepancy').mockResolvedValue(undefined);
+        await (off.target as any).recordLatePaymentOnTerminalAttempt(terminal,'PAYSTACK',{},146.89,'NGN',
+          'fixture-capture','evt','corr','cron-reconcile');
+        expect(denyVerify).not.toHaveBeenCalled();
+        expect(off.tx.paymentCaptureEvidence.createMany.mock.calls[0][0].data[0].disposition).toBe('UNRESOLVED_REVIEW');
+
+        process.env.STANDARD_DELIVERY_CHECKOUT_ENABLED='true';
+        process.env.STANDARD_DELIVERY_RECOVERY_ENABLED='true';
+        process.env.PAYSTACK_DEPLOYMENT='sit';
+        process.env.PAYSTACK_SANDBOX_ACTOR_IDS=buyerId;
+        const on=captureService(terminal);
+        (on.target as any).prisma.checkoutSession={findUnique:jest.fn().mockResolvedValue({summaryJson:{standardDeliveryQuoteId:'quote'}})};
+        const proof={outcome:'PROVEN',orderNetMinor:14500,feeMinor:189,grossMinor:14689};
+        const verified={evidence:{outcome:'CONFIRMED',customerFeeProof:proof},transactionId:'fixture-capture',currency:'NGN'};
+        jest.spyOn(on.target as any,'verifyPaystackAttempt').mockResolvedValue(verified);
+        jest.spyOn(on.target as any,'stageBuyerPaymentStatusNotice').mockResolvedValue(undefined);
+        const canonical=jest.fn().mockResolvedValue({id:'liability',status:'DETECTED'});
+        (on.target as any).lateCaptureRecovery={recordConfirmedLateCapture:canonical};
+        const adopt=jest.spyOn(on.target as any,'tryRecoverRecordedSellerDelivery').mockResolvedValue(undefined);
+        await (on.target as any).recordLatePaymentOnTerminalAttempt(terminal,'PAYSTACK',{},146.89,'NGN',
+          'fixture-capture','evt','corr','cron-reconcile');
+        expect(on.tx.paymentCaptureEvidence.createMany.mock.calls[0][0].data[0].disposition).toBe('LATE_LIABILITY');
+        expect(canonical).toHaveBeenCalledTimes(1);
+        expect(adopt).toHaveBeenCalledWith(terminal,verified);
+      });
 
       it('books a second capture on a paid attempt as unapplied funds owed to the buyer, once', async () => {
         const { tx, target, ledgerService } = captureService(paidAttempt);
