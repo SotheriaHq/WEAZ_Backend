@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { CollectionsService } from './collections.service';
+import { RunwayDiscoveryService } from './runway-discovery.service';
 import { RunwayFeedService } from './runway-feed.service';
 import { CollectionsController } from './collections.controller';
 import { StoreCollectionsController } from './store-collections.controller';
@@ -39,6 +40,7 @@ import { SearchModule } from 'src/search/search.module';
   ],
   providers: [
     RunwayFeedService,
+    RunwayDiscoveryService,
     CollectionsService,
     CollectionSchedulerService,
     HelperService,

@@ -62,6 +62,7 @@ import {
   RespondStatusDto,
   RetryBulkUploadRowsDto,
 } from './dto/collection-request-input.dto';
+import { parseDiscoveryRequest } from './runway-discovery.service';
 import { queryLimit } from '../common/utils/query-pagination';
 
 @ApiTags('collections')
@@ -411,6 +412,26 @@ export class CollectionsController {
       countsPolicy: countsPolicy === 'combined' ? 'combined' : undefined,
       requesterId: req?.user?.id, // Pass userId if authenticated
     });
+  }
+
+  @IsPublic()
+  @UseGuards(OptionalJwtAuthGuard)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @Get('runway-discovery')
+  @Header('Cache-Control','private, no-store')
+  async getRunwayDiscovery(
+    @Query('anchorDesignId') anchorDesignId?: string,
+    @Query('query') query?: string,
+    @Query('tag') tag?: string,
+    @Query('category') category?: string,
+    @Query('sort') sort?: string,
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
+    @Req() req?: any,
+  ) {
+    return this.collectionsService.getRunwayDiscovery(parseDiscoveryRequest({
+      anchorDesignId,query,tag,category,sort,limit,cursor,requesterId:req?.user?.id,
+    }));
   }
 
   @UseGuards(JwtAuthGuard)

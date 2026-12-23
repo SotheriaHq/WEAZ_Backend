@@ -65,6 +65,7 @@ import {
   GoneException,
   Optional,
   InternalServerErrorException,
+  ServiceUnavailableException,
   Logger,
   Inject,
   forwardRef,
@@ -150,6 +151,8 @@ import {
 import { ContentIntegrityService } from 'src/content-integrity/content-integrity.service';
 import { SearchCoreService } from 'src/search/core/search-core.service';
 
+import { RunwayDiscoveryService, type DiscoveryRequest } from './runway-discovery.service';
+import { DISCOVERY_POLICY } from './runway-discovery-ranking';
 import { RunwayFeedService } from './runway-feed.service';
 import { RUNWAY_KEYS } from './runway-ranking.util';
 
@@ -252,6 +255,7 @@ export class CollectionsService {
     private readonly contentIntegrity?: ContentIntegrityService,
     @Optional() searchCore?: SearchCoreService,
     @Optional() private readonly runwayFeed?: RunwayFeedService,
+    @Optional() private readonly runwayDiscovery?: RunwayDiscoveryService,
   ) {
     this.searchCore = searchCore ?? new SearchCoreService();
   }
@@ -3448,6 +3452,30 @@ export class CollectionsService {
     ).filter((item): item is NonNullable<typeof item> => Boolean(item));
 
     return items;
+  }
+
+  async getRunwayDiscovery(req: DiscoveryRequest) {
+    if (!this.runwayDiscovery) throw new ServiceUnavailableException('Discovery is temporarily unavailable');
+    const page = await this.runwayDiscovery.page(req);
+    const rows = page.ids.length ? await this.prisma.collection.findMany({
+      where: {
+        id: { in: page.ids }, domain:'DESIGN', status:'PUBLISHED',
+        visibility:CollectionVisibility.PUBLIC, deletedAt:null, isFeaturedBlocked:false,
+        owner:{AND:[ownerInGoodStandingWhere(),{deactivatedAt:null,OR:[
+          {brand:{is:null}},{brand:{is:{isFeaturedBlocked:false}}},
+        ]}]},
+        medias:{some:this.marketReadyMediaWhere()},
+      },
+      include:this.marketFeedInclude(),
+    }) : [];
+    const byId = new Map(rows.map(row => [row.id,row]));
+    const visible = await this.runwayDiscovery.revalidate(req,page.ids);
+    const ordered = page.ids.filter(id=>visible.has(id)).map(id=>byId.get(id)).filter(Boolean);
+    return {
+      items: await this.buildMarketFeedItems(ordered,req.requesterId,'combined'),
+      hasNextPage:page.hasNextPage,nextCursor:page.nextCursor,
+      metadata:{ranking:DISCOVERY_POLICY,sort:req.sort,anchorDesignId:req.anchorDesignId},
+    };
   }
 
   async getRunwayPinnedFeed(options: {
