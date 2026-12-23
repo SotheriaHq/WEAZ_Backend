@@ -1,3 +1,6 @@
+import { acceptDurableStandardDeliveryQuote, retireCompletedStandardDeliveryQuote, saveStandardDeliveryQuote } from './standard-delivery-quote-ledger';
+import { bindSellerRatedStandardRecovery } from './seller-rated-standard-recovery';
+import { estimatePaystackLocalCustomerFee, provePaystackCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -32,9 +35,14 @@ integration('original capture recovery PostgreSQL fences', () => {
         provider text NOT NULL, "providerMode" text NOT NULL, "paystackEnvironment" text NOT NULL, "paystackMerchantId" text NOT NULL,
         currency text NOT NULL, "holdReleasedAt" timestamp, "orderIds" text[] NOT NULL DEFAULT '{}', "providerTransactionId" text,
         "requestSnapshot" jsonb, "responseSnapshot" jsonb);
-      CREATE TABLE "CheckoutSession" (id uuid PRIMARY KEY, "buyerId" uuid NOT NULL, status text NOT NULL, "failureReason" text);
+      CREATE TYPE "CheckoutSessionStatus" AS ENUM ('PENDING_PAYMENT','PAYMENT_PROCESSING','COMPLETED','EXPIRED');
+      CREATE TABLE "CheckoutSession" (id uuid PRIMARY KEY, "buyerId" uuid NOT NULL, status "CheckoutSessionStatus" NOT NULL, "failureReason" text);
+      CREATE TABLE "StandardDeliveryCheckoutQuote" (id uuid PRIMARY KEY, "buyerId" uuid NOT NULL, "addressId" text NOT NULL,
+        offer jsonb NOT NULL, windows jsonb NOT NULL, "createdAt" timestamp NOT NULL DEFAULT now(), "expiresAt" timestamp NOT NULL,
+        "acceptedAt" timestamp, "checkoutSessionId" uuid UNIQUE);
       CREATE TABLE "Order" ("_id" uuid PRIMARY KEY, "unifiedCheckoutSessionId" uuid, "buyerId" uuid,
-        "paymentReference" text, currency text, "paymentStatus" text, "totalAmount" numeric(10,2) NOT NULL);
+        "paymentReference" text, currency text, "paymentStatus" text, "totalAmount" numeric(10,2) NOT NULL,
+        "brandId" uuid, "deliveryPromise" jsonb);
       CREATE TABLE "PaymentCaptureEvidence" (id uuid PRIMARY KEY, "paymentAttemptId" uuid NOT NULL REFERENCES "PaymentAttempt"(id),
         provider text NOT NULL, environment text NOT NULL, "paystackMerchantId" text, "providerTransactionId" text NOT NULL,
         reference text NOT NULL, currency text NOT NULL, "amountMinor" bigint NOT NULL,
@@ -99,6 +107,72 @@ integration('original capture recovery PostgreSQL fences', () => {
     };
     return {run,counts};
   }
+
+  it('binds one exact checkout, rejects stale terms, proves provider fee, and retires only after the order promise is stored', async () => {
+    const buyerId = randomUUID(), sellerId = randomUUID(), quoteId = randomUUID(), sessionId = randomUUID();
+    const when = new Date('2026-12-23T09:01:00Z');
+    const whenIssued = new Date('2026-12-23T09:00:00Z');
+    const base = { sellerId, methodId: 'ground', addressSnapshotId: 'owned-confirmed-address', countryCode: 'NG', subdivisionCode: 'LA' };
+    const config = { countryCode: 'NG', subdivisionCode: 'LA', methodId: 'ground', currency: 'NGN',
+      calendar: 'CALENDAR_DAYS', timeZone: 'Africa/Lagos', dispatchMinDays: 1, dispatchMaxDays: 2,
+      transitMinDays: 3, transitMaxDays: 5, rateMinor: 250000 };
+    const estimated = estimatePaystackLocalCustomerFee(9750000);
+    const terms: Omit<StandardRecoveryTermsV2, 'delivery'> = {
+      version: 2, buyerId, currency: 'NGN', subtotalMinor: 9500000, shippingMinor: 250000, discountMinor: 0,
+      netMinor: estimated.orderNetMinor, feeMinor: estimated.feeMinor, grossMinor: estimated.grossMinor,
+      feePolicyVersion: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, checkoutTermsVersion: 'legal-fixture',
+      lines: [{ lineId: 'line', sellerId, itemId: 'item', itemName: 'Outfit', variantId: 'variant',
+        size: 'M', color: 'Indigo', quantity: 1, unitMinor: 9500000, inventoryPolicyVersion: 'reserved',
+        fittingPolicyVersion: 'no fitting' }],
+      sellerTerms: [{ sellerId, returnsPolicyVersion: 'returns-policy', cancellationPolicyVersion: 'none' }],
+    };
+    const candidate = (rule = config) => bindSellerRatedStandardRecovery({
+      quoteId, issuedAt: whenIssued.toISOString(), expiresAt: '2026-12-23T09:05:00Z', terms, selections: [base],
+    }, [base], new Map([[sellerId, [rule]]]), whenIssued)!;
+    const original = candidate();
+    await saveStandardDeliveryQuote(prisma, 'owned', original);
+    await prisma.$executeRaw`INSERT INTO "CheckoutSession" (id,"buyerId",status)
+      VALUES (${sessionId}::uuid,${buyerId}::uuid,'PAYMENT_PROCESSING')`;
+    const input = { buyerId, quoteId, sessionId, addressId: 'owned', now: when };
+    const paystackInitialize = jest.fn().mockResolvedValue({ reference: 'fixture-ref' });
+    const initialize = async (current = original, progress = input) => {
+      const accepted = await prisma.$transaction(tx => acceptDurableStandardDeliveryQuote(tx, progress, current));
+      await paystackInitialize({ amount: accepted.terms.netMinor, currency: accepted.terms.currency });
+      return accepted;
+    };
+    await expect(initialize(candidate({ ...config, dispatchMaxDays: 3 }))).rejects.toMatchObject({
+      response: { code: 'STANDARD_DELIVERY_REQUOTE_REQUIRED' } });
+    await expect(initialize(original, { ...input, now: new Date('2026-12-23T09:06:00Z') })).rejects.toMatchObject({
+      response: { code: 'STANDARD_DELIVERY_REQUOTE_REQUIRED' } });
+    expect(paystackInitialize).not.toHaveBeenCalled();
+
+    const results = await Promise.allSettled([initialize(), initialize()]);
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(paystackInitialize).toHaveBeenCalledTimes(1);
+    expect(paystackInitialize).toHaveBeenCalledWith({ amount: 9750000, currency: 'NGN' });
+    const proof = provePaystackCustomerFee({ policy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, currency: 'NGN',
+      expectedNetMinor: 9750000, evidence: { amount: estimated.grossMinor, requested_amount: 9750000,
+        fees: estimated.feeMinor, status: 'success', currency: 'NGN', channel: 'card', authorization: { country_code: 'NG' } } });
+    expect(proof).toMatchObject({ outcome: 'PROVEN', orderNetMinor: 9750000, feeMinor: estimated.feeMinor });
+
+    await prisma.$transaction(tx => retireCompletedStandardDeliveryQuote(tx, sessionId));
+    expect(await prisma.standardDeliveryCheckoutQuote.findUnique({ where: { id: quoteId } })).not.toBeNull();
+    await prisma.$transaction(async tx => {
+      const orderId = randomUUID();
+      const window = original.windows[0];
+      const orderPromise = { version: 1, sellerId, methodId: 'ground', currency: 'NGN', calendar: window.calendar,
+        timeZone: window.timeZone, checkoutDate: window.checkoutDate, dispatchEarliestDate: window.earliestDispatchDate,
+        dispatchLatestDate: window.latestDispatchDate, deliveryEarliestDate: window.earliestDate,
+        deliveryLatestDate: window.latestDate, rateMinor: window.rateMinor };
+      await tx.$executeRaw`INSERT INTO "Order" ("_id","brandId", "unifiedCheckoutSessionId", "buyerId",
+        "paymentReference", currency, "paymentStatus", "totalAmount", "deliveryPromise")
+        VALUES (${orderId}::uuid,${sellerId}::uuid,${sessionId}::uuid,${buyerId}::uuid,'fixture-ref',
+          'NGN','PAID',97500,${JSON.stringify(orderPromise)}::jsonb)`;
+      await tx.$executeRaw`UPDATE "CheckoutSession" SET status='COMPLETED' WHERE id=${sessionId}::uuid`;
+      await retireCompletedStandardDeliveryQuote(tx, sessionId);
+    });
+    expect(await prisma.standardDeliveryCheckoutQuote.findUnique({ where: { id: quoteId } })).toBeNull();
+  });
 
   it('serializes repeated arrivals for one checkout and fences the same provider transaction across another checkout', async () => {
     const transactionId = randomUUID();

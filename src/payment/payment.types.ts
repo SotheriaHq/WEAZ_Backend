@@ -3,7 +3,12 @@ import { PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { RequestBoolean } from '../common/decorators/request-scalar';
 import {
+  IsArray,
+  ArrayMaxSize,
+  ArrayMinSize,
+  Equals,
   IsBoolean,
+  IsUUID,
   IsEmail,
   IsDefined,
   IsEnum,
@@ -141,7 +146,56 @@ export class FxQuoteQueryDto {
   amount?: string;
 }
 
+class StandardDeliverySellerSelectionDto {
+  @IsUUID()
+  sellerId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  methodId: string;
+}
+
+export class StandardDeliveryAddressDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  destinationId?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  addressId: string;
+}
+
+export class StandardDeliverySelectionDto extends StandardDeliveryAddressDto {
+  @IsDefined()
+  declare destinationId: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(40)
+  @ValidateNested({ each: true })
+  @Type(() => StandardDeliverySellerSelectionDto)
+  sellers: StandardDeliverySellerSelectionDto[];
+}
+
+class StandardDeliveryAcceptanceDto {
+  @IsUUID()
+  quoteId: string;
+
+  @Equals(true)
+  accepted: true;
+}
+
 export class InitializeUnifiedCheckoutDto {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => StandardDeliveryAcceptanceDto)
+  standardDeliveryAcceptance?: StandardDeliveryAcceptanceDto;
+
   @IsString()
   @IsNotEmpty()
   @MaxLength(160)
@@ -212,6 +266,12 @@ export class InitializeUnifiedCheckoutDto {
 }
 
 export class UnifiedCheckoutQuoteDto {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => StandardDeliverySelectionDto)
+  standardDeliverySelection?: StandardDeliverySelectionDto;
+
   @IsString()
   @IsNotEmpty()
   @MaxLength(80)
@@ -234,6 +294,15 @@ export interface UnifiedCheckoutQuoteLine {
 }
 
 export interface UnifiedCheckoutQuote {
+  standardDelivery?: { status: 'UNAVAILABLE'; reason: string } | {
+    status: 'AVAILABLE'; quoteId: string; expiresAt: string; currency: string;
+    shippingMinor: number; netMinor: number; feeMinor: number; grossMinor: number; feeEstimated: true;
+    feePolicyVersion: string; checkoutTermsVersion: string; paymentPolicyVersion: string; fittingTerms: 'STANDARD_NO_FITTING_V1';
+    sellerTerms: { sellerId: string; returns: { accepted: boolean; window: string | null; conditions: string[]; method: string | null };
+      cancellation: string; returnsPolicyVersion: string; cancellationPolicyVersion: string }[];
+    windows: { sellerId: string; methodId: string; calendar: 'CALENDAR_DAYS'; timeZone: string; dispatchEarliestDate: string;
+      dispatchLatestDate: string; deliveryEarliestDate: string; deliveryLatestDate: string; rateMinor: number }[];
+  };
   currency: string;
   payable: boolean;
   items: UnifiedCheckoutQuoteLine[];
@@ -241,7 +310,7 @@ export interface UnifiedCheckoutQuote {
   customSubtotal: number;
   subtotal: number;
   shippingBrandCount: number;
-  shippingRatePerBrand: number;
+  shippingRatePerBrand: number | null;
   shippingCost: number;
   discountAmount: number;
   grandTotal: number;

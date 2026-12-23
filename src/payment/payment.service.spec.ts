@@ -3873,6 +3873,50 @@ describe('PaymentService', () => {
         return target;
       }
 
+      it('issues a durable exact seller quote only when disabled-by-default delivery terms are explicitly configured', async () => {
+        const seller = '2dc6be55-2b72-4d64-b204-7327034c831a';
+        const line = { ...standardLine(seller, 10000), variantId: 'variant-fixture', reserveInventory: true,
+          requiredMeasurementKeys: [], sizeFitData: null };
+        const target = quoteService([line], []);
+        const selection = { addressId: 'owned', destinationId: 'ng-la', sellers: [{ sellerId: seller, methodId: 'ground' }] };
+        delete process.env.STANDARD_DELIVERY_CHECKOUT_ENABLED;
+        const disabled = await target.quoteUnifiedCheckout('buyer-1', 'Lagos', selection);
+        expect(disabled).toMatchObject({ payable: false, standardDelivery: { status: 'UNAVAILABLE' } });
+        await expect(target.initializeUnifiedCheckout({ standardDeliveryAcceptance: {
+          accepted: true, quoteId: '52a8f8d9-e5f2-41d0-84af-55a132a21559',
+        }, paymentMethod: PaymentMethod.PAYSTACK, acceptPaystackProviderFee: true }, 'buyer-1'))
+          .rejects.toMatchObject({ response: { code: 'STANDARD_DELIVERY_REQUOTE_REQUIRED' } });
+
+        process.env.STANDARD_DELIVERY_CHECKOUT_ENABLED = 'true';
+        process.env.PAYSTACK_CUSTOMER_FEE_POLICY = 'PAYSTACK_NG_LOCAL_AUTO_PASS_V1';
+        process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID = 'fixture';
+        process.env.STANDARD_DELIVERY_DESTINATION_CATALOG = JSON.stringify([{ id: 'ng-la', countryCode: 'NG', subdivisionCode: 'LA',
+          countryLabels: ['Nigeria'], subdivisionLabels: ['Lagos'] }]);
+        target.prisma.userProfile = { findUnique: jest.fn().mockResolvedValue({ deliveryAddresses: [{ id: 'owned',
+          street: 'Fixture street', city: 'Ikeja', country: 'Nigeria', state: 'Lagos' }] }) };
+        target.prisma.storePolicy = { findMany: jest.fn().mockResolvedValue([{
+          brandId: seller, returnsAccepted: false, returnWindow: null, returnConditions: [], refundMethod: null,
+          shippingRules: { orderSettings: { orderCancellationWindow: 'none' } },
+          standardDeliveryRules: [{ countryCode: 'NG', subdivisionCode: 'LA', methodId: 'ground', currency: 'NGN',
+            calendar: 'CALENDAR_DAYS', timeZone: 'Africa/Lagos', dispatchMinDays: 1, dispatchMaxDays: 2,
+            transitMinDays: 3, transitMaxDays: 5, rateMinor: 32100 }],
+        }]) };
+        target.prisma.standardDeliveryCheckoutQuote = { create: jest.fn().mockResolvedValue({}) };
+        target.legalService = { getDocument: jest.fn().mockReturnValue({ version: 'payment-policy-fixture' }) };
+
+        const quote = await target.quoteUnifiedCheckout('buyer-1', 'Lagos', selection);
+        expect(quote).toMatchObject({ payable: true, shippingCost: 321, shippingRatePerBrand: null,
+          standardDelivery: { status: 'AVAILABLE', shippingMinor: 32100, netMinor: 1032100, feeEstimated: true,
+            sellerTerms: [{ sellerId: seller, cancellation: 'none', returns: { accepted: false } }],
+            windows: [{ sellerId: seller, methodId: 'ground', calendar: 'CALENDAR_DAYS', rateMinor: 32100 }] } });
+        expect(target.prisma.standardDeliveryCheckoutQuote.create).toHaveBeenCalledTimes(1);
+
+        jest.spyOn(target, 'loadUnifiedCustomLineDrafts').mockResolvedValue({ lines: [customLine(1000)], blocked: [] });
+        const mixed = await target.quoteUnifiedCheckout('buyer-1', 'Lagos', selection);
+        expect(mixed).toMatchObject({ payable: false, standardDelivery: { status: 'UNAVAILABLE' } });
+        expect(target.prisma.standardDeliveryCheckoutQuote.create).toHaveBeenCalledTimes(1);
+      });
+
       it('returns a non-payable zero quote for an empty bag', async () => {
         const quote = await quoteService([], []).quoteUnifiedCheckout('buyer-1', 'Lagos');
         expect(quote).toEqual(expect.objectContaining({ payable: false, items: [], grandTotal: 0, grandTotalMinor: 0, shippingCost: 0 }));

@@ -36,6 +36,7 @@ import {
   ReconcileStalePaymentsDto,
   SimulatePaymentAttemptDto,
   UnifiedCheckoutQuoteDto,
+  StandardDeliveryAddressDto,
   VerifyPaymentDto,
 } from './payment.types';
 import { Request } from 'express';
@@ -141,7 +142,15 @@ export class PaymentController {
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async quoteUnified(@Body() dto: UnifiedCheckoutQuoteDto, @Req() req: Request) {
     const userId = (req as any).user?.id ?? (req as any).user?.sub;
-    return this.paymentService.quoteUnifiedCheckout(userId, dto.shippingState);
+    return this.paymentService.quoteUnifiedCheckout(userId, dto.shippingState, dto.standardDeliverySelection);
+  }
+
+  @Post('standard-delivery-options')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async standardDeliveryOptions(@Body() dto: StandardDeliveryAddressDto, @Req() req: Request) {
+    const buyerId = (req as any).user?.id ?? (req as any).user?.sub;
+    return this.paymentService.standardDeliveryOptions(buyerId, dto);
   }
 
   @Post('initialize-unified')

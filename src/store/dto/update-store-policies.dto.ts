@@ -9,6 +9,10 @@ import {
 } from 'class-validator';
 
 export class UpdateStorePoliciesDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsArray()
+  standardDeliveryRules?: unknown;
+
   @IsOptional()
   @IsArray()
   @IsString({ each: true })

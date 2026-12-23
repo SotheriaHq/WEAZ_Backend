@@ -1,3 +1,4 @@
+import { parseSellerDeliveryRules } from './standard-delivery-terms';
 import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { assertStoreCustomOrderCapability } from './store-custom-order-capabilities';
 import { storeCollectionPublicationConflict } from 'src/collections/store-collection-publication';
@@ -10138,6 +10139,7 @@ export class StoreService {
       brandId: brand.id,
       shippingRegions: policy?.shippingRegions || [],
       processingTime: policy?.processingTime || '',
+      standardDeliveryRules: parseSellerDeliveryRules(policy?.standardDeliveryRules) ?? [],
       shippingMethods: policy?.shippingMethods || [],
       freeShippingThreshold:
         policy?.freeShippingThreshold !== null &&
@@ -10343,6 +10345,13 @@ export class StoreService {
       );
       updateData.shippingRules = normalizedShippingRules;
       createData.shippingRules = normalizedShippingRules;
+    }
+
+    if (dto.standardDeliveryRules !== undefined) {
+      const rules = parseSellerDeliveryRules(dto.standardDeliveryRules);
+      if (!rules) throw new BadRequestException('Invalid or duplicate destination and method delivery rules.');
+      updateData.standardDeliveryRules = rules;
+      createData.standardDeliveryRules = rules;
     }
 
     if (Object.keys(updateData).length === 0) {
