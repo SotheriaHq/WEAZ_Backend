@@ -75,6 +75,7 @@ import {
   validatePasswordPolicy,
 } from './helper/password-policy.helper';
 import {
+  buildAdminEmailVerificationLink,
   buildAdminPasswordResetLink,
   buildEmailChangeConfirmationLink,
   buildPasswordResetLink,
@@ -2401,7 +2402,7 @@ export class AuthService {
       email ? 'Invalid verification code' : 'Invalid or expired verification link',
     );
     const select = {
-      id: true, email: true, status: true, authVersion: true, isEmailVerified: true,
+      id: true, email: true, role: true, status: true, authVersion: true, isEmailVerified: true,
       emailVerificationProofAuthVersion: true,
     } as const;
     const primary = await this.prisma.user.findUnique({
@@ -2422,11 +2423,15 @@ export class AuthService {
           : 'This verification link has expired. Open ARU and request a new one.',
       );
     }
-    if (user.isEmailVerified) return { message: 'Email already verified' };
+    const browserContinuation = !email && (user.role === Role.Admin || user.role === Role.SuperAdmin)
+      ? { browserContinuation: '/admin' as const }
+      : {};
+    if (user.isEmailVerified) return { message: 'Email already verified', ...browserContinuation };
 
     const currentProof = {
       id: user.id,
       email: user.email,
+      ...(user.role ? { role: user.role } : {}),
       status: UserStatus.ACTIVE,
       authVersion: user.authVersion,
       [field]: digest,
@@ -2444,7 +2449,7 @@ export class AuthService {
         where: { ...currentProof, isEmailVerified: true },
         select: { id: true },
       })) {
-        return { message: 'Email already verified' };
+        return { message: 'Email already verified', ...browserContinuation };
       }
       throw invalid();
     }
@@ -2452,7 +2457,7 @@ export class AuthService {
     await this.notifications.create(user.id, NotificationType.SIGNUP, {
       payload: { action: 'EMAIL_VERIFIED', targetUrl: '/' },
     }).catch(() => undefined);
-    return { message: 'Email verified successfully' };
+    return { message: 'Email verified successfully', ...browserContinuation };
   }
 
   async resendVerificationEmail(userId: string) {
@@ -2462,6 +2467,7 @@ export class AuthService {
         id: true,
         email: true,
         type: true,
+        role: true,
         isEmailVerified: true,
         status: true,
         authVersion: true,
@@ -2488,6 +2494,7 @@ export class AuthService {
       where: {
         id: user.id,
         email: user.email,
+        ...(user.role ? { role: user.role } : {}),
         status: UserStatus.ACTIVE,
         authVersion: user.authVersion,
         isEmailVerified: false,
@@ -2505,15 +2512,16 @@ export class AuthService {
       throw new ConflictException('Verification changed. Refresh and try again.');
     }
 
-    const verificationLink =
-      this.emailVerificationHelper.generateVerificationLink(
-        verificationToken,
-        this.resolvePostVerificationNextPath(user.type),
-      );
-    const verificationEmail = emailTemplates.emailVerificationEmail(
-      verificationLink,
-      this.emailService.getAppName(),
-    );
+    const isAdmin = user.role === Role.Admin || user.role === Role.SuperAdmin;
+    const verificationLink = isAdmin
+      ? buildAdminEmailVerificationLink(verificationToken)
+      : this.emailVerificationHelper.generateVerificationLink(
+          verificationToken,
+          this.resolvePostVerificationNextPath(user.type),
+        );
+    const verificationEmail = (isAdmin
+      ? emailTemplates.adminEmailVerificationEmail
+      : emailTemplates.emailVerificationEmail)(verificationLink, this.emailService.getAppName());
 
     const finishResend = async (delivered: boolean) => {
       await withSecurityWrite(this.prisma, (tx) => tx.user.updateMany({

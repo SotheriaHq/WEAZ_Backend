@@ -654,7 +654,9 @@ export class AuthController {
     body: ConfirmEmailVerificationDto,
   ) {
     const result = await this.authService.verifyEmailByToken(body.token);
-    return { verified: true, message: result.message };
+    return { verified: true, message: result.message,
+      ...('browserContinuation' in result ? { browserContinuation: result.browserContinuation } : {}),
+    };
   }
 
   @IsPublic()
