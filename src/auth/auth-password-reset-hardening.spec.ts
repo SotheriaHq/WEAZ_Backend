@@ -1,6 +1,6 @@
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { createHash } from 'crypto';
-import { EmailPriority, PasswordResetPurpose, Role, UserStatus } from '@prisma/client';
+import { EmailPriority, PasswordResetPurpose, PasswordCredentialStatus, Role, UserStatus } from '@prisma/client';
 
 import { AuthService } from './auth.service';
 import { LoginLockoutService } from './helper/login-lockout.service';
@@ -391,4 +391,95 @@ describe('AuthService password reset hardening', () => {
     expect(mockTokenService.revokeOtherRefreshTokens).not.toHaveBeenCalled();
     expect(mockEmailService.send).not.toHaveBeenCalled();
   });
+  describe('admin first-login proof binding', () => {
+    const admin = {
+      ...activeResetUser, id: 'fixture-admin', role: Role.Admin,
+      email: 'admin@example.com', username: 'fixture-admin',
+      password: 'fixture-temporary-hash', passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+      mustResetPassword: true,
+    };
+    const temporary = 'FixtureTemporary_8';
+    const replacement = 'BetterVault93!';
+
+    function prepareProof() {
+      mockPrisma.user.findUnique.mockResolvedValue(admin);
+      mockPasswordService.verifyPassword.mockImplementation(async (_hash, value) => value === temporary);
+      mockPasswordService.hashPassword.mockResolvedValue('replacement-hash');
+    }
+
+    it('locks and rechecks the current proof before revoking sessions or rotating the password', async () => {
+      prepareProof();
+      await expect(service.completeAdminFirstLoginReset(admin.email, temporary, replacement))
+        .resolves.toEqual({ message: 'Password reset complete. You can now sign in.' });
+      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.user.findUnique).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.user.findUnique.mock.invocationCallOrder[1]).toBeGreaterThan(mockPrisma.$queryRaw.mock.invocationCallOrder[0]);
+      expect(mockPrisma.user.update.mock.invocationCallOrder[0]).toBeGreaterThan(mockPrisma.user.findUnique.mock.invocationCallOrder[1]);
+      expect(mockPrisma.refreshToken.deleteMany).toHaveBeenCalledWith({ where: { userId: admin.id } });
+      expect(mockPrisma.user.update).toHaveBeenCalledWith({
+        where: { id: admin.id }, data: {
+          password: 'replacement-hash', passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+          mustResetPassword: false, authVersion: { increment: 1 },
+        },
+      });
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['reissued credential', { password: 'new-temporary-hash', authVersion: admin.authVersion + 1 }],
+      ['already rotated', { password: 'replacement-hash', mustResetPassword: false, authVersion: admin.authVersion + 1 }],
+      ['security version changed', { authVersion: admin.authVersion + 1 }],
+      ['password changed', { password: 'different-hash' }],
+      ['suspended', { status: UserStatus.SUSPENDED }],
+      ['deactivated', { status: UserStatus.DEACTIVATED }],
+      ['role changed', { role: Role.User }],
+      ['promoted', { role: Role.SuperAdmin }],
+      ['email changed', { email: 'changed@example.com' }],
+      ['credential removed', { password: null }],
+      ['credential disabled', { passwordCredentialStatus: PasswordCredentialStatus.DISABLED }],
+    ])('rejects a stale proof after %s before any write', async (_name, changes) => {
+      prepareProof();
+      mockPrisma.user.findUnique.mockResolvedValueOnce(admin).mockResolvedValueOnce({ ...admin, ...changes });
+      await expect(service.completeAdminFirstLoginReset(admin.email, temporary, replacement))
+        .rejects.toThrow('Invalid account or credentials');
+      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+      expect(mockPrisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('serializes two concurrently verified temporary-password attempts so only one can rotate', async () => {
+      prepareProof();
+      let stored = { ...admin };
+      mockPrisma.user.findUnique.mockImplementation(async () => ({ ...stored }));
+      let hashed = 0;
+      let releaseHashes!: () => void;
+      const bothReady = new Promise<void>(resolve => { releaseHashes = resolve; });
+      mockPasswordService.hashPassword.mockImplementation(async () => {
+        hashed++;
+        if (hashed === 2) releaseHashes();
+        await bothReady;
+        return 'replacement-hash';
+      });
+      let transactionTail = Promise.resolve();
+      mockPrisma.$transaction.mockImplementation((callback: (tx: any) => Promise<unknown>) => {
+        const result = transactionTail.then(() => callback(mockPrisma));
+        transactionTail = result.then(() => undefined, () => undefined);
+        return result;
+      });
+      mockPrisma.user.update.mockImplementation(async ({ data }) => {
+        stored = { ...stored, password: data.password, mustResetPassword: data.mustResetPassword, authVersion: stored.authVersion + 1 };
+        return stored;
+      });
+      const results = await Promise.allSettled([
+        service.completeAdminFirstLoginReset(admin.email, temporary, replacement),
+        service.completeAdminFirstLoginReset(admin.email, temporary, 'OtherVault94!'),
+      ]);
+      expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      const failure = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
+      expect(failure.reason).toBeInstanceOf(UnauthorizedException);
+      expect(mockPrisma.user.update).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.refreshToken.deleteMany).toHaveBeenCalledTimes(1);
+      expect(stored.mustResetPassword).toBe(false);
+    });
+  });
+
 });

@@ -3521,6 +3521,7 @@ export class AuthService {
       where: { email: normalizedEmail },
       select: {
         id: true,
+        authVersion: true,
         role: true,
         password: true,
         passwordCredentialStatus: true,
@@ -3576,7 +3577,28 @@ export class AuthService {
 
     const password = await this.passwordService.hashPassword(newPassword);
     await withSecurityTransaction(this.prisma, async (tx) => {
-        await lockSecurityAccount(tx, user.id);
+      await lockSecurityAccount(tx, user.id);
+      const current = await tx.user.findUnique({
+        where: { id: user.id },
+        select: {
+          id: true, authVersion: true, role: true, status: true, email: true,
+          password: true, passwordCredentialStatus: true, mustResetPassword: true,
+        },
+      });
+      if (
+        !current ||
+        current.authVersion !== user.authVersion ||
+        current.role !== user.role ||
+        current.status !== UserStatus.ACTIVE ||
+        current.email !== user.email ||
+        !current.mustResetPassword ||
+        current.password !== user.password ||
+        current.passwordCredentialStatus !== user.passwordCredentialStatus ||
+        !this.hasLocalPassword(current)
+      ) {
+        throw invalidCredentials();
+      }
+
       await tx.refreshToken.deleteMany({ where: { userId: user.id } });
       await tx.user.update({
         where: { id: user.id },
