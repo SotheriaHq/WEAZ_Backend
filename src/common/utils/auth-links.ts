@@ -119,6 +119,10 @@ export function buildAdminPasswordResetLink(token: string): string {
   return `${resolveAuthLinkBaseUrl()}/admin/reset-password?token=${encodeToken(token)}`;
 }
 
+export function buildAdminEmailVerificationLink(token: string): string {
+  return `${resolveAuthLinkBaseUrl()}/admin/verify-email#token=${encodeToken(token)}`;
+}
+
 export function buildEmailVerificationLink(
   token: string,
   nextPath?: string | null,

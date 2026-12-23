@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { UserStatus } from '@prisma/client';
+import { Role, UserStatus } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { AuthService } from './auth.service';
@@ -61,6 +61,26 @@ describe('Email verification boundary', () => {
       expect(prisma.user.updateMany).not.toHaveBeenCalled();
     },
   );
+
+  it.each([Role.Admin, Role.SuperAdmin])('uses browser-only proof links and security copy for %s', async (role) => {
+    prisma.user.findUnique.mockResolvedValue({ ...account, role });
+    send.mockResolvedValue({ dispatchStatus: 'SENT' });
+    await service.resendVerificationEmail(account.id);
+    expect(send).toHaveBeenCalledWith(account.email, expect.stringMatching(/Admin email/i),
+      expect.stringContaining('/admin/verify-email#token='), expect.stringContaining('does not sign you in'), expect.any(Object));
+    expect(String(send.mock.calls[0][2])).not.toContain('create designs');
+    expect(prisma.user.updateMany.mock.calls[0][0].where).toMatchObject({ role });
+  });
+
+  it('returns only a coarse browser hint after an administrator has proved ownership', async () => {
+    prisma.user.findUnique.mockResolvedValue({ ...account, role: Role.Admin });
+    await expect(service.verifyEmailByToken(token)).resolves.toEqual({
+      message: 'Email verified successfully', browserContinuation: '/admin',
+    });
+    expect(prisma.user.updateMany.mock.calls[0][0].where).toMatchObject({ role: Role.Admin });
+    prisma.user.findUnique.mockResolvedValue(null);
+    await expect(service.verifyEmailByToken(token)).rejects.toThrow('Invalid or expired verification link');
+  });
 
   it('binds the write to current proof, identity, status and lifecycle', async () => {
     await expect(service.verifyEmailByToken(token))

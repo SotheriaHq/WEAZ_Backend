@@ -101,6 +101,22 @@ export function emailVerificationEmail(
   };
 }
 
+export function adminEmailVerificationEmail(verifyLink: string, appName: string): EmailContent {
+  const companyName = normalizeCompanyName(appName);
+  return {
+    subject: `Verify your ${companyName} Admin email`,
+    html: wrap(
+      'Verify your Admin email',
+      `${p(`Confirm that you control the email address on your <strong>${companyName}</strong> Admin account. This is an account security check before you continue setting up multi-factor authentication.`)}
+      <div style="text-align:center;margin:24px 0">${btn(verifyLink, 'Verify Admin email')}</div>
+      ${linkFallback(verifyLink, 'Verify your Admin email')}
+      ${p(`Open this single-use link in your browser within ${EMAIL_LINK_TTL_LABEL}. It does not sign you in or change your security settings. If you didn't request it, ignore this email.`)}`,
+      companyName,
+    ),
+    text: `Verify your Admin email\n\nConfirm that you control the email address on your ${companyName} Admin account so you can continue setting up multi-factor authentication. Open this single-use link in your browser within ${EMAIL_LINK_TTL_LABEL}:\n\n${verifyLink}\n\nIt does not sign you in or change your security settings. If you didn't request it, ignore this email.`,
+  };
+}
+
 export type EmailLoginCodeVariant = 'PASSWORD_SETUP' | 'DIRECT_LOGIN';
 
 const renderCodeBox = (safeCode: string) =>
