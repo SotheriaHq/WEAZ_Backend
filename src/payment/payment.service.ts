@@ -1,3 +1,9 @@
+import { configuredStandardDeliveryDestinations, resolveOwnedDeliveryDestination } from './owned-delivery-destination';
+import { bindSellerRatedStandardRecovery } from './seller-rated-standard-recovery';
+import { parseSellerDeliveryRules, rateSellerDelivery } from 'src/store/standard-delivery-terms';
+import { acceptDurableStandardDeliveryQuote, saveStandardDeliveryQuote } from './standard-delivery-quote-ledger';
+import type { StandardDeliverySelectionDto, StandardDeliveryAddressDto } from './payment.types';
+import { deliveryRequote, readAcceptedStandardDeliveryAllocation, retireCompletedStandardDeliveryQuote } from './standard-delivery-quote-ledger';
 import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-capabilities';
 import { captureStandardCheckoutSelectionV1, firstReleasedCaptureMismatch, RELEASED_CAPTURE_FULFILLMENT_REASONS } from './released-capture-fulfillment-evidence';
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
@@ -517,6 +523,11 @@ export class PaymentService implements OnModuleInit {
     requestCorrelationId?: string | null,
     requestMetadata?: LegalRequestMetadata,
   ): Promise<PaymentInitResult> {
+    const deliveryAcceptance = dto.standardDeliveryAcceptance;
+    if (deliveryAcceptance && (!this.standardDeliveryFlag() || deliveryAcceptance.accepted !== true ||
+        dto.paymentMethod !== PaymentMethod.PAYSTACK || dto.acceptPaystackProviderFee !== true || dto.promoCode)) {
+      throw deliveryRequote();
+    }
     const customerName = String(dto.customerName ?? '').trim();
     if (!customerName) {
       throw new BadRequestException('Customer name is required');
@@ -603,6 +614,8 @@ export class PaymentService implements OnModuleInit {
         });
 
         if (existingSession?.paymentAttempt) {
+          const quoteFromExisting = this.asObject(existingSession.summaryJson).standardDeliveryQuoteId;
+          if ((quoteFromExisting ?? null) !== (deliveryAcceptance?.quoteId ?? null)) throw deliveryRequote();
           let existingAttempt = existingSession.paymentAttempt;
           if (
             ACTIVE_UNIFIED_ATTEMPT_STATUSES.includes(
@@ -671,6 +684,8 @@ export class PaymentService implements OnModuleInit {
                 userId,
                 standardLineDrafts: standardDrafts,
                 customLineDrafts: customResult.lines,
+                ...(quoteFromExisting ? { lockedStandardShippingMinor: Number(toExactMinorUnits(existingSession.shippingCost,
+                    existingSession.currency, { allowZero: true })) } : {}),
                 shippingAddress,
                 shippingState,
                 paymentMethod: dto.paymentMethod,
@@ -737,6 +752,11 @@ export class PaymentService implements OnModuleInit {
         });
 
         if (activeSession?.paymentAttempt) {
+          const activeQuote = this.asObject(activeSession.summaryJson).standardDeliveryQuoteId;
+          if ((activeQuote ?? null) !== (deliveryAcceptance?.quoteId ?? null) && (activeQuote || deliveryAcceptance)) {
+            throw new ConflictException({ code: 'STANDARD_DELIVERY_ACTIVE_CHECKOUT',
+              message: 'Finish or cancel the existing checkout before accepting a different delivery quote.' });
+          }
           const activeAttempt = activeSession.paymentAttempt;
           const isActiveStatus = ACTIVE_UNIFIED_ATTEMPT_STATUSES.includes(
             activeAttempt.status as PaymentAttemptStatus,
@@ -813,10 +833,24 @@ export class PaymentService implements OnModuleInit {
           );
         }
 
+        const deliverySelection = deliveryAcceptance
+          ? await this.loadPendingSellerDeliverySelection(userId, deliveryAcceptance.quoteId, now)
+          : null;
+        if (deliveryAcceptance && (!deliverySelection || customLineDrafts.length || blockedCustomLines.length ||
+            !customerFeePolicy || gatewayPaymentData.useSavedCard || this.hasRawPaystackCardDetails(gatewayPaymentData))) {
+          throw deliveryRequote();
+        }
+        const acceptedDelivery = deliverySelection && deliveryAcceptance
+          ? await this.buildSellerDeliveryOffer(this.prisma, userId, deliverySelection,
+              standardLineDrafts, deliveryAcceptance.quoteId, now)
+          : null;
+        if (deliveryAcceptance && (!acceptedDelivery || !this.checkoutDestinationMatches(acceptedDelivery.address, shippingAddress)))
+          throw deliveryRequote();
         const currentSnapshot = this.computeUnifiedCheckoutSnapshot({
           userId,
           standardLineDrafts,
           customLineDrafts,
+          ...(acceptedDelivery ? { lockedStandardShippingMinor: acceptedDelivery.offer.terms.shippingMinor } : {}),
           shippingAddress,
           shippingState,
           paymentMethod: dto.paymentMethod,
@@ -981,6 +1015,7 @@ export class PaymentService implements OnModuleInit {
                 shippingCity: String(shippingAddress.city ?? ''),
                 shippingState,
                 snapshotDigest,
+                ...(deliveryAcceptance ? { standardDeliveryQuoteId: deliveryAcceptance.quoteId } : {}),
               } as Prisma.InputJsonValue,
               blockedLinesJson: {
                 items: blockedCustomLines,
@@ -996,6 +1031,20 @@ export class PaymentService implements OnModuleInit {
             throw new BadRequestException(`Product is no longer available: ${unavailable.productName}`);
           }
           await lockCheckoutVariants(tx, reservedLines.flatMap(line => line.variantId ? [line.variantId] : []));
+          if (deliverySelection && deliveryAcceptance) {
+            const sellerIds = [...new Set(standardLineDrafts.map(line => line.brandId))].sort();
+            await tx.$queryRaw`SELECT "_id" FROM "UserProfile" WHERE "userId" = ${userId}::uuid FOR SHARE`;
+            await tx.$queryRaw`SELECT "_id" FROM "StorePolicy" WHERE "brandId" IN (${Prisma.join(sellerIds.map(id => Prisma.sql`${id}::uuid`))}) ORDER BY "brandId" FOR SHARE`;
+            const freshLines = await this.loadUnifiedStandardLineDrafts(userId, null, tx);
+            const fresh = await this.buildSellerDeliveryOffer(tx, userId, deliverySelection, freshLines,
+              deliveryAcceptance.quoteId, new Date());
+            if (!fresh || !acceptedDelivery || !this.checkoutDestinationMatches(fresh.address, shippingAddress) ||
+                this.stableJsonSerialize(fresh.offer.terms) !== this.stableJsonSerialize(acceptedDelivery.offer.terms)) {
+              throw deliveryRequote();
+            }
+            await acceptDurableStandardDeliveryQuote(tx, { buyerId: userId, addressId: deliverySelection.addressId,
+              sessionId: checkoutSession.id, quoteId: deliveryAcceptance.quoteId, now: new Date() }, fresh);
+          }
           for (let index = 0; index < standardLineDrafts.length; index += 1) {
             const line = standardLineDrafts[index];
             const createdLine = await tx.checkoutSessionLine.create({
@@ -1771,7 +1820,8 @@ export class PaymentService implements OnModuleInit {
         })
       : [];
     const fresh = cart.length === 1 ? cart[0] : null;
-    const sameShipping = Number(toExactMinorUnits(
+    const acceptedDeliveryQuoteId = this.asObject(session.summaryJson).standardDeliveryQuoteId;
+    const sameShipping = !acceptedDeliveryQuoteId && Number(toExactMinorUnits(
       this.resolveShippingCostForState(String(address.state ?? '')), session.currency, { allowZero: true },
     )) === shippingMinor;
     const unitMinor = Number(toExactMinorUnits(line.unitPrice, session.currency));
@@ -10980,8 +11030,22 @@ export class PaymentService implements OnModuleInit {
         );
         const contactInfo = this.asObject(checkoutSession.contactInfoJson);
         const shippingState = String(shippingAddress.state ?? '').trim();
-        const perBrandShippingCost =
-          this.resolveShippingCostForState(shippingState);
+        const quoteMarker = this.asObject(checkoutSession.summaryJson).standardDeliveryQuoteId;
+        const acceptedDeliveryQuoteId = typeof quoteMarker === 'string' ? quoteMarker : null;
+        const perBrandShippingCost = acceptedDeliveryQuoteId ? null : this.resolveShippingCostForState(shippingState);
+        const acceptedAllocation = acceptedDeliveryQuoteId
+          ? await readAcceptedStandardDeliveryAllocation(tx, {
+              quoteId: acceptedDeliveryQuoteId, checkoutSessionId: checkoutSession.id, buyerId: checkoutSession.buyerId,
+              currency: checkoutSession.currency,
+              shippingMinor: Number(toExactMinorUnits(checkoutSession.shippingCost, checkoutSession.currency, { allowZero: true })),
+              sellerIds: checkoutSession.lines.filter(line => line.lineType === CheckoutSessionLineType.STANDARD_ITEM)
+                .map(line => String(line.brandId ?? '')),
+              customLineCount: customSessionLines.length,
+            })
+          : null;
+        if (acceptedDeliveryQuoteId && (!acceptedAllocation || checkoutSession.currency !== 'NGN')) {
+          throw new ConflictException('Accepted delivery evidence is unavailable. The captured payment requires review.');
+        }
 
         const standardLinesByBrand = new Map<
           string,
@@ -11014,7 +11078,9 @@ export class PaymentService implements OnModuleInit {
               0,
             ),
           );
-          const shippingCost = this.roundMoney(perBrandShippingCost);
+          const deliveryPromise = acceptedAllocation?.get(brandId);
+          if (acceptedAllocation && !deliveryPromise) throw new ConflictException('Accepted seller delivery allocation is missing.');
+          const shippingCost = this.roundMoney(deliveryPromise ? deliveryPromise.rateMinor / 100 : perBrandShippingCost ?? 0);
           const totalAmount = this.roundMoney(subtotal + shippingCost);
 
           const orderItemsPayload = brandLines.map((line) => {
@@ -11054,6 +11120,7 @@ export class PaymentService implements OnModuleInit {
               shippingAddress: shippingAddress as Prisma.InputJsonValue,
               contactInfo: contactInfo as Prisma.InputJsonValue,
               items: orderItemsPayload as Prisma.InputJsonValue,
+              ...(deliveryPromise ? { deliveryPromise } : {}),
               totalAmount: new Prisma.Decimal(totalAmount.toFixed(2)),
               shippingCost: new Prisma.Decimal(shippingCost.toFixed(2)),
               discountAmount: new Prisma.Decimal('0.00'),
@@ -11385,6 +11452,7 @@ export class PaymentService implements OnModuleInit {
           },
         });
 
+    if (acceptedDeliveryQuoteId) await retireCompletedStandardDeliveryQuote(tx, checkoutSession.id);
     const feeProof = this.readVerifiedCustomerFee(attempt);
     if (feeProof) await this.standardOrderFinanceSyncService.issueVerifiedUnifiedBuyerReceipt(tx, {paymentAttemptId:attempt.id, orderIds:finalOrderIds, customOrderIds:finalCustomOrderIds, currency:attempt.currency, settlementCurrency:attempt.settlementCurrency ?? attempt.currency, settlementAmount:Number(attempt.settlementAmount ?? attempt.amount), issuedToName:checkoutSession.customerName ?? null, proof:feeProof});
     return {
@@ -12167,9 +12235,153 @@ export class PaymentService implements OnModuleInit {
     };
   }
 
+  private standardDeliveryFlag() {
+    return process.env.STANDARD_DELIVERY_CHECKOUT_ENABLED === 'true';
+  }
+
+  private checkoutDestinationMatches(
+    address: NonNullable<ReturnType<typeof resolveOwnedDeliveryDestination>>,
+    requested: Record<string, unknown>,
+  ) {
+    return Object.entries(address.addressVersion).every(([key, value]) => {
+      const entered = String(requested[key] ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
+      return entered.toLowerCase() === value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+    });
+  }
+
+  private async loadPendingSellerDeliverySelection(
+    buyerId: string, quoteId: string, now: Date,
+  ): Promise<StandardDeliverySelectionDto | null> {
+    const row = await this.prisma.standardDeliveryCheckoutQuote.findFirst({ where: {
+      id: quoteId, buyerId, expiresAt: { gt: now }, acceptedAt: null, checkoutSessionId: null,
+    }, select: { addressId: true, windows: true } });
+    if (!row || !Array.isArray(row.windows) || !row.windows.length) return null;
+    const sellers: StandardDeliverySelectionDto['sellers'] = [];
+    let destinationId: string | null = null;
+    for (const value of row.windows) {
+      if (!value || Array.isArray(value) || typeof value !== 'object' || typeof value.sellerId !== 'string' ||
+          typeof value.methodId !== 'string' || typeof value.destinationId !== 'string' ||
+          (destinationId && value.destinationId !== destinationId)) return null;
+      destinationId = value.destinationId;
+      sellers.push({ sellerId: value.sellerId, methodId: value.methodId });
+    }
+    return destinationId ? { addressId: row.addressId, destinationId, sellers } : null;
+  }
+
+  private async standardDeliveryContext(
+    db: Prisma.TransactionClient | PrismaService, buyerId: string, input: StandardDeliveryAddressDto, sellerIds: string[],
+  ) {
+    const catalog = configuredStandardDeliveryDestinations(process.env.STANDARD_DELIVERY_DESTINATION_CATALOG);
+    if (!input.destinationId || !sellerIds.length || !catalog.length) return null;
+    const [profile, policies] = await Promise.all([
+      db.userProfile.findUnique({ where: { userId: buyerId }, select: { deliveryAddresses: true } }),
+      db.storePolicy.findMany({ where: { brandId: { in: sellerIds } } }),
+    ]);
+    const address = resolveOwnedDeliveryDestination(profile?.deliveryAddresses, input.addressId, input.destinationId, catalog);
+    return address && policies.length === sellerIds.length ? { address, policies } : null;
+  }
+
+  async standardDeliveryOptions(buyerId: string, input: StandardDeliveryAddressDto) {
+    if (!this.standardDeliveryFlag()) return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_CHECKOUT' } as const;
+    if (!input.destinationId) {
+      const profile = await this.prisma.userProfile.findUnique({
+        where: { userId: buyerId }, select: { deliveryAddresses: true },
+      });
+      const catalog = configuredStandardDeliveryDestinations(process.env.STANDARD_DELIVERY_DESTINATION_CATALOG);
+      const matches = catalog.filter(destination => resolveOwnedDeliveryDestination(
+        profile?.deliveryAddresses, input.addressId, destination.id, catalog,
+      ));
+      return { status: 'UNAVAILABLE', reason: 'DESTINATION_RECONFIRMATION_REQUIRED',
+        destinations: matches.map(destination => ({ destinationId: destination.id,
+          countryLabel: destination.countryLabels[0], subdivisionLabel: destination.subdivisionLabels[0] })),
+      } as const;
+    }
+    const [lines, custom] = await Promise.all([
+      this.loadUnifiedStandardLineDrafts(buyerId), this.loadUnifiedCustomLineDrafts(buyerId),
+    ]);
+    const sellerIds = [...new Set(lines.map(line => line.brandId))].sort();
+    if (custom.lines.length || custom.blocked.length || !lines.length || lines.some(line => line.currency !== 'NGN'))
+      return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_CHECKOUT' } as const;
+    const context = await this.standardDeliveryContext(this.prisma, buyerId, input, sellerIds);
+    if (!context) return { status: 'UNAVAILABLE', reason: 'DESTINATION_RECONFIRMATION_REQUIRED' } as const;
+    const sellers = context.policies.map(policy => ({
+      sellerId: policy.brandId,
+      methods: (parseSellerDeliveryRules(policy.standardDeliveryRules) ?? [])
+        .filter(rule => rule.countryCode === context.address.countryCode &&
+          rule.subdivisionCode === context.address.subdivisionCode && rule.currency === 'NGN')
+        .map(rule => ({ methodId: rule.methodId, label: rule.methodId })),
+    }));
+    return sellers.every(seller => seller.methods.length)
+      ? { status: 'AVAILABLE', sellers } as const
+      : { status: 'UNAVAILABLE', reason: 'MISSING_SELLER_RULE' } as const;
+  }
+
+  private async buildSellerDeliveryOffer(
+    db: Prisma.TransactionClient | PrismaService, buyerId: string, input: StandardDeliverySelectionDto,
+    lines: UnifiedCheckoutStandardLineDraft[], quoteId: string, now: Date,
+  ) {
+    if (!lines.length || lines.some(line => line.currency !== 'NGN' || !line.variantId ||
+      !line.reserveInventory || line.requiredMeasurementKeys.length > 0 ||
+      Object.keys(this.asObject(line.sizeFitData)).length > 0)) return null;
+    if (String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY ?? '').trim() !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+        String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant() ||
+        this.getProviderMode() === 'mock') return null;
+    const sellerIds = [...new Set(lines.map(line => line.brandId))].sort();
+    if (input.sellers.length !== sellerIds.length ||
+        new Set(input.sellers.map(row => row.sellerId)).size !== sellerIds.length) return null;
+    const context = await this.standardDeliveryContext(db, buyerId, input, sellerIds);
+    if (!context) return null;
+    const { address, policies } = context;
+    const policyForSeller = new Map(policies.map(policy => [policy.brandId, policy.standardDeliveryRules]));
+    const addressSnapshotId = createHash('sha256').update(this.stableJsonSerialize(address)).digest('hex');
+    const destinations = input.sellers.map(row => ({ ...row, addressSnapshotId,
+      countryCode: address.countryCode, subdivisionCode: address.subdivisionCode }));
+    const rated = destinations.map(row => rateSellerDelivery(policyForSeller.get(row.sellerId),
+      { ...row, currency: 'NGN' }, now));
+    if (rated.some(row => !row)) return null;
+    const shippingMinor = rated.reduce((sum, row) => sum + (row?.rateMinor ?? 0), 0);
+    const subtotalMinor = lines.reduce((sum, line) => sum + line.quantity *
+      Number(toExactMinorUnits(line.unitPrice, 'NGN')), 0);
+    const netMinor = subtotalMinor + shippingMinor;
+    if (!Number.isSafeInteger(netMinor) || netMinor <= 0 || netMinor > MAX_CHECKOUT_TOTAL_NGN * 100) return null;
+    const paymentPolicy = this.legalService?.getDocument(LegalDocumentKey.PAYMENT_POLICY);
+    if (!paymentPolicy?.version) return null;
+    const fee = estimatePaystackLocalCustomerFee(netMinor);
+    const sellerTerms = policies.map(policy => {
+      const rules = this.asObject(policy.shippingRules);
+      const returns = { accepted: policy.returnsAccepted, window: policy.returnWindow,
+        conditions: policy.returnConditions, method: policy.refundMethod };
+      const cancellation = this.asObject(rules.orderSettings).orderCancellationWindow;
+      if (cancellation !== 'none' || (returns.accepted && (!returns.window || !returns.method))) return null;
+      return { sellerId: policy.brandId, returns, cancellation,
+        returnsPolicyVersion: this.stableJsonSerialize(returns),
+        cancellationPolicyVersion: this.stableJsonSerialize({ cancellation }) };
+    });
+    if (sellerTerms.some(terms => !terms)) return null;
+    const knownSellerTerms = sellerTerms.filter((terms): terms is NonNullable<typeof terms> => !!terms);
+    const quotedLines = lines.map(line => ({
+      lineId: line.cartItemId, sellerId: line.brandId, itemId: line.productId,
+      itemName: line.productName, variantId: line.variantId!, size: line.selectedSize ?? '',
+      color: line.selectedColor ?? '', quantity: line.quantity,
+      unitMinor: Number(toExactMinorUnits(line.unitPrice, 'NGN')),
+      inventoryPolicyVersion: 'RESERVED_VARIANT_V1', fittingPolicyVersion: 'STANDARD_NO_FITTING_V1',
+    }));
+    const result = bindSellerRatedStandardRecovery({
+      quoteId, issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + UNIFIED_QUOTE_TTL_MS).toISOString(),
+      selections: destinations,
+      terms: { version: 2, buyerId, currency: 'NGN', subtotalMinor, shippingMinor, discountMinor: 0,
+        netMinor, feeMinor: fee.feeMinor, grossMinor: fee.grossMinor, feePolicyVersion: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,
+        checkoutTermsVersion: `STANDARD_SELLER_DELIVERY_V1:${paymentPolicy.version}`, lines: quotedLines, sellerTerms: knownSellerTerms },
+    }, destinations, policyForSeller, now);
+    if (!result) return null;
+    return { ...result, address, sellerTerms: knownSellerTerms, paymentPolicyVersion: paymentPolicy.version,
+      windows: result.windows.map(window => ({ ...window, destinationId: input.destinationId })) };
+  }
+
   async quoteUnifiedCheckout(
     userId: string,
     shippingStateInput: string,
+    standardDeliverySelection?: StandardDeliverySelectionDto,
   ): Promise<UnifiedCheckoutQuote> {
     const shippingState = String(shippingStateInput ?? '').trim();
     if (!shippingState) {
@@ -12208,10 +12420,35 @@ export class PaymentService implements OnModuleInit {
     const customLineDrafts = customLineResult.lines;
     const quotedAt = new Date();
     const expiresAt = new Date(quotedAt.getTime() + UNIFIED_QUOTE_TTL_MS);
+    const deliveryOffer = this.standardDeliveryFlag() && standardDeliverySelection &&
+      !customLineDrafts.length && !customLineResult.blocked.length
+      ? await this.buildSellerDeliveryOffer(this.prisma, userId, standardDeliverySelection,
+          standardLineDrafts, uuidv4(), quotedAt)
+      : null;
+    if (deliveryOffer && standardDeliverySelection) {
+      await saveStandardDeliveryQuote(this.prisma, standardDeliverySelection.addressId, deliveryOffer);
+    }
+    const standardDelivery = deliveryOffer ? {
+      status: 'AVAILABLE' as const, quoteId: deliveryOffer.offer.quoteId,
+      expiresAt: deliveryOffer.offer.expiresAt, currency: deliveryOffer.offer.terms.currency,
+      shippingMinor: deliveryOffer.offer.terms.shippingMinor, netMinor: deliveryOffer.offer.terms.netMinor,
+      feeMinor: deliveryOffer.offer.terms.feeMinor, grossMinor: deliveryOffer.offer.terms.grossMinor,
+      feeEstimated: true as const, feePolicyVersion: deliveryOffer.offer.terms.feePolicyVersion,
+      checkoutTermsVersion: deliveryOffer.offer.terms.checkoutTermsVersion,
+      paymentPolicyVersion: deliveryOffer.paymentPolicyVersion,
+      sellerTerms: deliveryOffer.sellerTerms, fittingTerms: 'STANDARD_NO_FITTING_V1' as const,
+      windows: deliveryOffer.windows.map(window => ({
+        sellerId: window.sellerId, methodId: window.methodId, calendar: window.calendar, timeZone: window.timeZone,
+        dispatchEarliestDate: window.earliestDispatchDate, dispatchLatestDate: window.latestDispatchDate,
+        deliveryEarliestDate: window.earliestDate, deliveryLatestDate: window.latestDate, rateMinor: window.rateMinor,
+      })),
+    } : { status: 'UNAVAILABLE' as const, reason: 'UNSUPPORTED_CHECKOUT' as const };
+
     if (standardLineDrafts.length === 0 && customLineDrafts.length === 0) {
       return {
         currency: SETTLEMENT_CURRENCY,
         payable: false,
+        ...(standardDeliverySelection ? { standardDelivery } : {}),
         items: [],
         standardSubtotal: 0,
         customSubtotal: 0,
@@ -12234,6 +12471,7 @@ export class PaymentService implements OnModuleInit {
       customLineDrafts,
       shippingAddress: { state: shippingState },
       shippingState,
+      ...(deliveryOffer ? { lockedStandardShippingMinor: deliveryOffer.offer.terms.shippingMinor } : {}),
       paymentMethod: PaymentMethod.PENDING_SELECTION,
       channel: '',
       savedCardId: null,
@@ -12244,7 +12482,8 @@ export class PaymentService implements OnModuleInit {
     const exceedsCheckoutLimit = snapshot.grandTotal > MAX_CHECKOUT_TOTAL_NGN;
     return {
       currency: snapshot.currency,
-      payable: !exceedsCheckoutLimit,
+      payable: !exceedsCheckoutLimit && (!standardDeliverySelection || !!deliveryOffer),
+      ...(standardDeliverySelection ? { standardDelivery } : {}),
       items: [
         ...standardLineDrafts.map((line) => ({
           lineType: 'STANDARD_ITEM' as const,
@@ -12279,7 +12518,7 @@ export class PaymentService implements OnModuleInit {
       customSubtotal: snapshot.customSubtotal,
       subtotal: snapshot.subtotal,
       shippingBrandCount,
-      shippingRatePerBrand: this.resolveShippingCostForState(shippingState),
+      shippingRatePerBrand: deliveryOffer ? null : this.resolveShippingCostForState(shippingState),
       shippingCost: snapshot.shippingCost,
       discountAmount: snapshot.discountAmount,
       grandTotal: snapshot.grandTotal,
@@ -12353,6 +12592,7 @@ export class PaymentService implements OnModuleInit {
     paymentMethod: PaymentMethod;
     channel: string;
     savedCardId: string | null;
+    lockedStandardShippingMinor?: number;
   }) {
     const currencies = [
       ...params.standardLineDrafts.map((line) => line.currency),
@@ -12375,8 +12615,9 @@ export class PaymentService implements OnModuleInit {
     const distinctStandardBrands = new Set(
       params.standardLineDrafts.map((line) => line.brandId),
     ).size;
-    const shippingCost =
-      distinctStandardBrands > 0
+    const shippingCost = params.lockedStandardShippingMinor !== undefined
+      ? params.lockedStandardShippingMinor / 100
+      : distinctStandardBrands > 0
         ? this.roundMoney(
             this.resolveShippingCostForState(params.shippingState) *
               distinctStandardBrands,

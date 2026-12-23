@@ -3359,6 +3359,7 @@ model StorePolicy {
   responseTimeSla       String   @default("24h")
   sizeChart             Json?
   shippingRules         Json?
+  standardDeliveryRules Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3631,6 +3632,7 @@ model Order {
 
   customerName    String
   shippingAddress Json?
+  deliveryPromise Json?
   contactInfo     Json?
   sizeFitSnapshot Json?
   items           Json
@@ -4373,6 +4375,21 @@ model CustomOrderCheckoutSession {
   @@unique([checkoutIntentId])
   @@index([buyerId, status, createdAt])
   @@index([customOrderId])
+}
+
+model StandardDeliveryCheckoutQuote {
+  id                String   @id @default(uuid()) @db.Uuid
+  buyerId           String   @db.Uuid
+  addressId         String
+  offer             Json
+  windows           Json
+  createdAt         DateTime @default(now())
+  expiresAt         DateTime
+  acceptedAt        DateTime?
+  checkoutSessionId String?  @unique @db.Uuid
+
+  @@index([buyerId, expiresAt])
+  @@index([expiresAt])
 }
 
 model CheckoutSession {
