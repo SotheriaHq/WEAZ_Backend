@@ -1,3 +1,4 @@
+import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { adminPaymentCheckoutLinkSelect, confirmedPaymentFigures, linkedAdminPaymentOrders, safeAdminPaymentSnapshot } from './admin-payment-presentation';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import {
@@ -949,6 +950,7 @@ export class AdminFinanceService {
         reference: true,
         provider: true,
         providerMode: true,
+        providerTransactionId: true,
         paymentMethod: true,
         channel: true,
         status: true,
@@ -1069,6 +1071,7 @@ export class AdminFinanceService {
           status: attempt.status,
           amount: Number(attempt.amount ?? 0),
           ...confirmedPaymentFigures(attempt),
+          paymentBreakdown: presentPaymentBreakdown(attempt),
           currency: attempt.currency,
           settlementAmount: Number(
             attempt.settlementAmount ?? attempt.amount ?? 0,
@@ -1210,6 +1213,7 @@ export class AdminFinanceService {
       status: attempt.status,
       amount: Number(attempt.amount ?? 0),
       ...confirmedPaymentFigures(attempt),
+          paymentBreakdown: presentPaymentBreakdown(attempt),
       currency: attempt.currency,
       settlementAmount: Number(attempt.settlementAmount ?? attempt.amount ?? 0),
       settlementCurrency: attempt.settlementCurrency,
