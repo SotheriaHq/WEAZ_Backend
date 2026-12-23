@@ -98,11 +98,11 @@ export function presentPaymentBreakdown(attempt: PaymentBreakdownAttempt | null 
   if (debit === null) return result;
   // Zero surcharge is proved by exact equality, irrespective of a merchant's retained provider fee.
   // A nonmatching debit by itself does not prove why it differs.
-  const zeroFee = debit === net && request.customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY;
+  const zeroFee = debit === net;
   return { ...result, totalDebitedMinor: debit,
     processingFeeMinor: zeroFee ? 0 : null,
     differenceMinor: zeroFee ? 0 : null,
-    evidence: underReview || debit !== net || !zeroFee ? 'REVIEW' : 'VERIFIED' };
+    evidence: underReview || !zeroFee || request.customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ? 'REVIEW' : 'VERIFIED' };
 }
 
 /** Subscription billing stores provider-confirmed captures separately from ordinary checkout attempts. */
