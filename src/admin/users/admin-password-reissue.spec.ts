@@ -4,7 +4,9 @@ import { validate } from 'class-validator';
 import type { Request } from 'express';
 import { AdminUsersService } from './admin-users.service';
 import { ReissueTempPasswordDto } from './dto/reissue-temp-password.dto';
-import { generateUserUid } from './profile-uid';
+import { canonicalProfileUid, generateUserUid, isProfileUid } from './profile-uid';
+
+const legacyUid = (canonical: string) => `WIE${canonical.slice(2, -1)}Z`;
 
 describe('administrator password reissue', () => {
   const actor = { id: '36ee88f6-0180-49a6-adac-502dd241c2a5', role: Role.SuperAdmin,
@@ -54,9 +56,23 @@ describe('administrator password reissue', () => {
   });
 
   it.each([
+    { ...input, actorProfileUid: legacyUid(input.actorProfileUid), targetProfileUid: legacyUid(input.targetProfileUid) },
+    { ...input, actorProfileUid: legacyUid(input.actorProfileUid) },
+    { ...input, targetProfileUid: legacyUid(input.targetProfileUid) },
+  ])('accepts the matching bound account in either UID format', async (details) => {
+    expect(await validate(Object.assign(new ReissueTempPasswordDto(), details))).toEqual([]);
+    const { service, tx } = fixture();
+    await expect(service.reissueTempPasswordForAdmin(target.id, details, actor.id, req)).resolves.toMatchObject({ email: target.email });
+    expect(tx.user.update).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     { ...input, actorEmail: 'other@example.test' },
     { ...input, actorProfileUid: input.targetProfileUid, targetProfileUid: input.actorProfileUid },
     { ...input, targetProfileUid: input.actorProfileUid },
+    { ...input, targetProfileUid: legacyUid(input.actorProfileUid) },
+    { ...input, actorProfileUid: legacyUid(input.targetProfileUid), targetProfileUid: legacyUid(input.actorProfileUid) },
+    { ...input, actorProfileUid: input.actorProfileUid.replace(/U$/, 'Z') },
     { ...input, targetProfileUid: target.id },
   ])('rejects inconsistent confirmations without resetting the target', async (details) => {
     const { service, tx, audit } = fixture();
@@ -89,5 +105,24 @@ describe('administrator password reissue', () => {
       expect.objectContaining({ property: 'targetProfileUid' }),
     ]));
     await expect(validate(Object.assign(new ReissueTempPasswordDto(), input))).resolves.toEqual([]);
+  });
+});
+
+describe('profile UID branding compatibility', () => {
+  it.each([
+    ['user-1', 'Jayden', 'WIEJ8545654785Z', 'ARJ8545654785U'],
+    ['user-3', '真', 'WIEX8369018505Z', 'ARX8369018505U'],
+    ['user-4', 'nuel', 'WIEN4747616729Z', 'ARN4747616729U'],
+  ])('preserves the legacy payload for %s', (id, name, legacy, canonical) => {
+    expect(generateUserUid(id, name)).toBe(canonical);
+    expect(canonicalProfileUid(legacy)).toBe(canonical);
+    expect(canonicalProfileUid(canonical)).toBe(canonical);
+    expect(isProfileUid(legacy)).toBe(true);
+    expect(isProfileUid(canonical)).toBe(true);
+  });
+
+  it.each(['ARJ8545654785Z', 'WIEJ8545654785U', 'arj8545654785u', 'AR8545654785U', ' ARJ8545654785U', '', null])('rejects malformed alias %p', (uid) => {
+    expect(isProfileUid(uid)).toBe(false);
+    expect(canonicalProfileUid(uid)).toBeNull();
   });
 });
