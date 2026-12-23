@@ -69,6 +69,10 @@ describe('email links', () => {
         links.buildPasswordResetLink('tok'),
         app,
       ),
+      adminEmailVerificationEmail: templates.adminEmailVerificationEmail(
+        links.buildAdminEmailVerificationLink('tok'),
+        app,
+      ),
       emailVerificationEmail: templates.emailVerificationEmail(
         links.buildEmailVerificationLink('tok', '/profile'),
         app,
