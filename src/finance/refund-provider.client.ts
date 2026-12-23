@@ -1,6 +1,7 @@
 import { originatingPaystackSecret, requirePaystackExecution, sandboxActorAllowed } from '../common/utils/paystack-secret';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { presentPaymentBreakdown } from '../payment/payment-breakdown';
 
 export type RefundGateway = 'PAYSTACK' | 'FLUTTERWAVE';
 type JsonObject = Record<string, unknown>;
@@ -39,6 +40,9 @@ export type RefundCapture = {
   currency: string;
   settlementAmount: Prisma.Decimal | null;
   settlementCurrency: string | null;
+  status?: string;
+  requestSnapshot?: Prisma.JsonValue;
+  responseSnapshot?: Prisma.JsonValue;
   refundByTransactionId?: boolean;
   sandboxSubjectId?: string | null;
 };
@@ -121,10 +125,17 @@ export class RefundProviderClient {
   }
 
   chargedAmount(capture: RefundCapture): RefundTarget {
-    return {
-      currency: capture.currency.toUpperCase(),
-      amount: new Prisma.Decimal(capture.amount),
-    };
+    const amount = new Prisma.Decimal(capture.amount);
+    const allowedTestReferences = (process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES ?? '')
+      .split(',').map(reference => reference.trim()).filter(Boolean);
+    const breakdown = capture.providerMode === 'test' && capture.paystackEnvironment === 'test' &&
+      allowedTestReferences.includes(capture.reference) ? presentPaymentBreakdown(capture) : undefined;
+    const provenGross = breakdown?.evidence === 'VERIFIED' &&
+      breakdown.processingFeeMinor !== null && breakdown.processingFeeMinor > 0 &&
+      breakdown.totalDebitedMinor !== null
+      ? new Prisma.Decimal(breakdown.totalDebitedMinor).div(100)
+      : amount;
+    return { currency: capture.currency.toUpperCase(), amount: provenGross };
   }
 
   async verifyCapture(capture: RefundCapture): Promise<void> {

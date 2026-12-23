@@ -50,6 +50,7 @@ const string = (value: unknown) =>
   typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 const POLL_MS = 5 * 60_000;
 const TABLE = 'CustomOrderQueueRefund' as const;
+const CAPTURE_VERIFICATION_MISMATCH = 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH';
 class GatewayFailure extends RefundProviderError {}
 
 @Injectable()
@@ -178,6 +179,10 @@ export class CustomOrderQueueRefundsService {
     const [head] = await loadQueueRefundContexts(this.prisma, { id });
     if (!head) return false;
     if (head.status === 'PROCESSING') return this.poll(head);
+    if (head.status === 'FAILED' && head.lastError === CAPTURE_VERIFICATION_MISMATCH) {
+      await this.attentionUnclaimed(head, CAPTURE_VERIFICATION_MISMATCH);
+      return false;
+    }
     const owner = randomUUID();
     let row: Refund | null;
     try {
@@ -264,7 +269,9 @@ export class CustomOrderQueueRefundsService {
     owner: string,
     failure: RefundProviderError,
   ) {
-    if (failure.definitelyNotSubmitted && row.attempts < 5) {
+    if (failure.definitelyNotSubmitted && failure.code === CAPTURE_VERIFICATION_MISMATCH) {
+      await this.attention(row, owner, failure.code, ['SUBMITTING']);
+    } else if (failure.definitelyNotSubmitted && row.attempts < 5) {
       await this.withOwnedLease(row, owner, ['SUBMITTING'], async (tx) => {
         await scheduleRefundRetry(
           tx,
@@ -616,7 +623,9 @@ export class CustomOrderQueueRefundsService {
         const current = await this.currentRefund(tx, row.id);
         if (
           !['REQUESTED', 'FAILED'].includes(current.status) ||
-          current.leaseToken
+          current.leaseToken ||
+          (code === CAPTURE_VERIFICATION_MISMATCH &&
+            (current.status !== 'FAILED' || current.lastError !== code || current.providerRefundId))
         )
           return false;
         return this.writeAttention(tx, current, code);

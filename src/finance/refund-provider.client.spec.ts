@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from '../payment/paystack-customer-fee';
 import { RefundProviderClient, RefundCapture } from './refund-provider.client';
 
 const capture = (overrides: Partial<RefundCapture> = {}): RefundCapture => ({
@@ -33,6 +34,7 @@ describe('RefundProviderClient', () => {
     process.env = { ...originalEnv, PAYSTACK_DEPLOYMENT: 'sit', PAYSTACK_MERCHANT_ID: 'business',
       PAYSTACK_SECRET_KEY: ['sk','test','a'.repeat(40)].join('_'), PAYSTACK_EXECUTION_SUSPENDED:'false', PAYSTACK_REFUND_ENABLED:'true',
       PAYSTACK_SANDBOX_ACTOR_IDS: ' Buyer-1 ,,other ' };
+    delete process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES;
     fetchMock = jest.fn();
     global.fetch = fetchMock as unknown as typeof fetch;
   });
@@ -51,6 +53,42 @@ describe('RefundProviderClient', () => {
       currency: 'USD',
       amount: new Prisma.Decimal('40.00'),
     });
+  });
+
+  it('verifies a proven buyer-fee gross but submits only the authorized order net', async () => {
+    const target = { amount: new Prisma.Decimal('107500'), currency: 'NGN' };
+    const verified = capture({
+      ...target, status: 'PAID', requestSnapshot: {
+        customerFeePolicy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,
+        customerFeeAcceptedAt: '2026-01-01T00:00:00Z',
+      },
+      responseSnapshot: {
+        providerVerificationCurrency: 'NGN', providerVerificationAmount: '109238.58',
+        providerVerificationTransactionId: '501', providerVerificationFeesMinor: 173858,
+        providerCustomerFeeBreakdown: { outcome: 'PROVEN', orderNetMinor: 10750000, feeMinor: 173858, grossMinor: 10923858 },
+      },
+    });
+    const response = (fields = {}) => json({ status: true, data: {
+      id: 501, reference: 'TH-UC-1', status: 'success', amount: 10923858, currency: 'NGN', ...fields,
+    } });
+    fetchMock.mockResolvedValueOnce(response());
+    await expect(client.verifyCapture(verified)).rejects.toMatchObject({ code: 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH' });
+    expect(fetchMock.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+    process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES = 'TH-UC-10';
+    expect(client.chargedAmount(verified).amount.equals(target.amount)).toBe(true);
+    process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES = verified.reference;
+    expect(client.chargedAmount({ ...verified, providerMode: 'live', paystackEnvironment: 'live' }).amount.equals(target.amount)).toBe(true);
+    fetchMock.mockResolvedValueOnce(response());
+    await expect(client.verifyCapture(verified)).resolves.toBeUndefined();
+    fetchMock.mockResolvedValueOnce(json({ status: true, data: { id: 9, status: 'pending', amount: 10750000, currency: 'NGN', transaction: { id: 501, reference: 'TH-UC-1' } } }));
+    await client.submit(verified, target, 'Queue refund 1');
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body).amount).toBe(10750000);
+    for (const fields of [{ id: 502 }, { reference: 'wrong' }, { currency: 'USD' }, { amount: 10750000 }, { status: 'failed' }]) {
+      fetchMock.mockResolvedValueOnce(response(fields));
+      await expect(client.verifyCapture(verified)).rejects.toMatchObject({ code: 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH' });
+    }
+    fetchMock.mockResolvedValueOnce(response());
+    await expect(client.verifyCapture({ ...verified, requestSnapshot: null })).rejects.toMatchObject({ code: 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH' });
   });
 
   it('verifies the original capture in the charged currency', async () => {

@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { toExactMinorUnits } from 'src/common/utils/money.util';
+import { toExactMinorUnits } from '../common/utils/money.util';
 import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
 import { isPaymentReviewActive } from './payment-review-state';
 
