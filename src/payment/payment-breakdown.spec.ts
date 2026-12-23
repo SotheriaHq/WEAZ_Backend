@@ -1,4 +1,4 @@
-import { presentPaymentBreakdown, presentSubscriptionPaymentBreakdown } from './payment-breakdown';
+import { presentPaymentBreakdown, presentSubscriptionPaymentBreakdown, chooseInvoiceCapture } from './payment-breakdown';
 import { getBuyerPaymentHistoryItem, listBuyerPaymentHistory } from './payment-history';
 
 const policy = 'PAYSTACK_NG_LOCAL_AUTO_PASS_V1';
@@ -46,6 +46,11 @@ describe('canonical Paystack payment disclosure', () => {
     expect(presentSubscriptionPaymentBreakdown(invoice)).toMatchObject({totalDebitedMinor:null,processingFeeMinor:null});
     expect(presentSubscriptionPaymentBreakdown(invoice,{...capture,status:'REFUNDED'})).toMatchObject({totalDebitedMinor:250001,evidence:'REVIEW'});
     expect(presentSubscriptionPaymentBreakdown(invoice,{...capture,amount:2525.01})).toMatchObject({totalDebitedMinor:252501,processingFeeMinor:null,evidence:'REVIEW'});
+    const refunded = {...capture,status:'REFUNDED'};
+    expect(chooseInvoiceCapture([refunded])).toEqual(refunded);
+    expect(chooseInvoiceCapture([refunded,capture])).toEqual(capture);
+    expect(chooseInvoiceCapture([refunded,refunded])).toBeUndefined();
+    expect(chooseInvoiceCapture([capture,capture])).toBeUndefined();
   });
   it('uses existing buyer entry point with one payment-wide amount for mixed standard/custom linked orders and no secret data', async () => {
     const row={ ...base, subjectType:'UNIFIED_CHECKOUT',createdAt:new Date(),updatedAt:new Date(),orderIds:['order1','order2'],
