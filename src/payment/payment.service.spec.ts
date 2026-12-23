@@ -1,3 +1,4 @@
+import { captureStandardCheckoutSelectionV1, firstReleasedCaptureMismatch } from './released-capture-fulfillment-evidence';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import {
   CheckoutSessionStatus,
@@ -5078,5 +5079,31 @@ describe('released original capture shopper decision', () => {
     t.tx.inventoryReservation.count.mockResolvedValueOnce(0);
     await expect(t.service.decideReleasedBuyerCapture(reference, buyerId, 'server-quote', 'FULFILL')).rejects.toThrow('totals do not match');
     expect(t.tx.paymentEvent.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('released capture snapshot and safe mismatch messages', () => {
+  it('copies exact variant and inventory terms rather than retaining a reference to mutable cart/product objects', () => {
+    const input = { variantId: 'original-variant', reserveInventory: true, sourceProduct: { trackInventory: true, allowBackorders: false } };
+    const evidence = captureStandardCheckoutSelectionV1(input);
+    input.variantId = 'changed';
+    input.sourceProduct.allowBackorders = true;
+    expect(evidence).toEqual({ version: 1, variantId: 'original-variant', reserveInventory: true, trackInventory: true, allowBackorders: false });
+  });
+
+  it('does not guess a delivery change when the original bag line is unavailable, and stops before unrelated checks', () => {
+    const comparePrice = jest.fn(() => false);
+    expect(firstReleasedCaptureMismatch([
+      ['DELIVERY_UNCONFIRMED', () => true],
+      ['ORIGINAL_BAG_ITEM_UNCONFIRMED', () => false],
+      ['PRICE_CHANGED', comparePrice],
+    ])).toBe('ORIGINAL_BAG_ITEM_UNCONFIRMED');
+    expect(comparePrice).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a changed price from an unavailable delivery price and returns null when all conditions match', () => {
+    expect(firstReleasedCaptureMismatch([['DELIVERY_UNCONFIRMED', () => false]])).toBe('DELIVERY_UNCONFIRMED');
+    expect(firstReleasedCaptureMismatch([['DELIVERY_UNCONFIRMED', () => true], ['PRICE_CHANGED', () => false]])).toBe('PRICE_CHANGED');
+    expect(firstReleasedCaptureMismatch([['PRICE_CHANGED', () => true]])).toBeNull();
   });
 });
