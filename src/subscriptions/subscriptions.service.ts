@@ -1,4 +1,4 @@
-import { presentSubscriptionPaymentBreakdown } from 'src/payment/payment-breakdown';
+import { presentSubscriptionPaymentBreakdown, chooseInvoiceCapture } from 'src/payment/payment-breakdown';
 import { paystackMerchant, assertActivePaystackOrigin, assertSandboxActor, sandboxActorGateApplies, requirePaystackExecution } from '../common/utils/paystack-secret';
 import {
   consumeSubscriptionQuote,
@@ -417,7 +417,7 @@ export class SubscriptionsService {
         periodStart: invoice.periodStart,
         periodEnd: invoice.periodEnd,
         authorizationUrl: invoice.authorizationUrl,
-        paymentBreakdown: presentSubscriptionPaymentBreakdown(invoice, invoice.captures.filter(capture => capture.status === 'APPLIED').length === 1 ? invoice.captures.find(capture => capture.status === 'APPLIED') : undefined),
+        paymentBreakdown: presentSubscriptionPaymentBreakdown(invoice, chooseInvoiceCapture(invoice.captures)),
         compensations: invoice.captures.filter(capture => capture.status !== 'APPLIED').map(({ providerTransactionId, ...capture }) => ({
           ...capture,
           amountNgn: Number(capture.amount),
@@ -472,7 +472,7 @@ export class SubscriptionsService {
             periodEnd: true,
             purpose: true,
             subscription: { select: { tierKey: true } },
-            captures: { where: { status: 'APPLIED' }, take: 2, select: { reference: true, providerTransactionId: true, amount: true, currency: true, status: true } },
+            captures: { take: 2, orderBy: [{ status: 'asc' }, { createdAt: 'asc' }], select: { reference: true, providerTransactionId: true, amount: true, currency: true, status: true } },
           }
         : {
             id: true,
@@ -496,7 +496,7 @@ export class SubscriptionsService {
               id: row.id,
               reference: row.reference,
               amountNgn: Number(row.amount),
-              paymentBreakdown: presentSubscriptionPaymentBreakdown(row, row.captures?.length === 1 ? row.captures[0] : undefined),
+              paymentBreakdown: presentSubscriptionPaymentBreakdown(row, chooseInvoiceCapture(row.captures)),
               currency: row.currency,
               status: row.status,
               createdAt: row.createdAt,
