@@ -1,14 +1,14 @@
-import { IsEmail, IsString, MinLength } from 'class-validator';
+import { IsEmail, Matches, MaxLength } from 'class-validator';
+import { PROFILE_UID_PATTERN } from '../profile-uid';
 
 export class ReissueTempPasswordDto {
   @IsEmail()
+  @MaxLength(254)
   actorEmail!: string;
 
-  @IsString()
-  @MinLength(1)
-  actorUserIdConfirm!: string;
+  @Matches(PROFILE_UID_PATTERN)
+  actorProfileUid!: string;
 
-  @IsString()
-  @MinLength(1)
-  targetUserIdConfirm!: string;
+  @Matches(PROFILE_UID_PATTERN)
+  targetProfileUid!: string;
 }

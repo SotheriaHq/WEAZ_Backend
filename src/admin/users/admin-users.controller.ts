@@ -12,6 +12,7 @@ import {
   Req,
   UseGuards,
   ValidationPipe,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { Role, UserStatus, UserType } from '@prisma/client';
@@ -175,32 +176,25 @@ export class AdminUsersController {
   @Post(':id/force-password-reset')
   @Roles(Role.SuperAdmin)
   @RequirePermissions(ADMIN_PERMISSIONS.USERS_UPDATE)
-  @ApiOperation({ summary: 'Force password reset (SuperAdmin only)' })
+  @ApiOperation({ summary: 'Force password reset for an Admin (SuperAdmin only)' })
   async forcePasswordReset(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(ValidationPipe) body: ReissueTempPasswordDto,
     @Req() req: Request & { user: { id: string } },
   ) {
-    return this.adminUsersService.forcePasswordReset(id, req.user.id, req);
+    return this.adminUsersService.reissueTempPasswordForAdmin(id, body, req.user.id, req);
   }
 
   @Post(':id/reissue-temp-password')
   @Roles(Role.SuperAdmin)
   @RequirePermissions(ADMIN_PERMISSIONS.USERS_UPDATE)
-  @ApiOperation({
-    summary: 'Reissue temporary password for admin (SuperAdmin only)',
-  })
+  @ApiOperation({ summary: 'Reissue temporary password for an Admin (SuperAdmin only)' })
   async reissueTempPassword(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(ValidationPipe) body: ReissueTempPasswordDto,
-    @Req() req: Request & { user: { id: string; email: string } },
+    @Req() req: Request & { user: { id: string } },
   ) {
-    return this.adminUsersService.reissueTempPasswordForAdmin(
-      id,
-      body,
-      req.user.id,
-      req.user.email,
-      req,
-    );
+    return this.adminUsersService.reissueTempPasswordForAdmin(id, body, req.user.id, req);
   }
 
   @Get(':id/data-export')
