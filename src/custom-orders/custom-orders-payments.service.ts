@@ -1,3 +1,4 @@
+import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import {
   BadRequestException,
   Injectable,
@@ -1261,6 +1262,7 @@ export class CustomOrdersPaymentsService {
           paymentMethod: attempt.paymentMethod,
           channel: attempt.channel ?? attempt.providerChannel ?? null,
           amount,
+          paymentBreakdown: presentPaymentBreakdown(attempt),
           currency: attempt.currency,
           scope: attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT ? 'CHECKOUT' : 'ORDER',
           underReview,
@@ -1324,6 +1326,13 @@ export class CustomOrdersPaymentsService {
       confirmedAt: Date | null;
       channel: string | null;
       failureMessage: string | null;
+      provider?: string;
+      providerMode?: string;
+      providerTransactionId?: string | null;
+      amount?: Prisma.Decimal | number | string;
+      currency?: string;
+      requestSnapshot?: Prisma.JsonValue;
+      responseSnapshot?: Prisma.JsonValue;
     },
     order: {
       id: string;
@@ -1347,6 +1356,7 @@ export class CustomOrdersPaymentsService {
       success: attempt.status === 'PAID',
       status: attempt.status,
       paymentAttemptId: attempt.id,
+      paymentBreakdown: presentPaymentBreakdown(attempt),
       reference: attempt.reference,
       amount: Number(
         (order.buyerPriceSummaryJson as Record<string, unknown>)?.grandTotal ??
@@ -1382,6 +1392,13 @@ export class CustomOrdersPaymentsService {
       confirmedAt: Date | null;
       channel: string | null;
       failureMessage: string | null;
+      provider?: string;
+      providerMode?: string;
+      providerTransactionId?: string | null;
+      amount?: Prisma.Decimal | number | string;
+      currency?: string;
+      requestSnapshot?: Prisma.JsonValue;
+      responseSnapshot?: Prisma.JsonValue;
     },
     summary: {
       amount: number;
@@ -1405,6 +1422,7 @@ export class CustomOrdersPaymentsService {
       success: attempt.status === 'PAID',
       status: attempt.status,
       paymentAttemptId: attempt.id,
+      paymentBreakdown: presentPaymentBreakdown(attempt),
       reference: attempt.reference,
       amount: summary.amount,
       currency: summary.currency,
