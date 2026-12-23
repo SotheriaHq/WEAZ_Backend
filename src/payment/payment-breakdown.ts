@@ -103,3 +103,23 @@ export function presentPaymentBreakdown(attempt: PaymentBreakdownAttempt | null 
     differenceMinor: zeroFee ? 0 : null,
     evidence: underReview || debit !== net || !zeroFee ? 'REVIEW' : 'VERIFIED' };
 }
+
+/** Subscription billing stores provider-confirmed captures separately from ordinary checkout attempts. */
+export function presentSubscriptionPaymentBreakdown(
+  invoice: { amount: unknown; currency: unknown; status?: unknown },
+  capture?: { amount: unknown; currency: unknown; status: unknown; reference?: unknown; providerTransactionId?: unknown } | null,
+): PaymentBreakdown | undefined {
+  if (invoice.currency !== 'NGN') return undefined;
+  const net = minor(invoice.amount, invoice.currency);
+  if (net === null) return undefined;
+  const gross = capture && capture.currency === invoice.currency && identity(capture.reference) && identity(capture.providerTransactionId)
+    ? minor(capture.amount, invoice.currency) : null;
+  const matched = gross !== null && gross === net;
+  return {
+    scope: 'PAYMENT', currency: invoice.currency, transactionNetMinor: net,
+    totalDebitedMinor: gross, processingFeeMinor: matched ? 0 : null,
+    differenceMinor: matched ? 0 : null,
+    evidence: capture ? (matched && capture.status === 'APPLIED' ? 'VERIFIED' : 'REVIEW')
+      : ['PAID_REVIEW','PAYMENT_REVIEW'].includes(String(invoice.status)) ? 'REVIEW' : 'UNAVAILABLE',
+  };
+}
