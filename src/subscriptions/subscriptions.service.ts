@@ -496,7 +496,7 @@ export class SubscriptionsService {
               id: row.id,
               reference: row.reference,
               amountNgn: Number(row.amount),
-              paymentBreakdown: presentSubscriptionPaymentBreakdown(row, chooseInvoiceCapture(row.captures)),
+              paymentBreakdown: presentSubscriptionPaymentBreakdown(row, chooseInvoiceCapture<{ status: string; amount: Prisma.Decimal; currency: string; reference: string; providerTransactionId: string | null }>(row.captures)),
               currency: row.currency,
               status: row.status,
               createdAt: row.createdAt,
