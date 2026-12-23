@@ -222,7 +222,7 @@ export class FinancialDocumentsService {
     return document ? (await this.withBuyerPaymentBreakdowns([document]))[0] : null;
   }
 
-  private async withBuyerPaymentBreakdowns<T extends { type: string; paymentAttemptId?: string | null }>(documents: T[]) {
+  private async withBuyerPaymentBreakdowns<T extends { type: string; paymentAttemptId?: string | null; contentHtml?: string | null }>(documents: T[]) {
     const ids = [...new Set(documents.filter(doc => doc.type === FINANCIAL_DOCUMENT_TYPE.BUYER_RECEIPT).map(doc => doc.paymentAttemptId).filter((id): id is string => !!id))];
     if (!ids.length) return documents;
     const attempts = await this.prisma.paymentAttempt.findMany({ where: { id: { in: ids } }, select: {
@@ -230,8 +230,23 @@ export class FinancialDocumentsService {
       status: true, currency: true, amount: true, requestSnapshot: true, responseSnapshot: true,
     } });
     const byId = new Map(attempts.map(attempt => [attempt.id, presentPaymentBreakdown(attempt)]));
-    return documents.map(doc => doc.type === FINANCIAL_DOCUMENT_TYPE.BUYER_RECEIPT && doc.paymentAttemptId
-      ? { ...doc, paymentBreakdown: byId.get(doc.paymentAttemptId) } : doc);
+    return documents.map(doc => {
+      if (doc.type !== FINANCIAL_DOCUMENT_TYPE.BUYER_RECEIPT || !doc.paymentAttemptId) return doc;
+      const paymentBreakdown = byId.get(doc.paymentAttemptId);
+      if (!paymentBreakdown) return doc;
+      const format = (amount: number | null) => amount === null ? 'Not confirmed' : `NGN ${(amount / 100).toFixed(2)}`;
+      // Add a separate payment-wide disclosure to the rendered read copy only.
+      // Historical receipt numbers, amounts, metadata and HTML storage remain immutable.
+      const details = `
+        <section aria-label="Original payment">
+          <h2>Original payment (entire transaction)</h2>
+          <p>Transaction total before fee: ${format(paymentBreakdown.transactionNetMinor)}</p>
+          <p>Buyer payment processing fee: ${format(paymentBreakdown.processingFeeMinor)}</p>
+          <p>Original amount debited: ${format(paymentBreakdown.totalDebitedMinor)}</p>
+          <p>${paymentBreakdown.evidence === 'REVIEW' ? 'Payment under review' : paymentBreakdown.evidence === 'UNAVAILABLE' ? 'Provider debit not confirmed in saved records' : 'Provider debit verified'}. Any refunds are reported separately. This payment can cover multiple linked orders.</p>
+        </section>`;
+      return { ...doc, paymentBreakdown, ...(doc.contentHtml ? { contentHtml: doc.contentHtml + details } : {}) };
+    });
   }
 
   private async buildPayoutCoverage(
