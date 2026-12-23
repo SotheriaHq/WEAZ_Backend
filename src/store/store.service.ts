@@ -1,3 +1,4 @@
+import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { assertStoreCustomOrderCapability } from './store-custom-order-capabilities';
 import { storeCollectionPublicationConflict } from 'src/collections/store-collection-publication';
 import { productStockVersion, lockProductInventory, replaceProductVariants } from './product-stock-concurrency';
@@ -7470,12 +7471,13 @@ export class StoreService {
       ]);
     }
 
-    const financeSnapshot = await this.buildStandardOrderFinanceSnapshot(order);
+    const financeSnapshot = await this.buildStandardOrderFinanceSnapshot(order, userId);
 
     return {
       ...order,
       paymentStatus:
         paymentStatusByOrderId.get(order.id) ?? order.paymentStatus,
+      paymentBreakdown: financeSnapshot.paymentBreakdown,
       financeBreakdown: financeSnapshot.breakdown,
       buyerReceipt: financeSnapshot.receipt,
       items: this.getOrderLineItems(order),
@@ -7509,10 +7511,10 @@ export class StoreService {
       totalPrice?: Prisma.Decimal | number | null;
       nameAtPurchase?: string | null;
     }>;
-  }) {
+  }, buyerId: string) {
     const paymentAttempt = order.paymentReference
       ? await this.prisma.paymentAttempt.findFirst({
-          where: { reference: order.paymentReference },
+          where: { reference: order.paymentReference, buyerId },
           select: {
             id: true,
             reference: true,
@@ -7521,6 +7523,12 @@ export class StoreService {
             settlementAmount: true,
             settlementCurrency: true,
             confirmedAt: true,
+            provider: true,
+            providerMode: true,
+            providerTransactionId: true,
+            status: true,
+            requestSnapshot: true,
+            responseSnapshot: true,
           },
         })
       : null;
@@ -7605,7 +7613,9 @@ export class StoreService {
     const grossAmount = this.roundCurrency(Number(order.totalAmount ?? 0));
     const receiptMetadata = this.asJsonObject(receipt?.metadataJson);
 
+    const paymentBreakdown = presentPaymentBreakdown(paymentAttempt);
     return {
+      paymentBreakdown,
       breakdown: {
         currency: String(
           order.currency || paymentAttempt?.currency || hold?.currency || 'NGN',
@@ -7686,6 +7696,7 @@ export class StoreService {
         ? {
             id: receipt.id,
             documentNumber: receipt.documentNumber,
+            paymentBreakdown: receipt.paymentAttemptId === paymentAttempt?.id ? paymentBreakdown : undefined,
             type: receipt.type,
             issuedAt: receipt.issuedAt,
             currency: receipt.currency,

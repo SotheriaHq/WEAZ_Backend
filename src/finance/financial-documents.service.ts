@@ -1,3 +1,4 @@
+import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -202,7 +203,7 @@ export class FinancialDocumentsService {
     paymentAttemptId?: string;
     take?: number;
   }) {
-    return (this.prisma as any).financialDocument.findMany({
+    const documents = await (this.prisma as any).financialDocument.findMany({
       where: {
         ...(params?.type ? { type: params.type } : {}),
         ...(params?.payoutId ? { payoutId: params.payoutId } : {}),
@@ -213,10 +214,39 @@ export class FinancialDocumentsService {
       orderBy: { issuedAt: 'desc' },
       take: Math.min(params?.take ?? 50, 200),
     });
+    return this.withBuyerPaymentBreakdowns(documents);
   }
 
   async getDocument(id: string) {
-    return (this.prisma as any).financialDocument.findUnique({ where: { id } });
+    const document = await (this.prisma as any).financialDocument.findUnique({ where: { id } });
+    return document ? (await this.withBuyerPaymentBreakdowns([document]))[0] : null;
+  }
+
+  private async withBuyerPaymentBreakdowns<T extends { type: string; paymentAttemptId?: string | null; contentHtml?: string | null }>(documents: T[]) {
+    const ids = [...new Set(documents.filter(doc => doc.type === FINANCIAL_DOCUMENT_TYPE.BUYER_RECEIPT).map(doc => doc.paymentAttemptId).filter((id): id is string => !!id))];
+    if (!ids.length) return documents;
+    const attempts = await this.prisma.paymentAttempt.findMany({ where: { id: { in: ids } }, select: {
+      id: true, reference: true, provider: true, providerMode: true, providerTransactionId: true,
+      status: true, currency: true, amount: true, requestSnapshot: true, responseSnapshot: true,
+    } });
+    const byId = new Map(attempts.map(attempt => [attempt.id, presentPaymentBreakdown(attempt)]));
+    return documents.map(doc => {
+      if (doc.type !== FINANCIAL_DOCUMENT_TYPE.BUYER_RECEIPT || !doc.paymentAttemptId) return doc;
+      const paymentBreakdown = byId.get(doc.paymentAttemptId);
+      if (!paymentBreakdown) return doc;
+      const format = (amount: number | null) => amount === null ? 'Not confirmed' : `NGN ${(amount / 100).toFixed(2)}`;
+      // Add a separate payment-wide disclosure to the rendered read copy only.
+      // Historical receipt numbers, amounts, metadata and HTML storage remain immutable.
+      const details = `
+        <section aria-label="Original payment">
+          <h2>Original payment (entire transaction)</h2>
+          <p>Transaction total before fee: ${format(paymentBreakdown.transactionNetMinor)}</p>
+          <p>Buyer payment processing fee: ${format(paymentBreakdown.processingFeeMinor)}</p>
+          <p>Original amount debited: ${format(paymentBreakdown.totalDebitedMinor)}</p>
+          <p>${paymentBreakdown.evidence === 'REVIEW' ? 'Payment under review' : paymentBreakdown.evidence === 'UNAVAILABLE' ? 'Provider debit not confirmed in saved records' : 'Provider debit verified'}. Any refunds are reported separately. This payment can cover multiple linked orders.</p>
+        </section>`;
+      return { ...doc, paymentBreakdown, ...(doc.contentHtml ? { contentHtml: doc.contentHtml + details } : {}) };
+    });
   }
 
   private async buildPayoutCoverage(

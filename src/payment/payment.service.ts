@@ -75,6 +75,7 @@ import {
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { buyerPaymentStatusNotice, shouldStageBuyerReviewNotice, BUYER_PAYMENT_REVIEW_MESSAGE, type BuyerPaymentNoticeState } from './payment-status-notice';
+import { presentPaymentBreakdown } from './payment-breakdown';
 import { getBuyerPaymentHistoryItem, listBuyerPaymentHistory } from './payment-history';
 import { mergePaymentReviewSnapshot, mergeProviderReviewEvidence } from './payment-review-state';
 import {
@@ -6082,6 +6083,7 @@ export class PaymentService implements OnModuleInit {
 
       return {
         paymentAttemptId: attempt.id,
+        paymentBreakdown: presentPaymentBreakdown(attempt),
         reference: attempt.reference,
         correlationId: attempt.correlationId ?? undefined,
         subjectType: 'UNIFIED_CHECKOUT',
@@ -6188,6 +6190,7 @@ export class PaymentService implements OnModuleInit {
 
         return {
           paymentAttemptId: attempt.id,
+          paymentBreakdown: presentPaymentBreakdown(attempt),
           reference: attempt.reference,
           correlationId: attempt.correlationId ?? undefined,
           subjectType: 'CUSTOM_ORDER',
@@ -6304,6 +6307,7 @@ export class PaymentService implements OnModuleInit {
 
       return {
         paymentAttemptId: attempt.id,
+        paymentBreakdown: presentPaymentBreakdown(attempt),
         reference: attempt.reference,
         correlationId: attempt.correlationId ?? undefined,
         subjectType: 'CUSTOM_ORDER',
@@ -6397,6 +6401,7 @@ export class PaymentService implements OnModuleInit {
 
     return {
       paymentAttemptId: attempt.id,
+      paymentBreakdown: presentPaymentBreakdown(attempt),
       reference: attempt.reference,
       correlationId: attempt.correlationId ?? undefined,
       subjectType: 'STANDARD_ORDER',
@@ -6759,6 +6764,7 @@ export class PaymentService implements OnModuleInit {
       success,
       status: attempt.status as PaymentAttemptStatus,
       paymentAttemptId: attempt.id,
+      paymentBreakdown: presentPaymentBreakdown(attempt),
       reference: attempt.reference,
       correlationId: attempt.correlationId ?? undefined,
       amount,
@@ -6816,6 +6822,7 @@ export class PaymentService implements OnModuleInit {
       success,
       status: attempt.status as PaymentAttemptStatus,
       paymentAttemptId: attempt.id,
+      paymentBreakdown: presentPaymentBreakdown(attempt),
       reference: attempt.reference,
       correlationId: attempt.correlationId ?? undefined,
       amount,

@@ -1,3 +1,4 @@
+import { presentSubscriptionPaymentBreakdown, chooseInvoiceCapture } from 'src/payment/payment-breakdown';
 import { paystackMerchant, assertActivePaystackOrigin, assertSandboxActor, sandboxActorGateApplies, requirePaystackExecution } from '../common/utils/paystack-secret';
 import {
   consumeSubscriptionQuote,
@@ -371,9 +372,9 @@ export class SubscriptionsService {
         take: 50,
         include: {
           captures: {
-            where: { status: { not: 'APPLIED' } },
             select: {
               reference: true,
+              providerTransactionId: true,
               amount: true,
               currency: true,
               status: true,
@@ -416,9 +417,11 @@ export class SubscriptionsService {
         periodStart: invoice.periodStart,
         periodEnd: invoice.periodEnd,
         authorizationUrl: invoice.authorizationUrl,
-        compensations: invoice.captures.map((capture) => ({
+        paymentBreakdown: presentSubscriptionPaymentBreakdown(invoice, chooseInvoiceCapture(invoice.captures)),
+        compensations: invoice.captures.filter(capture => capture.status !== 'APPLIED').map(({ providerTransactionId, ...capture }) => ({
           ...capture,
           amountNgn: Number(capture.amount),
+          paymentBreakdown: presentSubscriptionPaymentBreakdown(invoice, { ...capture, providerTransactionId }),
         })),
       })),
       serverNow: now.toISOString(),
@@ -469,6 +472,7 @@ export class SubscriptionsService {
             periodEnd: true,
             purpose: true,
             subscription: { select: { tierKey: true } },
+            captures: { take: 2, orderBy: [{ status: 'asc' }, { createdAt: 'asc' }], select: { reference: true, providerTransactionId: true, amount: true, currency: true, status: true } },
           }
         : {
             id: true,
@@ -492,6 +496,7 @@ export class SubscriptionsService {
               id: row.id,
               reference: row.reference,
               amountNgn: Number(row.amount),
+              paymentBreakdown: presentSubscriptionPaymentBreakdown(row, chooseInvoiceCapture<{ status: string; amount: Prisma.Decimal; currency: string; reference: string; providerTransactionId: string | null }>(row.captures)),
               currency: row.currency,
               status: row.status,
               createdAt: row.createdAt,
@@ -2467,6 +2472,7 @@ export class SubscriptionsService {
       reference: capture.reference,
       invoiceReference: capture.invoice.reference,
       amountNgn: Number(capture.amount),
+      paymentBreakdown: presentSubscriptionPaymentBreakdown(capture.invoice, capture),
       currency: capture.currency,
       paidAt: capture.paidAt,
       status: capture.status,

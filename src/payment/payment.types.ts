@@ -1,3 +1,4 @@
+import type { PaymentBreakdown } from './payment-breakdown';
 import { PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { RequestBoolean } from '../common/decorators/request-scalar';
@@ -424,6 +425,7 @@ export interface PaymentVerifyResult {
   correlationId?: string;
   amount: number;
   currency: string;
+  paymentBreakdown?: PaymentBreakdown;
   providerFeeBreakdown?: { orderNetMinor: number; feeMinor: number; grossMinor: number };
   settlementCurrency: string;
   settlementAmount: number;
@@ -468,6 +470,7 @@ export interface PaymentAttemptSummary {
   paymentMethod: PaymentMethod;
   status: PaymentAttemptStatus;
   currency: string;
+  paymentBreakdown?: PaymentBreakdown;
   providerFeeBreakdown?: { orderNetMinor: number; feeMinor: number; grossMinor: number };
   settlementCurrency: string;
   settlementAmount: number;
