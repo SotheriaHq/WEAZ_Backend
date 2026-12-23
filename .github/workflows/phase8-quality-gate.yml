@@ -132,6 +132,9 @@ jobs:
         run: npm test -- src/custom-orders/custom-order-refund.service.spec.ts src/order/order.service.spec.ts src/common/payments/order-payment-reconciliation.util.spec.ts src/custom-order-admin/custom-order-admin.service.spec.ts src/admin/brands/admin-brands-overview.spec.ts src/custom-order-admin/dispute-refund-capability.spec.ts src/payout/payout.service.spec.ts src/payout/destination-ownership src/store/payment-destination-confirmation.spec.ts src/store/store-payment-destination.spec.ts src/finance/refund-provider.client.spec.ts src/payment/currency-policy.spec.ts src/locations/locations.service.spec.ts src/admin/payouts/admin-payouts.service.spec.ts src/admin/payouts/admin-payouts-webhook.controller.spec.ts src/collections/collections.service.spec.ts src/categories/categories.service.spec.ts src/tags/tag-index.service.spec.ts --runInBand
       - name: Payment and financial safety regressions (late capture, refund ceiling, payouts)
         run: npm test -- src/finance/capture-refund-ceiling.spec.ts src/finance/late-capture-recovery.service.spec.ts src/common/utils/money.util.spec.ts src/admin/payouts/admin-payouts.cron.service.spec.ts src/finance/commission.service.spec.ts src/finance/reconciliation.service.spec.ts src/admin/finance/admin-finance.controller.spec.ts src/admin/finance/admin-finance.service.spec.ts src/custom-order-ops/custom-order-ops.cron.service.spec.ts src/custom-orders/queue/custom-order-queue.service.spec.ts src/payout/payout.controller.spec.ts src/custom-orders/custom-orders.service.spec.ts src/finance/excess-capture-refunds.service.spec.ts src/finance/standard-order-refund-resubmit.spec.ts src/payment/payment-capture-evidence.spec.ts src/common/utils/paystack-policy.spec.ts --runInBand
+      - name: Verified standard capture recovery draft contracts
+        run: npm test -- src/payment/standard-capture-recovery-v2.spec.ts --runInBand
+
       - name: Private fitting grant lifecycle
         run: npm test -- src/users/size-fit-reshare.spec.ts --runInBand
 
@@ -240,7 +243,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
           RUN_PAYMENT_REVIEW_SLA_PG_TESTS: "1"
-        run: npm test -- src/payment/payment-review-sla-postgres.integration.spec.ts --runInBand
+        run: npm test -- src/payment/payment-review-sla-postgres.integration.spec.ts src/payment/standard-capture-recovery-postgres.integration.spec.ts --runInBand
 
       - name: Checkout card save consent
         run: npm test -- src/payment/checkout-card-save-consent.spec.ts --runInBand
