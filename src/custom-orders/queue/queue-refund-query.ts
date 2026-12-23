@@ -19,6 +19,8 @@ type Capture = Pick<
   | 'settlementAmount'
   | 'settlementCurrency'
   | 'status'
+  | 'requestSnapshot'
+  | 'responseSnapshot'
 >;
 type Order = Pick<
   CustomOrder,
@@ -61,6 +63,8 @@ export async function loadQueueRefundContexts(
         captureSettlementAmount: Prisma.Decimal | null;
         captureSettlementCurrency: string;
         captureStatus: string;
+        captureRequestSnapshot: Prisma.JsonValue;
+        captureResponseSnapshot: Prisma.JsonValue;
         orderBuyerId: string;
         orderBrandId: string;
         orderLane: CustomOrder['lane'];
@@ -72,7 +76,8 @@ export async function loadQueueRefundContexts(
       p."paystackMerchantId", p."paystackEnvironment", p."providerMode" AS "captureMode", p."providerTransactionId" AS "captureTransactionId",
       p.amount AS "captureAmount", p.currency AS "captureCurrency",
       p."settlementAmount" AS "captureSettlementAmount", p."settlementCurrency" AS "captureSettlementCurrency",
-      p.status AS "captureStatus", o."buyerId" AS "orderBuyerId",
+      p.status AS "captureStatus", p."requestSnapshot" AS "captureRequestSnapshot",
+      p."responseSnapshot" AS "captureResponseSnapshot", o."buyerId" AS "orderBuyerId",
       o."brandId" AS "orderBrandId", o.lane AS "orderLane", o."cancelledAt" AS "orderCancelledAt"
     FROM "CustomOrderQueueRefund" r
     JOIN "PaymentAttempt" p ON p.id = r."paymentAttemptId"
@@ -92,6 +97,8 @@ export async function loadQueueRefundContexts(
       captureSettlementAmount,
       captureSettlementCurrency,
       captureStatus,
+      captureRequestSnapshot,
+      captureResponseSnapshot,
       orderBuyerId,
       orderBrandId,
       orderLane,
@@ -112,6 +119,8 @@ export async function loadQueueRefundContexts(
         settlementAmount: captureSettlementAmount,
         settlementCurrency: captureSettlementCurrency,
         status: captureStatus,
+        requestSnapshot: captureRequestSnapshot,
+        responseSnapshot: captureResponseSnapshot,
       },
       customOrder: {
         id: refund.customOrderId,

@@ -229,7 +229,7 @@ function harness(override: Record<string, unknown> = {}) {
         if (sql.includes("SET status='NEEDS_ATTENTION'"))
           Object.assign(row, {
             status: 'NEEDS_ATTENTION',
-            lastError: 'values' in query ? query.values[0] : values[0],
+            lastError: 'sql' in query ? query.values[0] : values[0],
             leaseToken: null,
             lockedAt: null,
           });
@@ -363,6 +363,16 @@ describe('durable per-order queued refunds', () => {
     ).toBe(false);
     expect(h.row.status).not.toBe('PROCESSING');
     expect(h.row.status).not.toBe('SETTLED');
+  });
+
+  it('preserves a previously failed capture mismatch without claiming another attempt', async () => {
+    const code = 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH';
+    const h = harness({ status: 'FAILED', attempts: 2, lastError: code });
+    global.fetch = jest.fn();
+    await (h.service as any).processOne(h.row.id);
+    expect(h.row).toMatchObject({ status: 'NEEDS_ATTENTION', attempts: 2, lastError: code });
+    expect(leases.claimRefundSubmission).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('does not resubmit an accepted refund on duplicate worker execution', async () => {
