@@ -2,7 +2,7 @@ import {
   withSecurityWrite,
   withSecurityTransaction,
 } from 'src/auth/access/transactional-enforcement';
-import { generateUserUid, isProfileUid } from './profile-uid';
+import { generateUserUid, canonicalProfileUid } from './profile-uid';
 import { lockSecurityAccount } from 'src/auth/access/lock-security-account';
 import { deleteDetachedContentFiles } from 'src/upload/file-deletion-query';
 import {
@@ -461,11 +461,13 @@ export class AdminUsersService {
     req: Request,
   ) {
     const reject = () => new ForbiddenException('The confirmation details do not match this action.');
+    const confirmedActorUid = canonicalProfileUid(verification.actorProfileUid);
+    const confirmedTargetUid = canonicalProfileUid(verification.targetProfileUid);
     if (
       actorId === targetUserId ||
-      !isProfileUid(verification.actorProfileUid) ||
-      !isProfileUid(verification.targetProfileUid) ||
-      verification.actorProfileUid === verification.targetProfileUid
+      !confirmedActorUid ||
+      !confirmedTargetUid ||
+      confirmedActorUid === confirmedTargetUid
     ) throw reject();
 
     const temporaryPassword = randomBytes(16).toString('base64url');
@@ -482,8 +484,8 @@ export class AdminUsersService {
         !actor || actor.role !== Role.SuperAdmin || actor.status !== UserStatus.ACTIVE ||
         !target || target.role !== Role.Admin || target.status === UserStatus.DEACTIVATED ||
         actor.email.toLowerCase() !== verification.actorEmail.trim().toLowerCase() ||
-        generateUserUid(actor.id, actor.userProfile?.firstName ?? '') !== verification.actorProfileUid ||
-        generateUserUid(target.id, target.userProfile?.firstName ?? '') !== verification.targetProfileUid
+        generateUserUid(actor.id, actor.userProfile?.firstName ?? '') !== confirmedActorUid ||
+        generateUserUid(target.id, target.userProfile?.firstName ?? '') !== confirmedTargetUid
       ) throw reject();
 
       await tx.user.update({
