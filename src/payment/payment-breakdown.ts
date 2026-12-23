@@ -67,7 +67,8 @@ export function presentPaymentBreakdown(attempt: PaymentBreakdownAttempt | null 
   if (paid && request.customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY &&
       (request.customerFeeAcceptedAt || request.customerFeeLegacyReconciled === true) &&
       proof.outcome === 'PROVEN' && proof.orderNetMinor === net &&
-      positiveInteger(proof.feeMinor) && positiveInteger(proof.grossMinor) &&
+      positiveInteger(proof.feeMinor) && proof.feeMinor <= 200000 && positiveInteger(proof.grossMinor) &&
+      snapshot.providerVerificationFeesMinor === proof.feeMinor &&
       proof.grossMinor === net + proof.feeMinor && settledId && verifiedId === settledId &&
       minor(snapshot.providerVerificationAmount, currency) === proof.grossMinor &&
       (snapshot.providerVerificationCurrency == null || snapshot.providerVerificationCurrency === currency)) {
@@ -82,11 +83,11 @@ export function presentPaymentBreakdown(attempt: PaymentBreakdownAttempt | null 
     snapshot.providerVerificationCurrency === currency &&
     (snapshot.providerVerificationStatus === 'PAID' ||
       (snapshot.providerWebhookVerified === true && snapshot.providerWebhookStatus === 'PAID'));
-  const signedPaid = paid && settledId && snapshot.providerWebhookGateway === 'PAYSTACK' &&
+  const signedPaid = paid && settledId && (!verifiedId || verifiedId === settledId) && snapshot.providerWebhookEvent === 'charge.success' && snapshot.providerWebhookGateway === 'PAYSTACK' &&
     snapshot.providerWebhookVerified === true && snapshot.providerWebhookStatus === 'PAID' &&
     snapshot.providerWebhookCurrency === currency;
   const amountOnlyReasons = new Set(['OVERPAID', 'UNDERPAID', 'CUSTOMER_FEE_UNVERIFIED']);
-  const reviewAmountVerified = underReview &&
+  const reviewAmountVerified = underReview && review.requiresManualResolution !== true &&
     identity(review.transactionId) !== null && identity(review.transactionId) === verifiedId &&
     snapshot.providerVerificationCurrency === currency &&
     Array.isArray(review.reasons) && review.reasons.length > 0 &&
