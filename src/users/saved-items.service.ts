@@ -16,6 +16,7 @@ import {
   canonicalUserProfileSelect,
   resolveProfileImage,
   resolveRequiredProfileField,
+  resolveShowUsername,
 } from 'src/common/user-profile-source.helper';
 import {
   publicBrandProfileSelect,
@@ -26,17 +27,20 @@ import {
 export class SavedItemsService {
   constructor(private prisma: PrismaService) {}
 
-  private mapSavedBrand(owner: any) {
+  private mapSavedBrand(owner: any, owningBrand?: any) {
     if (!owner) return owner;
-    const { userProfile, brand, ...rest } = owner;
-    const profileImage = resolveProfileImage({ userProfile });
+    const brand = owningBrand ?? owner.brand;
+    const isBrand = Boolean(brand) || owner.type === 'BRAND';
+    const { userProfile } = owner;
     return {
-      ...rest,
-      firstName: resolveRequiredProfileField({ userProfile }, 'firstName'),
-      lastName: resolveRequiredProfileField({ userProfile }, 'lastName'),
-      profileImage: brand?.logo ?? profileImage.url,
-      brandFullName:
-        resolveRequiredBrandField({ brand }, 'brandFullName') || null,
+      id: owner.id,
+      username: (isBrand ? userProfile?.showUsername === true : resolveShowUsername({ userProfile })) ? owner.username : '',
+      firstName: isBrand ? '' : resolveRequiredProfileField({ userProfile }, 'firstName'),
+      lastName: isBrand ? '' : resolveRequiredProfileField({ userProfile }, 'lastName'),
+      profileImage: isBrand ? brand?.logo?.trim() || null : resolveProfileImage({ userProfile }).url,
+      brandFullName: isBrand ? resolveRequiredBrandField({ brand }, 'brandFullName') || 'Brand' : null,
+      brandLogo: isBrand ? brand?.logo?.trim() || null : null,
+      isBrand,
     };
   }
 
@@ -158,6 +162,7 @@ export class SavedItemsService {
                 select: {
                   id: true,
                   username: true,
+                  type: true,
                   userProfile: { select: canonicalUserProfileSelect },
                   brand: { select: publicBrandProfileSelect },
                 },
@@ -180,6 +185,7 @@ export class SavedItemsService {
                     select: {
                       id: true,
                       username: true,
+                      type: true,
                       userProfile: { select: canonicalUserProfileSelect },
                       brand: { select: publicBrandProfileSelect },
                     },
@@ -195,6 +201,7 @@ export class SavedItemsService {
                 select: {
                   id: true,
                   username: true,
+                  type: true,
                   userProfile: { select: canonicalUserProfileSelect },
                   brand: { select: publicBrandProfileSelect },
                 },
@@ -211,10 +218,12 @@ export class SavedItemsService {
         include: {
               brand: {
                 select: {
+                  ...publicBrandProfileSelect,
                   owner: {
                     select: {
                       id: true,
                       username: true,
+                      type: true,
                       userProfile: { select: canonicalUserProfileSelect },
                       brand: { select: publicBrandProfileSelect },
                     },
@@ -288,7 +297,7 @@ export class SavedItemsService {
               productId: product.id,
               entityType: 'PRODUCT',
               price: Number(product.salePrice ?? product.price),
-              brand: this.mapSavedBrand(product.brand?.owner),
+              brand: this.mapSavedBrand(product.brand?.owner, product.brand),
             };
           }
         }

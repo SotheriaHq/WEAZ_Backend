@@ -741,3 +741,60 @@ describe('SearchService recent searches', () => {
     );
   });
 });
+
+describe('public design search presentation', () => {
+  const design1 = {
+    id: 'design-a',
+    title: 'Emerald couture',
+    description: 'Five garment views',
+    ownerId: 'owner-a',
+    coverMediaId: 'chosen-cover',
+    owner: { username: 'private-owner', brand: { name: 'Public Atelier' } },
+    medias: [
+      { id: 'earlier', fileUploadId: 'earlier-file', mediaType: 'POST_IMAGE' },
+      { id: 'chosen-cover', fileUploadId: 'cover-file', mediaType: 'POST_IMAGE' },
+    ],
+  };
+  const design2 = {
+    ...design1, id: 'design-b', ownerId: 'owner-b',
+    owner: { username: 'private-no-brand', brand: null },
+    coverMediaId: null,
+    medias: [{ id: 'blocked', fileUploadId: 'blocked-file', mediaType: 'POST_IMAGE' }],
+  };
+  const fixture = () => {
+    const prisma = { collection: { findMany: jest.fn().mockResolvedValue([design1, design2]) }, $queryRaw: jest.fn() };
+    const upload = {
+      getBatchAuthorizedDisplayUrls: jest.fn().mockResolvedValue(new Map([['cover-file', 'https://cdn.example.test/cover']])),
+      getBatchVariantDisplayUrls: jest.fn().mockResolvedValue(new Map([['cover-file', 'https://cdn.example.test/card']])),
+    };
+    const service = new SearchService(prisma as never, {} as never, undefined, undefined, undefined, upload as never) as any;
+    return { service, prisma, upload };
+  };
+  it('keeps ranked identities, revalidates public scope and authorizes covers in a single batch', async () => {
+    const { service, prisma, upload } = fixture();
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { ...design2, score: 20 }, { ...design1, score: 12 },
+    ]).mockResolvedValueOnce([{ total: BigInt(2) }]);
+    const result = await service.searchDesignsPage('emerald', ['emerald'], 10, 0);
+    expect(result.items.map((item: { id: string }) => item.id)).toEqual(['design-b', 'design-a']);
+    expect(result.items[0]).toMatchObject({ subtitle: null, imageUrl: null });
+    expect(result.items[1]).toMatchObject({ subtitle: 'Public Atelier', imageUrl: 'https://cdn.example.test/card' });
+    expect(result.total).toBe(2);
+    expect(prisma.collection.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.collection.findMany.mock.calls[0][0].where).toMatchObject({ visibility: 'PUBLIC', status: 'PUBLISHED' });
+    expect(upload.getBatchAuthorizedDisplayUrls).toHaveBeenCalledTimes(1);
+    expect(upload.getBatchAuthorizedDisplayUrls).toHaveBeenCalledWith(['cover-file', 'blocked-file'], [
+      { fileId: 'cover-file', source: { type: 'DESIGN', id: 'design-a' } },
+      { fileId: 'blocked-file', source: { type: 'DESIGN', id: 'design-b' } },
+    ]);
+    expect(upload.getBatchVariantDisplayUrls).toHaveBeenCalledWith(['cover-file'], 'CARD');
+  });
+  it('replaces stale indexed art and brand names, and omits a now-private suggestion', async () => {
+    const { service } = fixture();
+    const items = await service.revalidateCommerceItems(['design-a', 'private-design'].map(id => ({
+      id, type: 'design', title: 'Old title', subtitle: 'Design', imageUrl: 'stale-image',
+    })));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ id: 'design-a', title: 'Emerald couture', subtitle: 'Public Atelier', imageUrl: 'https://cdn.example.test/card' });
+  });
+});
