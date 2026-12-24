@@ -14,7 +14,8 @@ type CaptureCeilingTx = {
   };
 };
 
-const INACTIVE_REFUND_STATUSES = ['FAILED', 'CANCELLED', 'REJECTED'];
+const INACTIVE_REFUND_STATUSES = ['CANCELLED', 'REJECTED'];
+const RESERVED_LATE_REFUND_STATUSES = ['REFUND_PENDING', 'REFUND_PROCESSING', 'REFUNDED', 'REFUND_AMBIGUOUS'];
 
 function extractLostChargebackMinor(
   snapshot: unknown,
@@ -76,9 +77,7 @@ function extractLostChargebackMinor(
   });
 }
 
-export async function assertSharedCaptureRefundCeiling(
-  tx: CaptureCeilingTx,
-  params: {
+type CaptureRefundCeilingParams = {
     paymentAttemptId: string;
     captureAmount: Prisma.Decimal | number | string;
     captureCurrency: string;
@@ -88,7 +87,12 @@ export async function assertSharedCaptureRefundCeiling(
     newRefundAmount: Prisma.Decimal | number | string;
     newRefundCurrency: string;
     errorCode?: string;
-  },
+};
+
+async function assertCaptureHeadroom(
+  tx: CaptureCeilingTx,
+  params: CaptureRefundCeilingParams,
+  allowZeroRequest: boolean,
 ): Promise<void> {
   const captureCurrency = String(params.captureCurrency || '')
     .trim()
@@ -104,10 +108,10 @@ export async function assertSharedCaptureRefundCeiling(
     allowZero: false,
   });
   const requestedMinor = toExactMinorUnits(params.newRefundAmount, captureCurrency, {
-    allowZero: false,
+    allowZero: allowZeroRequest,
   });
 
-  const [standardAgg, customAgg, lateRecoveryAgg] = await Promise.all([
+  const [standardAgg, customAgg, lateRecoveryAgg, legacyLateRecoveryAgg] = await Promise.all([
     tx.standardOrderRefund?.aggregate
       ? tx.standardOrderRefund.aggregate({
           where: {
@@ -130,18 +134,21 @@ export async function assertSharedCaptureRefundCeiling(
       ? tx.lateCaptureRecovery.aggregate({
           where: {
             paymentAttemptId: params.paymentAttemptId,
-            status: {
-              in: [
-                'REFUND_PENDING',
-                'REFUND_PROCESSING',
-                'REFUNDED',
-                'REFUND_AMBIGUOUS',
-              ],
-            },
+            status: { in: RESERVED_LATE_REFUND_STATUSES },
           },
           _sum: { refundAmount: true },
         })
       : Promise.resolve({ _sum: { refundAmount: 0 } }),
+    tx.lateCaptureRecovery?.aggregate
+      ? tx.lateCaptureRecovery.aggregate({
+          where: {
+            paymentAttemptId: params.paymentAttemptId,
+            status: { in: RESERVED_LATE_REFUND_STATUSES },
+            refundAmount: null,
+          },
+          _sum: { captureAmount: true },
+        })
+      : Promise.resolve({ _sum: { captureAmount: 0 } }),
   ]);
 
   const standardReservedMinor = toExactMinorUnits(
@@ -159,6 +166,11 @@ export async function assertSharedCaptureRefundCeiling(
     captureCurrency,
     { allowZero: true },
   );
+  const legacyLateReservedMinor = toExactMinorUnits(
+    (legacyLateRecoveryAgg?._sum?.captureAmount as any) ?? 0,
+    captureCurrency,
+    { allowZero: true },
+  );
   const lostChargebackMinor = extractLostChargebackMinor(
     params.captureSnapshot,
     params.captureAmount,
@@ -171,6 +183,7 @@ export async function assertSharedCaptureRefundCeiling(
     standardReservedMinor +
       customReservedMinor +
       lateRecoveryReservedMinor +
+      legacyLateReservedMinor +
       lostChargebackMinor +
       requestedMinor >
     captureMinor
@@ -179,4 +192,18 @@ export async function assertSharedCaptureRefundCeiling(
       params.errorCode ?? 'ORDER_REFUND_EXCEEDS_CAPTURE',
     );
   }
+}
+
+export async function assertSharedCaptureRefundCeiling(tx: CaptureCeilingTx, params: CaptureRefundCeilingParams): Promise<void> {
+  await assertCaptureHeadroom(tx, params, false);
+}
+
+export async function assertReservedCaptureRefundCeiling(
+  tx: CaptureCeilingTx,
+  params: Omit<CaptureRefundCeilingParams, 'newRefundAmount'>,
+): Promise<void> {
+  if (!tx.standardOrderRefund?.aggregate || !tx.customOrderQueueRefund?.aggregate || !tx.lateCaptureRecovery?.aggregate) {
+    throw new ConflictException('REFUND_SHARED_CAPTURE_RESERVATIONS_UNAVAILABLE');
+  }
+  await assertCaptureHeadroom(tx, { ...params, newRefundAmount: 0 }, true);
 }
