@@ -3,6 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PaymentService } from './payment.service';
+import { PaymentController } from './payment.controller';
+import { bindShopperPilot, issueStandardDeliveryPilot, previewStandardDeliveryPilot, readSellerPilot, readShopperPilot } from './standard-delivery-pilot';
+import * as securityContext from 'src/auth/access/security-request-context';
+import { requiresStrictStandardDeliveryPilotMfa } from 'src/auth/access/mfa-environment-policy';
+import { classifyAdaptiveAction } from 'src/auth/access/adaptive-action-policy';
 import { LedgerService } from 'src/finance/ledger.service';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
@@ -21,7 +26,7 @@ import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, provePaystackCustomerFee } from './
 const { Client } = require('pg');
 const integration = process.env.RUN_PAYMENT_REVIEW_SLA_PG_TESTS === '1' ? describe : describe.skip;
 
-integration('actual terminal seller delivery capture handler on disposable migrated DB', () => {
+integration('owned payment verification entry point on disposable migrated DB', () => {
   jest.setTimeout(240000);
   let database = '';
   let admin: any;
@@ -52,14 +57,14 @@ integration('actual terminal seller delivery capture handler on disposable migra
     jest.restoreAllMocks();
   });
 
-  it('keeps changed promise in real liability, adopts exact recorded capture only once when terms match',async()=>{
+  it.each([false, true])('keeps changed promise held and adopts one exact capture via owner verification (scoped pilot=%s)', async(pilotMode)=>{
     const buyerId=randomUUID(),ownerId=randomUUID(),sellerId=randomUUID(),itemId=randomUUID(),variantId=randomUUID(),cartId=randomUUID();
     const sessionId=randomUUID(),quoteId=randomUUID(),lineId=randomUUID(),attemptId=randomUUID(),providerId=randomUUID();
     const reference='TH-UC-disposable-'+randomUUID(), addressId='owned-fixture';
     const address={id:addressId,street:'Fixture Street',apartment:'',city:'Ikeja',state:'Lagos',country:'Nigeria',postalCode:'',phone:'+2348030000000'};
     const rule={countryCode:'NG',subdivisionCode:'LA',methodId:'standard',currency:'NGN',calendar:'CALENDAR_DAYS',
       timeZone:'Africa/Lagos',dispatchMinDays:1,dispatchMaxDays:2,transitMinDays:3,transitMaxDays:4,rateMinor:250000};
-    process.env={...env,STANDARD_DELIVERY_CHECKOUT_ENABLED:'true',STANDARD_DELIVERY_RECOVERY_ENABLED:'true',
+    process.env={...env,APP_ENV:'sit',STANDARD_DELIVERY_SETTINGS_ENABLED:'false',STANDARD_DELIVERY_CHECKOUT_ENABLED:pilotMode?'false':'true',STANDARD_DELIVERY_RECOVERY_ENABLED:pilotMode?'false':'true',
       STANDARD_DELIVERY_DESTINATION_CATALOG:JSON.stringify([{id:'ng-la',countryCode:'NG',subdivisionCode:'LA',
         countryLabels:['Nigeria'],subdivisionLabels:['Lagos'],timeZones:['Africa/Lagos']}]),
       PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_SANDBOX_ACTOR_IDS:buyerId,PAYSTACK_MERCHANT_ID:'fixture-merchant',
@@ -67,8 +72,8 @@ integration('actual terminal seller delivery capture handler on disposable migra
       PAYSTACK_CUSTOMER_FEE_MERCHANT_ID:'fixture-merchant',PAYSTACK_CUSTOMER_FEE_POLICY:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,
       PAYMENTS_MODE:'live'};
     const blockedNetwork=jest.spyOn(globalThis,'fetch').mockRejectedValue(new Error('Network intentionally prohibited in fixture'));
-    await prisma.user.createMany({data:[{id:buyerId,email:'buyer@example.test',username:'buyer_fixture',status:'ACTIVE'},
-      {id:ownerId,email:'seller@example.test',username:'brand_fixture',status:'ACTIVE',type:'BRAND'}]});
+    await prisma.user.createMany({data:[{id:buyerId,email:buyerId+'@example.test',username:'buyer-'+buyerId,status:'ACTIVE',isEmailVerified:true},
+      {id:ownerId,email:ownerId+'@example.test',username:'brand-'+ownerId,status:'ACTIVE',type:'BRAND',isEmailVerified:true}]});
     await prisma.userProfile.create({data:{userId:buyerId,firstName:'Fixture',lastName:'Buyer',deliveryAddresses:[address]}});
     await prisma.brand.create({data:{id:sellerId,ownerId,name:'Fixture Atelier',isStoreOpen:true,verificationStatus:'APPROVED'}});
     await prisma.storePolicy.create({data:{id:randomUUID(),brandId:sellerId,shippingMethods:['standard'],shippingRegions:['Nigeria'],
@@ -78,6 +83,29 @@ integration('actual terminal seller delivery capture handler on disposable migra
       publicationStatus:'PUBLISHED',isActive:true,totalStock:5,trackInventory:true,allowBackorders:false,firstPublishedAt:now}});
     await prisma.productVariant.create({data:{id:variantId,productId:itemId,size:'M',color:'Indigo',stock:5,price:95000}});
     await prisma.cartItem.create({data:{id:cartId,userId:buyerId,productId:itemId,quantity:1,selectedSize:'M',selectedColor:'Indigo'}});
+    let pilotId: string | null = null;
+    if (pilotMode) {
+      const adminId=randomUUID();
+      await prisma.user.create({data:{id:adminId,email:adminId+'@example.test',username:'admin-'+adminId,role:'SuperAdmin'}});
+      const scope={shopperId:buyerId,sellerId,variantId,destinationId:'ng-la' as const};
+      const request={...scope,approved:true as const,reason:'Synthetic explicit pilot'};
+      expect(requiresStrictStandardDeliveryPilotMfa('POST','admin/finance/standard-delivery-pilot')).toBe(true);
+      expect(classifyAdaptiveAction('POST','admin/finance/standard-delivery-pilot').sensitivity).toBe('CRITICAL_CHANGE');
+      await expect(prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request))).rejects.toThrow('unavailable');
+      expect((await prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).variantId).toBe(variantId);
+      const context=jest.spyOn(securityContext,'getLiveSecurityContext').mockReturnValue({
+        operation:{actor:{id:adminId,role:'SuperAdmin'},policy:{sensitivity:'CRITICAL_CHANGE'},proof:'synthetic-proof',
+          method:'POST',route:'admin/finance/standard-delivery-pilot'},
+      } as never);
+      const permit=await prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request));
+      pilotId=permit.id;
+      await expect(prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request))).rejects.toThrow('scope changed');
+      context.mockRestore();
+      expect((await readShopperPilot(prisma,buyerId))?.id).toBe(pilotId);
+      expect(await readShopperPilot(prisma,ownerId)).toBeNull();
+      expect((await readSellerPilot(prisma,sellerId,ownerId))?.id).toBe(pilotId);
+      expect(await readSellerPilot(prisma,sellerId,buyerId)).toBeNull();
+    }
     const ledger=new LedgerService(prisma as never), system=new SystemConfigService(prisma as never);
     const calc=new SettlementCalculatorService(new SettlementPolicyService(prisma as never,system),new CommissionService(prisma as never,system));
     const escrow=new StandardOrderEscrowService(prisma as never,system,ledger,calc,
@@ -97,7 +125,14 @@ integration('actual terminal seller delivery capture handler on disposable migra
     await prisma.checkoutSession.create({data:{id:sessionId,buyerId,idempotencyKey:randomUUID(),status:'PAYMENT_PROCESSING',
       shippingAddressJson:address,customerName:'Fixture Buyer',subtotal:95000,shippingCost:2500,grandTotal:97500,
       summaryJson:{standardDeliveryQuoteId:quoteId},expiresAt:new Date(now.getTime()+60000)}});
-    await prisma.$transaction(tx=>acceptDurableStandardDeliveryQuote(tx,{buyerId,addressId,sessionId,quoteId,now:new Date()},rated));
+    await prisma.$transaction(async tx=>{
+      await acceptDurableStandardDeliveryQuote(tx,{buyerId,addressId,sessionId,quoteId,now:new Date()},rated);
+      if (pilotMode) {
+        await bindShopperPilot(tx,{shopperId:buyerId,sellerId,variantId,quoteId,checkoutSessionId:sessionId,reference,destinationId:'ng-la'});
+      }
+    });
+    if(pilotMode) await expect(prisma.$transaction(tx=>bindShopperPilot(tx,{shopperId:buyerId,sellerId,variantId,
+      quoteId:randomUUID(),checkoutSessionId:randomUUID(),reference:'TH-UC-duplicate',destinationId:'ng-la'}))).rejects.toThrow('scope changed');
     await prisma.checkoutSessionLine.create({data:{id:lineId,checkoutSessionId:sessionId,lineType:'STANDARD_ITEM',status:'CANCELLED',
       brandId:sellerId,productId:itemId,cartItemId:cartId,unitPrice:95000,lineTotal:95000,quantity:1,selectedSize:'M',selectedColor:'Indigo',
       itemSnapshotJson:{name:'Fixture Outfit',sizingMode:'NONE'}}});
@@ -116,20 +151,48 @@ integration('actual terminal seller delivery capture handler on disposable migra
     const proof=provePaystackCustomerFee({policy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,currency:'NGN',expectedNetMinor:terms.netMinor,
       evidence:providerEvidence});
     expect(proof.outcome).toBe('PROVEN');
-    service.verifyPaystackAttempt=jest.fn().mockResolvedValue({reference,transactionId:providerId,currency:'NGN',
-      evidence:{outcome:'CONFIRMED',customerFeeProof:proof}});
-    const receive=(suffix='repeat')=>service.recordLatePaymentOnTerminalAttempt(attempt,'PAYSTACK',{},terms.grossMinor/100,
-      'NGN',providerId,'evt-'+suffix,'corr','webhook-reconcile');
+    const verification={status:'PAID',rawStatus:'success',reference,transactionId:providerId,
+      currency:'NGN',amount:terms.grossMinor/100,channel:'CARD',
+      evidence:{outcome:'CONFIRMED',customerFeeProof:proof}};
+    service.verifyPaystackAttempt=jest.fn().mockResolvedValue(verification);
+    const controller=new PaymentController(service,{} as never,{} as never);
+    const verify=(actor=buyerId)=>controller.verify({reference,gateway:'PAYSTACK'},{user:{id:actor}} as never);
+    await expect(verify(ownerId)).rejects.toThrow('No payment attempt found');
+    expect(service.verifyPaystackAttempt).not.toHaveBeenCalled();
     await prisma.storePolicy.update({where:{brandId:sellerId},data:{standardDeliveryRules:[{...rule,transitMaxDays:6}]}});
-    await receive('first');
+    const first=await verify();
+    expect(first.success).toBe(false);
+    expect(first.orderIds).toEqual([]);
     const held=await prisma.lateCaptureRecovery.findUnique({where:{paymentAttemptId:attemptId}});
     expect(held?.status).toBe('DETECTED');
     expect(held?.unappliedLedgerTxId).toBeTruthy();
     expect(await prisma.order.count({where:{paymentReference:reference}})).toBe(0);
     expect(await prisma.standardDeliveryCheckoutQuote.findUnique({where:{id:quoteId}})).not.toBeNull();
+    const changed=await verify();
+    expect(changed.success).toBe(false);
+    expect(await prisma.lateCaptureRecovery.count({where:{paymentAttemptId:attemptId}})).toBe(1);
+    expect(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId,disposition:'LATE_LIABILITY'}})).toBe(1);
     await prisma.storePolicy.update({where:{brandId:sellerId},data:{standardDeliveryRules:[rule]}});
-    await Promise.all([receive(),receive(),receive()]);
+    if (!pilotMode) {
+      process.env.STANDARD_DELIVERY_RECOVERY_ENABLED='false';
+      const denied=await verify();
+      expect(denied.success).toBe(false);
+      process.env.STANDARD_DELIVERY_RECOVERY_ENABLED='true';
+    } else {
+      expect(process.env.STANDARD_DELIVERY_RECOVERY_ENABLED).toBe('false');
+      const permit=await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:pilotId!}});
+      expect(permit.reference).toBe(reference);
+      expect(permit.quoteId).toBe(quoteId);
+    }
+    service.verifyPaystackAttempt.mockResolvedValueOnce({...verification,transactionId:randomUUID()});
+    const mismatched=await verify();
+    expect(mismatched.success).toBe(false);
+    const concurrent=await Promise.all([verify(),verify(),verify()]);
+    expect(concurrent.some(result=>result.success)).toBe(true);
+    const replay=await verify();
+    expect(replay.success).toBe(true);
     const orders=await prisma.order.findMany({where:{paymentReference:reference}});
+    expect(replay.orderIds).toEqual(orders.map(order=>order.id));
     expect(orders).toHaveLength(1);
     expect(orders[0].paymentStatus).toBe('PAID');
     expect(Number(orders[0].totalAmount)).toBe(97500);
@@ -138,9 +201,16 @@ integration('actual terminal seller delivery capture handler on disposable migra
     expect((await prisma.productVariant.findUnique({where:{id:variantId}}))?.stock).toBe(4);
     expect(await prisma.escrowHold.count({where:{orderId:orders[0].id}})).toBe(1);
     expect(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId,disposition:'APPLIED'}})).toBe(1);
+    expect(await prisma.paymentEvent.count({where:{paymentAttemptId:attemptId,type:'STANDARD_CAPTURE_EXPLICIT_RECOVERY_APPLIED'}})).toBe(1);
     expect(await prisma.ledgerTransaction.count({where:{idempotencyKey:`ledger:late-capture:${attemptId}:reconcile_reversal`}})).toBe(1);
     expect((await prisma.lateCaptureRecovery.findUnique({where:{paymentAttemptId:attemptId}}))?.status).toBe('RECONCILED_PAID');
     expect(await prisma.standardDeliveryCheckoutQuote.findUnique({where:{id:quoteId}})).toBeNull();
     expect(blockedNetwork).not.toHaveBeenCalled();
+    if (pilotMode) {
+      const permit=await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:pilotId!}});
+      expect(permit.reference).toBe(reference);
+      expect(await prisma.standardDeliveryPilotPermit.count({where:{shopperId:buyerId}})).toBe(1);
+      expect(await prisma.adminAuditLog.count({where:{targetType:'StandardDeliveryPilotPermit',targetId:pilotId!}})).toBe(1);
+    }
   });
 });

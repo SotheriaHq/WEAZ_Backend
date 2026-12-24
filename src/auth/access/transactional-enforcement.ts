@@ -9,7 +9,7 @@ import { secretDigest } from './security-factor-crypto';
 import { createSecurityLease, getLiveSecurityContext, securityRequestContext } from './security-request-context';
 import { isSecurityTransactionConflict } from './security-transaction-error';
 import { evaluateAccessPolicy } from './access-policy.engine';
-import { hasSuperAdminTestMfaException } from './mfa-environment-policy';
+import { hasSuperAdminTestMfaException, requiresStrictStandardDeliveryPilotMfa } from './mfa-environment-policy';
 
 export async function enforceAdministrativeTransaction(tx: Prisma.TransactionClient, operation: AdaptiveOperation) {
   const context = getLiveSecurityContext();
@@ -67,7 +67,7 @@ export async function enforceCriticalTransaction(tx: Prisma.TransactionClient, o
   const { user, session } = await lockCurrentSecurityActor(tx, operation.actor);
   await assertMandatoryAdaptiveScope(tx, operation);
   if (session.riskState !== 'NORMAL') throw new ForbiddenException('Verify your session before continuing');
-  if (hasSuperAdminTestMfaException(user.role)) return;
+  if (hasSuperAdminTestMfaException(user.role) && !requiresStrictStandardDeliveryPilotMfa(operation.method, operation.route)) return;
   const [id, secret, extra] = (operation.proof ?? '').split('.');
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id ?? '') ||
     !/^[A-Za-z0-9_-]{43}$/.test(secret ?? '') || extra !== undefined) throw new HttpException({ code: 'STEP_UP_REQUIRED', message: 'Verify this exact action before continuing.' }, 428);

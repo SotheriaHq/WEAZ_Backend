@@ -1,3 +1,4 @@
+import { StandardDeliveryPilotIssueDto, StandardDeliveryPilotScopeDto } from 'src/payment/standard-delivery-pilot.dto';
 import {
   Body,
   Controller,
@@ -59,6 +60,33 @@ import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 @Throttle({ default: { limit: 60, ttl: 60000 } })
 export class AdminFinanceController {
   constructor(private readonly financeService: AdminFinanceService) {}
+
+  @Get('standard-delivery-pilot')
+  @Roles(Role.SuperAdmin)
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 6, ttl: 60000 } })
+  @Header('Cache-Control', 'no-store')
+  previewStandardDeliveryPilot(@Req() req: Request, @Query() dto: StandardDeliveryPilotScopeDto) {
+    return this.financeService.previewStandardDeliveryPilot((req as any).user.id, dto);
+  }
+
+  @Post('standard-delivery-pilot')
+  @Roles(Role.SuperAdmin)
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @Header('Cache-Control', 'no-store')
+  issueStandardDeliveryPilot(@Req() req: Request, @Body() dto: StandardDeliveryPilotIssueDto) {
+    return this.financeService.issueStandardDeliveryPilot((req as any).user.id, dto);
+  }
+
+  @Post('standard-delivery-pilot/:id/revoke')
+  @Roles(Role.SuperAdmin)
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @Header('Cache-Control', 'no-store')
+  revokeStandardDeliveryPilot(@Req() req: Request, @Param('id', ParseUUIDPipe) id: string) {
+    return this.financeService.revokeStandardDeliveryPilot((req as any).user.id, id);
+  }
 
   @Get('overview')
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)

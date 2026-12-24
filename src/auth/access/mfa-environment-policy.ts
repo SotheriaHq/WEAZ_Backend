@@ -15,3 +15,8 @@ export function hasSuperAdminTestMfaException(
 export function requiredRecoveryApprovals(currentRole: string): 0 | 2 {
   return hasSuperAdminTestMfaException(currentRole) ? 0 : 2;
 }
+
+export function requiresStrictStandardDeliveryPilotMfa(method: string, route: string): boolean {
+  const path = ('/' + route).replace(/\/+/g, '/').replace(/\/$/, '');
+  return method.toUpperCase() === 'POST' && (path === '/admin/finance/standard-delivery-pilot' || path === '/admin/finance/standard-delivery-pilot/:id/revoke');
+}
