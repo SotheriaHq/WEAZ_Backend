@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from '../payment/paystack-customer-fee';
+import { previewTestRefundPermit } from './sit-test-fee-refund-permit';
 import { RefundProviderClient, RefundCapture, exactTestRefundHistoryEmpty } from './refund-provider.client';
 
 const capture = (overrides: Partial<RefundCapture> = {}): RefundCapture => ({
@@ -285,5 +286,37 @@ describe('RefundProviderClient', () => {
     );
     await expect(client.findByNote(capture(), 'm')).resolves.toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1 + 10);
+  });
+});
+
+
+describe('exact permit preview-only diagnostic admission',()=>{
+  const saved=process.env;
+  const ref='synthetic-guard-reference';
+  const order={id:'order',buyerId:'buyer',paymentReference:ref,currency:'NGN',paymentStatus:'PAID',status:'DISPUTED',lane:'ACTIVE',activatedAt:new Date()};
+  const dispute={customOrderId:'order',openedById:'buyer',status:'OPEN',claimedByAdminId:'claimant',claimedAt:new Date()};
+  function fixture(overrides:Record<string,unknown>={}) {return {
+    customOrder:{findUnique:async()=>order},
+    customOrderDispute:{findUnique:async()=>({...dispute,...overrides})},
+    user:{findUnique:async({where}:{where:{id:string}})=>({role:where.id==='owner'?'SuperAdmin':'Admin',status:'ACTIVE',authVersion:0,mustResetPassword:false})},
+    adminPermissionGrant:{count:async()=>1},
+    paymentAttempt:{findUnique:async()=>({buyerId:'buyer',createdAt:new Date(),reference:ref})},
+  } as any;}
+  beforeEach(()=>{process.env={...saved,APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_EXECUTION_SUSPENDED:'false',PAYSTACK_REFUND_ENABLED:'true',PAYSTACK_SANDBOX_ACTOR_IDS:'buyer'};});
+  afterAll(()=>{process.env=saved;});
+  it.each([
+    ['APP_ENV','production','ENVIRONMENT'],['PAYSTACK_DEPLOYMENT','test','ENVIRONMENT'],
+    ['PAYSTACK_EXECUTION_SUSPENDED','true','EXECUTION_SUSPENDED'],['PAYSTACK_REFUND_ENABLED','false','REFUND_DISABLED'],
+    ['PAYSTACK_SANDBOX_ACTOR_IDS','other','SHOPPER_NOT_ADMITTED'],
+    ['PAYSTACK_MERCHANT_ID','','MERCHANT_UNAVAILABLE'],
+  ])('returns only the coarse guard code for %s',async(key,value,category)=>{
+    process.env[key]=value;
+    try {await previewTestRefundPermit(fixture(),'order','dispute','owner',ref);throw Error('unexpected success');}
+    catch(e) {expect((e as any).getResponse()).toEqual({message:'Exact sandbox refund admission is unavailable',code:'SIT_TEST_REFUND_GUARD_'+category});}
+  });
+  it('does not disclose guard categories for a wrong reference or unclaimed case',async()=>{
+    process.env.PAYSTACK_REFUND_ENABLED='false';
+    await expect(previewTestRefundPermit(fixture(),'order','dispute','owner','wrong')).rejects.toThrow('RECONCILIATION');
+    await expect(previewTestRefundPermit(fixture({claimedByAdminId:null}),'order','dispute','owner',ref)).rejects.toThrow('RECONCILIATION');
   });
 });

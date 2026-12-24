@@ -12,19 +12,22 @@ import type { QueueRefundContext } from 'src/custom-orders/queue/queue-refund-qu
 type Tx=Prisma.TransactionClient;
 const TTL_MS=10*60_000;
 const reject=()=>new ConflictException('SIT_EXACT_TEST_REFUND_PERMIT_REQUIRES_RECONCILIATION');
-const unavailable=()=>new ForbiddenException('Exact sandbox refund admission is unavailable');
+const unavailable=(code?: string)=>new ForbiddenException(code ? {message:'Exact sandbox refund admission is unavailable',code} : 'Exact sandbox refund admission is unavailable');
 const object=(value:unknown):Record<string,unknown>=>value && typeof value==='object' && !Array.isArray(value)?value as Record<string,unknown>:{};
 
 export type TestRefundPermitRequest={reference:string;disputeId:string;netMinor:string;grossMinor:string;reason:string};
 type OriginCapture=PaymentBreakdownAttempt & {paystackMerchantId?:string|null;paystackEnvironment?:string|null};
-function activeMerchant(buyerId:string|null|undefined) {
+function activeMerchant(buyerId:string|null|undefined, diagnostic=false) {
+  const deny=(category:string):never=>{throw unavailable(diagnostic ? 'SIT_TEST_REFUND_GUARD_'+category : undefined);};
   if(process.env.APP_ENV?.trim().toLowerCase()!=='sit' ||
-     process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase()!=='sit' ||
-     !paystackExecutionEnabled('REFUND') || !sandboxActorAllowed(buyerId))throw unavailable();
-  try {return paystackMerchant();}catch{throw unavailable();}
+     process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase()!=='sit')return deny('ENVIRONMENT');
+  if(process.env.PAYSTACK_EXECUTION_SUSPENDED!=='false')return deny('EXECUTION_SUSPENDED');
+  if(!paystackExecutionEnabled('REFUND'))return deny('REFUND_DISABLED');
+  if(!sandboxActorAllowed(buyerId))return deny('SHOPPER_NOT_ADMITTED');
+  try {return paystackMerchant();}catch{return deny('MERCHANT_UNAVAILABLE');}
 }
-function verifiedGross(capture:OriginCapture,buyerId:string|null|undefined) {
-  const merchant=activeMerchant(buyerId);
+function verifiedGross(capture:OriginCapture,buyerId:string|null|undefined, diagnostic=false) {
+  const merchant=activeMerchant(buyerId,diagnostic);
   const evidence=presentPaymentBreakdown(capture);
   const request=object(capture.requestSnapshot);
   if(capture.provider!=='PAYSTACK'||capture.providerMode!=='test'||capture.paystackEnvironment!=='test'||
@@ -60,7 +63,7 @@ async function currentRefundAuthorities(tx:Tx,approverId:string,claimantId:strin
      (claimant.role!=='SuperAdmin'&&!(await tx.adminPermissionGrant.count({where:{userId:claimantId,permissionCode:'disputes.refund'}}))))throw reject();
   return {approver,claimant};
 }
-async function eligible(tx:Tx,orderId:string,disputeId:string,approverId:string,reference:string) {
+async function eligible(tx:Tx,orderId:string,disputeId:string,approverId:string,reference:string,diagnostic=false) {
   const order=await tx.customOrder.findUnique({where:{id:orderId}});
   const dispute=await tx.customOrderDispute.findUnique({where:{id:disputeId}});
   if(!order||!dispute||dispute.customOrderId!==orderId||order.paymentReference!==reference||order.currency!=='NGN'||
@@ -73,7 +76,7 @@ async function eligible(tx:Tx,orderId:string,disputeId:string,approverId:string,
   if(!attempt||attempt.buyerId!==order.buyerId||(attempt.customOrderId&&attempt.customOrderId!==order.id)||Date.now()-attempt.createdAt.getTime()>24*3600000)throw reject();
   const snapshot=object(attempt.responseSnapshot);
   if(isPaymentReviewActive(snapshot)||snapshot.hasActivePaystackDispute||snapshot.hasLostPaystackChargeback)throw reject();
-  const evidence=verifiedGross(attempt,order.buyerId);
+  const evidence=verifiedGross(attempt,order.buyerId,diagnostic);
   await assertSingleAppliedCapture(tx,attempt.id,reference,evidence);
   if(toExactMinorUnits(String(object(order.buyerPriceSummaryJson).grandTotal),'NGN')!==evidence.netMinor||
      await tx.order.count({where:{paymentReference:reference}})!==0||
@@ -83,7 +86,7 @@ async function eligible(tx:Tx,orderId:string,disputeId:string,approverId:string,
 }
 
 export async function previewTestRefundPermit(tx:Tx,orderId:string,disputeId:string,approverId:string,reference:string) {
-  const e=await eligible(tx,orderId,disputeId,approverId,reference);
+  const e=await eligible(tx,orderId,disputeId,approverId,reference,true);
   const permits=await tx.paystackTestRefundPermit.findMany({where:{paymentAttemptId:e.attempt.id}});
   if(permits.some(p=>p.consumedAt))throw reject();
   return {
