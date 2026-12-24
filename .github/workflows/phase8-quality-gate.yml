@@ -238,7 +238,7 @@ jobs:
           QUEUE_URL="postgresql://postgres:ci-disposable-only@localhost:5432/${QUEUE_DB}"
           node -e "const {Client}=require('pg');(async()=>{const c=new Client({connectionString:process.env.DATABASE_URL});await c.connect();await c.query('CREATE DATABASE \"'+process.argv[1]+'\"');await c.end();})().catch(e=>{console.error(e);process.exit(1);})" "${QUEUE_DB}"
           DATABASE_URL="${QUEUE_URL}" npx prisma migrate deploy
-          QUEUE_TEST_DATABASE_URL="${QUEUE_URL}" RUN_WAVE0_CONCURRENCY_PG_TESTS=1 npm test -- src/custom-orders/queue/custom-order-queue.integration.spec.ts src/finance/wave0-concurrency-postgres.integration.spec.ts --runInBand
+          QUEUE_TEST_DATABASE_URL="${QUEUE_URL}" RUN_WAVE0_CONCURRENCY_PG_TESTS=1 npm test -- src/custom-orders/queue/custom-order-queue.integration.spec.ts src/custom-orders/queue/custom-order-consent-lifecycle.integration.spec.ts src/finance/wave0-concurrency-postgres.integration.spec.ts --runInBand
 
       - name: Payment review SLA eligibility and stage markers (real PostgreSQL)
         env:

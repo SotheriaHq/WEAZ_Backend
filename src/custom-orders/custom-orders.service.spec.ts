@@ -387,6 +387,31 @@ describe('CustomOrdersService', () => {
     );
   });
 
+  it.each(['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW', 'AWAITING_PARTY_CONSENT'])(
+    'denies buyer confirmation when %s is present at the locked read, even if the delivery status is stale',
+    async (status) => {
+      prisma.customOrder.findFirst.mockResolvedValue(buildOrder());
+      const tx = {
+        $queryRaw: jest.fn(),
+        customOrder: {
+          findUniqueOrThrow: jest.fn().mockImplementation(async ({ include }) => {
+            // Exercise the actual filtered relation contract, not an unfiltered stub.
+            const active = include.disputes.where.status.in;
+            return buildOrder({ disputes: active.includes(status) ? [{ id: 'dispute_active' }] : [] });
+          }),
+          update: jest.fn(),
+        },
+        customOrderLedgerAllocation: { updateMany: jest.fn() },
+      };
+      prisma.$transaction.mockImplementation(async work => work(tx));
+      await expect(service.confirmDelivery('buyer_1', 'co_1', {})).rejects.toThrow('CUSTOM_ORDER_ACTIVE_DISPUTE');
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.customOrder.findUniqueOrThrow.mock.invocationCallOrder[0]);
+      expect(tx.customOrder.update).not.toHaveBeenCalled();
+      expect(tx.customOrderLedgerAllocation.updateMany).not.toHaveBeenCalled();
+      expect(ledgerService.postCustomOrderFinalRelease).not.toHaveBeenCalled();
+    },
+  );
+
   it('confirms delivery and releases the final completion payout allocation', async () => {
     prisma.customOrder.findFirst.mockResolvedValue(buildOrder());
 
@@ -859,6 +884,48 @@ describe('CustomOrdersService', () => {
         evidenceJson: {},
       }),
     ).rejects.toThrow('Dispute evidence must include at least one photo');
+  });
+
+  it('does not create a second non-delay complaint or change the consent-pending order under lock', async () => {
+    const order = buildOrder({ status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION });
+    prisma.customOrder.findFirst.mockResolvedValue(order);
+    const tx = {
+      $queryRaw: jest.fn(),
+      customOrder: { findFirst: jest.fn().mockResolvedValue({ ...order, disputes: [{ status: 'AWAITING_PARTY_CONSENT' }] }), update: jest.fn() },
+      customOrderIssue: { create: jest.fn() },
+      customOrderDispute: { create: jest.fn() },
+      customOrderLedgerAllocation: { updateMany: jest.fn() },
+    };
+    prisma.$transaction.mockImplementation(async work => work(tx));
+    await expect(service.reportIssue('buyer_1', 'co_1', {
+      issueType: CustomOrderIssueType.WRONG_ITEM, description: 'Synthetic garment concern',
+      evidenceJson: { photos: ['https://example.invalid/proof.jpg'] },
+    })).rejects.toThrow('CUSTOM_ORDER_ACTIVE_DISPUTE');
+    expect(tx.customOrderIssue.create).not.toHaveBeenCalled();
+    expect(tx.customOrderDispute.create).not.toHaveBeenCalled();
+    expect(tx.customOrder.update).not.toHaveBeenCalled();
+    expect(tx.customOrderLedgerAllocation.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('blocks another delay case when the locked row is awaiting consent', async () => {
+    const order = buildOrder({
+      status: CustomOrderStatus.IN_PRODUCTION,
+      promisedProductionAt: new Date(Date.now() - 36 * 3600000),
+      disputes: [],
+    });
+    prisma.customOrder.findFirst.mockResolvedValue(order);
+    const tx = {
+      $queryRaw: jest.fn(),
+      customOrder: { findFirst: jest.fn().mockResolvedValue({ ...order, disputes: [{ status: 'AWAITING_PARTY_CONSENT', resolvedAt: null }] }) },
+      customOrderIssue: { create: jest.fn() },
+      customOrderDispute: { create: jest.fn() },
+    };
+    prisma.$transaction.mockImplementation(async work => work(tx));
+    await expect(service.reportIssue('buyer_1', 'co_1', {
+      issueType: CustomOrderIssueType.UNREASONABLE_DELAY, description: 'Synthetic overdue production', evidenceJson: {},
+    })).rejects.toThrow('CUSTOM_ORDER_DELAY_DISPUTE_');
+    expect(tx.customOrderIssue.create).not.toHaveBeenCalled();
+    expect(tx.customOrderDispute.create).not.toHaveBeenCalled();
   });
 
   it('rejects a garment complaint if completion won while its row lock was pending', async () => {

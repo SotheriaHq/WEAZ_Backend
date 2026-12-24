@@ -82,7 +82,7 @@ import {
   resolveOrderSchedule,
   serializeOrderSchedule,
 } from './custom-order-schedule.policy';
-import { resolveClaimDueAt } from './custom-order-dispute-resolution.policy';
+import { ACTIVE_DISPUTE_STATUSES, resolveClaimDueAt } from './custom-order-dispute-resolution.policy';
 import {
   AcceptCustomOrderDto,
   BrandRespondToCustomOrderExtensionCounterDto,
@@ -2106,7 +2106,15 @@ export class CustomOrdersService {
       }
       const current = await tx.customOrder.findUniqueOrThrow({
         where: { id: customOrderId },
+        include: {
+          disputes: {
+            where: { status: { in: [...ACTIVE_DISPUTE_STATUSES] } },
+            select: { id: true },
+          },
+        },
       });
+      if (current.buyerId !== userId)
+        throw new NotFoundException('Custom order not found');
       if (
         current.status !==
         CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION
@@ -2114,6 +2122,9 @@ export class CustomOrdersService {
         throw new BadRequestException('CUSTOM_ORDER_INVALID_STATE');
       if (current.paymentStatus !== PaymentStatus.PAID) {
         throw new BadRequestException('CUSTOM_ORDER_PAYMENT_REQUIRED');
+      }
+      if (current.disputes.length > 0) {
+        throw new ConflictException('CUSTOM_ORDER_ACTIVE_DISPUTE');
       }
       const paystackDisputed = await isPaymentReferencePaystackDisputed(
         tx,
@@ -2247,6 +2258,11 @@ export class CustomOrdersService {
       );
       if (!disputeEligibleStates.has(current.status))
         throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
+      // A consent proposal belongs to the already-open case; do not
+      // create a second case or alter the underlying issue during consent.
+      if (current.disputes.some(entry => entry.status === 'AWAITING_PARTY_CONSENT')) {
+        throw new ConflictException('CUSTOM_ORDER_ACTIVE_DISPUTE');
+      }
       const now = new Date();
 
       await tx.customOrderIssue.create({
@@ -2262,7 +2278,7 @@ export class CustomOrdersService {
       const openDispute = await tx.customOrderDispute.findFirst({
         where: {
           customOrderId,
-          status: { in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'] },
+          status: { in: [...ACTIVE_DISPUTE_STATUSES] },
         },
       });
       if (!openDispute) {
