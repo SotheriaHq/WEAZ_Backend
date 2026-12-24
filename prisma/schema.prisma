@@ -7563,14 +7563,20 @@ enum ReasonRefundObligationStatus {
 model ReasonRefundCapture {
   paymentAttemptId String @id @db.Uuid
   paymentAttempt PaymentAttempt @relation(fields:[paymentAttemptId], references:[id], onDelete:Restrict)
+  provider String
+  environment String
+  merchantId String
   providerTransactionId String
   currency String @db.VarChar(3)
   principalMinor BigInt
   verifiedFeeMinor BigInt
   grossMinor BigInt
   buyerTermsVersion String
+  buyerTermsAcceptanceId String @db.Uuid
   createdAt DateTime @default(now())
   components ReasonRefundComponent[]
+  exposure ReasonRefundCaptureExposure?
+  @@unique([provider,environment,providerTransactionId])
 }
 
 model ReasonRefundComponent {
@@ -7585,6 +7591,7 @@ model ReasonRefundComponent {
   principalMinor BigInt
   feeMinor BigInt
   obligations ReasonRefundObligation[]
+  exposure ReasonRefundComponentExposure?
   @@id([paymentAttemptId,componentKey])
 }
 
@@ -7594,6 +7601,8 @@ model ReasonRefundObligation {
   componentKey String
   component ReasonRefundComponent @relation(fields:[paymentAttemptId,componentKey],references:[paymentAttemptId,componentKey],onDelete:Restrict)
   sourceKey String @unique
+  netSourceType String?
+  netSourceId String? @db.Uuid
   cause ReasonRefundCause
   feePayer ReasonRefundFeePayer
   actorId String? @db.Uuid
@@ -7618,4 +7627,22 @@ model ReasonRefundObligation {
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
   @@index([paymentAttemptId,status],map:"ReasonRefundObligation_capture_status_idx")
+  @@index([netSourceType,netSourceId],map:"ReasonRefundObligation_net_source_idx")
+}
+
+
+model ReasonRefundCaptureExposure {
+  paymentAttemptId String @id @db.Uuid
+  capture ReasonRefundCapture @relation(fields:[paymentAttemptId],references:[paymentAttemptId],onDelete:Restrict)
+  principalReservedMinor BigInt @default(0)
+  feeReservedMinor BigInt @default(0)
+}
+
+model ReasonRefundComponentExposure {
+  paymentAttemptId String @db.Uuid
+  componentKey String
+  component ReasonRefundComponent @relation(fields:[paymentAttemptId,componentKey],references:[paymentAttemptId,componentKey],onDelete:Restrict)
+  principalReservedMinor BigInt @default(0)
+  feeReservedMinor BigInt @default(0)
+  @@id([paymentAttemptId,componentKey])
 }

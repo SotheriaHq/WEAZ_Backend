@@ -20,6 +20,20 @@ export async function freezeVerifiedReasonRefundCapture(tx:Tx,input:Finalized) {
   const attempt=await tx.paymentAttempt.findUniqueOrThrow({where:{id:input.paymentAttemptId}});
   const stamped=record(attempt.requestSnapshot).reasonRefundBuyerTermsVersion;
   if (stamped!==REASON_REFUND_POLICY_VERSION) return null;
+  const existing=await tx.reasonRefundCapture.findUnique({where:{paymentAttemptId:attempt.id},include:{components:true}});
+  if(existing) {
+    const standard=[...new Set(input.orderIds)].map(id=>'standard:'+id).sort();
+    const custom=[...new Set(input.customOrderIds)].map(id=>'custom:'+id).sort();
+    const expectedKeys=[...standard,...custom].sort();
+    const actualKeys=existing.components.filter(c=>c.kind!=='JUMP').map(c=>c.componentKey).sort();
+    if(existing.provider!==attempt.provider || existing.environment!==attempt.paystackEnvironment || existing.merchantId!==attempt.paystackMerchantId ||
+       existing.providerTransactionId!==attempt.providerTransactionId || existing.currency!==attempt.currency ||
+       existing.principalMinor!==toExactMinorUnits(attempt.amount,attempt.currency) ||
+       JSON.stringify(expectedKeys)!==JSON.stringify(actualKeys) ||
+       existing.components.filter(c=>c.kind==='JUMP').some(c=>!custom.includes(c.componentKey.replace(/^jump:/,'custom:'))))
+      throw conflict();
+    return existing;
+  }
   const proof=presentPaymentBreakdown(attempt);
   if (!attempt.buyerId || !attempt.providerTransactionId || attempt.currency!=='NGN' ||
       !proof || proof.evidence!=='VERIFIED' || proof.processingFeeMinor===null || proof.totalDebitedMinor===null ||
@@ -49,25 +63,39 @@ export async function freezeVerifiedReasonRefundCapture(tx:Tx,input:Finalized) {
     if(jump>0n)components.push({id:'jump:'+row.id,kind:'JUMP',principalMinor:jump,brandId:row.brandId});
   }
   const allocations=allocateVerifiedFee(components,BigInt(proof.transactionNetMinor),BigInt(proof.processingFeeMinor));
-  const brandIds=[...new Set(allocations.flatMap(c=>c.brandId?[c.brandId]:[]))];
-  const brands=await tx.brand.findMany({where:{id:{in:brandIds}},select:{id:true,ownerId:true}});
-  if(brands.length!==brandIds.length)throw conflict();
-  const acceptances=await tx.legalAcceptance.findMany({where:{userId:{in:brands.map(b=>b.ownerId)},documentKey:'SELLER_TERMS',version:REASON_REFUND_POLICY_VERSION,acceptedAt:{lte:attempt.createdAt}},orderBy:[{acceptedAt:'asc'},{id:'asc'}],select:{id:true,userId:true,version:true}});
-  const sellerEvidence=new Map<string,{sellerTermsVersion:string|null;sellerTermsAcceptanceId:string|null}>(brands.map(b=>{const evidence=acceptances.find(a=>a.userId===b.ownerId);return [b.id,{sellerTermsVersion:evidence?.version??null,sellerTermsAcceptanceId:evidence?.id??null}];}));
-  const expected = {
-    paymentAttemptId:attempt.id,providerTransactionId:attempt.providerTransactionId,currency:'NGN',
-    principalMinor:BigInt(proof.transactionNetMinor),verifiedFeeMinor:BigInt(proof.processingFeeMinor),
-    grossMinor:BigInt(proof.totalDebitedMinor),buyerTermsVersion:stamped,
-  };
-  const existing=await tx.reasonRefundCapture.findUnique({where:{paymentAttemptId:attempt.id},include:{components:true}});
-  if(existing) {
-    if(Object.entries(expected).some(([key,value])=>existing[key as keyof typeof existing]!==value) || existing.components.length!==allocations.length ||
-      allocations.some(c=>!existing.components.some(row=>row.componentKey===c.id && row.kind===c.kind && row.brandId===c.brandId && row.principalMinor===c.principalMinor && row.feeMinor===c.feeMinor && row.sellerTermsVersion===(sellerEvidence.get(c.brandId??'')?.sellerTermsVersion??null) && row.sellerTermsAcceptanceId===(sellerEvidence.get(c.brandId??'')?.sellerTermsAcceptanceId??null))))
-      throw conflict();
-    return existing;
+  const rawSellerEvidence=record(attempt.requestSnapshot).reasonRefundSellerTermsEvidence;
+  if(!Array.isArray(rawSellerEvidence))throw conflict();
+  const sellerEvidence=new Map<string,{sellerTermsVersion:string|null;sellerTermsAcceptanceId:string|null}>();
+  for(const raw of rawSellerEvidence) {
+    const e=record(raw);
+    if(typeof e.brandId!=='string' || typeof e.ownerId!=='string' || sellerEvidence.has(e.brandId))throw conflict();
+    if(e.acceptanceId===null) { sellerEvidence.set(e.brandId,{sellerTermsVersion:null,sellerTermsAcceptanceId:null}); continue; }
+    if(typeof e.acceptanceId!=='string')throw conflict();
+    const verified=await tx.legalAcceptance.findFirst({where:{id:e.acceptanceId,userId:e.ownerId,documentKey:'SELLER_TERMS',version:REASON_REFUND_POLICY_VERSION,acceptedAt:{lte:attempt.createdAt}},select:{id:true,version:true}});
+    if(!verified)throw conflict();
+    sellerEvidence.set(e.brandId,{sellerTermsVersion:verified.version,sellerTermsAcceptanceId:verified.id});
   }
+  if(allocations.some(c=>c.brandId && !sellerEvidence.has(c.brandId)))throw conflict();
+  const expected = {
+    paymentAttemptId:attempt.id,provider:attempt.provider,environment:attempt.paystackEnvironment!,merchantId:attempt.paystackMerchantId!,providerTransactionId:attempt.providerTransactionId,currency:'NGN',
+    principalMinor:BigInt(proof.transactionNetMinor),verifiedFeeMinor:BigInt(proof.processingFeeMinor),
+    grossMinor:BigInt(proof.totalDebitedMinor),buyerTermsVersion:stamped,buyerTermsAcceptanceId:buyerAcceptance.id,
+  };
   return tx.reasonRefundCapture.create({data:{...expected,components:{create:allocations.map(c=>({
     componentKey:c.id,kind:c.kind,brandId:c.brandId,principalMinor:c.principalMinor,feeMinor:c.feeMinor,
     ...sellerEvidence.get(c.brandId??''),
   }))}},include:{components:true}});
+}
+
+
+/** Capture seller owner and accepted policy at checkout initialization, never later. */
+export async function readReasonRefundSellerTermsEvidence(tx:Tx,brandIds:string[]) {
+  const ids=[...new Set(brandIds)].sort();
+  const brands=await tx.brand.findMany({where:{id:{in:ids}},select:{id:true,ownerId:true}});
+  if(brands.length!==ids.length)throw conflict();
+  const acceptances=await tx.legalAcceptance.findMany({
+    where:{userId:{in:brands.map(b=>b.ownerId)},documentKey:'SELLER_TERMS',version:REASON_REFUND_POLICY_VERSION},
+    orderBy:[{acceptedAt:'asc'},{id:'asc'}],select:{id:true,userId:true},
+  });
+  return brands.map(b=>({brandId:b.id,ownerId:b.ownerId,acceptanceId:acceptances.find(a=>a.userId===b.ownerId)?.id??null}));
 }

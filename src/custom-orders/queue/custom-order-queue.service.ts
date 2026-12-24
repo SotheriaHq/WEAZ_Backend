@@ -1,5 +1,6 @@
 import { buyerRefundFeeDisclosure } from 'src/payment/paystack-customer-fee';
 import { previewWaitingReasonRefund } from 'src/finance/reason-refund-preview';
+import { effectiveBrandPermissions } from 'src/brands/permissions/effective-brand-permissions';
 import {
   BadRequestException,
   ConflictException,
@@ -887,7 +888,18 @@ export class CustomOrderQueueService {
       await this.permissions.assertPermission(userId, order.brandId, BRAND_PERMISSIONS.PAYOUTS_READ);
     }
     const reasonPolicy = await this.prisma.$transaction(
-      tx => previewWaitingReasonRefund(tx, order, buyer),
+      async tx => {
+        const fresh=await tx.customOrder.findUnique({where:{id}});
+        if(!fresh || fresh.orderRevision!==order.orderRevision || fresh.brandId!==order.brandId ||
+           fresh.buyerId!==order.buyerId || !fresh.lane || !WAITING.includes(fresh.lane))
+          throw new ConflictException('CUSTOM_ORDER_CHANGED_REFRESH_REQUIRED');
+        if(!buyer) {
+          const permissions=await effectiveBrandPermissions(tx,userId,fresh.brandId);
+          if(!permissions.includes(BRAND_PERMISSIONS.ORDERS_UPDATE) || !permissions.includes(BRAND_PERMISSIONS.PAYOUTS_READ))
+            throw new ForbiddenException('Brand finance authority is required for this preview');
+        }
+        return previewWaitingReasonRefund(tx,fresh,buyer);
+      },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
     return { ...legacy, reasonPolicy };

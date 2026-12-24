@@ -1,4 +1,5 @@
 import { REASON_REFUND_POLICY_VERSION } from 'src/finance/reason-refund-policy';
+import { freezeVerifiedReasonRefundCapture, readReasonRefundSellerTermsEvidence } from 'src/finance/reason-refund-capture';
 import { configuredStandardDeliveryDestinations, resolveOwnedDeliveryDestination } from './owned-delivery-destination';
 import { bindSellerRatedStandardRecovery } from './seller-rated-standard-recovery';
 import { parseSellerDeliveryRules, rateSellerDelivery } from 'src/store/standard-delivery-terms';
@@ -1142,6 +1143,18 @@ export class PaymentService implements OnModuleInit {
             gatewayPaymentData.useSavedCard || this.hasRawPaystackCardDetails(gatewayPaymentData))) {
             throw new BadRequestException('Confirm the payment processing fee and use secure hosted checkout to review the final charge.');
           }
+          const reasonRefundVersion = process.env.REASON_REFUND_POLICY_CAPTURE_ENABLED === 'true' &&
+            this.legalService?.getDocument(LegalDocumentKey.PAYMENT_POLICY)?.version === REASON_REFUND_POLICY_VERSION &&
+            this.extractLegalAcceptances(paymentData).some(entry => entry.documentKey === LegalDocumentKey.PAYMENT_POLICY && entry.version === REASON_REFUND_POLICY_VERSION)
+            ? REASON_REFUND_POLICY_VERSION : null;
+          let reasonRefundSellerEvidence: Awaited<ReturnType<typeof readReasonRefundSellerTermsEvidence>> | null = null;
+          if (reasonRefundVersion) {
+            const intents = await tx.customOrderCheckoutIntent.findMany({
+              where:{id:{in:customLineDrafts.map(line=>line.checkoutIntentId)},buyerId:userId},select:{configurationId:true},
+            });
+            const configs=await tx.customOrderConfiguration.findMany({where:{id:{in:intents.map(intent=>intent.configurationId)}},select:{brandId:true}});
+            reasonRefundSellerEvidence=await readReasonRefundSellerTermsEvidence(tx,[...standardLineDrafts.map(line=>line.brandId),...configs.map(config=>config.brandId)]);
+          }
           const createdAttempt = await tx.paymentAttempt.create({
             data: {
               buyerId: userId,
@@ -1189,10 +1202,8 @@ export class PaymentService implements OnModuleInit {
                 blockedLines: blockedCustomLines,
               } as Prisma.InputJsonValue,
               requestSnapshot: { ...paymentData,
-                reasonRefundBuyerTermsVersion: process.env.REASON_REFUND_POLICY_CAPTURE_ENABLED === 'true' &&
-                  this.legalService?.getDocument(LegalDocumentKey.PAYMENT_POLICY)?.version === REASON_REFUND_POLICY_VERSION &&
-                  this.extractLegalAcceptances(paymentData).some(entry => entry.documentKey === LegalDocumentKey.PAYMENT_POLICY && entry.version === REASON_REFUND_POLICY_VERSION)
-                  ? REASON_REFUND_POLICY_VERSION : null,
+                reasonRefundBuyerTermsVersion: reasonRefundVersion,
+                reasonRefundSellerTermsEvidence: reasonRefundSellerEvidence,
                 customerFeePolicy, ...(customerFeePolicy ? {
                 customerFeeAcceptedAt: new Date().toISOString(),
                 customerFeeEstimate: estimatePaystackLocalCustomerFee(Number(toExactMinorUnits(grandTotal, currency))),
@@ -11475,6 +11486,19 @@ export class PaymentService implements OnModuleInit {
     finalized: UnifiedCheckoutFinalizeResult,
   ): Promise<void> {
     await this.markUnifiedFinalizationRecovered(reference);
+    if (process.env.REASON_REFUND_POLICY_CAPTURE_ENABLED === 'true') {
+      // This independent transaction must not prevent a successfully captured
+      // payment from creating its order. Missing proof leaves refunds in review.
+      try {
+        const attempt = await this.prisma.paymentAttempt.findUnique({where:{reference},select:{id:true}});
+        if (attempt) await this.prisma.$transaction(tx=>freezeVerifiedReasonRefundCapture(tx,{
+          paymentAttemptId:attempt.id,orderIds:finalized.orderIds,customOrderIds:finalized.customOrderIds,
+        }));
+      } catch {
+        this.logger.warn('Reason refund capture snapshot requires reconciliation');
+      }
+    }
+
 
     let checkoutBrandNames: string[] = [];
     if (finalized && finalized.orderIds.length > 0) {
@@ -11954,7 +11978,7 @@ export class PaymentService implements OnModuleInit {
       const keys = Object.keys(source)
         .filter(
           (key) =>
-            !['consentAccepted', 'legalAcceptances', 'mockScenario'].includes(
+            !['consentAccepted', 'legalAcceptances', 'mockScenario', 'reasonRefundBuyerTermsVersion', 'reasonRefundSellerTermsEvidence'].includes(
               key,
             ),
         )
