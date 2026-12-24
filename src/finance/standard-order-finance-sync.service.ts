@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { freezeVerifiedReasonRefundCapture } from './reason-refund-capture';
 import { PaymentStatus, Prisma } from '@prisma/client';
 import { FinancialDocumentsService } from './financial-documents.service';
 import { StandardOrderEscrowService } from './standard-order-escrow.service';
@@ -34,6 +35,9 @@ export class StandardOrderFinanceSyncService {
       proof:{orderNetMinor:number;feeMinor:number;grossMinor:number};
     },
   ) {
+    if (process.env.REASON_REFUND_POLICY_CAPTURE_ENABLED === 'true') {
+      await freezeVerifiedReasonRefundCapture(tx, params);
+    }
     return this.financialDocumentsService.issueBuyerReceipt(tx, {
       paymentAttemptId:params.paymentAttemptId,
       orderIds:params.orderIds,

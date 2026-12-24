@@ -19,6 +19,8 @@ CREATE TABLE "ReasonRefundComponent" (
   "componentKey" TEXT NOT NULL,
   "kind" "ReasonRefundComponentKind" NOT NULL,
   "brandId" UUID REFERENCES "Brand"("_id") ON DELETE RESTRICT ON UPDATE CASCADE,
+  "sellerTermsVersion" TEXT,
+  "sellerTermsAcceptanceId" UUID,
   "principalMinor" BIGINT NOT NULL CHECK ("principalMinor">0),
   "feeMinor" BIGINT NOT NULL CHECK ("feeMinor">=0),
   PRIMARY KEY ("paymentAttemptId","componentKey")
@@ -95,7 +97,7 @@ BEGIN
      NEW."policyVersion"<>'2026.12.24-v1.9' OR NEW."reservationLedgerId" IS NULL OR
      length(trim(NEW."evidenceId"))=0 OR length(trim(NEW."sourceKey"))=0 OR length(trim(NEW."quoteHash"))=0
     THEN RAISE EXCEPTION 'REFUND_POLICY_EVIDENCE_REQUIRES_RECONCILIATION'; END IF;
-  IF NEW."feePayer"='BRAND' AND (component."brandId" IS NULL OR NEW."brandAdjustmentId" IS NULL OR NEW."sellerTermsVersion" IS DISTINCT FROM NEW."policyVersion")
+  IF NEW."feePayer"='BRAND' AND (component."brandId" IS NULL OR NEW."brandAdjustmentId" IS NULL OR NEW."sellerTermsVersion" IS DISTINCT FROM NEW."policyVersion" OR component."sellerTermsVersion" IS DISTINCT FROM NEW."sellerTermsVersion" OR component."sellerTermsAcceptanceId" IS NULL)
     THEN RAISE EXCEPTION 'REFUND_POLICY_BRAND_FUNDING_REQUIRES_RECONCILIATION'; END IF;
   IF NEW."feePayer"<>'BRAND' AND NEW."brandAdjustmentId" IS NOT NULL
     THEN RAISE EXCEPTION 'REFUND_POLICY_BRAND_FUNDING_MISMATCH'; END IF;

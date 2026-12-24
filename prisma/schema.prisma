@@ -7580,6 +7580,8 @@ model ReasonRefundComponent {
   kind ReasonRefundComponentKind
   brandId String? @db.Uuid
   brand Brand? @relation(fields:[brandId], references:[id], onDelete:Restrict)
+  sellerTermsVersion String?
+  sellerTermsAcceptanceId String? @db.Uuid
   principalMinor BigInt
   feeMinor BigInt
   obligations ReasonRefundObligation[]

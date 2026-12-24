@@ -10,6 +10,8 @@ const { LedgerService } = require('../src/finance/ledger.service');
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 const { loadBrandPosition } = require('../src/finance/brand-position-query');
 const { allocateVerifiedFee, REASON_REFUND_POLICY_VERSION:version } = require('../src/finance/reason-refund-policy');
+const { freezeVerifiedReasonRefundCapture } = require('../src/finance/reason-refund-capture');
+const { estimatePaystackLocalCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } = require('../src/payment/paystack-customer-fee');
 
 async function main() {
   const source = new URL(process.env.DATABASE_URL || '');
@@ -32,10 +34,26 @@ async function main() {
     const ownerId=randomUUID(), brandId=randomUUID();
     await prisma.user.create({data:{id:ownerId,email:'reason-refund-fixture@example.invalid',username:'reason_refund_fixture',type:'BRAND'}});
     await prisma.brand.create({data:{id:brandId,ownerId,name:'Refund fixture'}});
+    const accepted=await prisma.legalAcceptance.create({data:{userId:ownerId,documentKey:'SELLER_TERMS',version,source:'STORE_PUBLISH',surface:'fixture'}});
+    const buyerId=randomUUID();
+    await prisma.user.create({data:{id:buyerId,email:'buyer-reason-refund@example.invalid',username:'buyer_reason_refund'}});
+    await prisma.legalAcceptance.create({data:{userId:buyerId,documentKey:'PAYMENT_POLICY',version,source:'CHECKOUT',surface:'fixture'}});
+    const original='fixture-reason-snapshot';
+    const est=estimatePaystackLocalCustomerFee(10000);
+    const snapshotAttempt=await prisma.paymentAttempt.create({data:{buyerId,provider:'PAYSTACK',providerMode:'test',paystackMerchantId:'fixture-merchant',paystackEnvironment:'test',reference:original,providerTransactionId:'12345',paymentMethod:'PAYSTACK',status:'PAID',amount:'100.00',currency:'NGN',orderIds:[],requestSnapshot:{reasonRefundBuyerTermsVersion:version,customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,customerFeeAcceptedAt:new Date().toISOString()},responseSnapshot:{providerVerificationTransactionId:'12345',providerVerificationCurrency:'NGN',providerVerificationAmount:est.grossMinor/100,providerVerificationFeesMinor:est.feeMinor,providerCustomerFeeBreakdown:{outcome:'PROVEN',...est}}}});
+    const order=await prisma.order.create({data:{id:randomUUID(),brandId,buyerId,customerName:'Fixture',items:[],totalAmount:'100.00',currency:'NGN',status:'PROCESSING',paymentStatus:'PAID',paymentReference:original}});
+    const snapshotInput={paymentAttemptId:snapshotAttempt.id,orderIds:[order.id],customOrderIds:[]};
+    const captured=await prisma.$transaction(tx=>freezeVerifiedReasonRefundCapture(tx,snapshotInput));
+    assert.equal(captured.grossMinor,BigInt(est.grossMinor));
+    assert.equal(captured.components[0].sellerTermsAcceptanceId,accepted.id);
+    assert.equal(captured.components[0].feeMinor,BigInt(est.feeMinor));
+    const replay=await prisma.$transaction(tx=>freezeVerifiedReasonRefundCapture(tx,snapshotInput));
+    assert.equal(replay.paymentAttemptId,captured.paymentAttemptId);
+    await assert.rejects(prisma.$transaction(tx=>freezeVerifiedReasonRefundCapture(tx,{...snapshotInput,orderIds:[]})),/REFUND_COMPONENT_SNAPSHOT|RECONCILIATION/);
     const attempt=await prisma.paymentAttempt.create({data:{provider:'PAYSTACK',providerMode:'test',reference:'fixture-reason-refund',providerTransactionId:'fixture-tx',paymentMethod:'PAYSTACK',status:'PAID',amount:'150.00',currency:'NGN',orderIds:[]}});
     await prisma.reasonRefundCapture.create({data:{paymentAttemptId:attempt.id,providerTransactionId:'fixture-tx',currency:'NGN',principalMinor:15000n,verifiedFeeMinor:500n,grossMinor:15500n,buyerTermsVersion:version}});
     const allocations=allocateVerifiedFee([{id:'brand-item',kind:'CUSTOM',principalMinor:10000n,brandId},{id:'jump',kind:'JUMP',principalMinor:5000n,brandId}],15000n,500n);
-    await prisma.reasonRefundComponent.createMany({data:allocations.map(c=>({paymentAttemptId:attempt.id,componentKey:c.id,kind:c.kind,brandId:c.brandId,principalMinor:c.principalMinor,feeMinor:c.feeMinor}))});
+    await prisma.reasonRefundComponent.createMany({data:allocations.map(c=>({paymentAttemptId:attempt.id,componentKey:c.id,kind:c.kind,brandId:c.brandId,sellerTermsVersion:version,sellerTermsAcceptanceId:accepted.id,principalMinor:c.principalMinor,feeMinor:c.feeMinor}))});
     await assert.rejects(prisma.reasonRefundComponent.update({where:{paymentAttemptId_componentKey:{paymentAttemptId:attempt.id,componentKey:'brand-item'}},data:{feeMinor:1n}}),/IMMUTABLE/);
     const createReserved=async(sourceKey,principalMinor,feeMinor,payer,componentKey)=>{
       return prisma.$transaction(async tx=>{
