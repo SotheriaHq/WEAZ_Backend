@@ -118,6 +118,11 @@ module.exports = async ({ prisma, makeUser, record }) => {
     assert.equal(audit[0].payload.lines[0].advisory,'WAIT_EXPECTED');
     const nonce=await prisma.customQueueDisclosureQuote.findUniqueOrThrow({where:{id:accepted.quoteId}});
     assert.equal(nonce.checkoutSessionId,result.checkoutSessionId);
+    const saved=await prisma.checkoutSession.findUniqueOrThrow({where:{id:result.checkoutSessionId}});
+    assert.equal(saved.summaryJson.customQueueDisclosureVersion,accepted.version);
+    assert.equal(saved.summaryJson.customQueueDisclosurePaymentPolicyVersion,'fixture-payment-policy-v1');
+    assert.equal(saved.summaryJson.customQueueDisclosureDigest,accepted.digest);
+    assert.equal(saved.summaryJson.customQueueDisclosureAcceptedAt,nonce.acceptedAt.toISOString());
     const replay=await controller.initializeUnified(dto(key,accepted),request(key));
     assert.equal(replay.checkoutSessionId,result.checkoutSessionId);
     assert.equal(providerCalls,1);

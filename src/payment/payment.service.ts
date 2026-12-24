@@ -987,6 +987,7 @@ export class PaymentService implements OnModuleInit {
 
         const created = await this.prisma.$transaction(async (tx) => {
           const acceptedQueueOffer = await this.lockAndValidateCustomQueueDisclosure(tx,dto,userId,customLineDrafts,currency,grandTotal);
+          const queueAcceptedAt = acceptedQueueOffer ? new Date() : null;
           await this.consumeCardValidationSessionForInitialize(
             tx,
             userId,
@@ -1030,7 +1031,10 @@ export class PaymentService implements OnModuleInit {
                 snapshotDigest,
                 ...(deliveryAcceptance ? { standardDeliveryQuoteId: deliveryAcceptance.quoteId } : {}),
                 ...(acceptedQueueOffer ? { customQueueDisclosureQuoteId: dto.customQueueDisclosureAcceptance!.quoteId,
-                  customQueueDisclosureDigest: acceptedQueueOffer.digest } : {}),
+                  customQueueDisclosureDigest: acceptedQueueOffer.digest,
+                  customQueueDisclosureVersion: acceptedQueueOffer.version,
+                  customQueueDisclosurePaymentPolicyVersion: acceptedQueueOffer.paymentPolicyVersion,
+                  customQueueDisclosureAcceptedAt: queueAcceptedAt!.toISOString() } : {}),
               } as Prisma.InputJsonValue,
               blockedLinesJson: {
                 items: blockedCustomLines,
@@ -1040,7 +1044,7 @@ export class PaymentService implements OnModuleInit {
           });
 
           const acceptedQueueEvidence = acceptedQueueOffer ? await consumeQueueDisclosure(tx,acceptedQueueOffer,
-            dto.customQueueDisclosureAcceptance!,checkoutSession.id,new Date()) : null;
+            dto.customQueueDisclosureAcceptance!,checkoutSession.id,queueAcceptedAt!) : null;
 
           const reservedLines = standardLineDrafts.filter(line => line.reserveInventory);
           const lockedInventory = await lockCheckoutProducts(tx, standardLineDrafts.map(line => line.productId));
