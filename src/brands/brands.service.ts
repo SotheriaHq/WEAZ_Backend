@@ -5,7 +5,7 @@ import {
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
-import { parseBusinessContactPhone, presentBusinessContactPhone } from './business-contact-phone.policy';
+import { parseBusinessContactPhone, presentBusinessContactPhone, readOwnerBusinessContactPhone } from './business-contact-phone.policy';
 import { PrismaService } from '../prisma/prisma.service';
 import { UploadService } from '../upload/upload.service';
 import {
@@ -767,6 +767,15 @@ export class BrandsService {
     });
     if (changed.count !== 1) throw new NotFoundException('Brand not found');
     return { enabled };
+  }
+
+  async getOwnerBusinessContactPhone(brandId: string, actorId: string) {
+    const brand = await this.getBrandOrThrow(brandId);
+    if (brand.id !== actorId) throw new ForbiddenException('Only the brand owner may view private business contact details');
+    return readOwnerBusinessContactPhone(await this.prisma.brand.findUnique({
+      where: { ownerId: brand.id },
+      select: { businessContactPhone: true, businessContactPhonePublic: true },
+    }));
   }
 
   async updateBusinessContactPhone(brandId: string, actorId: string, input: unknown) {

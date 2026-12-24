@@ -12,8 +12,12 @@ export function parseBusinessContactPhone(body: unknown): BusinessContactPhone {
   if (!phone) throw new BadRequestException('Enter a valid international business phone number');
   return { businessContactPhone: phone, businessContactPhonePublic: value.businessContactPhonePublic };
 }
+export function readOwnerBusinessContactPhone(record: BusinessContactPhone | null): BusinessContactPhone {
+  const phone = canonicalPhone(record?.businessContactPhone);
+  return { businessContactPhone: phone, businessContactPhonePublic: Boolean(phone && record?.businessContactPhonePublic === true) };
+}
 export function presentBusinessContactPhone(record: BusinessContactPhone | null, owner: boolean) {
   const valid = canonicalPhone(record?.businessContactPhone);
   const publicPhone = valid && record?.businessContactPhonePublic === true ? valid : null;
-  return { phone: publicPhone, businessPhone: owner ? valid : null, businessPhonePublic: owner ? Boolean(publicPhone) : null };
+  return { phone: publicPhone, businessPhone: null, businessPhonePublic: owner ? Boolean(publicPhone) : null };
 }

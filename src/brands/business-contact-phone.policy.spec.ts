@@ -1,4 +1,4 @@
-import { parseBusinessContactPhone, presentBusinessContactPhone } from './business-contact-phone.policy';
+import { parseBusinessContactPhone, presentBusinessContactPhone, readOwnerBusinessContactPhone } from './business-contact-phone.policy';
 const phone = '+2348031234567';
 describe('independent business contact phone',()=>{
   it('requires explicit boolean and canonical international phone, and never reads account identity',()=>{
@@ -12,7 +12,8 @@ describe('independent business contact phone',()=>{
   it('keeps private contact owner-only and discloses only explicit opted in public contact',()=>{
     const hidden={businessContactPhone:phone,businessContactPhonePublic:false};
     expect(presentBusinessContactPhone(hidden,false)).toEqual({phone:null,businessPhone:null,businessPhonePublic:null});
-    expect(presentBusinessContactPhone(hidden,true)).toEqual({phone:null,businessPhone:phone,businessPhonePublic:false});
+    expect(readOwnerBusinessContactPhone(hidden)).toEqual(hidden);
+    expect(presentBusinessContactPhone(hidden,true)).toEqual({phone:null,businessPhone:null,businessPhonePublic:false});
     expect(presentBusinessContactPhone({...hidden,businessContactPhonePublic:true},false)).toEqual({phone,businessPhone:null,businessPhonePublic:null});
   });
 });

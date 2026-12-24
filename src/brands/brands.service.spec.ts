@@ -95,6 +95,11 @@ describe('BrandsService', () => {
       await expect(service.updateBusinessContactPhone('owner-1','other-owner',input)).rejects.toThrow('Only the brand owner');
       expect(mockPrisma.brand.update).not.toHaveBeenCalled();
     });
+    it('keeps private contact exclusively on the owner endpoint', async()=>{
+      mockPrisma.brand.findUnique.mockResolvedValue(input);
+      await expect(service.getOwnerBusinessContactPhone('owner-1','other')).rejects.toThrow('Only the brand owner');
+      await expect(service.getOwnerBusinessContactPhone('owner-1','owner-1')).resolves.toEqual(input);
+    });
     it('rejects invalid values before any write',async()=>{
       await expect(service.updateBusinessContactPhone('owner-1','owner-1',{businessContactPhone:'bad',businessContactPhonePublic:true})).rejects.toThrow();
       expect(mockPrisma.brand.update).not.toHaveBeenCalled();
@@ -538,7 +543,7 @@ describe('BrandsService', () => {
       mockPrisma.brand.findUnique.mockResolvedValue({businessContactPhone:'+2348031234567',businessContactPhonePublic:false});
       const response = await service.getBrandProfile('owner-1', 'owner-1');
       expect(response.contactInfo.phone).toBeNull();
-      expect(response.contactInfo.businessPhone).toBe('+2348031234567');
+      expect(response.contactInfo.businessPhone).toBeNull();
       expect(response.contactInfo.businessPhonePublic).toBe(false);
 
       expect(response.contactInfo.email).toBe('owner@example.com');
