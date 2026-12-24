@@ -449,3 +449,41 @@ describe('UserProfileService theme preferences', () => {
     expect(mockPrisma.user.update).not.toHaveBeenCalled();
   });
 });
+
+
+describe('UserProfileService shared delivery-address identity', () => {
+  const original = {
+    id: 'canonical', firstName: 'Synthetic', lastName: 'Shopper',
+    customerName: 'Synthetic Shopper', contactEmail: 'buyer@example.test',
+    phone: '+2348030000000', street: '1 Synthetic Road', apartment: 'Unit 4',
+    city: 'Ikeja', state: 'Lagos', country: 'Nigeria', postalCode: '100001',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const duplicates = Array.from({ length: 12 }, (_, index) => ({
+    ...original, id: index ? 'duplicate-' + index : original.id,
+    street: index ? '  1   synthetic road ' : original.street,
+  }));
+  const distinct = { ...original, id: 'unit-5', apartment: 'Unit 5' };
+  const read = jest.fn();
+  const update = jest.fn();
+  const service = new UserProfileService({
+    userProfile: { findUnique: read, update },
+  } as unknown as PrismaService, {} as any);
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('deduplicates legacy reads without modifying the profile or losing a distinct address beyond the cap', async () => {
+    read.mockResolvedValue({ deliveryAddresses: [...duplicates, distinct] });
+    const response = await service.getDeliveryAddresses('fixture-user');
+    expect(response.items).toEqual([original, distinct]);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('normalizes repeated replacements and retains genuine recipient or delivery differences', async () => {
+    const contact = { ...original, id: 'alternate-email', contactEmail: 'other@example.test' };
+    const postcode = { ...original, id: 'alternate-postcode', postalCode: '100002' };
+    const result = await service.replaceDeliveryAddresses('fixture-user', [...duplicates, distinct, contact, postcode]);
+    expect(result.items).toEqual([original, distinct, contact, postcode]);
+    expect(update).toHaveBeenCalledWith({ where: { userId: 'fixture-user' }, data: { deliveryAddresses: result.items } });
+  });
+});
