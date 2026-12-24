@@ -3,7 +3,7 @@ import { IMAGE_PROCESS_BATCH_JOB, IMAGE_PROCESS_SINGLE_JOB } from './queue.const
 
 function build(overrides: { getObject?: jest.Mock; status?: string; processed?: boolean } = {}) {
   const file = {
-    id: 'file-1', mimeType: 'image/jpeg', s3Key: 'POST_IMAGE/u/file-1.jpg',
+    id: 'file-1', fileType: 'POST_IMAGE', mimeType: 'image/jpeg', s3Key: 'POST_IMAGE/u/file-1.jpg',
     processingStatus: overrides.status ?? 'READY', assetVersion: 1,
     lastProcessedAt: overrides.processed === false || overrides.status === 'PENDING' ? null : new Date(),
     processingLeaseToken: null as string | null, processingLeaseUntil: null as Date | null,
@@ -18,6 +18,10 @@ function build(overrides: { getObject?: jest.Mock; status?: string; processed?: 
         Object.assign(file, data); return { count: 1 };
       }),
       update: jest.fn().mockResolvedValue({}),
+    },
+    fileImagePreview: {
+      upsert: jest.fn().mockResolvedValue({}),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     fileVariant: {
       upsert: jest.fn().mockResolvedValue({}),
@@ -53,6 +57,7 @@ function build(overrides: { getObject?: jest.Mock; status?: string; processed?: 
         hasAlpha: false,
         isAnimated: false,
       }),
+    buildTinyImagePreview: jest.fn().mockResolvedValue({ blurHash: 'LWG@{1541]|{zpOBbHsARioMbHay', dominantColor: '#c75a96' }),
     generateVariants: jest
       .fn()
       .mockResolvedValue([
@@ -86,6 +91,50 @@ function build(overrides: { getObject?: jest.Mock; status?: string; processed?: 
 }
 
 describe('ImageProcessingProcessor re-encode (newVersion)', () => {
+  it('derives once from already encoded THUMB and publishes preview with the same new asset version', async () => {
+    const { prisma, upload, media, run } = build();
+    const thumb = { kind: 'THUMB', format: 'WEBP', width: 240, height: 320, quality: 90, buffer: Buffer.from('thumb'), ext: 'webp', mimeType: 'image/webp' };
+    media.generateVariants.mockResolvedValue([thumb, { ...thumb, format: 'AVIF', ext: 'avif', mimeType: 'image/avif' }]);
+    await run({ newVersion: true });
+    expect(media.buildTinyImagePreview).toHaveBeenCalledTimes(1);
+    expect(media.buildTinyImagePreview).toHaveBeenCalledWith(thumb.buffer);
+    expect(upload.getObjectBufferByKey).toHaveBeenCalledTimes(1);
+    expect(upload.putObjectBuffer).toHaveBeenCalledTimes(2);
+    expect(prisma.fileImagePreview.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: { fileUploadId: 'file-1', assetVersion: 2, blurHash: 'LWG@{1541]|{zpOBbHsARioMbHay', dominantColor: '#c75a96' },
+    }));
+  });
+
+  it.each(['MESSAGE_IMAGE', 'BRAND_VERIFICATION', 'PROFILE_IMAGE'])('never generates preview metadata for %s', async fileType => {
+    const { prisma, file, media, run } = build();
+    file.fileType = fileType;
+    media.generateVariants.mockResolvedValue([{ kind: 'THUMB', format: 'WEBP', width: 240, height: 320, quality: 90, buffer: Buffer.from('thumb'), ext: 'webp', mimeType: 'image/webp' }]);
+    await run({ newVersion: true });
+    expect(media.buildTinyImagePreview).not.toHaveBeenCalled();
+    expect(prisma.fileImagePreview.upsert).not.toHaveBeenCalled();
+    expect(prisma.fileImagePreview.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it.each([{hasAlpha: true, isAnimated: false}, {hasAlpha: false, isAnimated: true}])('omits preview for unsupported transparent or animated image %j', async flags => {
+    const { media, prisma, run } = build();
+    media.probeImage.mockResolvedValue({ width: 100, height: 200, ...flags });
+    media.generateVariants.mockResolvedValue([{ kind: 'THUMB', format: 'WEBP', width: 100, height: 200, quality: 90, buffer: Buffer.from('thumb'), ext: 'webp', mimeType: 'image/webp' }]);
+    await run({ newVersion: true });
+    expect(media.buildTinyImagePreview).not.toHaveBeenCalled();
+    expect(prisma.fileImagePreview.upsert).not.toHaveBeenCalled();
+    expect(prisma.fileImagePreview.deleteMany).toHaveBeenCalledWith({ where: { fileUploadId: 'file-1' } });
+  });
+
+  it('clears old metadata and still publishes valid variants when optional preview generation fails', async () => {
+    const { prisma, media, run } = build();
+    media.generateVariants.mockResolvedValue([{ kind: 'THUMB', format: 'WEBP', width: 240, height: 320, quality: 90, buffer: Buffer.from('thumb'), ext: 'webp', mimeType: 'image/webp' }]);
+    media.buildTinyImagePreview.mockRejectedValue(new Error('preview failed'));
+    await run({ newVersion: true });
+    expect(prisma.fileImagePreview.upsert).not.toHaveBeenCalled();
+    expect(prisma.fileImagePreview.deleteMany).toHaveBeenCalledWith({ where: { fileUploadId: 'file-1' } });
+    expect(prisma.fileUpload.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ processingStatus: 'READY', assetVersion: 2 }) }));
+  });
+
   it('checks normal READY skips in the claim instead of reading the file before claiming', async () => {
     const { prisma, upload, run } = build();
     await run({ force: false, newVersion: false });

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 const runtimeRequire = createRequire(__filename);
 const sharp = runtimeRequire('sharp') as typeof sharpTypes;
 import { MediaProcessingService } from './media-processing.service';
+import { encodeTinyImagePreview } from './tiny-image-preview';
 
 describe('MediaProcessingService', () => {
   let service: MediaProcessingService;
@@ -38,6 +39,35 @@ describe('MediaProcessingService', () => {
 
   beforeEach(() => {
     service = new MediaProcessingService();
+  });
+
+  // Reference hashes generated from synthetic RGB using the official Wolt C encoder at
+  // https://github.com/woltapp/blurhash/commit/712a47f946b98c30097eb1ada086ea00b18681ec
+  it.each([
+    [16, 8, 'LWG@{1541]|{zpOBbHsARioMbHay', '#c75a96'],
+    [8, 16, 'TmC*:_F|V[QAivk9atkXe?o%adfz', '#675682'],
+    [12, 12, 'KhGutm1HngUwbDj^WSj^fN', '#c75a96'],
+    [32, 32, 'KJH2$Vr#ITs;IxXScqVkiF', '#253557'],
+  ] as const)('matches the pinned official BlurHash encoder on %sx%s RGB', (width, height, blurHash, dominantColor) => {
+    const rgb = new Uint8Array(width * height * 3);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const k = (x + y * width) * 3;
+      rgb[k] = (x * 17 + y * 3 + 19) % 256;
+      rgb[k+1] = (x * 5 + y * 13 + 31) % 256;
+      rgb[k+2] = (x * 7 + y * 11 + 71) % 256;
+    }
+    expect(encodeTinyImagePreview(rgb, width, height)).toEqual({ blurHash, dominantColor });
+  });
+
+  it('samples portrait/landscape without cropping, bounds RGB size, and provides stable color', async () => {
+    const portrait = await sharp({ create: { width: 100, height: 200, channels: 3, background: '#204060' } }).png().toBuffer();
+    const landscape = await sharp({ create: { width: 200, height: 100, channels: 3, background: '#204060' } }).png().toBuffer();
+    const a = await service.buildTinyImagePreview(portrait), b = await service.buildTinyImagePreview(landscape);
+    expect(a.blurHash[0]).toBe('T');
+    expect(b.blurHash[0]).toBe('L');
+    expect(a.dominantColor).toBe('#204060');
+    expect(b.dominantColor).toBe('#204060');
+    expect(() => encodeTinyImagePreview(new Uint8Array(33*32*3), 33, 32)).toThrow('Invalid bounded RGB preview');
   });
 
   it('encodes decodable AVIF and WebP variants without enlarging the source', async () => {
