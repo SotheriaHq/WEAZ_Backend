@@ -164,12 +164,16 @@ export class ReviewsService {
       REVIEW_FEATURE_FLAGS.READ,
       REVIEW_FEATURE_FLAGS.WRITE,
       REVIEW_FEATURE_FLAGS.BRAND_REPLIES,
+      REVIEW_FEATURE_FLAGS.CAPTURE,
+      REVIEW_FEATURE_FLAGS.PROMPT_AFTER_COMPLETION,
     ]);
 
     return {
       readEnabled: states[REVIEW_FEATURE_FLAGS.READ] ?? false,
       writeEnabled: states[REVIEW_FEATURE_FLAGS.WRITE] ?? false,
       brandRepliesEnabled: states[REVIEW_FEATURE_FLAGS.BRAND_REPLIES] ?? false,
+      captureEnabled: states[REVIEW_FEATURE_FLAGS.CAPTURE] ?? false,
+      promptAfterCompletionEnabled: states[REVIEW_FEATURE_FLAGS.PROMPT_AFTER_COMPLETION] ?? false,
     };
   }
 
@@ -1181,10 +1185,21 @@ export class ReviewsService {
     return summary;
   }
 
-  async getReviewPrompts(userId: string) {
+  async getReviewPrompts(
+    userId: string,
+    query: { orderId?: string; customOrderId?: string } = {},
+  ) {
+    if (query.orderId !== undefined && query.customOrderId !== undefined) {
+      throw new BadRequestException('Specify either orderId or customOrderId');
+    }
+    if (query.orderId === '' || query.customOrderId === '') {
+      throw new BadRequestException('Order reference cannot be empty');
+    }
     const prompts = await this.prisma.reviewPrompt.findMany({
       where: {
         buyerId: userId,
+        ...(query.orderId !== undefined ? { orderId: query.orderId } : {}),
+        ...(query.customOrderId !== undefined ? { customOrderId: query.customOrderId } : {}),
         status: {
           in: [ReviewPromptStatus.PENDING, ReviewPromptStatus.SHOWN],
         },

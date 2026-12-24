@@ -26,8 +26,12 @@ export class ReviewLifecycleController {
 
   @UseGuards(JwtAuthGuard)
   @Get('prompts')
-  async getPrompts(@Req() req: any) {
-    return this.reviewsService.getReviewPrompts(req.user.id);
+  async getPrompts(
+    @Req() req: any,
+    @Query('orderId') orderId?: string,
+    @Query('customOrderId') customOrderId?: string,
+  ) {
+    return this.reviewsService.getReviewPrompts(req.user.id, { orderId, customOrderId });
   }
 
   @UseGuards(JwtAuthGuard)

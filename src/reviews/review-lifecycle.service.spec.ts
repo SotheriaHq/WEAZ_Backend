@@ -211,6 +211,45 @@ describe('completed-order review lifecycle', () => {
     );
   });
 
+  it('reports independent lifecycle capture and prompt switches without altering legacy write', async () => {
+    featureFlags.getStates.mockResolvedValue({
+      [REVIEW_FEATURE_FLAGS.WRITE]: false,
+      [REVIEW_FEATURE_FLAGS.CAPTURE]: true,
+      [REVIEW_FEATURE_FLAGS.PROMPT_AFTER_COMPLETION]: true,
+    });
+    expect(await service.getRuntimeFlags()).toEqual({
+      readEnabled: false, writeEnabled: false, brandRepliesEnabled: false,
+      captureEnabled: true, promptAfterCompletionEnabled: true,
+    });
+    featureFlags.getStates.mockResolvedValue({});
+    expect(await service.getRuntimeFlags()).toMatchObject({
+      captureEnabled: false, promptAfterCompletionEnabled: false,
+    });
+  });
+
+  it.each([{ orderId: 'standard-fixture' }, { customOrderId: 'custom-fixture' }])(
+    'scopes shown prompt bookkeeping to the exact buyer and selected order %j',
+    async (query) => {
+      prisma.reviewPrompt.findMany.mockResolvedValue([{ id: 'prompt-fixture', status: ReviewPromptStatus.PENDING }]);
+      prisma.reviewPrompt.updateMany.mockResolvedValue({ count: 1 });
+      const prompts = await service.getReviewPrompts('buyer-fixture', query);
+      expect(prisma.reviewPrompt.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ buyerId: 'buyer-fixture', ...query }),
+      }));
+      expect(prisma.reviewPrompt.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['prompt-fixture'] }, buyerId: 'buyer-fixture' },
+        data: { status: ReviewPromptStatus.SHOWN, shownAt: expect.any(Date) },
+      });
+      expect(prompts[0]).toMatchObject({ id: 'prompt-fixture', status: ReviewPromptStatus.SHOWN });
+    },
+  );
+
+  it('rejects ambiguous and empty prompt filters before any query', async () => {
+    await expect(service.getReviewPrompts('buyer-fixture', { orderId: '', customOrderId: 'custom' })).rejects.toThrow();
+    await expect(service.getReviewPrompts('buyer-fixture', { orderId: '' })).rejects.toThrow();
+    expect(prisma.reviewPrompt.findMany).not.toHaveBeenCalled();
+  });
+
   it('completed standard order creates product, collection, and brand prompts', async () => {
     prisma.order.findUnique.mockResolvedValue({
       id: 'order_1',
