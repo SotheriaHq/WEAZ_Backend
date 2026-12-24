@@ -110,8 +110,9 @@ module.exports = async ({ prisma, makeUser, record }) => {
     const result=await controller.initializeUnified(dto(key,accepted),request(key));
     assert(result.checkoutSessionId);
     assert.equal(providerCalls,1);
+    const createdAttempt=await prisma.paymentAttempt.findFirstOrThrow({where:{buyerId,checkoutSessionId:result.checkoutSessionId}});
     const audit=await prisma.paymentEvent.findMany({where:{type:'CUSTOM_QUEUE_DISCLOSURE_ACCEPTED',
-      paymentAttempt:{buyerId}}});
+      paymentAttemptId:createdAttempt.id}});
     assert.equal(audit.length,1);
     assert.equal(audit[0].payload.quoteId,accepted.quoteId);
     assert.equal(audit[0].payload.lines[0].advisory,'WAIT_EXPECTED');
