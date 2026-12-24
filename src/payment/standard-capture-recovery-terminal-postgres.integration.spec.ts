@@ -57,7 +57,10 @@ integration('owned payment verification entry point on disposable migrated DB', 
     jest.restoreAllMocks();
   });
 
-  it.each([false, true])('keeps changed promise held and adopts one exact capture via owner verification (scoped pilot=%s)', async(pilotMode)=>{
+  it.each([
+    {pilotMode:false, scenario:'restore'}, {pilotMode:true, scenario:'restore'},
+    {pilotMode:false, scenario:'accept'}, {pilotMode:false, scenario:'refund'}, {pilotMode:false, scenario:'race'},
+  ])('owns one terminal capture with explicit recovery outcome %j', async({pilotMode,scenario})=>{
     const buyerId=randomUUID(),ownerId=randomUUID(),sellerId=randomUUID(),itemId=randomUUID(),variantId=randomUUID(),cartId=randomUUID();
     const sessionId=randomUUID(),quoteId=randomUUID(),lineId=randomUUID(),attemptId=randomUUID(),providerId=randomUUID();
     const reference='TH-UC-disposable-'+randomUUID(), addressId='owned-fixture';
@@ -178,6 +181,70 @@ integration('owned payment verification entry point on disposable migrated DB', 
     expect(changed.success).toBe(false);
     expect(await prisma.lateCaptureRecovery.count({where:{paymentAttemptId:attemptId}})).toBe(1);
     expect(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId,disposition:'LATE_LIABILITY'}})).toBe(1);
+    if (scenario !== 'restore') {
+      if (scenario === 'refund') await prisma.productVariant.update({where:{id:variantId},data:{price:96000}});
+      const req={user:{id:buyerId}} as never;
+      await expect(controller.getStandardDeliveryRecoveryProposal(reference,{user:{id:ownerId}} as never)).rejects.toThrow('unavailable');
+      const proposal:any=await controller.getStandardDeliveryRecoveryProposal(reference,req);
+      expect(proposal.status).toBe('DECISION_REQUIRED');
+      expect(await controller.getBuyerPaymentStatus(reference,req)).toMatchObject({
+        standardDeliveryRecoveryCanonical:true, standardDeliveryRecoveryDecisionAvailable:true,
+      });
+      expect(proposal.canAcceptUpdatedTerms).toBe(scenario !== 'refund');
+      expect(await prisma.standardDeliveryRecoveryDecision.count({where:{paymentAttemptId:attemptId}})).toBe(0);
+      expect(await prisma.standardDeliveryCheckoutQuote.findUnique({where:{id:quoteId}})).not.toBeNull();
+      const choose=(choice:string, id=proposal.proposalId)=>controller.decideStandardDeliveryRecovery(reference,req,{choice,proposalId:id});
+      await expect(choose('ACCEPT_UPDATED_TERMS','a'.repeat(64))).rejects.toThrow();
+      if (scenario === 'refund') {
+        await expect(choose('ACCEPT_UPDATED_TERMS')).rejects.toThrow();
+        expect((await choose('REFUND_REVIEW')).status).toBe('REFUND_REVIEW_REQUESTED');
+        expect((await choose('REFUND_REVIEW')).status).toBe('REFUND_REVIEW_REQUESTED');
+        expect(await prisma.order.count({where:{paymentReference:reference}})).toBe(0);
+        expect((await prisma.lateCaptureRecovery.findUniqueOrThrow({where:{paymentAttemptId:attemptId}})).status).toBe('DETECTED');
+        expect((await prisma.standardDeliveryRecoveryDecision.findUniqueOrThrow({where:{paymentAttemptId:attemptId}})).choice).toBe('REFUND_REVIEW');
+        expect(await prisma.standardOrderRefund.count({where:{paymentAttemptId:attemptId}})).toBe(0);
+        expect(await prisma.operationalAlert.count({where:{dedupeKey:`buyer-released-capture-refund-review:${attemptId}`}})).toBe(1);
+        expect(await controller.getBuyerPaymentStatus(reference,req)).toMatchObject({
+          standardDeliveryRecoveryCanonical:true,standardDeliveryRecoveryDecisionAvailable:false,
+          standardDeliveryRecoveryDecisionState:'REFUND_REVIEW_REQUESTED',
+        });
+        expect(blockedNetwork).not.toHaveBeenCalled();
+        return;
+      }
+      await prisma.storePolicy.update({where:{brandId:sellerId},data:{standardDeliveryRules:[{...rule,transitMaxDays:7}]}});
+      await expect(choose('ACCEPT_UPDATED_TERMS')).rejects.toThrow();
+      await prisma.storePolicy.update({where:{brandId:sellerId},data:{standardDeliveryRules:[{...rule,transitMaxDays:6}]}});
+      const refreshed:any=await controller.getStandardDeliveryRecoveryProposal(reference,req);
+      const accept=()=>choose('ACCEPT_UPDATED_TERMS',refreshed.proposalId);
+      const refund=()=>choose('REFUND_REVIEW',refreshed.proposalId);
+      const outcomes=await Promise.allSettled(scenario==='race'?[accept(),refund()]:[accept(),accept()]);
+      expect(outcomes.some(result=>result.status==='fulfilled')).toBe(true);
+      const decision=await prisma.standardDeliveryRecoveryDecision.findUniqueOrThrow({where:{paymentAttemptId:attemptId}});
+      expect(await prisma.standardDeliveryRecoveryDecision.count({where:{paymentAttemptId:attemptId}})).toBe(1);
+      if (decision.choice === 'REFUND_REVIEW') {
+        expect(scenario).toBe('race');
+        expect(await prisma.order.count({where:{paymentReference:reference}})).toBe(0);
+        await expect(accept()).rejects.toThrow();
+        expect(blockedNetwork).not.toHaveBeenCalled();
+        return;
+      }
+      expect(decision.choice).toBe('ACCEPT_UPDATED_TERMS');
+      expect((await accept()).status).toBe('PAID');
+      expect(await controller.getBuyerPaymentStatus(reference,req)).toMatchObject({standardDeliveryRecoveryDecisionState:'UPDATED_TERMS_ACCEPTED'});
+      await expect(refund()).rejects.toThrow();
+      const placed=await prisma.order.findMany({where:{paymentReference:reference}});
+      expect(placed).toHaveLength(1);
+      expect(placed[0].deliveryPromise).toMatchObject({deliveryLatestDate:refreshed.current.delivery[0].latestDate});
+      expect((decision.originalOffer as any).acceptedAt).toBeTruthy();
+      expect((decision.originalOffer as any).terms.delivery[0].latestDate).not.toBe(refreshed.current.delivery[0].latestDate);
+      expect(await prisma.standardDeliveryCheckoutQuote.findUnique({where:{id:quoteId}})).toBeNull();
+      expect(await prisma.escrowHold.count({where:{orderId:placed[0].id}})).toBe(1);
+      expect(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId,disposition:'APPLIED'}})).toBe(1);
+      expect(await prisma.ledgerTransaction.count({where:{idempotencyKey:`ledger:late-capture:${attemptId}:reconcile_reversal`}})).toBe(1);
+      expect((await prisma.productVariant.findUniqueOrThrow({where:{id:variantId}})).stock).toBe(4);
+      expect(blockedNetwork).not.toHaveBeenCalled();
+      return;
+    }
     await prisma.storePolicy.update({where:{brandId:sellerId},data:{standardDeliveryRules:[rule]}});
     if (!pilotMode) {
       process.env.STANDARD_DELIVERY_RECOVERY_ENABLED='false';

@@ -1,7 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
-import { buyerRefundFeeDisclosure } from './paystack-customer-fee';
+import { buyerRefundFeeDisclosure, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
 import { presentPaymentBreakdown } from './payment-breakdown';
 import { isPaymentReviewActive } from './payment-review-state';
 
@@ -9,7 +9,7 @@ const paymentHistorySelect = {
   id: true, reference: true, provider: true, providerMode: true, providerTransactionId: true, subjectType: true, status: true,
   amount: true, currency: true, createdAt: true, updatedAt: true, orderIds: true,
   customOrderId: true, finalizationCompensationStatus: true, requestSnapshot: true, responseSnapshot: true,
-  checkoutSession: { select: { status: true, lines: { select: { orderId: true, customOrderId: true } } } },
+  checkoutSession: { select: { status: true, summaryJson: true, lines: { select: { orderId: true, customOrderId: true } } } },
   lateCaptureRecovery: { select: { status: true } },
 } satisfies Prisma.PaymentAttemptSelect;
 
@@ -38,10 +38,15 @@ export function presentPaymentHistory(row: HistoryRow) {
     : row.status === 'REQUIRES_ACTION' ? 'ACTION_REQUIRED'
     : 'CHECKING';
   const fee = buyerRefundFeeDisclosure(row, true);
+  const request = row.requestSnapshot && typeof row.requestSnapshot === 'object' && !Array.isArray(row.requestSnapshot) ? row.requestSnapshot : {};
+  const sessionSummary = row.checkoutSession?.summaryJson;
+  const canonical = row.subjectType === 'UNIFIED_CHECKOUT' && request.customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY &&
+    !!sessionSummary && typeof sessionSummary === 'object' && !Array.isArray(sessionSummary) && typeof sessionSummary.standardDeliveryQuoteId === 'string';
   return {
     paymentBreakdown: presentPaymentBreakdown(row),
     ...(fee ? { processingFee: fee.feeMinor / 100, totalCharged: (Math.round(Number(row.amount) * 100) + fee.feeMinor) / 100 } : {}),
     reference: row.reference, gateway: row.provider, subjectType: row.subjectType,
+    standardDeliveryRecoveryCanonical: canonical,
     status: row.status, state, amount: Number(row.amount), currency: row.currency,
     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     orderCount: orderReady ? orderIds.size : 0,

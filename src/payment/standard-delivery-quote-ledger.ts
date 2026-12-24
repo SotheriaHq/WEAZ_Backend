@@ -89,7 +89,7 @@ export function allocateAcceptedStandardDelivery(
 }
 
 export async function retireCompletedStandardDeliveryQuote(
-  tx: Prisma.TransactionClient, checkoutSessionId: string,
+  tx: Prisma.TransactionClient, checkoutSessionId: string, recoveryDecisionId?: string,
 ) {
   const completed = await tx.checkoutSession.findFirst({ where: {
     id: checkoutSessionId, status: CheckoutSessionStatus.COMPLETED,
@@ -98,14 +98,20 @@ export async function retireCompletedStandardDeliveryQuote(
   const quote = await tx.standardDeliveryCheckoutQuote.findFirst({ where: {
     checkoutSessionId, buyerId: completed.buyerId, acceptedAt: { not: null },
   }, select: { id: true, windows: true } });
-  if (!quote || !Array.isArray(quote.windows) || !quote.windows.length ||
-      quote.windows.length !== completed.orders.length) return;
+  if (!quote) return;
+  const revision = recoveryDecisionId ? await tx.standardDeliveryRecoveryDecision.findFirst({ where: {
+    id: recoveryDecisionId, checkoutSessionId, buyerId: completed.buyerId, originalQuoteId: quote.id,
+    choice: 'ACCEPT_UPDATED_TERMS',
+  }, select: { currentWindows: true } }) : null;
+  if (recoveryDecisionId && !revision) return;
+  const windows = revision?.currentWindows ?? quote.windows;
+  if (!Array.isArray(windows) || !windows.length || windows.length !== completed.orders.length) return;
   const persisted = new Set<string>();
   for (const order of completed.orders) {
     if (!order.deliveryPromise || typeof order.deliveryPromise !== 'object' ||
         Array.isArray(order.deliveryPromise) || persisted.has(order.brandId)) return;
     const promise = order.deliveryPromise;
-    const matches = quote.windows.some(window =>
+    const matches = windows.some(window =>
       window && typeof window === 'object' && !Array.isArray(window) &&
       window.sellerId === order.brandId && promise.sellerId === window.sellerId &&
       promise.version === 1 && promise.methodId === window.methodId &&
@@ -126,15 +132,24 @@ export async function retireCompletedStandardDeliveryQuote(
 export async function readAcceptedStandardDeliveryAllocation(
   tx: Prisma.TransactionClient,
   context: { quoteId: string; checkoutSessionId: string; buyerId: string; sellerIds: string[];
-    currency: string; shippingMinor: number; customLineCount: number },
+    currency: string; shippingMinor: number; customLineCount: number; recoveryDecisionId?: string; paymentAttemptId?: string },
 ) {
   const quote = await tx.standardDeliveryCheckoutQuote.findFirst({ where: {
     id: context.quoteId, checkoutSessionId: context.checkoutSessionId,
     buyerId: context.buyerId, acceptedAt: { not: null },
   }, select: { windows: true } });
-  if (!quote || !Array.isArray(quote.windows)) return null;
+  if (!quote) return null;
+  const revision = context.recoveryDecisionId && context.paymentAttemptId
+    ? await tx.standardDeliveryRecoveryDecision.findFirst({ where: {
+      id: context.recoveryDecisionId, paymentAttemptId: context.paymentAttemptId,
+      checkoutSessionId: context.checkoutSessionId, buyerId: context.buyerId,
+      originalQuoteId: context.quoteId, currency: context.currency, choice: 'ACCEPT_UPDATED_TERMS',
+    }, select: { currentWindows: true } }) : null;
+  if (context.recoveryDecisionId && !revision) return null;
+  const windows = revision?.currentWindows ?? quote.windows;
+  if (!Array.isArray(windows)) return null;
   const promises: OrderDeliveryPromise[] = [];
-  for (const raw of quote.windows) {
+  for (const raw of windows) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
         typeof raw.sellerId !== 'string' || typeof raw.methodId !== 'string' ||
         raw.currency !== context.currency || raw.calendar !== 'CALENDAR_DAYS' ||
