@@ -3299,6 +3299,59 @@ export class PaymentService implements OnModuleInit {
     return { scanned, updated, reconciled };
   }
 
+  private async retryHeldSellerDeliveryCapture(
+    attempt: NonNullable<PaymentAttemptRecord>,
+    snapshot: Record<string, any>,
+  ): Promise<NonNullable<PaymentAttemptRecord>> {
+    const buyerId = attempt.buyerId;
+    if (process.env.STANDARD_DELIVERY_RECOVERY_ENABLED !== 'true' || !this.standardDeliveryFlag() ||
+        process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() !== 'sit' ||
+        !buyerId || !sandboxActorAllowed(buyerId) || !attempt.checkoutSessionId ||
+        attempt.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT ||
+        attempt.status !== 'EXPIRED' || attempt.provider !== 'PAYSTACK' ||
+        attempt.paystackEnvironment !== 'test' || !attempt.paystackMerchantId ||
+        attempt.paystackMerchantId !== process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ||
+        !/^TH-UC-[A-Za-z0-9-]{1,110}$/.test(attempt.reference) ||
+        !attempt.providerTransactionId || attempt.orderIds.length || attempt.customOrderId ||
+        !attempt.holdReleasedAt ||
+        this.asObject(attempt.requestSnapshot).customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+        snapshot.supersededAt || snapshot.hasActivePaystackDispute || snapshot.hasLostPaystackChargeback ||
+        snapshot.releasedBuyerDecision === 'REFUND_REVIEW_REQUESTED') return attempt;
+    try {
+      const [session, liability] = await Promise.all([
+        this.prisma.checkoutSession.findUnique({ where: { id: attempt.checkoutSessionId },
+          select: { buyerId: true, status: true, failureReason: true, summaryJson: true } }),
+        this.prisma.lateCaptureRecovery.findUnique({ where: { paymentAttemptId: attempt.id },
+          select: { status: true, buyerId: true, paymentReference: true, providerTransactionId: true,
+            unappliedLedgerTxId: true, settlementLedgerTxId: true, providerRefundId: true,
+            refundLeaseToken: true, refundAttempts: true } }),
+      ]);
+      const quoteId = this.asObject(session?.summaryJson).standardDeliveryQuoteId;
+      if (!session || session.buyerId !== buyerId || session.status !== 'EXPIRED' ||
+          session.failureReason !== 'ATTEMPT_EXPIRED' || typeof quoteId !== 'string' ||
+          !liability || liability.status !== LateCaptureRecoveryStatus.DETECTED ||
+          liability.buyerId !== buyerId || liability.paymentReference !== attempt.reference ||
+          liability.providerTransactionId !== attempt.providerTransactionId || !liability.unappliedLedgerTxId ||
+          liability.settlementLedgerTxId || liability.providerRefundId || liability.refundLeaseToken ||
+          liability.refundAttempts !== 0) return attempt;
+      const accepted = await this.prisma.standardDeliveryCheckoutQuote.findFirst({ where: {
+        id: quoteId, checkoutSessionId: attempt.checkoutSessionId, buyerId, acceptedAt: { not: null },
+      }, select: { id: true } });
+      if (!accepted) return attempt;
+      const verified = await this.verifyPaystackAttempt(attempt);
+      const fee = verified.evidence.customerFeeProof;
+      if (verified.status !== 'PAID' || verified.evidence.outcome !== 'CONFIRMED' ||
+          verified.reference !== attempt.reference || verified.transactionId !== attempt.providerTransactionId ||
+          verified.currency !== 'NGN' || verified.amount === null || fee?.outcome !== 'PROVEN' ||
+          toExactMinorUnits(verified.amount, 'NGN') !== BigInt(fee.grossMinor)) return attempt;
+      // Adoption rechecks all original evidence, quote terms, inventory, and refund fences under locks.
+      await this.tryRecoverRecordedSellerDelivery(attempt, verified, 'buyer-explicit-recovery');
+    } catch {
+      this.logger.warn('Held seller delivery capture remains in review after explicit verification');
+    }
+    return (await this.prisma.paymentAttempt.findUnique({ where: { reference: attempt.reference } })) ?? attempt;
+  }
+
   private async inspectTerminalAttemptWithProvider(
     attempt: NonNullable<PaymentAttemptRecord>,
     source: string,
@@ -3315,6 +3368,7 @@ export class PaymentService implements OnModuleInit {
     }
     const existingSnap = this.asObject(attempt.responseSnapshot);
     if (existingSnap.lateProviderCaptureDetectedAt) {
+      if (source === 'verify-explicit') return this.retryHeldSellerDeliveryCapture(attempt, existingSnap);
       return attempt;
     }
 
@@ -3701,7 +3755,10 @@ export class PaymentService implements OnModuleInit {
           attempt,
           'verify-explicit',
         );
-        return this.buildUnifiedVerifyResult(checkedAttempt, false);
+        const finalized = checkedAttempt.status === 'PAID'
+          ? await this.finalizeUnifiedCheckoutAttempt(checkedAttempt.reference, userId)
+          : undefined;
+        return this.buildUnifiedVerifyResult(checkedAttempt, checkedAttempt.status === 'PAID', finalized ?? undefined);
       }
 
       const resolvedVerification = await this.resolveAttemptVerification(
@@ -13067,6 +13124,7 @@ export class PaymentService implements OnModuleInit {
   private async tryRecoverRecordedSellerDelivery(
     attempt: NonNullable<PaymentAttemptRecord>,
     verified: Awaited<ReturnType<PaymentService['verifyPaystackAttempt']>>,
+    resolutionSource: 'terminal-capture' | 'buyer-explicit-recovery' = 'terminal-capture',
   ) {
     const fee = verified.evidence.customerFeeProof;
     if (process.env.STANDARD_DELIVERY_RECOVERY_ENABLED !== 'true' || !this.standardDeliveryFlag() ||
@@ -13167,6 +13225,12 @@ export class PaymentService implements OnModuleInit {
         if(committedReservations!==1)throw deliveryRequote();
         await this.standardOrderFinanceSyncService.ensureHoldsForReferenceInTransaction(tx,attempt.reference);
         await this.stageBuyerPaymentStatusNotice(tx,paid,'PAID');
+        if (resolutionSource === 'buyer-explicit-recovery') await tx.paymentEvent.create({ data: {
+          paymentAttemptId: locked.id, type: 'STANDARD_CAPTURE_EXPLICIT_RECOVERY_APPLIED',
+          source: resolutionSource, correlationId: locked.correlationId, processedAt: now,
+          payload: { buyerId, reference: locked.reference, orderId: finalized.orderIds[0],
+            providerTransactionId: verified.transactionId, quoteId },
+        } });
         return {orderId:finalized.orderIds[0],finalized};
       });
     },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
