@@ -3137,6 +3137,7 @@ model BrandSubscriptionPaymentCapture {
 }
 
 model CustomOrderQueueRefund {
+  exactTestRefundPermit PaystackTestRefundPermit?
   providerIdentities ProviderRefundIdentity[]
   id String @id @default(uuid()) @db.Uuid
   customOrderId String @db.Uuid
@@ -4063,6 +4064,7 @@ model CustomOrder {
   cancellationReason            String?
   cancellationActorType         CustomOrderActorType?
   predecessorOrderId            String? @db.Uuid
+  exactTestRefundPermits         PaystackTestRefundPermit[]
   queueRefunds                  CustomOrderQueueRefund[]
   balanceAdjustments            BrandBalanceAdjustment[]             @relation("BrandBalanceAdjustmentCustomOrder")
   balanceRecoveries             BrandBalanceRecovery[]               @relation("BrandBalanceRecoveryCustomOrder")
@@ -4610,6 +4612,7 @@ model CustomOrderIssue {
 }
 
 model CustomOrderDispute {
+  exactTestRefundPermits PaystackTestRefundPermit[]
   id               String                        @id @default(uuid()) @db.Uuid
   customOrderId    String                        @db.Uuid
   customOrder      CustomOrder                   @relation(fields: [customOrderId], references: [id], onDelete: Cascade)
@@ -4760,6 +4763,7 @@ model PaymentAttempt {
   standardOrderRefunds           StandardOrderRefund[]
   checkoutIntentLinks            PaymentAttemptCheckoutIntentLink[]
   lateCaptureRecovery            LateCaptureRecovery?
+  exactTestRefundPermits         PaystackTestRefundPermit[]
   captureEvidence                PaymentCaptureEvidence[]
   captureRefunds                 PaymentCaptureRefund[]
   reviewSlaMarkers               PaymentReviewSlaMarker[]
@@ -6060,6 +6064,7 @@ enum AdminAuditAction {
   BRAND_STAFF_PERMISSION_UPDATE
   BRAND_PROFILE_UPDATE
   BRAND_PAYOUT_REQUEST
+  ADMIN_SIT_TEST_REFUND_PERMIT_ISSUE
 }
 
 enum DisputeType {
@@ -7521,4 +7526,35 @@ model BrandLaunchPublication {
   handledAt DateTime? @db.Timestamp(3)
 
   @@id([kind, entityId])
+}
+
+model PaystackTestRefundPermit {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentAttemptId String @db.Uuid
+  paymentAttempt PaymentAttempt @relation(fields:[paymentAttemptId],references:[id],onDelete:Restrict)
+  customOrderId String @db.Uuid
+  customOrder CustomOrder @relation(fields:[customOrderId],references:[id],onDelete:Restrict)
+  disputeId String @db.Uuid
+  dispute CustomOrderDispute @relation(fields:[disputeId],references:[id],onDelete:Restrict)
+  reference String
+  transactionId String
+  merchantId String
+  buyerId String @db.Uuid
+  claimedAdminId String @db.Uuid
+  claimedAt DateTime
+  claimedAdminAuthVersion Int
+  approvedById String @db.Uuid
+  approvedByAuthVersion Int
+  netMinor BigInt
+  feeMinor BigInt
+  grossMinor BigInt
+  reason String
+  issuedAt DateTime @default(now())
+  expiresAt DateTime
+  consumedAt DateTime?
+  consumedRefundId String? @unique @db.Uuid
+  consumedRefund CustomOrderQueueRefund? @relation(fields:[consumedRefundId],references:[id],onDelete:Restrict)
+  consumedLeaseToken String? @db.Uuid
+  revokedAt DateTime?
+  @@index([paymentAttemptId],map:"PaystackTestRefundPermit_capture_idx")
 }

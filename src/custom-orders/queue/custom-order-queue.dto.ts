@@ -1,6 +1,6 @@
 import { Transform } from 'class-transformer';
 import { CapacityCampaignResetMode, RunwayBrandNoticeKind, SubscriptionTierKey } from '@prisma/client';
-import { ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsBoolean, IsDateString, IsEnum, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, ArrayUnique, Equals, Matches, IsArray, IsBoolean, IsDateString, IsEnum, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 
 export class QueueRevisionDto {
   @IsOptional() @IsInt() @Min(0) expectedRevision?: number;
@@ -53,4 +53,15 @@ export class QueueNoticeDto {
   @IsDateString() startsAt: string;
   @IsDateString() endsAt: string;
   @IsOptional() @Transform(({ obj, key }) => obj[key]) @IsBoolean() published?: boolean;
+}
+
+export class QueueTestRefundPermitPreviewDto {
+  @IsUUID() disputeId: string;
+  @IsString() @Matches(/^[A-Za-z0-9_-]{1,120}$/) reference: string;
+}
+export class QueueTestRefundPermitIssueDto extends QueueTestRefundPermitPreviewDto {
+  @IsString() @Matches(/^[1-9][0-9]{0,14}$/) netMinor: string;
+  @IsString() @Matches(/^[1-9][0-9]{0,14}$/) grossMinor: string;
+  @IsString() @MinLength(5) @MaxLength(500) reason: string;
+  @Equals(true) approved: boolean;
 }

@@ -111,3 +111,13 @@ describe('SuperAdmin deployment-tier MFA policy', () => {
     },
   );
 });
+
+import { requiresStrictTestRefundPermitMfa } from './mfa-environment-policy';
+import { classifyAdaptiveAction } from './adaptive-action-policy';
+
+it('never exempts the exact SIT fee-refund admission from action MFA',()=>{
+  expect(requiresStrictTestRefundPermitMfa('POST','/admin/custom-order-queue/orders/:id/test-fee-refund-permit')).toBe(true);
+  expect(requiresStrictTestRefundPermitMfa('GET','/admin/custom-order-queue/orders/:id/test-fee-refund-permit')).toBe(false);
+  expect(requiresStrictTestRefundPermitMfa('POST','/admin/other')).toBe(false);
+  expect(classifyAdaptiveAction('POST','/admin/custom-order-queue/orders/:id/test-fee-refund-permit',{}, {enrolledMfa:true,adminPermissions:['disputes.refund'],requiredRoles:['SuperAdmin']})).toMatchObject({sensitivity:'CRITICAL_CHANGE',scope:'ADMIN'});
+});

@@ -1,3 +1,4 @@
+import { consumeTestRefundPermit, authorizeConsumedPermitPost, type ExactTestFeeRefundAdmission } from 'src/finance/sit-test-fee-refund-permit';
 import {
   ConflictException,
   Injectable,
@@ -34,7 +35,7 @@ import {
 } from './queue-refund-query';
 
 type Tx = Prisma.TransactionClient;
-type Refund = QueueRefundContext;
+type Refund = QueueRefundContext & { exactTestFeeAdmission?:ExactTestFeeRefundAdmission };
 type Gateway = RefundGateway;
 type JsonObject = Record<string, unknown>;
 type RefundNoticeContext = {
@@ -169,6 +170,14 @@ export class CustomOrderQueueRefundsService {
         )
           throw new ConflictException('REFUND_CONTEXT_CHANGED');
         await this.reserve(tx, current);
+        if(process.env.APP_ENV?.trim().toLowerCase()==='sit' && process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase()==='sit') {
+          try {
+            const admission=await consumeTestRefundPermit(tx,current,owner);
+            if(admission)return {...current,exactTestFeeAdmission:admission};
+          } catch {
+            throw new GatewayFailure('SIT_EXACT_TEST_REFUND_PERMIT_INVALID',true);
+          }
+        }
         return current;
       },
       { timeout: 15_000 },
@@ -239,12 +248,15 @@ export class CustomOrderQueueRefundsService {
     let result: ProviderRefund;
     try {
       const target = this.providerTarget(row);
-      await this.provider.verifyCapture(row.paymentAttempt);
-      result = await this.provider.submit(
-        { ...row.paymentAttempt, sandboxSubjectId: row.customOrder.buyerId },
-        target,
-        `Queue refund ${row.id}`,
-      );
+      if(row.exactTestFeeAdmission) {
+        await this.provider.verifyCapture(row.paymentAttempt,row.exactTestFeeAdmission);
+        try {await this.prisma.$transaction(tx=>authorizeConsumedPermitPost(tx,row,row.exactTestFeeAdmission!));}
+        catch {throw new GatewayFailure('SIT_EXACT_TEST_REFUND_PERMIT_AUTHORITY_CHANGED',true);}
+        result=await this.provider.submit({...row.paymentAttempt,sandboxSubjectId:row.customOrder.buyerId},target,`Queue refund ${row.id}`,row.exactTestFeeAdmission);
+      } else {
+        await this.provider.verifyCapture(row.paymentAttempt);
+        result=await this.provider.submit({...row.paymentAttempt,sandboxSubjectId:row.customOrder.buyerId},target,`Queue refund ${row.id}`);
+      }
     } catch (error) {
       await this.failOrResolve(
         row,
@@ -269,7 +281,7 @@ export class CustomOrderQueueRefundsService {
     owner: string,
     failure: RefundProviderError,
   ) {
-    if (failure.definitelyNotSubmitted && failure.code === CAPTURE_VERIFICATION_MISMATCH) {
+    if (failure.definitelyNotSubmitted && (failure.code === CAPTURE_VERIFICATION_MISMATCH || row.exactTestFeeAdmission)) {
       await this.attention(row, owner, failure.code, ['SUBMITTING']);
     } else if (failure.definitelyNotSubmitted && row.attempts < 5) {
       await this.withOwnedLease(row, owner, ['SUBMITTING'], async (tx) => {

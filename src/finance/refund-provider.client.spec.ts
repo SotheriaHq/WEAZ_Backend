@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from '../payment/paystack-customer-fee';
-import { RefundProviderClient, RefundCapture } from './refund-provider.client';
+import { RefundProviderClient, RefundCapture, exactTestRefundHistoryEmpty } from './refund-provider.client';
 
 const capture = (overrides: Partial<RefundCapture> = {}): RefundCapture => ({
   reference: 'TH-UC-1',
@@ -89,6 +89,27 @@ describe('RefundProviderClient', () => {
     }
     fetchMock.mockResolvedValueOnce(response());
     await expect(client.verifyCapture({ ...verified, requestSnapshot: null })).rejects.toMatchObject({ code: 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH' });
+  });
+
+  it('accepts only an empty complete exact transaction refund list',()=>{
+    expect(exactTestRefundHistoryEmpty({status:true,data:[],meta:{page:1,pageCount:0,total:0,skipped:0}})).toBe(true);
+    for(const payload of [
+      {status:true,data:[{id:'outside-history'}]}, {status:true,data:[],meta:{total:1}},
+      {status:true,data:[],meta:{pageCount:2}}, {status:false,data:[]}, {status:true},
+      {status:true,data:[]}, {status:true,data:[],meta:{}}, {status:true,data:[],meta:null},
+      {status:true,data:[],meta:{page:1,pageCount:0,total:0}},
+      {status:true,data:[],meta:{page:1,pageCount:0,total:0,skipped:1}},
+      {status:true,data:[],meta:{page:1,pageCount:0,total:0,skipped:0,failedRefundCount:1}},
+      {status:true,data:[],meta:{page:1,pageCount:0,total:null,skipped:0}},
+      {status:true,data:[],meta:{page:"1",pageCount:0,total:0,skipped:0}},
+    ])expect(exactTestRefundHistoryEmpty(payload)).toBe(false);
+  });
+
+  it('rejects a forged in-memory permit before any provider request',async()=>{
+    const forged={permitId:'forged',reference:'TH-UC-1',transactionId:'501',merchantId:'business',buyerId:'buyer-1',netMinor:10000n,feeMinor:100n,grossMinor:10100n,consumedAt:Date.now(),validUntil:Date.now()+60000};
+    await expect(client.verifyCapture(capture(),forged)).rejects.toMatchObject({code:'SIT_EXACT_TEST_REFUND_PERMIT_INVALID'});
+    await expect(client.submit(capture(),{amount:new Prisma.Decimal('100.00'),currency:'NGN'},'forged',forged)).rejects.toMatchObject({code:'SIT_EXACT_TEST_REFUND_PERMIT_INVALID'});
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('verifies the original capture in the charged currency', async () => {
