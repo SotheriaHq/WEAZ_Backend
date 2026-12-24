@@ -121,6 +121,14 @@ describe('resolveOrderSchedule', () => {
     ).toBe('DELIVERED');
   });
 
+  it('does not invent a production or delivery estimate while paid orders await activation', () => {
+    const schedule = resolveOrderSchedule(baseOrder({
+      status: CustomOrderStatus.QUEUED, acceptedAt: null, promisedProductionAt: null, promisedDeliveryAt: null,
+    }));
+    expect(schedule).toMatchObject({state:'NOT_STARTED',expectedProductionAt:null,expectedDeliveryAt:null,
+      daysRemaining:null,daysOverdue:0,estimated:false,productionEstimated:false,deliveryEstimated:false});
+  });
+
   it('survives an order carrying neither a promise nor lead times', () => {
     const schedule = resolveOrderSchedule(
       baseOrder({

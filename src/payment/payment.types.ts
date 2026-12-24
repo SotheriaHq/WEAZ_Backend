@@ -1,3 +1,4 @@
+import type { QueueDisclosureResponse } from './custom-queue-disclosure';
 import type { PaymentBreakdown } from './payment-breakdown';
 import { PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
@@ -181,6 +182,19 @@ export class StandardDeliverySelectionDto extends StandardDeliveryAddressDto {
   sellers: StandardDeliverySellerSelectionDto[];
 }
 
+class CustomQueueDisclosureAcceptanceDto {
+  @IsUUID()
+  quoteId: string;
+  @IsString()
+  @MaxLength(64)
+  version: string;
+  @IsString()
+  @MaxLength(64)
+  digest: string;
+  @Equals(true)
+  accepted: true;
+}
+
 class StandardDeliveryAcceptanceDto {
   @IsUUID()
   quoteId: string;
@@ -190,6 +204,12 @@ class StandardDeliveryAcceptanceDto {
 }
 
 export class InitializeUnifiedCheckoutDto {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CustomQueueDisclosureAcceptanceDto)
+  customQueueDisclosureAcceptance?: CustomQueueDisclosureAcceptanceDto;
+
   @IsOptional()
   @IsObject()
   @ValidateNested()
@@ -294,6 +314,7 @@ export interface UnifiedCheckoutQuoteLine {
 }
 
 export interface UnifiedCheckoutQuote {
+  customQueueDisclosure?: QueueDisclosureResponse;
   standardDelivery?: { status: 'UNAVAILABLE'; reason: string } | {
     status: 'AVAILABLE'; quoteId: string; expiresAt: string; currency: string;
     shippingMinor: number; netMinor: number; feeMinor: number; grossMinor: number; feeEstimated: true;

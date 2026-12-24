@@ -1,0 +1,130 @@
+const assert = require('node:assert/strict');
+const { randomUUID, randomBytes } = require('node:crypto');
+const { CustomOrderQueueService } = require('../src/custom-orders/queue/custom-order-queue.service');
+const { PaymentService } = require('../src/payment/payment.service');
+const { PaymentController } = require('../src/payment/payment.controller');
+const { buildQueueDisclosureOffer, issueQueueDisclosure, assertQueueDisclosure, consumeQueueDisclosure } = require('../src/payment/custom-queue-disclosure');
+
+module.exports = async ({ prisma, makeUser, record }) => {
+  const [database] = await prisma.$queryRaw`SELECT current_database() AS name`;
+  assert(/^wiez_adaptive_test_[a-f0-9]{32}$/.test(database.name));
+  const owner = await makeUser();
+  const buyerId = randomUUID(), unrelated = randomUUID();
+  for (const id of [buyerId, unrelated]) await prisma.user.create({data:{id,username:`queue-buyer-${id}`,
+    email:`${id}@example.invalid`,type:'REGULAR',status:'ACTIVE',isEmailVerified:true}});
+  await prisma.subscriptionTier.upsert({where:{key:'THREAD'},update:{},create:{
+    key:'THREAD', name:'Thread', monthlyPriceNgn:10000,maxActive:2,maxInDelivery:2,queueJumpAllowed:false}});
+  await prisma.brand.update({where:{id:owner.brandId},data:{verificationStatus:'APPROVED',activeOrderCapOverride:1}});
+  const basis=await prisma.customFabricRuleBasis.create({data:{label:'Synthetic queue terms',brandId:owner.brandId}});
+  const config=await prisma.customOrderConfiguration.create({data:{brandId:owner.brandId,sourceType:'DESIGN',
+    sourceId:randomUUID(),title:'Synthetic queue terms',fabricRuleBasisId:basis.id,baseProductionCharge:1000,
+    fabricCostPerYard:0,productionLeadDays:5,deliveryMinDays:1,deliveryMaxDays:2,deliveryScope:'NG',
+    revisionPolicy:'Fixture',returnPolicy:'Fixture',defectPolicy:'Fixture',fabricSourcingMode:'BRAND_SOURCED'}});
+  const version=await prisma.customOrderConfigurationVersion.create({data:{configurationId:config.id,version:1,
+    snapshotJson:{},createdById:owner.actor.id}});
+  const intent=await prisma.customOrderCheckoutIntent.create({data:{buyerId,configurationId:config.id,
+    configurationVersionId:version.id,previewHash:randomUUID(),currency:'NGN',
+    requestSnapshotJson:{queueJumpSelected:false,rushSelected:false},
+    buyerPriceSummaryJson:{grandTotal:1000,queueJumpFee:0,subtotal:1000,shippingFee:0,vatAmount:0},
+    expiresAt:new Date(Date.now()+15*60*1000)}});
+  const session=await prisma.customOrderCheckoutSession.create({data:{buyerId,checkoutIntentId:intent.id,resumeToken:randomUUID()}});
+  const queue=new CustomOrderQueueService(prisma,{},{},{});
+  const fx={getBaseCurrency:()=> 'NGN',quoteAndPersist:async ({amount})=>({convertedAmount:amount,
+    snapshot:await prisma.exchangeRateSnapshot.create({data:{provider:'fixture',source:'PARITY',rate:1,
+      baseCurrency:'NGN',quoteCurrency:'NGN',capturedAt:new Date(),createdById:buyerId}})})};
+  const redis={set:async()=> 'OK',eval:async()=>1};
+  const legal={getDocument:()=>({version:'fixture-payment-policy-v1'}),recordAcceptedDocuments:async()=>{}};
+  const target=new PaymentService(prisma,fx,{},{},{},{getRedisClient:async()=>redis},undefined,legal,queue);
+  const controller=new PaymentController(target,fx,{});
+  const env={
+    CUSTOM_QUEUE_DISCLOSURE_REQUIRED:'false',PAYMENTS_MODE:'mock',ALLOW_PAYMENT_SIMULATION:'true',
+    PAYSTACK_DEPLOYMENT:'test',PAYSTACK_MERCHANT_ID:'fixture-queue-disclosure',
+    PAYSTACK_SECRET_KEY:'sk_test_'+randomBytes(24).toString('hex'),PAYSTACK_EXECUTION_SUSPENDED:'false',
+    PAYSTACK_INITIALIZE_ENABLED:'true',FRONTEND_PUBLIC_CHECKOUT_CALLBACK_URL:'https://example.invalid/bag/payment-return',
+    STANDARD_DELIVERY_CHECKOUT_ENABLED:'false',
+  };
+  const cleared=['PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY',
+    'PAYSTACK_HISTORICAL_MERCHANT_ID','PAYSTACK_CUSTOMER_FEE_POLICY'];
+  const prior=Object.fromEntries([...Object.keys(env),...cleared].map(key=>[key,process.env[key]]));
+  const originalFetch=global.fetch;
+  global.fetch=async()=>{throw new Error('External transport forbidden in disposable queue disclosure fixture');};
+  for(const key of cleared) delete process.env[key];
+  Object.assign(process.env,env);
+  let providerCalls=0;
+  target.initializeGateway=async (_method,reference)=>{
+    providerCalls++;
+    return {gateway:'PAYSTACK',providerReference:reference,channel:'BANK_TRANSFER',status:'PENDING',
+      authorizationUrl:'https://example.invalid/mock-checkout',nextAction:{type:'REDIRECT',url:'https://example.invalid/mock-checkout'},
+      expiresAt:new Date(Date.now()+10*60*1000)};
+  };
+  const request=(key)=>({user:{id:buyerId},headers:{'idempotency-key':key},ip:'127.0.0.1'});
+  const dto=(key,acceptance)=>({customerName:'Synthetic Buyer',email:`${buyerId}@example.invalid`,
+    shippingAddress:{firstName:'Synthetic',lastName:'Buyer',street:'Fixture road',city:'Lagos',state:'Lagos',country:'Nigeria',phone:'08030000000'},
+    contactInfo:{phone:'08030000000'},paymentMethod:'PAYSTACK',idempotencyKey:key,
+    paymentData:{channel:'BANK_TRANSFER',consentAccepted:true,billingSameAsShipping:true,phone:'08030000000'},
+    expectedTotalMinor:100000,expectedCurrency:'NGN',...(acceptance?{customQueueDisclosureAcceptance:acceptance}:{})});
+  const quote=()=>controller.quoteUnified({shippingState:'Lagos'},request('quote'));
+  const acceptance=(offer)=>({quoteId:offer.quoteId,version:offer.version,digest:offer.digest,accepted:true});
+  const assertRequote=async(p)=>assert.rejects(p,e=>e.getResponse?.()?.code==='CUSTOM_QUEUE_DISCLOSURE_REQUOTE_REQUIRED');
+  try {
+    const first=await quote();
+    assert.equal(first.customQueueDisclosure.status,'AVAILABLE');
+    assert.equal(first.customQueueDisclosure.required,false);
+    assert.equal(first.payable,true);
+    assert.equal(first.customQueueDisclosure.lines[0].advisory,'CAPACITY_AVAILABLE_NOW');
+    assert.equal(first.customQueueDisclosure.lines[0].lineId,session.id);
+    assert(!('intentDigest' in first.customQueueDisclosure.lines[0]));
+    assert.equal(await target.preflightCustomQueueDisclosure(dto('old-client-compat'),buyerId,
+      (await target.loadUnifiedCustomLineDrafts(buyerId)).lines,'NGN',1000),null);
+    const initialOffer = await target.buildCurrentCustomQueueDisclosure(prisma,buyerId,
+      (await target.loadUnifiedCustomLineDrafts(buyerId)).lines,'NGN',1000,new Date(),new Date(Date.now()+60000));
+    await prisma.brand.update({where:{id:owner.brandId},data:{activeOrderCapOverride:2}});
+    const sameClass = await target.buildCurrentCustomQueueDisclosure(prisma,buyerId,
+      (await target.loadUnifiedCustomLineDrafts(buyerId)).lines,'NGN',1000,new Date(),new Date(Date.now()+60000));
+    assert.equal(initialOffer.digest,sameClass.digest);
+    await prisma.brand.update({where:{id:owner.brandId},data:{activeOrderCapOverride:1}});
+    const actualLine=(await target.loadUnifiedCustomLineDrafts(buyerId)).lines[0].disclosure;
+    const multi=await buildQueueDisclosureOffer(prisma,queue,{
+      buyerId,lines:[actualLine,{...actualLine,lineId:randomUUID(),intentId:randomUUID()}],
+      currency:'NGN',totalMinor:200000,paymentPolicyVersion:'fixture-payment-policy-v1',
+      now:new Date(),expiresAt:new Date(Date.now()+60000)});
+    assert(multi.facts.every(fact=>fact.advisory==='WAIT_EXPECTED'));
+    record('multiple custom lines never each claim the same last slot; harmless capacity movement preserves exact material digest');
+    record('custom checkout advisory is available to new clients but existing clients remain compatible while enforcement is off');
+    process.env.CUSTOM_QUEUE_DISCLOSURE_REQUIRED='true';
+    await assertRequote(controller.initializeUnified(dto('missing-ack'),request('missing-ack')));
+    await assertRequote(controller.initializeUnified(dto('bad-digest',{...acceptance(first.customQueueDisclosure),digest:'f'.repeat(64)}),request('bad-digest')));
+    await prisma.brand.update({where:{id:owner.brandId},data:{activeOrderCapOverride:0}});
+    await assertRequote(controller.initializeUnified(dto('changed-capacity',acceptance(first.customQueueDisclosure)),request('changed-capacity')));
+    assert.equal(providerCalls,0);
+    assert.equal(await prisma.paymentAttempt.count({where:{buyerId}}),0);
+    const fresh=await quote();
+    assert.equal(fresh.customQueueDisclosure.required,true);
+    assert.equal(fresh.customQueueDisclosure.lines[0].advisory,'WAIT_EXPECTED');
+    const accepted=acceptance(fresh.customQueueDisclosure);
+    const offer=await target.buildCurrentCustomQueueDisclosure(prisma,buyerId,(await target.loadUnifiedCustomLineDrafts(buyerId)).lines,
+      'NGN',1000,new Date(),new Date(Date.now()+60000));
+    await assertRequote(assertQueueDisclosure(prisma,{...offer,buyerId:unrelated},accepted,new Date()));
+    record('actual unified initialization rejects missing, tampered, foreign and changed material queue disclosure before any provider attempt');
+    const key='queue-accepted-'+randomUUID();
+    const result=await controller.initializeUnified(dto(key,accepted),request(key));
+    assert(result.checkoutSessionId);
+    assert.equal(providerCalls,1);
+    const audit=await prisma.paymentEvent.findMany({where:{type:'CUSTOM_QUEUE_DISCLOSURE_ACCEPTED',
+      paymentAttempt:{buyerId}}});
+    assert.equal(audit.length,1);
+    assert.equal(audit[0].payload.quoteId,accepted.quoteId);
+    assert.equal(audit[0].payload.lines[0].advisory,'WAIT_EXPECTED');
+    const nonce=await prisma.customQueueDisclosureQuote.findUniqueOrThrow({where:{id:accepted.quoteId}});
+    assert.equal(nonce.checkoutSessionId,result.checkoutSessionId);
+    const replay=await controller.initializeUnified(dto(key,accepted),request(key));
+    assert.equal(replay.checkoutSessionId,result.checkoutSessionId);
+    assert.equal(providerCalls,1);
+    assert.equal(await prisma.paymentAttempt.count({where:{buyerId}}),1);
+    await assertRequote(assertQueueDisclosure(prisma,offer,accepted,new Date()));
+    record('real disposable unified checkout records exactly one accepted quote and provider-mock attempt; exact idempotent replay creates no second charge');
+  } finally {
+    global.fetch=originalFetch;
+    for(const [key,value] of Object.entries(prior)) { if(value===undefined) delete process.env[key]; else process.env[key]=value; }
+  }
+};
