@@ -3,6 +3,8 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
+  ParseUUIDPipe,
   Param,
   Patch,
   Post,
@@ -360,6 +362,16 @@ export class CustomOrderAdminController {
         },
       },
     };
+  }
+
+  @Get('dispute-queue/:id/evidence')
+  @Header('Cache-Control', 'private, no-store')
+  @RequirePermissions(ADMIN_PERMISSIONS.DISPUTES_READ)
+  async getClaimedDisputeEvidence(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: Request & { user: { id: string } },
+  ) {
+    return this.service.getClaimedDisputeEvidence(id, req.user.id);
   }
 
   @Post('dispute-queue/:id/claim')

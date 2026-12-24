@@ -82,7 +82,7 @@ import {
   resolveOrderSchedule,
   serializeOrderSchedule,
 } from './custom-order-schedule.policy';
-import { resolveClaimDueAt } from './custom-order-dispute-resolution.policy';
+import { ACTIVE_DISPUTE_STATUSES, resolveClaimDueAt } from './custom-order-dispute-resolution.policy';
 import {
   AcceptCustomOrderDto,
   BrandRespondToCustomOrderExtensionCounterDto,
@@ -2232,50 +2232,57 @@ export class CustomOrdersService {
       return this.openDelayDispute(userId, order, dto, now);
     }
 
-    const normalizedEvidence = this.validateAndNormalizeIssueEvidence(
-      dto.evidenceJson,
-    );
-    const disputeIntakeQuestions = this.buildDisputeIntakeQuestions(
-      dto.issueType,
-    );
+    const suppliedIds = dto.evidenceJson?.photoFileIds;
+    const ownedPhotoIds = Array.isArray(suppliedIds) && suppliedIds.length > 0 &&
+      suppliedIds.length <= 3 && suppliedIds.every(id => typeof id === 'string' && isUuid(id))
+      ? [...new Set((suppliedIds as string[]).map(id => id.toLowerCase()))].sort() : null;
+    if (!ownedPhotoIds)
+      throw new BadRequestException('Dispute evidence must include at least one photo uploaded by you (maximum three).');
+    const disputeIntakeQuestions = this.buildDisputeIntakeQuestions(dto.issueType);
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const current = await this.lockBuyerOrderForIssue(
-        tx,
-        userId,
-        customOrderId,
-      );
+      const current = await this.lockBuyerOrderForIssue(tx, userId, customOrderId);
       if (!disputeEligibleStates.has(current.status))
         throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
       const now = new Date();
-
+      if (current.paymentStatus !== PaymentStatus.PAID ||
+          (current.status === CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION &&
+            (!current.buyerAcceptanceWindowEndsAt || current.buyerAcceptanceWindowEndsAt < now))) {
+        throw new BadRequestException('CUSTOM_ORDER_DISPUTE_WINDOW_CLOSED');
+      }
+      const replayed = current.issues.some(issue => {
+        const saved = issue.evidenceJson as { photoFileIds?: string[]; disputeId?: string } | null;
+        return issue.openedById === userId && issue.issueType === dto.issueType &&
+          issue.description === dto.description.trim() && Boolean(saved?.disputeId) &&
+          JSON.stringify(saved?.photoFileIds) === JSON.stringify(ownedPhotoIds);
+      });
+      if (replayed) return { order: current, replayed: true };
+      const files = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT "_id" AS id FROM "FileUpload"
+        WHERE "userId" = ${userId}::uuid AND "fileType" = 'MESSAGE_IMAGE'
+          AND "mimeType" IN ('image/jpeg', 'image/png', 'image/webp')
+          AND "processingStatus" = 'READY' AND "originalDeletedAt" IS NULL
+          AND "_id" IN (${Prisma.join(ownedPhotoIds.map(id => Prisma.sql`${id}::uuid`))})
+        ORDER BY "_id" FOR UPDATE
+      `);
+      if (files.length !== ownedPhotoIds.length)
+        throw new BadRequestException('An attached photo is unavailable. Choose your own completed upload.');
+      const openDispute = await tx.customOrderDispute.findFirst({
+        where: { customOrderId, status: { in: [...ACTIVE_DISPUTE_STATUSES] } },
+      });
+      const linked = openDispute ?? await tx.customOrderDispute.create({
+        data: {
+          customOrderId, openedById: userId, reasonType: dto.issueType,
+          buyerStatement: dto.description.trim(), claimDueAt: resolveClaimDueAt(now),
+        },
+      });
       await tx.customOrderIssue.create({
         data: {
-          customOrderId,
-          issueType: dto.issueType,
-          description: dto.description.trim(),
-          evidenceJson: normalizedEvidence as Prisma.InputJsonValue,
+          customOrderId, issueType: dto.issueType, description: dto.description.trim(),
+          evidenceJson: { photoFileIds: ownedPhotoIds, disputeId: linked.id } as Prisma.InputJsonValue,
           openedById: userId,
         },
       });
-
-      const openDispute = await tx.customOrderDispute.findFirst({
-        where: {
-          customOrderId,
-          status: { in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'] },
-        },
-      });
-      if (!openDispute) {
-        await tx.customOrderDispute.create({
-          data: {
-            customOrderId,
-            openedById: userId,
-            reasonType: dto.issueType,
-            buyerStatement: dto.description.trim(),
-            claimDueAt: resolveClaimDueAt(new Date()),
-          },
-        });
-      }
 
       const next = await tx.customOrder.update({
         where: { id: customOrderId },
@@ -2301,10 +2308,8 @@ export class CustomOrdersService {
                   intakeQuestions: disputeIntakeQuestions,
                   intakeEvidenceProvided: {
                     hasText: true,
-                    photoCount: (normalizedEvidence.photos as unknown[]).length,
-                    optionalFileCount: (
-                      (normalizedEvidence.files as unknown[]) ?? []
-                    ).length,
+                    photoCount: ownedPhotoIds.length,
+                    optionalFileCount: 0,
                   },
                 },
               },
@@ -2331,8 +2336,10 @@ export class CustomOrdersService {
         },
       });
 
-      return next;
+      return { order: next, replayed: false };
     });
+
+    if (updated.replayed) return { statusCode: 200, message: 'Custom order issue already reported', data: this.mapDetail(updated.order) };
 
     await this.queueBrandNotification(
       order.brandId,
@@ -2355,7 +2362,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Custom order issue reported',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated.order),
     };
   }
 
@@ -5300,38 +5307,6 @@ export class CustomOrdersService {
     return `chart-pack-v2-${new Date().getUTCFullYear()}Q1`;
   }
 
-  private validateAndNormalizeIssueEvidence(
-    evidenceJson: Record<string, unknown> | undefined,
-  ): Record<string, unknown> {
-    const normalized =
-      evidenceJson &&
-      typeof evidenceJson === 'object' &&
-      !Array.isArray(evidenceJson)
-        ? { ...evidenceJson }
-        : {};
-
-    const photos = Array.isArray(normalized.photos)
-      ? normalized.photos.filter(
-          (entry) => typeof entry === 'string' && entry.trim().length > 0,
-        )
-      : [];
-    if (photos.length === 0) {
-      throw new BadRequestException(
-        'Dispute evidence must include at least one photo',
-      );
-    }
-
-    const files = Array.isArray(normalized.files)
-      ? normalized.files.filter((entry) => entry && typeof entry === 'object')
-      : [];
-
-    return {
-      ...normalized,
-      photos,
-      files,
-    };
-  }
-
   private buildDisputeIntakeQuestions(issueType: CustomOrderIssueType): Array<{
     key: string;
     question: string;
@@ -6478,7 +6453,12 @@ export class CustomOrdersService {
       retentionHoldSetAt: order.retentionHoldSetAt,
       progressEvents: order.progressEvents,
       extensionRequests: order.extensionRequests,
-      issues: order.issues,
+      issues: order.issues.map(issue => {
+        const record = issue.evidenceJson as { photoFileIds?: unknown } | null;
+        return Array.isArray(record?.photoFileIds)
+          ? { ...issue, evidenceJson: { photoCount: record.photoFileIds.length } }
+          : issue;
+      }),
       disputes: order.disputes,
       timelineEvents: order.timelineEvents,
       brandAdminNoticeAt: order.brandAdminNoticeAt ?? null,
