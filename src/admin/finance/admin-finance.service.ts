@@ -2371,7 +2371,15 @@ export class AdminFinanceService {
         releaseMode: snapshot?.releaseMode ?? null,
         upfrontReleasePercent: Number(snapshot?.upfrontReleasePercent ?? 0),
         upfrontReleasedAmount,
+        upfrontReleasedNetAmount: hold ? (hold.firstReleasedAt ? Number(hold.firstReleaseNetAmount) : 0) : null,
         finalHeldAmount,
+        finalHeldNetAmount: hold ? (!hold.secondReleasedAt &&
+          (hold.status === EscrowHoldStatus.HELD || hold.status === EscrowHoldStatus.PARTIALLY_RELEASED || hold.status === EscrowHoldStatus.FROZEN)
+          ? Number(hold.secondReleaseNetAmount) : 0) : null,
+        finalReleasedAmount: hold ? (hold.secondReleasedAt ? Number(hold.secondReleaseAmount) : 0) : null,
+        finalReleasedNetAmount: hold ? (hold.secondReleasedAt ? Number(hold.secondReleaseNetAmount) : 0) : null,
+        finalEligibleAt: hold?.secondReleaseEligibleAt ?? null,
+        placementHeldAmount: null,
         snapshotId: snapshot?.id ?? null,
         settlementPolicyId: snapshot?.settlementPolicyId ?? null,
         commissionRuleId: snapshot?.commissionRuleId ?? null,
@@ -2403,6 +2411,15 @@ export class AdminFinanceService {
           allocation.allocationType ===
           CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
       ) ?? null;
+    const placementAllocation = allocations.find(allocation =>
+      allocation.allocationType === CustomOrderLedgerAllocationType.PLACEMENT_CAPTURE) ?? null;
+    const tranches = [acceptanceAllocation, finalAllocation].filter(
+      (allocation): allocation is NonNullable<typeof allocation> => allocation !== null,
+    );
+    const fallbackAllocations = tranches.length ? tranches : placementAllocation ? [placementAllocation] : [];
+    const released = (allocation: typeof finalAllocation) => allocation &&
+      (allocation.status === CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE ||
+       allocation.status === CustomOrderLedgerAllocationStatus.PAID_OUT);
 
       return {
         orderType: SettlementOrderType.CUSTOM_ORDER,
@@ -2412,14 +2429,14 @@ export class AdminFinanceService {
         settlementAvailable: Boolean(customSnapshot || allocations.length),
         grossAmount: Number(
           customSnapshot?.grossAmount ??
-            allocations.reduce(
+            fallbackAllocations.reduce(
               (sum, allocation) => sum + Number(allocation.amount ?? 0),
               0,
             ),
         ),
         commissionAmount: Number(
           customSnapshot?.commissionAmount ??
-            allocations.reduce(
+            fallbackAllocations.reduce(
               (sum, allocation) =>
                 sum + Number(allocation.commissionAmount ?? 0),
               0,
@@ -2427,7 +2444,7 @@ export class AdminFinanceService {
         ),
         brandNetAmount: Number(
           customSnapshot?.brandNetAmount ??
-            allocations.reduce(
+            fallbackAllocations.reduce(
               (sum, allocation) => sum + Number(allocation.netBrandAmount ?? 0),
               0,
             ),
@@ -2444,14 +2461,32 @@ export class AdminFinanceService {
               CustomOrderLedgerAllocationStatus.PAID_OUT)
             ? Number(acceptanceAllocation.amount ?? 0)
             : 0,
+        upfrontReleasedNetAmount: acceptanceAllocation
+          ? (released(acceptanceAllocation) ? Number(acceptanceAllocation.netBrandAmount ?? 0) : 0)
+          : null,
         finalHeldAmount:
           finalAllocation?.status === CustomOrderLedgerAllocationStatus.HELD
             ? Number(finalAllocation.amount ?? 0)
             : 0,
+        finalHeldNetAmount: finalAllocation
+          ? (finalAllocation.status === CustomOrderLedgerAllocationStatus.HELD ? Number(finalAllocation.netBrandAmount ?? 0) : 0)
+          : null,
+        finalReleasedAmount: finalAllocation
+          ? (released(finalAllocation) ? Number(finalAllocation.amount ?? 0) : 0)
+          : null,
+        finalReleasedNetAmount: finalAllocation
+          ? (released(finalAllocation) ? Number(finalAllocation.netBrandAmount ?? 0) : 0)
+          : null,
+        finalEligibleAt: finalAllocation?.eligibleAt ?? null,
+        placementHeldAmount: placementAllocation
+          ? (placementAllocation.status === CustomOrderLedgerAllocationStatus.HELD ? Number(placementAllocation.amount ?? 0) : 0)
+          : null,
         snapshotId: customSnapshot?.id ?? null,
         settlementPolicyId: customSnapshot?.settlementPolicyId ?? null,
         commissionRuleId: customSnapshot?.commissionRuleId ?? null,
-        releaseStatus: finalAllocation?.status ?? 'NO_ALLOCATION',
+        releaseStatus: finalAllocation?.status ??
+          (placementAllocation?.status === CustomOrderLedgerAllocationStatus.HELD ? 'PLACEMENT_HELD' :
+            placementAllocation ? placementAllocation.status : 'NO_ALLOCATION'),
       };
     });
     return [...standardDetails, ...customDetails];
