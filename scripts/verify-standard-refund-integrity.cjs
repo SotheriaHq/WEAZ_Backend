@@ -900,6 +900,51 @@ async function main() {
     const payoutProof = await require('./payout-transfer-concurrency-scenarios.cjs')({prisma, ledger, balance, paid, adminId});
     evidence.cases.push(...payoutProof.cases);
     evidence.payoutProof = payoutProof.payoutProof;
+    if (!payoutOnly) {
+    const overA = await paid({ brandId: brand1, amount: 100 });
+    const overARefund = (await request(overA.order.id)).id;
+    simulator.state.modes.set(overA.reference, 'reject400');
+    await only([overARefund]);
+    await refunds.processPending();
+    assert.equal((await refundRow(overARefund)).status, 'FAILED');
+    const originalPosts = posts(overA.reference);
+    const overB = await paid({ brandId: brand2, amount: 60 });
+    await prisma.order.update({where:{id:overB.order.id},data:{paymentReference:overA.reference}});
+    await assert.rejects(() => request(overB.order.id), /ORDER_REFUND_EXCEEDS_CAPTURE/);
+    assert.equal(await prisma.standardOrderRefund.count({where:{orderId:overB.order.id}}), 0);
+
+    await prisma.order.update({where:{id:overB.order.id},data:{paymentReference:overB.reference}});
+    const overBRefund = (await request(overB.order.id)).id;
+    await prisma.$transaction(async tx => {
+      await tx.order.update({where:{id:overB.order.id},data:{paymentReference:overA.reference}});
+      await tx.standardOrderRefund.update({where:{id:overBRefund},data:{paymentAttemptId:overA.capture.id}});
+    });
+    const oldAlertKey = `standard-refund:${overARefund}:attention`;
+    await prisma.operationalAlert.create({data:{
+      category:'STANDARD_ORDER_REFUND',severity:'ERROR',event:'STANDARD_REFUND_NEEDS_ATTENTION',
+      entityType:'StandardOrderRefund',entityId:overARefund,dedupeKey:oldAlertKey,message:'Synthetic previous review',
+      status:'RESOLVED',resolvedAt:new Date(),resolvedBy:adminId,
+    }});
+    simulator.state.modes.set(overA.reference, 'accept');
+    await only([overARefund,overBRefund]);
+    await refunds.processPending();
+    for (const id of [overARefund,overBRefund]) {
+      const parked = await refundRow(id);
+      assert.equal(parked.status, 'NEEDS_ATTENTION');
+      assert.equal(parked.lastError, 'REFUND_SHARED_CAPTURE_REQUIRES_RECONCILIATION');
+      assert.equal(parked.providerRefundId, null);
+      assert.equal(await settledJournals(id), 0);
+    }
+    assert.equal(posts(overA.reference), originalPosts);
+    assert.equal(posts(overB.reference), 0);
+    const reopened = await prisma.operationalAlert.findUniqueOrThrow({where:{dedupeKey:oldAlertKey}});
+    assert.equal(reopened.status, 'OPEN');
+    assert.equal(reopened.resolvedAt, null);
+    assert.equal(reopened.resolvedBy, null);
+    assert.equal(reopened.occurrenceCount, 2);
+    evidence.cases.push('FAILED refund remains reserved; a conflicting new order cannot reserve it; historical over-reservations park both claims before any further simulated provider submission and reopen an older resolved alert');
+
+    }
     evidence.paystackSimulator = {
       refundSubmissions: [...simulator.state.posts.values()].reduce((sum, count) => sum + count, 0),
       providerRefunds: simulator.state.refunds.size,
