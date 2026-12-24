@@ -10,11 +10,9 @@ type OriginalCapture = {
 
 const reject = () => new ConflictException('Recorded late payment evidence requires Finance review; do not pay again.');
 
-export async function adoptRecordedLateCaptureLiability<T extends { orderId: string }>(
+export async function validateRecordedLateCaptureLiability(
   tx: Prisma.TransactionClient,
-  ledger: Pick<LedgerService, 'postLateCaptureReconciliationReversal'>,
   proof: OriginalCapture,
-  placeOrder: () => Promise<T>,
 ) {
   if (proof.currency !== 'NGN' || !Number.isSafeInteger(proof.netMinor) || proof.netMinor <= 0 ||
       !Number.isSafeInteger(proof.grossMinor) || !Number.isSafeInteger(proof.feeMinor) ||
@@ -65,6 +63,16 @@ export async function adoptRecordedLateCaptureLiability<T extends { orderId: str
         entry.direction === direction && toExactMinorUnits(entry.amount,proof.currency) === BigInt(proof.grossMinor)));
   if (!ledgerMatches || priorReversal || standardRefunds || customRefunds || captureRefunds) throw reject();
 
+  return { attempt, liability, capture };
+}
+
+export async function adoptRecordedLateCaptureLiability<T extends { orderId: string }>(
+  tx: Prisma.TransactionClient,
+  ledger: Pick<LedgerService, 'postLateCaptureReconciliationReversal'>,
+  proof: OriginalCapture,
+  placeOrder: () => Promise<T>,
+) {
+  const { attempt, liability, capture } = await validateRecordedLateCaptureLiability(tx, proof);
   const reversal = await ledger.postLateCaptureReconciliationReversal(tx, {
     recoveryId: liability.id, paymentAttemptId: attempt.id, paymentReference: proof.reference,
     totalAmount: liability.captureAmount, currency: proof.currency,

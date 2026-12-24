@@ -1,6 +1,6 @@
 import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
-import { adoptRecordedLateCaptureLiability } from './late-capture-liability-adoption';
-import { classifyStandardRecovery, preserveAcceptedStandardRecovery } from './standard-capture-recovery-v2';
+import { adoptRecordedLateCaptureLiability, validateRecordedLateCaptureLiability } from './late-capture-liability-adoption';
+import { classifyStandardRecovery, preserveAcceptedStandardRecovery, type StandardRecoveryTermsV2 } from './standard-capture-recovery-v2';
 import { standardDeliverySettingsContract } from 'src/store/standard-delivery-settings';
 import { configuredStandardDeliveryDestinations, resolveOwnedDeliveryDestination } from './owned-delivery-destination';
 import { bindSellerRatedStandardRecovery } from './seller-rated-standard-recovery';
@@ -10907,6 +10907,7 @@ export class PaymentService implements OnModuleInit {
     tx: Prisma.TransactionClient,
     reference: string,
     userId: string,
+    recoveryDecisionId?: string,
   ): Promise<UnifiedCheckoutFinalizeResult | null> {
     const now = new Date();
     const attempt = await lockPaymentAttempt(tx, reference);
@@ -11110,7 +11111,7 @@ export class PaymentService implements OnModuleInit {
         const acceptedAllocation = acceptedDeliveryQuoteId
           ? await readAcceptedStandardDeliveryAllocation(tx, {
               quoteId: acceptedDeliveryQuoteId, checkoutSessionId: checkoutSession.id, buyerId: checkoutSession.buyerId,
-              currency: checkoutSession.currency,
+              recoveryDecisionId, paymentAttemptId: attempt.id, currency: checkoutSession.currency,
               shippingMinor: Number(toExactMinorUnits(checkoutSession.shippingCost, checkoutSession.currency, { allowZero: true })),
               sellerIds: checkoutSession.lines.filter(line => line.lineType === CheckoutSessionLineType.STANDARD_ITEM)
                 .map(line => String(line.brandId ?? '')),
@@ -11526,7 +11527,7 @@ export class PaymentService implements OnModuleInit {
           },
         });
 
-    if (acceptedDeliveryQuoteId) await retireCompletedStandardDeliveryQuote(tx, checkoutSession.id);
+    if (acceptedDeliveryQuoteId) await retireCompletedStandardDeliveryQuote(tx, checkoutSession.id, recoveryDecisionId);
     const feeProof = this.readVerifiedCustomerFee(attempt);
     if (feeProof) await this.standardOrderFinanceSyncService.issueVerifiedUnifiedBuyerReceipt(tx, {paymentAttemptId:attempt.id, orderIds:finalOrderIds, customOrderIds:finalCustomOrderIds, currency:attempt.currency, settlementCurrency:attempt.settlementCurrency ?? attempt.currency, settlementAmount:Number(attempt.settlementAmount ?? attempt.amount), issuedToName:checkoutSession.customerName ?? null, proof:feeProof});
     return {
@@ -13157,10 +13158,72 @@ export class PaymentService implements OnModuleInit {
     return ledgerTx?.id ?? null;
   }
 
+  private async verifyHeldStandardDeliveryForDecision(reference: string, buyerId: string) {
+    const attempt = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
+    if (!attempt || attempt.buyerId !== buyerId || !/^TH-UC-[A-Za-z0-9-]{1,110}$/.test(reference) ||
+        attempt.provider !== 'PAYSTACK' || attempt.paystackEnvironment !== 'test' ||
+        process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() !== 'sit' || !sandboxActorAllowed(buyerId) ||
+        this.asObject(attempt.requestSnapshot).customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+        !(await this.standardRecoveryAllowed(attempt))) throw new NotFoundException('Payment recovery unavailable');
+    return attempt;
+  }
+
+  private async freshStandardDecisionProof(attempt: NonNullable<PaymentAttemptRecord>) {
+    if (attempt.status !== 'EXPIRED' || !this.asObject(attempt.responseSnapshot).lateProviderCaptureDetectedAt ||
+        !attempt.holdReleasedAt || !attempt.providerTransactionId) throw deliveryRequote();
+    const verified = await this.verifyPaystackAttempt(attempt);
+    const fee = verified.evidence.customerFeeProof;
+    if (verified.status !== 'PAID' || verified.evidence.outcome !== 'CONFIRMED' || fee?.outcome !== 'PROVEN' ||
+        verified.reference !== attempt.reference || verified.transactionId !== attempt.providerTransactionId ||
+        verified.currency !== 'NGN' || verified.amount === null ||
+        toExactMinorUnits(verified.amount, 'NGN') !== BigInt(fee.grossMinor)) throw deliveryRequote();
+    return verified;
+  }
+
+  async getStandardDeliveryRecoveryProposal(reference: string, buyerId: string) {
+    const attempt = await this.verifyHeldStandardDeliveryForDecision(reference, buyerId);
+    const prior = await this.prisma.standardDeliveryRecoveryDecision.findUnique({ where: { paymentAttemptId: attempt.id } });
+    if (prior) return { status: prior.choice === 'REFUND_REVIEW' ? 'REFUND_REVIEW_REQUESTED' : 'UPDATED_TERMS_ACCEPTED',
+      reference, orderIds: attempt.orderIds };
+    const verified = await this.freshStandardDecisionProof(attempt);
+    const result = await this.tryRecoverRecordedSellerDelivery(attempt, verified, 'buyer-explicit-recovery', { kind: 'PROPOSAL' });
+    if (result?.kind !== 'PROPOSAL') throw deliveryRequote();
+    return result.proposal;
+  }
+
+  async decideStandardDeliveryRecovery(reference: string, buyerId: string, proposalId: string,
+    choice: 'ACCEPT_UPDATED_TERMS' | 'REFUND_REVIEW') {
+    const attempt = await this.verifyHeldStandardDeliveryForDecision(reference, buyerId);
+    const prior = await this.prisma.standardDeliveryRecoveryDecision.findUnique({ where: { paymentAttemptId: attempt.id } });
+    if (prior) {
+      if (prior.buyerId !== buyerId || prior.proposalDigest !== proposalId || prior.choice !== choice) throw deliveryRequote();
+      return { status: choice === 'REFUND_REVIEW' ? 'REFUND_REVIEW_REQUESTED' : 'PAID', reference, orderIds: attempt.orderIds };
+    }
+    const verified = await this.freshStandardDecisionProof(attempt);
+    const result = await this.tryRecoverRecordedSellerDelivery(attempt, verified, 'buyer-explicit-recovery', { kind: choice, proposalId });
+    if (result?.kind === 'PLACED') return { status: 'PAID', reference, orderIds: [result.orderId] };
+    if (result?.kind === 'REFUND_REVIEW') return { status: 'REFUND_REVIEW_REQUESTED', reference, orderIds: [] };
+    throw deliveryRequote();
+  }
+
+  private displayRecoveryTerms(terms: StandardRecoveryTermsV2 | null) {
+    if (!terms) return null;
+    return { currency: terms.currency, subtotalMinor: terms.subtotalMinor, shippingMinor: terms.shippingMinor,
+      netMinor: terms.netMinor, feeMinor: terms.feeMinor, grossMinor: terms.grossMinor,
+      items: terms.lines.map(line => ({ name: line.itemName, size: line.size, color: line.color,
+        quantity: line.quantity, unitMinor: line.unitMinor })), delivery: terms.delivery.map(window => ({
+          methodId: window.methodId, earliestDate: window.earliestDate,
+          latestDate: window.latestDate, rateMinor: window.rateMinor,
+        })), sellerTerms: terms.sellerTerms.map(terms => ({
+          returnsPolicyVersion: terms.returnsPolicyVersion, cancellationPolicyVersion: terms.cancellationPolicyVersion,
+        })), checkoutTermsVersion: terms.checkoutTermsVersion };
+  }
+
   private async tryRecoverRecordedSellerDelivery(
     attempt: NonNullable<PaymentAttemptRecord>,
     verified: Awaited<ReturnType<PaymentService['verifyPaystackAttempt']>>,
     resolutionSource: 'terminal-capture' | 'buyer-explicit-recovery' = 'terminal-capture',
+    action?: { kind: 'PROPOSAL' } | { kind: 'ACCEPT_UPDATED_TERMS' | 'REFUND_REVIEW'; proposalId: string },
   ) {
     const fee = verified.evidence.customerFeeProof;
     if (!(await this.standardRecoveryAllowed(attempt)) ||
@@ -13225,25 +13288,70 @@ export class PaymentService implements OnModuleInit {
         if(error instanceof BadRequestException) return [];
         throw error;
       });
-      if (fresh.length!==1 || fresh[0].productId!==line.productId || fresh[0].brandId!==line.brandId ||
-          fresh[0].quantity!==reservation[0].quantity || fresh[0].variantId!==reservation[0].productVariantId ||
-          fresh[0].selectedSize!==reservation[0].reservedSize || fresh[0].selectedColor!==reservation[0].reservedColor) return null;
+      const matchesStock = fresh.length===1 && fresh[0].productId===line.productId && fresh[0].brandId===line.brandId &&
+          fresh[0].quantity===reservation[0].quantity && fresh[0].variantId===reservation[0].productVariantId &&
+          fresh[0].selectedSize===reservation[0].reservedSize && fresh[0].selectedColor===reservation[0].reservedColor;
       const now = new Date();
-      const current = await this.buildSellerDeliveryOffer(tx,buyerId,selection,fresh,quoteId,now);
-      if(!current || !this.checkoutDestinationMatches(current.address,this.asObject(session.shippingAddressJson))) return null;
+      const offer = matchesStock ? await this.buildSellerDeliveryOffer(tx,buyerId,selection,fresh,quoteId,now) : null;
+      const current = offer && this.checkoutDestinationMatches(offer.address,this.asObject(session.shippingAddressJson)) ? offer : null;
+      if (!current && !action) return null;
       const proof = { buyerId, attemptId:locked.id, providerNamespace:`PAYSTACK:test:${attempt.paystackMerchantId}`,
         transactionId:verified.transactionId!, currency:'NGN',netMinor:fee.orderNetMinor,feeMinor:fee.feeMinor,grossMinor:fee.grossMinor };
-      const classification = classifyStandardRecovery(accepted,proof,current.offer.terms,{
+      const classification = classifyStandardRecovery(accepted,proof,current?.offer.terms ?? null,{
         sellerEligible:brand?.isStoreOpen===true&&brand.verificationStatus==='APPROVED'&&!ownerRestrictsDelegates(brand.owner),
-        shopperEligible:shopper?.status==='ACTIVE',exactStockAvailable:isSellableAfterLock(inventory.get(line.productId)),
-      },current.windows[0].checkoutDate);
-      if(classification.kind!=='MATCH') return null;
-      if(!ledger.postBuyerFundedPaymentProviderFee ||
-          !this.standardOrderFinanceSyncService?.ensureHoldsForReferenceInTransaction) return null;
-      return adoptRecordedLateCaptureLiability(tx,ledger,{
-        attemptId:locked.id,buyerId,reference:attempt.reference,merchant:attempt.paystackMerchantId!,
-        transactionId:verified.transactionId!,currency:'NGN',netMinor:fee.orderNetMinor,feeMinor:fee.feeMinor,grossMinor:fee.grossMinor,
-      },async()=>{
+        shopperEligible:shopper?.status==='ACTIVE',exactStockAvailable:matchesStock&&isSellableAfterLock(inventory.get(line.productId)),
+      },current?.windows[0].checkoutDate ?? now.toISOString().slice(0,10));
+      const captureProof = { attemptId:locked.id,buyerId,reference:attempt.reference,merchant:attempt.paystackMerchantId!,
+        transactionId:verified.transactionId!,currency:'NGN',netMinor:fee.orderNetMinor,feeMinor:fee.feeMinor,grossMinor:fee.grossMinor };
+      let recoveryDecisionId: string | undefined;
+      if (action) {
+        if (classification.kind === 'MATCH') return null;
+        await validateRecordedLateCaptureLiability(tx, captureProof);
+        const expiresAt = new Date((Math.floor(now.getTime() / 300000) + 1) * 300000);
+        const proposalId = createHash('sha256').update(this.stableJsonSerialize({
+          buyerId, reference: attempt.reference, attemptId: locked.id, sessionId: session.id, quoteId,
+          transactionId: verified.transactionId, accepted, originalWindows: row.windows,
+          current: current?.offer.terms ?? null, windows: current?.windows ?? null, fee,
+          classification, expiresAt: expiresAt.toISOString(),
+        })).digest('hex');
+        const canAcceptUpdatedTerms = Boolean(current && classification.kind === 'CONFIRM' &&
+          classification.changes.every(change => change === 'DELIVERY'));
+        const proposal = { status: 'DECISION_REQUIRED' as const, reference: attempt.reference, proposalId,
+          expiresAt: expiresAt.toISOString(), canAcceptUpdatedTerms, canRequestRefundReview: true,
+          original: this.displayRecoveryTerms(accepted.terms), current: this.displayRecoveryTerms(current?.offer.terms ?? null),
+          changes: classification.kind === 'CONFIRM' ? classification.changes : [],
+          reason: classification.kind === 'REVIEW' ? classification.reason : null };
+        if (action.kind === 'PROPOSAL') return { kind: 'PROPOSAL' as const, proposal };
+        if (action.proposalId !== proposalId || (action.kind === 'ACCEPT_UPDATED_TERMS' && (!canAcceptUpdatedTerms ||
+            !ledger.postBuyerFundedPaymentProviderFee || !this.standardOrderFinanceSyncService?.ensureHoldsForReferenceInTransaction))) throw deliveryRequote();
+        const decision = await tx.standardDeliveryRecoveryDecision.create({ data: {
+          id: uuidv4(), paymentAttemptId: locked.id, checkoutSessionId: session.id, buyerId, reference: attempt.reference,
+          providerTransactionId: verified.transactionId!, originalQuoteId: quoteId, proposalDigest: proposalId,
+          choice: action.kind, acceptedAt: now, expiresAt, originalOffer: accepted as unknown as Prisma.InputJsonValue,
+          originalWindows: row.windows as Prisma.InputJsonValue,
+          currentOffer: current ? current.offer as unknown as Prisma.InputJsonValue : Prisma.JsonNull,
+          currentWindows: current ? current.windows as unknown as Prisma.InputJsonValue : Prisma.JsonNull,
+          currency: 'NGN', netMinor: BigInt(fee.orderNetMinor), feeMinor: BigInt(fee.feeMinor), grossMinor: BigInt(fee.grossMinor),
+        } });
+        if (action.kind === 'REFUND_REVIEW') {
+          await tx.paymentAttempt.update({ where: { id: locked.id }, data: { responseSnapshot: {
+            ...snapshot, releasedBuyerDecision: 'REFUND_REVIEW_REQUESTED', recoveryAction: 'REFUND_REVIEW',
+            recoveryMessage: 'You requested a refund review of your original payment. No refund has been sent.',
+            buyerPaymentReviewNoticeActive: true,
+          } as Prisma.InputJsonValue } });
+          await tx.paymentEvent.create({ data: { paymentAttemptId: locked.id, type: 'STANDARD_DELIVERY_REFUND_REVIEW_REQUESTED',
+            source: 'buyer-explicit-recovery', correlationId: locked.correlationId, processedAt: now,
+            payload: { buyerId, reference: locked.reference, decisionId: decision.id, proposalId } } });
+          return { kind: 'REFUND_REVIEW' as const };
+        }
+        recoveryDecisionId = decision.id;
+      } else if (classification.kind !== 'MATCH') return null;
+      if(!current || !ledger.postBuyerFundedPaymentProviderFee ||
+          !this.standardOrderFinanceSyncService?.ensureHoldsForReferenceInTransaction) {
+        if (recoveryDecisionId) throw deliveryRequote();
+        return null;
+      }
+      return adoptRecordedLateCaptureLiability(tx,ledger,captureProof,async()=>{
         await this.reserveUnifiedStandardLineInventory(tx,session.id,line.id,fresh[0],new Date(now.getTime()+60000),inventory);
         const restored=await tx.checkoutSessionLine.updateMany({where:{id:line.id,checkoutSessionId:session.id,status:'CANCELLED'},data:{status:'RESERVED'}});
         if(restored.count!==1) throw deliveryRequote();
@@ -13256,7 +13364,7 @@ export class PaymentService implements OnModuleInit {
             providerVerificationTransactionId:verified.transactionId,requiresRefundOrManualReconciliation:false,
             lateCaptureRecoveryState:'RECONCILED_PAID',buyerPaymentReviewNoticeActive:false} as Prisma.InputJsonValue,
         }});
-        const finalized=await this.finalizeUnifiedCheckoutInTx(tx,attempt.reference,buyerId);
+        const finalized=await this.finalizeUnifiedCheckoutInTx(tx,attempt.reference,buyerId,recoveryDecisionId);
         if(!finalized||finalized.orderIds.length!==1||finalized.customOrderIds.length)throw deliveryRequote();
         const committedReservations=await tx.inventoryReservation.count({where:{checkoutSessionLineId:line.id,status:'COMMITTED',quantity:line.quantity}});
         if(committedReservations!==1)throw deliveryRequote();
@@ -13268,11 +13376,12 @@ export class PaymentService implements OnModuleInit {
           payload: { buyerId, reference: locked.reference, orderId: finalized.orderIds[0],
             providerTransactionId: verified.transactionId, quoteId },
         } });
-        return {orderId:finalized.orderIds[0],finalized};
+        return {kind:'PLACED' as const,orderId:finalized.orderIds[0],finalized};
       });
     },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
-    if(result) await this.postUnifiedCheckoutFinalizationSideEffects(attempt.reference,buyerId,result.finalized)
+    if(result?.kind === 'PLACED') await this.postUnifiedCheckoutFinalizationSideEffects(attempt.reference,buyerId,result.finalized)
       .catch(error=>this.logger.error(`Recovered seller delivery side effects pending: ${this.extractErrorMessage(error)}`));
+    return result;
   }
 
   private async recordLatePaymentOnTerminalAttempt(

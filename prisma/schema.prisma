@@ -7542,3 +7542,27 @@ model StandardDeliveryPilotPermit {
   @@index([shopperId, expiresAt])
   @@index([sellerId, expiresAt])
 }
+
+model StandardDeliveryRecoveryDecision {
+  id                    String   @id @db.Uuid
+  paymentAttemptId      String   @unique @db.Uuid
+  checkoutSessionId     String   @unique @db.Uuid
+  buyerId               String   @db.Uuid
+  reference             String   @unique
+  providerTransactionId String
+  originalQuoteId       String   @db.Uuid
+  proposalDigest        String
+  choice                String
+  acceptedAt            DateTime
+  expiresAt             DateTime
+  originalOffer         Json
+  originalWindows       Json
+  currentOffer          Json
+  currentWindows        Json
+  currency              String
+  netMinor              BigInt
+  feeMinor              BigInt
+  grossMinor            BigInt
+
+  @@index([buyerId, acceptedAt])
+}
