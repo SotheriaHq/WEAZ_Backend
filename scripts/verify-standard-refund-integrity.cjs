@@ -288,8 +288,17 @@ async function main() {
     const settledJournals = (refundId) =>
       prisma.ledgerTransaction.count({ where: { referenceType: 'StandardOrderRefund', referenceId: refundId, type: 'REFUND_ISSUED' } });
 
+    const lifecycleOnly = process.argv.includes('--lifecycle-only');
+    if (lifecycleOnly) {
+      const proof = await require('./standard-order-lifecycle-scenarios.cjs')({
+        prisma, escrow, sync, refunds, simulator, paid, only, refundRow, posts,
+        settledJournals, buyer, ownerId: owner1, brandId: brand1, adminId,
+      });
+      evidence.cases.push(...proof);
+    }
+
     const payoutOnly = process.argv.includes('--payout-only');
-    if (!payoutOnly) {
+    if (!payoutOnly && !lifecycleOnly) {
     const a1 = await paid({ brandId: brand1 });
     assert.equal(a1.hold.status, 'PARTIALLY_RELEASED');
     assert.equal(a1.hold.firstReleaseNetAmount.toFixed(2), '27.00');
@@ -832,9 +841,11 @@ async function main() {
     const customLeaseProof = await require('./custom-refund-lease-concurrency-scenarios.cjs')({prisma,ledger,balance,provider,simulator,buyer,ownerId:owner1,brandId:brand1,paid,refunds,request,onlyStandard:only});
     evidence.cases.push(...customLeaseProof.cases);
     }
-    const payoutProof = await require('./payout-transfer-concurrency-scenarios.cjs')({prisma, ledger, balance, paid, adminId});
-    evidence.cases.push(...payoutProof.cases);
-    evidence.payoutProof = payoutProof.payoutProof;
+    if (!lifecycleOnly) {
+      const payoutProof = await require('./payout-transfer-concurrency-scenarios.cjs')({prisma, ledger, balance, paid, adminId});
+      evidence.cases.push(...payoutProof.cases);
+      evidence.payoutProof = payoutProof.payoutProof;
+    }
     evidence.paystackSimulator = {
       refundSubmissions: [...simulator.state.posts.values()].reduce((sum, count) => sum + count, 0),
       providerRefunds: simulator.state.refunds.size,
@@ -858,7 +869,7 @@ async function main() {
       evidence.cleanupPassed = true;
     }
     await admin.end();
-    await fs.writeFile(
+    if (!process.argv.includes('--lifecycle-only')) await fs.writeFile(
       path.resolve(__dirname, process.argv.includes('--payout-only') ? '../docs/performance-reviews/payout-transfer-concurrency-postgres-2026-10-28.json' : '../docs/performance-reviews/standard-refund-integrity-postgres-2026-10-26.json'),
       JSON.stringify(evidence, null, 2) + '\n',
     );
