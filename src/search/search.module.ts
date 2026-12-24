@@ -1,3 +1,4 @@
+import { UploadModule } from 'src/upload/upload.module';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from 'src/prisma/prisma.module';
 import { QueueModule } from 'src/queue/queue.module';
@@ -13,7 +14,7 @@ import { SearchController } from './search.controller';
 import { SearchService } from './search.service';
 
 @Module({
-  imports: [PrismaModule, TagsModule, QueueModule],
+  imports: [PrismaModule, TagsModule, QueueModule, UploadModule],
   controllers: [SearchController],
   providers: [
     SearchQueryNormalizer,
