@@ -38,6 +38,7 @@ describe('BrandsService', () => {
     brand: {
       findUnique: jest.fn(),
       upsert: jest.fn(),
+      update: jest.fn(),
     },
     collection: {
       count: jest.fn(),
@@ -85,6 +86,27 @@ describe('BrandsService', () => {
     }).compile();
 
     service = module.get<BrandsService>(BrandsService);
+  });
+
+  describe('updateBusinessContactPhone', () => {
+    const input = { businessContactPhone: '+2348031234567', businessContactPhonePublic: true };
+    beforeEach(()=>mockPrisma.user.findUnique.mockResolvedValue({id:'owner-1',type:UserType.BRAND,brand:{id:'brand-1'},userProfile:{phoneNumber:'+2348039999999'}}));
+    it('rejects a non-owner before any write even if brand ID is known',async()=>{
+      await expect(service.updateBusinessContactPhone('owner-1','other-owner',input)).rejects.toThrow('Only the brand owner');
+      expect(mockPrisma.brand.update).not.toHaveBeenCalled();
+    });
+    it('rejects invalid values before any write',async()=>{
+      await expect(service.updateBusinessContactPhone('owner-1','owner-1',{businessContactPhone:'bad',businessContactPhonePublic:true})).rejects.toThrow();
+      expect(mockPrisma.brand.update).not.toHaveBeenCalled();
+    });
+    it('writes only independent business contact fields and clears visibility atomically',async()=>{
+      mockPrisma.brand.update.mockResolvedValue(input);
+      await expect(service.updateBusinessContactPhone('owner-1','owner-1',input)).resolves.toEqual(input);
+      expect(mockPrisma.brand.update).toHaveBeenCalledWith({where:{ownerId:'owner-1'},data:input,select:{businessContactPhone:true,businessContactPhonePublic:true}});
+      await service.updateBusinessContactPhone('owner-1','owner-1',{businessContactPhone:null,businessContactPhonePublic:true});
+      expect(mockPrisma.brand.update).toHaveBeenLastCalledWith({where:{ownerId:'owner-1'},data:{businessContactPhone:null,businessContactPhonePublic:false},select:{businessContactPhone:true,businessContactPhonePublic:true}});
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
   });
 
   describe('requestBrandPatch', () => {

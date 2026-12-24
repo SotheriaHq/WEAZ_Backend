@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
+import { parseBusinessContactPhone, presentBusinessContactPhone } from './business-contact-phone.policy';
 import { PrismaService } from '../prisma/prisma.service';
 import { UploadService } from '../upload/upload.service';
 import {
@@ -95,6 +96,8 @@ export interface BrandProfileResponse {
     publicEmail: string | null;
     contactEmailPublic: boolean | null;
     phone?: string | null;
+    businessPhone?: string | null;
+    businessPhonePublic?: boolean | null;
     businessType?: string | null;
   };
   tags: string[];
@@ -644,6 +647,11 @@ export class BrandsService {
       brand.brand?.banner,
     );
     const isOwnerViewer = Boolean(viewerId && viewerId === brand.id);
+    const businessContact = await this.prisma.brand.findUnique({
+      where: { ownerId: brand.id },
+      select: { businessContactPhone: true, businessContactPhonePublic: true },
+    });
+    const businessPhone = presentBusinessContactPhone(businessContact, isOwnerViewer);
     const usernameVisible = isOwnerViewer || resolveShowUsername(brand);
     const locationVisible = isOwnerViewer || resolveShowLocation(brand);
 
@@ -709,7 +717,7 @@ export class BrandsService {
         contactEmailPublic: isOwnerViewer
           ? canonicalProfile.contactEmailPublic
           : null,
-        phone: null,
+        ...businessPhone,
         businessType: canonicalProfile.businessType || null,
       },
       tags: publicTags,
@@ -759,6 +767,25 @@ export class BrandsService {
     });
     if (changed.count !== 1) throw new NotFoundException('Brand not found');
     return { enabled };
+  }
+
+  async updateBusinessContactPhone(brandId: string, actorId: string, input: unknown) {
+    const brand = await this.getBrandOrThrow(brandId);
+    if (brand.id !== actorId) throw new ForbiddenException('Only the brand owner may change business contact details');
+    const update = parseBusinessContactPhone(input);
+    return this.prisma.$transaction(async tx => {
+      const result = await tx.brand.update({
+        where: { ownerId: brand.id },
+        data: update,
+        select: { businessContactPhone: true, businessContactPhonePublic: true },
+      });
+      await this.adminAuditService?.safeLogInTransaction(tx, {
+        actorUserId: actorId, action: BRAND_PROFILE_UPDATE_AUDIT_ACTION,
+        targetType: 'Brand', targetId: brand.brand?.id ?? brand.id,
+        metadata: { fields: ['businessContactPhone', 'businessContactPhonePublic'], businessPhonePublic: result.businessContactPhonePublic },
+      });
+      return result;
+    });
   }
 
   async updateBrandProfile(

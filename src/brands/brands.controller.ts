@@ -187,6 +187,17 @@ export class BrandsController {
     );
   }
 
+  @Patch('brands/:id/business-contact-phone')
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(TransformInterceptor)
+  async updateBusinessContactPhone(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: unknown,
+    @Req() req: Request & { user: { id: string } },
+  ) {
+    return this.brandsService.updateBusinessContactPhone(id, req.user.id, dto);
+  }
+
   @Patch('brands/:id')
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(TransformInterceptor)
