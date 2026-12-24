@@ -566,7 +566,7 @@ export class CustomOrderOpsCronService {
           disputes: {
             none: {
               status: {
-                in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                in: [...ACTIVE_DISPUTE_STATUSES],
               },
             },
           },
@@ -597,7 +597,7 @@ export class CustomOrderOpsCronService {
               issues: { none: {} },
               disputes: {
                 none: {
-                  status: { in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'] },
+                  status: { in: [...ACTIVE_DISPUTE_STATUSES] },
                 },
               },
             },
@@ -1023,7 +1023,7 @@ export class CustomOrderOpsCronService {
               disputes: {
                 none: {
                   status: {
-                    in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                    in: [...ACTIVE_DISPUTE_STATUSES],
                   },
                 },
               },
