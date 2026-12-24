@@ -242,6 +242,9 @@ export class AdminEmailChangeService {
     });
 
     if (!request) throw new NotFoundException('Request not found');
+    if (request.adminId === superAdminId) {
+      throw new ForbiddenException('An independent SuperAdmin must review this email change');
+    }
     if (request.status !== 'PENDING_APPROVAL') {
       throw new BadRequestException('Request is no longer pending approval');
     }
@@ -321,6 +324,9 @@ export class AdminEmailChangeService {
     });
 
     if (!request) throw new NotFoundException('Request not found');
+    if (request.adminId === superAdminId) {
+      throw new ForbiddenException('An independent SuperAdmin must review this email change');
+    }
     if (request.status !== 'PENDING_APPROVAL') {
       throw new BadRequestException('Request is no longer pending approval');
     }
