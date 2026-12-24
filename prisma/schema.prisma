@@ -2823,6 +2823,7 @@ model Brand {
   reviewPrompts             ReviewPrompt[]              @relation("ReviewPromptBrand")
   members                   BrandMember[]
   staffInvites              BrandStaffInvite[]
+  reasonRefundComponents    ReasonRefundComponent[]
   balanceAdjustments        BrandBalanceAdjustment[]
   subscriptions             BrandSubscription[]
   subscriptionNoticeReceipts SubscriptionNoticeReceipt[]
@@ -2852,6 +2853,7 @@ model BrandBalanceAdjustment {
   createdAt       DateTime                     @default(now())
   updatedAt       DateTime                     @updatedAt
 
+  reasonRefundObligations ReasonRefundObligation[]
   recoveries BrandBalanceRecovery[]
 
   @@index([brandId, status])
@@ -2885,6 +2887,7 @@ enum BrandBalanceAdjustmentType {
   CHARGEBACK
   MANUAL_DEBIT
   MANUAL_CREDIT
+  REFUND_FEE_REIMBURSEMENT
 }
 
 enum BrandBalanceAdjustmentStatus {
@@ -3921,6 +3924,9 @@ model LedgerTransaction {
   metadata           Json?
   createdById        String?               @db.Uuid
   createdBy          User?                 @relation("LedgerTransactionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  reasonRefundReservations ReasonRefundObligation[] @relation("ReasonRefundReservationLedger")
+  reasonRefundSettlements ReasonRefundObligation[] @relation("ReasonRefundSettlementLedger")
+  reasonRefundVoids ReasonRefundObligation[] @relation("ReasonRefundVoidLedger")
   entries            LedgerEntry[]
   createdAt          DateTime              @default(now())
 
@@ -4760,6 +4766,7 @@ model PaymentAttempt {
   standardOrderRefunds           StandardOrderRefund[]
   checkoutIntentLinks            PaymentAttemptCheckoutIntentLink[]
   lateCaptureRecovery            LateCaptureRecovery?
+  reasonRefundCapture            ReasonRefundCapture?
   captureEvidence                PaymentCaptureEvidence[]
   captureRefunds                 PaymentCaptureRefund[]
   reviewSlaMarkers               PaymentReviewSlaMarker[]
@@ -7521,4 +7528,92 @@ model BrandLaunchPublication {
   handledAt DateTime? @db.Timestamp(3)
 
   @@id([kind, entityId])
+}
+
+enum ReasonRefundCause {
+  SHOPPER_VOLUNTARY
+  BRAND_CANCELLATION
+  ORDINARY_DISPUTE
+  STATUTORY_REMEDY
+  JUMP_NOT_APPLIED
+  CAPTURE_NOT_FULFILLED
+}
+
+enum ReasonRefundFeePayer {
+  NONE
+  BRAND
+  ARU
+}
+
+enum ReasonRefundComponentKind {
+  STANDARD
+  CUSTOM
+  JUMP
+  UNAPPLIED_CAPTURE
+}
+
+enum ReasonRefundObligationStatus {
+  RESERVED
+  SUBMITTING
+  AMBIGUOUS
+  SETTLED
+  VOIDED
+}
+
+model ReasonRefundCapture {
+  paymentAttemptId String @id @db.Uuid
+  paymentAttempt PaymentAttempt @relation(fields:[paymentAttemptId], references:[id], onDelete:Restrict)
+  providerTransactionId String
+  currency String @db.VarChar(3)
+  principalMinor BigInt
+  verifiedFeeMinor BigInt
+  grossMinor BigInt
+  buyerTermsVersion String
+  createdAt DateTime @default(now())
+  components ReasonRefundComponent[]
+}
+
+model ReasonRefundComponent {
+  paymentAttemptId String @db.Uuid
+  capture ReasonRefundCapture @relation(fields:[paymentAttemptId], references:[paymentAttemptId], onDelete:Restrict)
+  componentKey String
+  kind ReasonRefundComponentKind
+  brandId String? @db.Uuid
+  brand Brand? @relation(fields:[brandId], references:[id], onDelete:Restrict)
+  principalMinor BigInt
+  feeMinor BigInt
+  obligations ReasonRefundObligation[]
+  @@id([paymentAttemptId,componentKey])
+}
+
+model ReasonRefundObligation {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentAttemptId String @db.Uuid
+  componentKey String
+  component ReasonRefundComponent @relation(fields:[paymentAttemptId,componentKey],references:[paymentAttemptId,componentKey],onDelete:Restrict)
+  sourceKey String @unique
+  cause ReasonRefundCause
+  feePayer ReasonRefundFeePayer
+  actorId String? @db.Uuid
+  evidenceId String
+  policyVersion String
+  buyerTermsVersion String
+  sellerTermsVersion String?
+  principalMinor BigInt
+  feeMinor BigInt
+  currency String @db.VarChar(3)
+  quoteHash String
+  status ReasonRefundObligationStatus @default(RESERVED)
+  reservationLedgerId String? @db.Uuid
+  reservationLedger LedgerTransaction? @relation("ReasonRefundReservationLedger",fields:[reservationLedgerId],references:[id],onDelete:Restrict)
+  settlementLedgerId String? @db.Uuid
+  settlementLedger LedgerTransaction? @relation("ReasonRefundSettlementLedger",fields:[settlementLedgerId],references:[id],onDelete:Restrict)
+  voidLedgerId String? @db.Uuid
+  voidLedger LedgerTransaction? @relation("ReasonRefundVoidLedger",fields:[voidLedgerId],references:[id],onDelete:Restrict)
+  brandAdjustmentId String? @db.Uuid
+  brandAdjustment BrandBalanceAdjustment? @relation(fields:[brandAdjustmentId],references:[id],onDelete:Restrict)
+  providerRefundId String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  @@index([paymentAttemptId,status],map:"ReasonRefundObligation_capture_status_idx")
 }
