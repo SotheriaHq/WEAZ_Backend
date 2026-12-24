@@ -21,6 +21,7 @@ const { FinancialDocumentsService } = require('../src/finance/financial-document
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 const { loadBrandPosition } = require('../src/finance/brand-position-query');
 const { RefundProviderClient } = require('../src/finance/refund-provider.client');
+const { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } = require('../src/payment/paystack-customer-fee');
 const { StandardOrderRefundsService } = require('../src/finance/standard-order-refunds.service');
 const { AdminOrderController } = require('../src/order/admin-order.controller');
 const { StoreService } = require('../src/store/store.service');
@@ -163,12 +164,13 @@ async function main() {
   testUrl.searchParams.set('options', '-c timezone=UTC');
   const admin = new Client({ connectionString: adminUrl.toString() });
   const savedEnv = Object.fromEntries(
-    ['PAYSTACK_SECRET_KEY', 'PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_MERCHANT_ID', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY', 'PAYSTACK_DEPLOYMENT', 'PAYSTACK_EXECUTION_SUSPENDED', 'PAYSTACK_REFUND_ENABLED', 'NODE_ENV', 'STANDARD_ORDER_REFUND_SIMULATION_ENABLED', 'CUSTOM_ORDER_QUEUE_REFUND_SIMULATION_ENABLED'].map((key) => [key, process.env[key]]),
+    ['PAYSTACK_SECRET_KEY', 'PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_MERCHANT_ID', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY', 'PAYSTACK_DEPLOYMENT', 'PAYSTACK_EXECUTION_SUSPENDED', 'PAYSTACK_REFUND_ENABLED', 'PAYSTACK_FEE_REFUND_TEST_REFERENCES', 'NODE_ENV', 'STANDARD_ORDER_REFUND_SIMULATION_ENABLED', 'CUSTOM_ORDER_QUEUE_REFUND_SIMULATION_ENABLED'].map((key) => [key, process.env[key]]),
   );
   for (const key of ['PAYSTACK_SECRET', 'PAYSTACK_SECRET_API', 'PAYSTACK_TEST_SECRET_API', 'PAYSTACK_HISTORICAL_MERCHANT_ID', 'PAYSTACK_HISTORICAL_SECRET_KEY']) delete process.env[key];
   process.env.PAYSTACK_SECRET_KEY = `sk_test_fixture${randomUUID().replaceAll('-', '')}`;
   Object.assign(process.env, { PAYSTACK_MERCHANT_ID: 'fixture', PAYSTACK_DEPLOYMENT: 'test', PAYSTACK_EXECUTION_SUSPENDED: 'false', PAYSTACK_REFUND_ENABLED: 'true' });
   delete process.env.STANDARD_ORDER_REFUND_SIMULATION_ENABLED;
+  delete process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES;
   const simulator = paystackSimulator();
   let created = false,
     prisma;
@@ -572,6 +574,7 @@ async function main() {
       await refunds.processPending();
     } finally {
       delete process.env.STANDARD_ORDER_REFUND_SIMULATION_ENABLED;
+  delete process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES;
       if (savedEnv.NODE_ENV === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = savedEnv.NODE_ENV;
     }
@@ -831,6 +834,68 @@ async function main() {
     evidence.cases.push(...leaseProof.cases);
     const customLeaseProof = await require('./custom-refund-lease-concurrency-scenarios.cjs')({prisma,ledger,balance,provider,simulator,buyer,ownerId:owner1,brandId:brand1,paid,refunds,request,onlyStandard:only});
     evidence.cases.push(...customLeaseProof.cases);
+
+    // Real worker and database with only a loopback provider. The order owns net;
+    // the authoritative original debit includes the separate shopper surcharge.
+    const feeBearing = async () => {
+      const f = await paid({ brandId: brand2, amount: 107500 });
+      await prisma.paymentAttempt.update({ where: { id: f.capture.id }, data: {
+        requestSnapshot: {
+          customerFeePolicy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,
+          customerFeeAcceptedAt: new Date().toISOString(),
+        },
+        responseSnapshot: {
+          providerVerificationCurrency: 'NGN',
+          providerVerificationAmount: '109238.58',
+          providerVerificationTransactionId: f.capture.providerTransactionId,
+          providerVerificationFeesMinor: 173858,
+          providerCustomerFeeBreakdown: {
+            outcome: 'PROVEN', orderNetMinor: 10750000, feeMinor: 173858, grossMinor: 10923858,
+          },
+        },
+      } });
+      simulator.state.transactions.get(f.reference).amount = 10923858;
+      return f;
+    };
+    const historic = await feeBearing();
+    const historicRefund = (await request(historic.order.id)).id;
+    await only([historicRefund]);
+    await refunds.processPending();
+    assert.equal(posts(historic.reference), 0);
+    assert.equal((await refundRow(historicRefund)).lastError, 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH');
+    assert.equal((await refundRow(historicRefund)).status, 'NEEDS_ATTENTION');
+    // Seed the exact old FAILED shape to prove even adding its reference does
+    // not convert a historical failure into another submission.
+    await prisma.standardOrderRefund.update({ where: { id: historicRefund }, data: {
+      status: 'FAILED', attempts: 2, nextAttemptAt: new Date(Date.now() - 1000),
+      leaseToken: null, lockedAt: null,
+    }});
+    process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES = historic.reference;
+    await refunds.processPending();
+    const parked = await refundRow(historicRefund);
+    assert.equal(parked.status, 'NEEDS_ATTENTION');
+    assert.equal(parked.attempts, 2);
+    assert.equal(posts(historic.reference), 0);
+
+    const fresh = await feeBearing();
+    const freshRefund = (await request(fresh.order.id)).id;
+    process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES = fresh.reference;
+    await only([freshRefund]);
+    await refunds.processPending();
+    const linked = await refundRow(freshRefund);
+    assert.equal(linked.status, 'PROCESSING');
+    assert.equal(posts(fresh.reference), 1);
+    assert.equal(providerRefund(linked.providerRefundId).amount, 10750000);
+    providerRefund(linked.providerRefundId).status = 'processed';
+    await only([freshRefund]);
+    await refunds.processPending();
+    assert.equal((await refundRow(freshRefund)).status, 'SETTLED');
+    assert.equal((await prisma.order.findUniqueOrThrow({ where: { id: fresh.order.id } })).paymentStatus, 'REFUNDED');
+    assert.equal(await settledJournals(freshRefund), 1);
+    await refunds.processPending();
+    assert.equal(posts(fresh.reference), 1);
+    delete process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES;
+    evidence.cases.push('fee-bearing standard refund rechecks the proven gross against the loopback transaction, submits one authorized net refund and settles once; unallowlisted and historical mismatches never submit or retry even after allowlisting');
     }
     const payoutProof = await require('./payout-transfer-concurrency-scenarios.cjs')({prisma, ledger, balance, paid, adminId});
     evidence.cases.push(...payoutProof.cases);

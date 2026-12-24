@@ -54,6 +54,7 @@ export type StandardRefundTrigger =
 const POLL_MS = 5 * 60_000;
 const MAX_ATTEMPTS = 5;
 const BATCH = 20;
+const CAPTURE_VERIFICATION_MISMATCH = 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH';
 
 type RefundWithCapture = StandardOrderRefund & {
   capture: RefundCapture;
@@ -255,6 +256,20 @@ export class StandardOrderRefundsService {
   }
 
   private async submit(id: string): Promise<boolean> {
+    const prior = await this.prisma.standardOrderRefund.findUnique({
+      where: { id }, select: { status: true, lastError: true },
+    });
+    if (prior?.status === 'FAILED' && prior.lastError === CAPTURE_VERIFICATION_MISMATCH) {
+      await withSecurityTransaction(this.prisma, async (tx) => {
+        await this.lockParents(tx, id);
+        await tx.$queryRaw`SELECT id FROM "StandardOrderRefund" WHERE id=${id}::uuid FOR UPDATE`;
+        const current = await tx.standardOrderRefund.findUniqueOrThrow({ where: { id } });
+        if (current.status !== 'FAILED' || current.lastError !== CAPTURE_VERIFICATION_MISMATCH ||
+            current.providerRefundId || current.leaseToken) return false;
+        return this.writeAttention(tx, id, CAPTURE_VERIFICATION_MISMATCH, null);
+      });
+      return false;
+    }
     const leaseToken = randomUUID();
     const claimed = await claimStandardRefundSubmission(
       this.prisma,
@@ -294,7 +309,9 @@ export class StandardOrderRefundsService {
         error instanceof RefundProviderError
           ? error
           : new RefundProviderError('REFUND_GATEWAY_OUTCOME_UNKNOWN', false);
-      if (failure.definitelyNotSubmitted && row.attempts < MAX_ATTEMPTS) {
+      if (failure.definitelyNotSubmitted && failure.code === CAPTURE_VERIFICATION_MISMATCH) {
+        await this.attention(id, failure.code, ['SUBMITTING'], null, leaseToken);
+      } else if (failure.definitelyNotSubmitted && row.attempts < MAX_ATTEMPTS) {
         await this.withOwnedLease(
           id,
           leaseToken,
@@ -636,50 +653,54 @@ export class StandardOrderRefundsService {
     providerRefundId: string | null,
     leaseToken: string,
   ) {
-    return this.withOwnedLease(id, leaseToken, statuses, async (tx) => {
-      await tx.standardOrderRefund.update({
-        where: { id },
-        data: {
-          status: 'NEEDS_ATTENTION',
-          lastError: code,
-          leaseToken: null,
-          lockedAt: null,
-          ...(providerRefundId ? { providerRefundId } : {}),
-        },
-      });
-      const row = await tx.standardOrderRefund.findUniqueOrThrow({
-        where: { id },
-        select: { orderId: true, paymentAttemptId: true },
-      });
-      await tx.operationalAlert.upsert({
-        where: { dedupeKey: `standard-refund:${id}:attention` },
-        create: {
-          category: 'STANDARD_ORDER_REFUND',
-          severity: 'ERROR',
-          event: 'STANDARD_REFUND_NEEDS_ATTENTION',
-          entityType: 'StandardOrderRefund',
-          entityId: id,
-          dedupeKey: `standard-refund:${id}:attention`,
-          message:
-            'A standard-order refund needs reconciliation before any further provider submission.',
-          metadata: { orderId: row.orderId, code },
-        },
-        update: {
-          occurrenceCount: { increment: 1 },
-          lastSeenAt: new Date(),
-          metadata: { orderId: row.orderId, code },
-        },
-      });
-      await tx.paymentEvent.create({
-        data: {
-          paymentAttemptId: row.paymentAttemptId,
-          type: 'STANDARD_ORDER_REFUND_NEEDS_ATTENTION',
-          source: 'standard-order-refunds',
-          payload: { refundId: id, orderId: row.orderId, code },
-        },
-      });
-      return true;
+    return this.withOwnedLease(id, leaseToken, statuses, (tx) =>
+      this.writeAttention(tx, id, code, providerRefundId),
+    );
+  }
+
+  private async writeAttention(tx: Tx, id: string, code: string, providerRefundId: string | null) {
+    await tx.standardOrderRefund.update({
+      where: { id },
+      data: {
+        status: 'NEEDS_ATTENTION',
+        lastError: code,
+        leaseToken: null,
+        lockedAt: null,
+        ...(providerRefundId ? { providerRefundId } : {}),
+      },
     });
+    const row = await tx.standardOrderRefund.findUniqueOrThrow({
+      where: { id },
+      select: { orderId: true, paymentAttemptId: true },
+    });
+    await tx.operationalAlert.upsert({
+      where: { dedupeKey: `standard-refund:${id}:attention` },
+      create: {
+        category: 'STANDARD_ORDER_REFUND',
+        severity: 'ERROR',
+        event: 'STANDARD_REFUND_NEEDS_ATTENTION',
+        entityType: 'StandardOrderRefund',
+        entityId: id,
+        dedupeKey: `standard-refund:${id}:attention`,
+        message:
+          'A standard-order refund needs reconciliation before any further provider submission.',
+        metadata: { orderId: row.orderId, code },
+      },
+      update: {
+        occurrenceCount: { increment: 1 },
+        lastSeenAt: new Date(),
+        metadata: { orderId: row.orderId, code },
+      },
+    });
+    await tx.paymentEvent.create({
+      data: {
+        paymentAttemptId: row.paymentAttemptId,
+        type: 'STANDARD_ORDER_REFUND_NEEDS_ATTENTION',
+        source: 'standard-order-refunds',
+        payload: { refundId: id, orderId: row.orderId, code },
+      },
+    });
+    return true;
   }
 
   private async simulate(row: RefundWithCapture, leaseToken: string) {
@@ -1034,6 +1055,9 @@ export class StandardOrderRefundsService {
             currency: true,
             settlementAmount: true,
             settlementCurrency: true,
+            status: true,
+            requestSnapshot: true,
+            responseSnapshot: true,
           },
         },
         order: { select: { buyerId: true } },
