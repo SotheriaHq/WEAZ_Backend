@@ -240,6 +240,12 @@ jobs:
           DATABASE_URL="${QUEUE_URL}" npx prisma migrate deploy
           QUEUE_TEST_DATABASE_URL="${QUEUE_URL}" RUN_WAVE0_CONCURRENCY_PG_TESTS=1 npm test -- src/custom-orders/queue/custom-order-queue.integration.spec.ts src/finance/wave0-concurrency-postgres.integration.spec.ts --runInBand
 
+      - name: Isolated exact TEST refund rehearsal (mock provider, disposable PostgreSQL)
+        env:
+          ISOLATED_REFUND_REHEARSAL: "true"
+          ISOLATED_REFUND_REHEARSAL_DATABASE_URL: postgresql://postgres:ci-disposable-only@127.0.0.1:5432/postgres
+        run: node scripts/verify-isolated-test-refund.cjs
+
       - name: Payment review SLA eligibility and stage markers (real PostgreSQL)
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
