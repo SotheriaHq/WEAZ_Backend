@@ -7,7 +7,8 @@ const { randomUUID } = require('node:crypto');
 const { Client } = require('pg');
 const { PrismaClient, Prisma } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
-require('dotenv').config({ quiet: true });
+const lifecycleOnly = process.argv.includes('--lifecycle-only');
+if (!lifecycleOnly) require('dotenv').config({ quiet: true });
 require('ts-node').register({ transpileOnly: true });
 require('tsconfig-paths/register');
 const { LedgerService } = require('../src/finance/ledger.service');
@@ -174,6 +175,7 @@ async function main() {
   const simulator = paystackSimulator();
   let created = false,
     prisma;
+  const originalFetch = global.fetch;
   const evidence = { checkedAt: new Date().toISOString(), passed: false, cleanupPassed: false, cases: [] };
   const waitForBlocked = async () => {
     for (let i = 0; i < 500; i++) {
@@ -190,6 +192,15 @@ async function main() {
   try {
     await new Promise((resolve) => simulator.server.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${simulator.server.address().port}`;
+    if (lifecycleOnly) {
+      assert.equal(typeof originalFetch, 'function', 'Lifecycle fixture requires native fetch');
+      global.fetch = (input, init) => {
+        const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+        assert.equal(url.origin, baseUrl, 'Lifecycle fixture external fetch denied');
+        return originalFetch(input, init);
+      };
+    }
+
     await admin.query(`CREATE DATABASE "${database}"`);
     created = true;
     const code = await new Promise((resolve, reject) => {
@@ -290,8 +301,17 @@ async function main() {
     const settledJournals = (refundId) =>
       prisma.ledgerTransaction.count({ where: { referenceType: 'StandardOrderRefund', referenceId: refundId, type: 'REFUND_ISSUED' } });
 
+    if (lifecycleOnly) {
+      const proof = await require('./standard-order-lifecycle-scenarios.cjs')({
+        prisma, escrow, sync, refunds, simulator, paid, only, refundRow, posts,
+        settledJournals, buyer, ownerId: owner1, brandId: brand1, adminId,
+        foreignId: owner2, foreignBrandId: brand2,
+      });
+      evidence.cases.push(...proof);
+    }
     const payoutOnly = process.argv.includes('--payout-only');
-    if (!payoutOnly) {
+    assert(!(payoutOnly && lifecycleOnly), 'Select only one fixture mode');
+    if (!payoutOnly && !lifecycleOnly) {
     const a1 = await paid({ brandId: brand1 });
     assert.equal(a1.hold.status, 'PARTIALLY_RELEASED');
     assert.equal(a1.hold.firstReleaseNetAmount.toFixed(2), '27.00');
@@ -897,9 +917,11 @@ async function main() {
     delete process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES;
     evidence.cases.push('fee-bearing standard refund rechecks the proven gross against the loopback transaction, submits one authorized net refund and settles once; unallowlisted and historical mismatches never submit or retry even after allowlisting');
     }
-    const payoutProof = await require('./payout-transfer-concurrency-scenarios.cjs')({prisma, ledger, balance, paid, adminId});
-    evidence.cases.push(...payoutProof.cases);
-    evidence.payoutProof = payoutProof.payoutProof;
+    if (!lifecycleOnly) {
+      const payoutProof = await require('./payout-transfer-concurrency-scenarios.cjs')({prisma, ledger, balance, paid, adminId});
+      evidence.cases.push(...payoutProof.cases);
+      evidence.payoutProof = payoutProof.payoutProof;
+    }
     evidence.paystackSimulator = {
       refundSubmissions: [...simulator.state.posts.values()].reduce((sum, count) => sum + count, 0),
       providerRefunds: simulator.state.refunds.size,
@@ -909,6 +931,7 @@ async function main() {
     assert.equal(simulator.state.unauthorized, 0);
     evidence.passed = true;
   } finally {
+    if (lifecycleOnly) global.fetch = originalFetch;
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -923,7 +946,7 @@ async function main() {
       evidence.cleanupPassed = true;
     }
     await admin.end();
-    await fs.writeFile(
+    if (!lifecycleOnly) await fs.writeFile(
       path.resolve(__dirname, process.argv.includes('--payout-only') ? '../docs/performance-reviews/payout-transfer-concurrency-postgres-2026-10-28.json' : '../docs/performance-reviews/standard-refund-integrity-postgres-2026-10-26.json'),
       JSON.stringify(evidence, null, 2) + '\n',
     );
