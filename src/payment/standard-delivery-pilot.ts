@@ -6,7 +6,7 @@ import { paystackMerchant, sandboxActorAllowed } from 'src/common/utils/paystack
 import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
 import { requiresStrictStandardDeliveryPilotMfa } from 'src/auth/access/mfa-environment-policy';
 
-type DB = Pick<Prisma.TransactionClient, 'standardDeliveryPilotPermit'>;
+type DB = Pick<Prisma.TransactionClient, 'standardDeliveryPilotPermit' | 'user'>;
 type Tx = Prisma.TransactionClient;
 const TTL = 2 * 60 * 60 * 1000;
 const unavailable = () => new ForbiddenException('Exact standard delivery test pilot is unavailable');
@@ -39,10 +39,18 @@ export async function standardDeliveryPilotCapability(db: DB) {
   return { standardDeliveryPilotAvailable, activePermit: pilot };
 }
 
+async function issuerCurrent(db: DB, permit: { issuedById: string; issuedByAuthVersion: number }) {
+  const issuer = await db.user.findUnique({ where: { id: permit.issuedById },
+    select: { status: true, role: true, authVersion: true, mustResetPassword: true } });
+  return issuer?.status === 'ACTIVE' && issuer.role === 'SuperAdmin' &&
+    issuer.authVersion === permit.issuedByAuthVersion && !issuer.mustResetPassword;
+}
+
 export async function readShopperPilot(db: DB, shopperId: string, now = new Date()) {
   const merchant = activeMerchant();
   if (!merchant || !sandboxActorAllowed(shopperId) || !db.standardDeliveryPilotPermit?.findFirst) return null;
-  return db.standardDeliveryPilotPermit.findFirst({ where: { shopperId, merchant, revokedAt: null, expiresAt: { gt: now } } });
+  const pilot = await db.standardDeliveryPilotPermit.findFirst({ where: { shopperId, merchant, revokedAt: null, expiresAt: { gt: now } } });
+  return pilot && await issuerCurrent(db, pilot) ? pilot : null;
 }
 
 export async function readSellerPilot(db: DB, sellerId: string, ownerId: string, now = new Date()) {
@@ -50,7 +58,7 @@ export async function readSellerPilot(db: DB, sellerId: string, ownerId: string,
   if (!merchant || !db.standardDeliveryPilotPermit?.findFirst) return null;
   const pilot = await db.standardDeliveryPilotPermit.findFirst({ where: { sellerId, sellerOwnerId: ownerId,
     merchant, revokedAt: null, expiresAt: { gt: now } } });
-  return pilot && sandboxActorAllowed(pilot.shopperId) ? pilot : null;
+  return pilot && sandboxActorAllowed(pilot.shopperId) && await issuerCurrent(db, pilot) ? pilot : null;
 }
 
 export async function bindShopperPilot(tx: Tx, scope: { shopperId: string; sellerId: string;
@@ -58,6 +66,8 @@ export async function bindShopperPilot(tx: Tx, scope: { shopperId: string; selle
   const pilot = await readShopperPilot(tx, scope.shopperId);
   if (!pilot || pilot.sellerId !== scope.sellerId || pilot.variantId !== scope.variantId ||
       scope.destinationId !== canonicalDestination[0].id || pilot.quoteId || pilot.checkoutSessionId || pilot.reference) throw rejected();
+  await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id"=${pilot.issuedById}::uuid FOR SHARE`;
+  if (!(await issuerCurrent(tx, pilot))) throw rejected();
   const now = new Date();
   const bound = await tx.standardDeliveryPilotPermit.updateMany({ where: { id: pilot.id, revokedAt: null,
     expiresAt: { gt: now }, quoteId: null, checkoutSessionId: null, reference: null },
@@ -78,7 +88,9 @@ export function assertPilotApprovalContext(actorId: string) {
   const ctx = getLiveSecurityContext();
   if (!ctx || ctx.operation.actor.id !== actorId || ctx.operation.actor.role !== 'SuperAdmin' ||
       ctx.operation.policy.sensitivity !== 'CRITICAL_CHANGE' || !ctx.operation.proof ||
-      !requiresStrictStandardDeliveryPilotMfa(ctx.operation.method, ctx.operation.route)) throw unavailable();
+      !requiresStrictStandardDeliveryPilotMfa(ctx.operation.method, ctx.operation.route) ||
+      !Number.isSafeInteger(ctx.operation.actor.authVersion) || ctx.operation.actor.authVersion < 0) throw unavailable();
+  return ctx.operation.actor;
 }
 
 export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scope: PilotScope) {
@@ -113,7 +125,8 @@ export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scop
 }
 
 export async function issueStandardDeliveryPilot(tx: Tx, actorId: string, scope: PilotIssue) {
-  assertPilotApprovalContext(actorId);
+  const actor = assertPilotApprovalContext(actorId);
+  if (!(await issuerCurrent(tx, { issuedById: actorId, issuedByAuthVersion: actor.authVersion }))) throw unavailable();
   if (scope.approved !== true || !scope.reason.trim()) throw unavailable();
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(24870, 1)`;
   const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now`;
@@ -122,7 +135,7 @@ export async function issueStandardDeliveryPilot(tx: Tx, actorId: string, scope:
   const eligible = await previewStandardDeliveryPilot(tx, actorId, scope);
   const permit = await tx.standardDeliveryPilotPermit.create({ data: {
     id: randomUUID(), shopperId: eligible.shopperId, sellerId: eligible.sellerId, sellerOwnerId: eligible.sellerOwnerId,
-    variantId: eligible.variantId, merchant: eligible.merchant, issuedById: actorId,
+    variantId: eligible.variantId, merchant: eligible.merchant, issuedById: actorId, issuedByAuthVersion: actor.authVersion,
     destinationCatalog: canonicalDestination as unknown as Prisma.InputJsonValue,
     issuedAt: clock.now, expiresAt: new Date(clock.now.getTime() + TTL),
   } });

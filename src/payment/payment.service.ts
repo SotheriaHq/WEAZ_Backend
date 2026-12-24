@@ -1978,21 +1978,28 @@ export class PaymentService implements OnModuleInit {
   async getBuyerPaymentHistoryItem(userId: string, reference: string) {
     const row = await getBuyerPaymentHistoryItem(this.prisma, userId, reference);
     let standardDeliveryRecoveryDecisionAvailable = false;
-    if (row.standardDeliveryRecoveryCanonical && row.state === 'REVIEW' && row.status === 'EXPIRED' &&
-        process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() === 'sit' && sandboxActorAllowed(userId)) {
+    let standardDeliveryRecoveryDecisionState: 'REFUND_REVIEW_REQUESTED' | 'UPDATED_TERMS_ACCEPTED' | null = null;
+    if (row.standardDeliveryRecoveryCanonical) {
       const attempt = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
-      if (attempt?.buyerId === userId && attempt.paystackEnvironment === 'test' &&
-          this.asObject(attempt.responseSnapshot).lateProviderCaptureDetectedAt && attempt.checkoutSessionId &&
-          await this.standardRecoveryAllowed(attempt)) {
-        const [held, accepted] = await Promise.all([
-          this.prisma.lateCaptureRecovery.findUnique({ where: { paymentAttemptId: attempt.id }, select: { status: true } }),
-          this.prisma.standardDeliveryCheckoutQuote.findFirst({ where: { checkoutSessionId: attempt.checkoutSessionId,
-            buyerId: userId, acceptedAt: { not: null } }, select: { id: true } }),
-        ]);
-        standardDeliveryRecoveryDecisionAvailable = held?.status === LateCaptureRecoveryStatus.DETECTED && Boolean(accepted);
+      if (attempt?.buyerId === userId) {
+        const decision = await this.prisma.standardDeliveryRecoveryDecision.findUnique({ where: { paymentAttemptId: attempt.id },
+          select: { buyerId: true, choice: true } });
+        if (decision?.buyerId === userId) standardDeliveryRecoveryDecisionState = decision.choice === 'REFUND_REVIEW'
+          ? 'REFUND_REVIEW_REQUESTED' : decision.choice === 'ACCEPT_UPDATED_TERMS' ? 'UPDATED_TERMS_ACCEPTED' : null;
+        if (!standardDeliveryRecoveryDecisionState && row.state === 'REVIEW' && row.status === 'EXPIRED' &&
+            process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() === 'sit' && sandboxActorAllowed(userId) &&
+            attempt.paystackEnvironment === 'test' && this.asObject(attempt.responseSnapshot).lateProviderCaptureDetectedAt &&
+            attempt.checkoutSessionId && await this.standardRecoveryAllowed(attempt)) {
+          const [held, accepted] = await Promise.all([
+            this.prisma.lateCaptureRecovery.findUnique({ where: { paymentAttemptId: attempt.id }, select: { status: true } }),
+            this.prisma.standardDeliveryCheckoutQuote.findFirst({ where: { checkoutSessionId: attempt.checkoutSessionId,
+              buyerId: userId, acceptedAt: { not: null } }, select: { id: true } }),
+          ]);
+          standardDeliveryRecoveryDecisionAvailable = held?.status === LateCaptureRecoveryStatus.DETECTED && Boolean(accepted);
+        }
       }
     }
-    return { ...row, standardDeliveryRecoveryDecisionAvailable };
+    return { ...row, standardDeliveryRecoveryDecisionAvailable, standardDeliveryRecoveryDecisionState };
   }
 
   async getPaymentAttemptByReference(
@@ -12337,6 +12344,7 @@ export class PaymentService implements OnModuleInit {
     if (!pilot) return false;
     if (!tx) return true;
     await tx.$queryRaw`SELECT id FROM "StandardDeliveryPilotPermit" WHERE id=${pilot.id}::uuid FOR SHARE`;
+    await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id"=${pilot.issuedById}::uuid FOR SHARE`;
     return Boolean(await boundShopperPilot(tx, attempt));
   }
 
@@ -13358,6 +13366,12 @@ export class PaymentService implements OnModuleInit {
           await tx.paymentEvent.create({ data: { paymentAttemptId: locked.id, type: 'STANDARD_DELIVERY_REFUND_REVIEW_REQUESTED',
             source: 'buyer-explicit-recovery', correlationId: locked.correlationId, processedAt: now,
             payload: { buyerId, reference: locked.reference, decisionId: decision.id, proposalId } } });
+          const dedupeKey = `buyer-released-capture-refund-review:${locked.id}`;
+          await tx.operationalAlert.upsert({ where: { dedupeKey }, create: { dedupeKey, category: 'PAYMENT', severity: 'WARNING',
+            event: 'BUYER_RELEASED_CAPTURE_REFUND_REVIEW_REQUESTED', entityType: 'PaymentAttempt', entityId: locked.id,
+            message: `Shopper requested refund review for reference ${locked.reference}. No provider refund has been sent.`,
+            metadata: { reference: locked.reference, decisionId: decision.id, currency: 'NGN', grossMinor: fee.grossMinor, feeMinor: fee.feeMinor } },
+            update: { lastSeenAt: now } });
           return { kind: 'REFUND_REVIEW' as const };
         }
         recoveryDecisionId = decision.id;
