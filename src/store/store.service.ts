@@ -1123,11 +1123,15 @@ export class StoreService {
     file: Express.Multer.File,
     isPrimary: boolean,
     viewSlotRaw?: string,
+    replaceMediaId?: string,
   ) {
     if (!file) throw new BadRequestException('No file uploaded');
 
     const ownedProduct = await this.assertBrandOwnsProduct(brandOwnerId, productId);
     assertMediaAdditionAllowed(ownedProduct.publicationStatus);
+    if (replaceMediaId) {
+      await this.assertBrandOwnsProduct(brandOwnerId, productId, BRAND_PERMISSIONS.CATALOG_DELETE);
+    }
 
     const uploaded = await this.uploadService.uploadFile(
       file,
@@ -1166,6 +1170,42 @@ export class StoreService {
       const nextImages = Array.isArray(product.images)
         ? [...product.images]
         : [];
+      if (replaceMediaId) {
+        if (!this.contentIntegrity) throw new Error('Content integrity service unavailable');
+        const previous = await tx.productMedia.findFirst({
+          where: { productId, fileUploadId: replaceMediaId },
+          select: { id: true, orderIndex: true, viewSlot: true },
+        });
+        const previousFile = await tx.fileUpload.findFirst({
+          where: { id: replaceMediaId },
+          select: { s3Url: true },
+        });
+        const imageIndex = previousFile ? nextImages.indexOf(previousFile.s3Url) : -1;
+        if (!previous || !previousFile || imageIndex < 0) {
+          throw new ConflictException('The selected image changed. Reopen the product before replacing it.');
+        }
+        const requestedSlot = this.contentIntegrity.normalizeViewSlot(viewSlotRaw ?? previous.viewSlot, previous.orderIndex);
+        if (requestedSlot !== previous.viewSlot) {
+          throw new ConflictException('Save the new photo order before replacing an image.');
+        }
+        nextImages[imageIndex] = uploaded.url;
+        const nextThumbnail = isPrimary || product.thumbnail === previousFile.s3Url || !product.thumbnail
+          ? uploaded.url : product.thumbnail;
+        // Keep the older upload available to historical review snapshots; only swap the current reference.
+        await tx.productMedia.update({
+          where: { id: previous.id },
+          data: {
+            fileUploadId: uploaded.id,
+            createdById: brandOwnerId,
+            reviewStatus: 'APPROVED',
+          },
+        });
+        await tx.product.update({
+          where: { id: productId },
+          data: { images: nextImages, thumbnail: nextThumbnail },
+        });
+        return;
+      }
       if (nextImages.length >= this.maxProductMediaCount) {
         throw new BadRequestException(
           `You can upload up to ${this.maxProductMediaCount} images`,

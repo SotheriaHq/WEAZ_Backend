@@ -39,6 +39,7 @@ import type { NotificationEvent } from '../notifications/notification-batch-quer
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { refreshCollectionPriceRanges } from '../store/collection-price-range.util';
+import { reconcileDesignMediaManifest } from './design-media-manifest';
 import { attachFinalizedMedia } from './finalized-media-query';
 import {
   clearUploadIncomplete,
@@ -2807,6 +2808,7 @@ export class CollectionsService {
     userId: string,
     files: FileSpecDto[],
     scope: CollectionScope = 'design',
+    manifestEdit = false,
   ) {
     const resolvedScope = this.normalizeCollectionScope(scope);
     const expectedDomain = this.scopeToDomain(resolvedScope);
@@ -2832,7 +2834,7 @@ export class CollectionsService {
     const existingMediaCount = await this.prisma.collectionMedia.count({
       where: { collectionId },
     });
-    if (existingMediaCount + files.length > DESIGN_MAX_MEDIA_COUNT) {
+    if (!manifestEdit && existingMediaCount + files.length > DESIGN_MAX_MEDIA_COUNT) {
       throw new BadRequestException(
         `Adding these files would exceed the ${DESIGN_MAX_MEDIA_COUNT}-file design limit.`,
       );
@@ -3762,6 +3764,7 @@ export class CollectionsService {
     const currentStatus = collection.status as CollectionStatus;
 
     if (currentStatus === CollectionStatus.PUBLISHED) {
+      if (dto.mediaManifest) assertMediaAdditionAllowed(currentStatus);
       if (requestedAction === 'draft') {
         throw new BadRequestException(
           'This collection is already published. Unpublish it before saving draft changes, or discard the draft.',
@@ -3948,6 +3951,9 @@ export class CollectionsService {
                   brand?.id,
                 )
               : null;
+          const manifestCover = dto.mediaManifest
+            ? await reconcileDesignMediaManifest(tx, current, userId, [], dto.mediaManifest, dto.coverIndex, this.contentIntegrity)
+            : undefined;
           const nextStatus =
             action === 'publish'
               ? (publicationDecision?.publicationStatus ??
@@ -4016,6 +4022,7 @@ export class CollectionsService {
               targetAgeGroup:
                 metadata.targetAgeGroup ?? (collection as any).targetAgeGroup,
               status: nextStatus,
+              ...(manifestCover !== undefined ? { coverMediaId: manifestCover } : {}),
               ...(action === 'draft'
                 ? { lastActivityAt: now, draftVersion: { increment: 1 } }
                 : {}),
@@ -4242,7 +4249,7 @@ export class CollectionsService {
       if (!presign) throw new BadRequestException('Presign record not found');
       if (presign.userId !== userId)
         throw new ForbiddenException('Presign record does not belong to user');
-      if (presign.collectionId && presign.collectionId !== collectionId)
+      if ((dto.mediaManifest && presign.collectionId !== collectionId) || (presign.collectionId && presign.collectionId !== collectionId))
         throw new BadRequestException(
           'Presign record not linked to collection',
         );
@@ -4264,6 +4271,7 @@ export class CollectionsService {
 
         return {
           file: fileUpload,
+          uploadId: completion.fileId,
           orderIndex: presign.orderIndex ?? null,
           viewSlot:
             (completion as any).viewSlot ?? (presign as any).viewSlot ?? null,
@@ -4271,7 +4279,7 @@ export class CollectionsService {
       }),
     );
 
-    await this.prisma.$transaction(
+    if (!dto.mediaManifest) await this.prisma.$transaction(
       (tx) =>
         attachFinalizedMedia(
           tx,
@@ -4386,7 +4394,7 @@ export class CollectionsService {
             ? completionFilterValueIds
             : undefined,
         );
-      if (this.contentIntegrity) {
+      if (!dto.mediaManifest && this.contentIntegrity) {
         await this.contentIntegrity.assertCollectionHasPublishableMedia(
           this.prisma as any,
           collectionId,
@@ -4396,7 +4404,7 @@ export class CollectionsService {
             backfillMissingSlots: true,
           },
         );
-      } else {
+      } else if (!dto.mediaManifest) {
         const mediaCount = await this.prisma.collectionMedia.count({
           where: { collectionId },
         });
@@ -4424,6 +4432,17 @@ export class CollectionsService {
         collectionId,
         collection,
       );
+      if (dto.mediaManifest) {
+        coverMediaId = await reconcileDesignMediaManifest(tx, current, userId, verifiedFiles, dto.mediaManifest, dto.coverIndex, this.contentIntegrity);
+        if (completionAction === 'publish') {
+          if (!this.contentIntegrity) throw new Error('Content integrity service unavailable');
+          await this.contentIntegrity.assertCollectionHasPublishableMedia(tx, collectionId, {
+            ownerUserId: current.ownerId,
+            brandId: completionBrand?.id,
+            backfillMissingSlots: false,
+          });
+        }
+      }
       const taxonomy = await resolveDesignTaxonomy(
         tx,
         completionMetadata,

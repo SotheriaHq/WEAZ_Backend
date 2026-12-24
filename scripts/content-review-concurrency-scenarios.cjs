@@ -167,6 +167,51 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
     cases.push(primary ? 'primary selection uses the current locked image list and cannot overwrite a concurrent upload' : 'a stale reorder cannot silently drop a concurrent upload; a complete reorder that wins first remains valid');
   }
 
+  const swapped = await make();
+  await prisma.product.update({where: {id: swapped.id}, data: {publicationStatus: 'DRAFT'}});
+  const replacement = {...files[0], id: randomUUID(), s3Key: randomUUID(), s3Url: 'https://example.invalid/replacement-'+randomUUID()+'.jpg'};
+  await prisma.fileUpload.create({data: replacement});
+  storage.uploadFile = async () => {throw Error('fixture transfer failed');};
+  await assert.rejects(catalog.uploadProductMedia(owner, swapped.id, {originalname: 'fixture.jpg'}, false, 'FRONT', files[0].id), /fixture transfer failed/);
+  assert.equal((await prisma.product.findUniqueOrThrow({where: {id: swapped.id}})).thumbnail, files[0].s3Url);
+  storage.uploadFile = async () => ({id: replacement.id, url: replacement.s3Url});
+  const oldRow = await prisma.productMedia.findFirstOrThrow({where: {productId: swapped.id, fileUploadId: files[0].id}});
+  await catalog.uploadProductMedia(owner, swapped.id, {originalname: 'fixture.jpg'}, false, 'FRONT', files[0].id);
+  const replaced = await prisma.productMedia.findUniqueOrThrow({where: {id: oldRow.id}});
+  assert.equal(replaced.fileUploadId, replacement.id); assert.equal(replaced.orderIndex, oldRow.orderIndex);
+  assert.equal(replaced.viewSlot, oldRow.viewSlot);
+  assert.equal((await prisma.product.findUniqueOrThrow({where: {id: swapped.id}})).thumbnail, replacement.s3Url);
+  assert.equal(await prisma.productMedia.count({where: {productId: swapped.id}}), 4);
+  assert(await prisma.fileUpload.findUnique({where: {id: files[0].id}}));
+  await assert.rejects(catalog.uploadProductMedia(owner, swapped.id, {originalname: 'fixture.jpg'}, false, 'FRONT', files[0].id), /selected image changed/);
+  assert.equal((await prisma.productMedia.findUniqueOrThrow({where: {id: oldRow.id}})).fileUploadId, replacement.id);
+  cases.push('real product image replacement preserves failed transfer, atomically swaps row and cover, and rejects stale replacement without removing original historical upload');
+
+  const manifestDesign = randomUUID();
+  await prisma.collection.create({data: {id: manifestDesign, ownerId: owner, title: 'Atomic manifest fixture', status: 'DRAFT'}});
+  const originals = slots.map((viewSlot, orderIndex) => ({id: randomUUID(), collectionId: manifestDesign, fileUploadId: files[orderIndex].id, viewSlot, orderIndex, mediaType: 'POST_IMAGE'}));
+  await prisma.collectionMedia.createMany({data: originals});
+  await prisma.collection.update({where: {id: manifestDesign}, data: {coverMediaId: originals[0].id}});
+  const {reconcileDesignMediaManifest} = require('../src/collections/design-media-manifest');
+  const manifest = {baseMediaIds: originals.map(row => row.id), items: [{uploadId: replacement.id, viewSlot: 'FRONT'}, ...originals.slice(1).map(row => ({mediaId: row.id, viewSlot: row.viewSlot}))]};
+  const verified = [{uploadId: replacement.id, file: replacement}];
+  const apply = tx => reconcileDesignMediaManifest(tx, {id: manifestDesign, ownerId: owner, status: 'DRAFT'}, owner, verified, manifest, 0, service);
+  await assert.rejects(prisma.$transaction(async tx => {await apply(tx); throw Error('fixture publication rejected');}), /fixture publication rejected/);
+  assert.equal(await prisma.collectionMedia.count({where: {collectionId: manifestDesign}}), 4);
+  assert(await prisma.collectionMedia.findUnique({where: {id: originals[0].id}}));
+  await prisma.$transaction(async tx => {const coverMediaId = await apply(tx); await tx.collection.update({where: {id: manifestDesign}, data: {coverMediaId}});});
+  const newCover = (await prisma.collection.findUniqueOrThrow({where: {id: manifestDesign}})).coverMediaId;
+  assert.equal((await prisma.collectionMedia.findUniqueOrThrow({where: {id: newCover}})).fileUploadId, replacement.id);
+  assert.equal(await prisma.collectionMedia.count({where: {collectionId: manifestDesign}}), 4);
+  await assert.rejects(prisma.$transaction(apply), /Design media changed/);
+  assert.equal((await prisma.collection.findUniqueOrThrow({where: {id: manifestDesign}})).coverMediaId, newCover);
+  const currentRows = await prisma.collectionMedia.findMany({where: {collectionId: manifestDesign}, orderBy: {orderIndex: 'asc'}});
+  const swappedManifest = {baseMediaIds: currentRows.map(row => row.id), items: currentRows.map((row, index) => ({mediaId: row.id, viewSlot: index === 0 ? currentRows[1].viewSlot : index === 1 ? currentRows[0].viewSlot : row.viewSlot}))};
+  await prisma.$transaction(tx => reconcileDesignMediaManifest(tx, {id: manifestDesign, ownerId: owner, status: 'DRAFT'}, owner, [], swappedManifest, 0, service));
+  assert.equal((await prisma.collectionMedia.findUniqueOrThrow({where: {id: currentRows[0].id}})).viewSlot, currentRows[1].viewSlot);
+  assert.equal((await prisma.collectionMedia.findUniqueOrThrow({where: {id: currentRows[1].id}})).viewSlot, currentRows[0].viewSlot);
+  cases.push('real design manifest rollback retains originals; replacement, stale-manifest denial, and swapping unique slots commit safely');
+
   const design = randomUUID();
   await prisma.collection.create({data: {id: design, ownerId: owner, title: 'Protected published design', status: 'PUBLISHED', visibility: 'PUBLIC'}});
   const designMedia = slots.map((viewSlot, orderIndex) => ({id: randomUUID(), collectionId: design, fileUploadId: files[orderIndex].id, viewSlot, orderIndex, mediaType: 'POST_IMAGE'}));

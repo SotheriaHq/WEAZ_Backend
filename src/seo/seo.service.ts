@@ -1,4 +1,5 @@
 import { parseBrandOutboundLink } from '../common/utils/brand-outbound-link';
+import { eligibleStoreCollectionWhere } from '../market/eligibility/market-eligibility';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import {
   CollectionStatus,
@@ -264,13 +265,8 @@ ${jsonLd}
         take: 10000,
         orderBy: { updatedAt: 'desc' },
       }),
-      this.prisma.collection.findMany({
-        where: {
-          domain: 'STORE',
-          status: CollectionStatus.PUBLISHED,
-          visibility: CollectionVisibility.PUBLIC,
-          deletedAt: null,
-        },
+      this.prisma.storeCollection.findMany({
+        where: eligibleStoreCollectionWhere(),
         select: { id: true, updatedAt: true },
         take: 10000,
         orderBy: { updatedAt: 'desc' },
@@ -613,9 +609,18 @@ ${jsonLd}
     collectionId: string,
     robots: SeoPageMeta['robots'],
   ): Promise<SeoPageMeta> {
-    const collection = await this.prisma.collection.findFirst({
+    const collection = await this.prisma.storeCollection.findFirst({
+      where: { id: collectionId, ...eligibleStoreCollectionWhere() },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+      },
+    });
+    const design = collection ? null : await this.prisma.collection.findFirst({
       where: {
         id: collectionId,
+        domain: 'DESIGN',
         status: CollectionStatus.PUBLISHED,
         visibility: CollectionVisibility.PUBLIC,
         deletedAt: null,
@@ -628,29 +633,30 @@ ${jsonLd}
       },
     });
 
-    if (!collection) {
+    const entity = collection ?? design;
+    if (!entity) {
       throw new NotFoundException('Collection not found');
     }
 
-    const title = `${collection.title?.trim() || 'Collection'}${MAX_TITLE_SUFFIX}`;
+    const title = `${entity.title?.trim() || 'Collection'}${MAX_TITLE_SUFFIX}`;
     const description = this.truncate(
-      collection.description?.trim() || 'Explore this collection on ARU.',
+      entity.description?.trim() || 'Explore this collection on ARU.',
     );
 
     return this.buildMeta({
-      canonicalPath: buildCollectionPath(collection.id),
+      canonicalPath: buildCollectionPath(entity.id),
       title,
       description,
       robots,
       imageUrl:
-        collection.coverMedia?.file?.s3Url || getDefaultSeoImageUrl(),
+        design?.coverMedia?.file?.s3Url || getDefaultSeoImageUrl(),
       ogType: 'article',
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'CreativeWork',
-        name: collection.title || 'Collection',
+        name: entity.title || 'Collection',
         description,
-        url: buildAbsoluteWebPath(buildCollectionPath(collection.id)),
+        url: buildAbsoluteWebPath(buildCollectionPath(entity.id)),
       },
     });
   }
