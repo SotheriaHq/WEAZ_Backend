@@ -165,6 +165,8 @@ describe('SearchService', () => {
           firstName: 'Avery',
           lastName: 'Agunji',
           profileImage: 'https://cdn.example/avatar.jpg',
+          showUsername: true,
+          isBrand: true,
           brandId: 'brand-avery',
           brandName: 'Avery Cotour',
           brandDescription: 'Closed-store profile',
@@ -205,6 +207,8 @@ describe('SearchService', () => {
       .join('\n');
     expect(sqlText).toContain('up."profileVisibility"');
     expect(sqlText).toContain('u.status');
+    expect(sqlText).toContain('up."showUsername"');
+    expect(sqlText).toContain('CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = \'BRAND\') THEN \'\' ELSE CONCAT_WS');
     expect(sqlText).not.toContain('b."isStoreOpen" = true');
   });
 
@@ -651,6 +655,8 @@ describe('SearchService', () => {
         firstName: 'Avery',
         lastName: 'Agunji',
         profileImage: null,
+        showUsername: true,
+        isBrand: true,
         brandId: 'brand-avery',
         brandName: 'Avery Cotour',
         brandDescription: null,
@@ -668,29 +674,52 @@ describe('SearchService', () => {
     expect(item.matchReason).toBe('exact-handle');
   });
 
-  it('owner full-name query (Avery Agunji) resolves to an exact identity tier', async () => {
+  it('never ranks or renders a brand identity from the owner name, avatar or hidden handle', async () => {
     const { service } = createService();
     const item = (service as any).profileToItem(
       {
-        id: 'user-avery',
-        username: 'averycotour',
-        firstName: 'Avery',
-        lastName: 'Agunji',
-        profileImage: null,
-        brandId: 'brand-avery',
-        brandName: 'Avery Cotour',
+        id: 'synthetic-brand-owner',
+        username: 'hiddenhandle',
+        firstName: 'Privategiven',
+        lastName: 'Privatefamily',
+        profileImage: 'https://example.invalid/private-avatar',
+        showUsername: false,
+        isBrand: true,
+        brandId: 'synthetic-brand',
+        brandName: 'Public Atelier',
         brandDescription: null,
         brandTagline: null,
         brandLogo: null,
         brandTags: [],
         isStoreOpen: false,
-        score: 900,
+        score: 0,
       },
-      'avery agunji',
-      ['avery', 'agunji'],
+      'privategiven privatefamily hiddenhandle',
+      ['privategiven', 'privatefamily', 'hiddenhandle'],
     );
+    expect(item.title).toBe('Public Atelier');
+    expect(item.subtitle).toBeNull();
+    expect(item.description).toBeNull();
+    expect(item.imageUrl).toBeNull();
+    expect(item.metadata).toMatchObject({ isBrand: true, brandLogo: null, username: null });
+    expect(item.matchTier).not.toBe(0);
+    expect(item.matchedTokens).toEqual([]);
+    expect(JSON.stringify(item)).not.toMatch(/privategiven|privatefamily|hiddenhandle|private-avatar/i);
+  });
 
+  it('preserves ordinary unlocked profile identity without exposing a hidden username', async () => {
+    const { service } = createService();
+    const item = (service as any).profileToItem({
+      id: 'synthetic-shopper', username: 'hiddenhandle', firstName: 'Public', lastName: 'Shopper',
+      profileImage: 'https://example.invalid/avatar', showUsername: false, isBrand: false,
+      brandId: null, brandName: null, brandDescription: null, brandLogo: null, brandTagline: null,
+      brandTags: null, isStoreOpen: false, score: 0,
+    }, 'public shopper', ['public', 'shopper']);
     expect(item.matchTier).toBe(0);
+    expect(item.title).toBe('Public Shopper');
+    expect(item.imageUrl).toBe('https://example.invalid/avatar');
+    expect(item.metadata.username).toBeNull();
+    expect(item.metadata.isBrand).toBe(false);
   });
 
   it('removes tag suggestions when a tag is not approved', async () => {

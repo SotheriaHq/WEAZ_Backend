@@ -144,10 +144,12 @@ interface BrandSearchRow {
 
 interface ProfileSearchRow {
   id: string;
-  username: string;
-  firstName: string;
-  lastName: string;
+  username: string | null;
+  firstName: string | null;
+  lastName: string | null;
   profileImage: string | null;
+  showUsername: boolean;
+  isBrand: boolean;
   brandId: string | null;
   brandName: string | null;
   brandDescription: string | null;
@@ -431,7 +433,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     variant?: string;
   }) {
     return [
-      'search:results:v4',
+      'search:results:v5',
       params.query,
       params.types.join(','),
       params.page,
@@ -1059,22 +1061,20 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     query: string,
     tokens: string[],
   ): SearchItem {
-    const fullName = [profile.firstName, profile.lastName]
+    const isBrand = profile.isBrand === true || Boolean(profile.brandId);
+    const username = (isBrand ? Boolean(profile.brandId) && profile.showUsername === true : profile.showUsername !== false)
+      ? profile.username : null;
+    const fullName = isBrand ? '' : [profile.firstName, profile.lastName]
       .map((part) => String(part || '').trim())
       .filter(Boolean)
       .join(' ');
-    const title = profile.brandName || fullName || `@${profile.username}`;
-    const subtitle = profile.username ? `@${profile.username}` : null;
-    const description =
-      profile.brandTagline || profile.brandDescription || fullName || null;
+    const title = isBrand ? profile.brandName?.trim() || 'Brand' :
+      fullName || (username ? `@${username}` : 'Profile');
+    const subtitle = username ? `@${username}` : null;
+    const description = isBrand ? profile.brandTagline || profile.brandDescription || null : fullName || null;
     const computedScore =
       Number(profile.score || 0) +
-      this.scoreField(
-        profile.username,
-        this.compactHandleQuery(query),
-        tokens,
-        14,
-      ) +
+      this.scoreField(username, this.compactHandleQuery(query), tokens, 14) +
       this.scoreField(title, query, tokens, 10) +
       this.scoreField(fullName, query, tokens, 8) +
       this.scoreTagArray(profile.brandTags, tokens, 2);
@@ -1083,18 +1083,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       tier: SEARCH_TIER_IDENTITY_FUZZY,
       reason: 'identity-fuzzy',
     };
-    const exactHandle = this.searchCore.exactHandleTier(
-      profile.username,
-      query,
-    );
-    if (exactHandle) {
-      identity = exactHandle;
-    }
-    for (const candidate of [profile.brandName, fullName, profile.username]) {
+    const exactHandle = this.searchCore.exactHandleTier(username, query);
+    if (exactHandle) identity = exactHandle;
+    for (const candidate of [isBrand ? profile.brandName : fullName, username]) {
       const candidateTier = this.identityTier(candidate, query);
-      if (candidateTier.tier < identity.tier) {
-        identity = candidateTier;
-      }
+      if (candidateTier.tier < identity.tier) identity = candidateTier;
     }
 
     return {
@@ -1106,20 +1099,22 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         tokens,
         title,
         fullName,
-        profile.username,
+        username,
         profile.brandTags,
       ),
       resultKind: 'identity',
       title,
       subtitle,
       description,
-      imageUrl: profile.brandLogo || profile.profileImage || null,
+      imageUrl: isBrand ? profile.brandLogo || null : profile.profileImage || null,
       href: `/profile/${profile.id}`,
       score: computedScore,
       metadata: {
         ownerId: profile.id,
         profileUserId: profile.id,
-        username: profile.username,
+        username,
+        isBrand,
+        brandLogo: isBrand ? profile.brandLogo || null : null,
         brandId: profile.brandId,
         brandName: profile.brandName,
         isStoreOpen: Boolean(profile.isStoreOpen),
@@ -1725,10 +1720,12 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       WITH public_profiles AS (
         SELECT
           u."_id" AS id,
-          u.username,
-          up."firstName" AS "firstName",
-          up."lastName" AS "lastName",
-          up."profileImage" AS "profileImage",
+          CASE WHEN (NOT (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') AND up."showUsername" IS NOT FALSE) OR (b."_id" IS NOT NULL AND up."showUsername" IS TRUE) THEN u.username ELSE NULL END AS username,
+          CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN NULL ELSE up."firstName" END AS "firstName",
+          CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN NULL ELSE up."lastName" END AS "lastName",
+          CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN NULL ELSE up."profileImage" END AS "profileImage",
+          up."showUsername" AS "showUsername",
+          (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') AS "isBrand",
           b."_id" AS "brandId",
           b.name AS "brandName",
           b.description AS "brandDescription",
@@ -1736,9 +1733,9 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           b.logo AS "brandLogo",
           b.tags AS "brandTags",
           b."isStoreOpen" AS "isStoreOpen",
-          lower(regexp_replace(immutable_unaccent(COALESCE(u.username, '')), '[^[:alnum:]]+', '', 'g')) AS compact_username,
+          lower(regexp_replace(immutable_unaccent(COALESCE(CASE WHEN (NOT (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') AND up."showUsername" IS NOT FALSE) OR (b."_id" IS NOT NULL AND up."showUsername" IS TRUE) THEN u.username ELSE NULL END, '')), '[^[:alnum:]]+', '', 'g')) AS compact_username,
           immutable_unaccent(COALESCE(b.name, '')) AS normalized_brand_name,
-          immutable_unaccent(CONCAT_WS(' ', up."firstName", up."lastName")) AS normalized_full_name
+          immutable_unaccent(CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN '' ELSE CONCAT_WS(' ', up."firstName", up."lastName") END) AS normalized_full_name
         FROM "User" u
         INNER JOIN "UserProfile" up ON up."userId" = u."_id"
         LEFT JOIN "Brand" b ON b."ownerId" = u."_id"
@@ -1752,6 +1749,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         "firstName",
         "lastName",
         "profileImage",
+        "showUsername",
+        "isBrand",
         "brandId",
         "brandName",
         "brandDescription",
@@ -1801,9 +1800,9 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       WITH public_profiles AS (
         SELECT
           u."_id" AS id,
-          lower(regexp_replace(immutable_unaccent(COALESCE(u.username, '')), '[^[:alnum:]]+', '', 'g')) AS compact_username,
+          lower(regexp_replace(immutable_unaccent(COALESCE(CASE WHEN (NOT (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') AND up."showUsername" IS NOT FALSE) OR (b."_id" IS NOT NULL AND up."showUsername" IS TRUE) THEN u.username ELSE NULL END, '')), '[^[:alnum:]]+', '', 'g')) AS compact_username,
           immutable_unaccent(COALESCE(b.name, '')) AS normalized_brand_name,
-          immutable_unaccent(CONCAT_WS(' ', up."firstName", up."lastName")) AS normalized_full_name,
+          immutable_unaccent(CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN '' ELSE CONCAT_WS(' ', up."firstName", up."lastName") END) AS normalized_full_name,
           b.tags AS "brandTags"
         FROM "User" u
         INNER JOIN "UserProfile" up ON up."userId" = u."_id"
