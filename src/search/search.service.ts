@@ -3589,7 +3589,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         : undefined,
     });
 
-    let cached = await this.getCachedSearchResult(cacheKey);
+    const cacheable = !types.includes('profile');
+    let cached = cacheable ? await this.getCachedSearchResult(cacheKey) : null;
     if (cached) {
       const currentItems = await this.revalidateCommerceItems(cached.items);
       cached =
@@ -3802,7 +3803,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         : {}),
     };
 
-    await this.setCachedSearchResult(cacheKey, response);
+    if (cacheable) await this.setCachedSearchResult(cacheKey, response);
     this.logSearchEvent('search', {
       mode: parsedQuery.mode,
       normalizedQueryLength: normalizedQuery.length,

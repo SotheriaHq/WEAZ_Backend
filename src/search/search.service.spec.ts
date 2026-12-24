@@ -201,6 +201,8 @@ describe('SearchService', () => {
       }),
     ]);
     expect(response.counts.profile).toBe(1);
+    expect((service as any).getCachedSearchResult).not.toHaveBeenCalled();
+    expect((service as any).setCachedSearchResult).not.toHaveBeenCalled();
 
     const sqlText = prisma.$queryRaw.mock.calls
       .map(([sql]: any[]) => sql.strings.join(' '))
