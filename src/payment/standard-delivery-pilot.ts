@@ -1,3 +1,4 @@
+import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { AdminAuditAction, Prisma, UserType } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
@@ -22,8 +23,20 @@ function activeMerchant(): string | null {
       process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() !== 'sit') return null;
   try {
     const merchant = paystackMerchant();
-    return merchant === process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ? merchant : null;
+    return merchant === process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID && process.env.PAYSTACK_CUSTOMER_FEE_POLICY === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ? merchant : null;
   } catch { return null; }
+}
+
+export async function standardDeliveryPilotCapability(db: DB) {
+  const merchant = activeMerchant();
+  const standardDeliveryPilotAvailable = Boolean(merchant &&
+    String(process.env.PAYSTACK_SANDBOX_ACTOR_IDS ?? '').split(',').some(id =>
+      /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id.trim())));
+  const pilot = standardDeliveryPilotAvailable && merchant ? await db.standardDeliveryPilotPermit.findFirst({
+    where: { merchant, revokedAt: null, expiresAt: { gt: new Date() } },
+    select: { id: true, expiresAt: true, reference: true },
+  }) : null;
+  return { standardDeliveryPilotAvailable, activePermit: pilot };
 }
 
 export async function readShopperPilot(db: DB, shopperId: string, now = new Date()) {
@@ -72,10 +85,10 @@ export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scop
   const merchant = activeMerchant();
   if (!merchant || !sandboxActorAllowed(scope.shopperId) || scope.destinationId !== canonicalDestination[0].id) throw unavailable();
   const [buyer, seller, variant] = await Promise.all([
-    tx.user.findUnique({ where: { id: scope.shopperId }, select: { id: true, type: true, role: true, status: true, isEmailVerified: true } }),
-    tx.brand.findUnique({ where: { id: scope.sellerId }, select: { id: true, ownerId: true, verificationStatus: true, isStoreOpen: true } }),
-    tx.productVariant.findUnique({ where: { id: scope.variantId }, select: { id: true, stock: true, product: { select: {
-      id: true, brandId: true, isActive: true, deletedAt: true, publicationStatus: true, trackInventory: true,
+    tx.user.findUnique({ where: { id: scope.shopperId }, select: { id: true, username: true, type: true, role: true, status: true, isEmailVerified: true } }),
+    tx.brand.findUnique({ where: { id: scope.sellerId }, select: { id: true, name: true, ownerId: true, verificationStatus: true, isStoreOpen: true } }),
+    tx.productVariant.findUnique({ where: { id: scope.variantId }, select: { id: true, size: true, color: true, stock: true, product: { select: {
+      id: true, name: true, brandId: true, isActive: true, deletedAt: true, publicationStatus: true, trackInventory: true,
       allowBackorders: true, standardCheckoutEnabled: true, sizingMode: true, customMeasurementKeys: true,
     } } } }),
   ]);
@@ -86,8 +99,17 @@ export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scop
       variant.product.publicationStatus !== 'PUBLISHED' || !variant.product.trackInventory ||
       variant.product.allowBackorders || !variant.product.standardCheckoutEnabled ||
       variant.product.customMeasurementKeys.length) throw rejected();
+  const active = await tx.standardDeliveryPilotPermit.findFirst({ where: { merchant, revokedAt: null,
+    expiresAt: { gt: new Date() } } });
+  const matching = active && active.shopperId === buyer.id && active.sellerId === seller.id &&
+    active.sellerOwnerId === seller.ownerId && active.variantId === variant.id;
   return { shopperId: buyer.id, sellerId: seller.id, sellerOwnerId: seller.ownerId, variantId: variant.id,
-    destinationId: scope.destinationId, merchant, ttlSeconds: TTL / 1000 };
+    destinationId: scope.destinationId, merchant, ttlSeconds: TTL / 1000, shopperLabel: buyer.username,
+    sellerLabel: seller.name, productLabel: variant.product.name,
+    variantLabel: [variant.size, variant.color].filter(Boolean).join(' · '),
+    anotherPilotActive: Boolean(active && !matching),
+    activePermit: matching && active ? { id: active.id, expiresAt: active.expiresAt,
+      quoteId: active.quoteId, checkoutSessionId: active.checkoutSessionId, reference: active.reference } : null };
 }
 
 export async function issueStandardDeliveryPilot(tx: Tx, actorId: string, scope: PilotIssue) {
@@ -113,6 +135,7 @@ export async function issueStandardDeliveryPilot(tx: Tx, actorId: string, scope:
 
 export async function revokeStandardDeliveryPilot(tx: Tx, actorId: string, id: string) {
   assertPilotApprovalContext(actorId);
+  if (process.env.APP_ENV?.trim().toLowerCase() !== 'sit') throw unavailable();
   const permit = await tx.standardDeliveryPilotPermit.findUnique({ where: { id } });
   if (!permit) throw rejected();
   if (permit.revokedAt) return { id, revokedAt: permit.revokedAt };

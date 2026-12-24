@@ -1,4 +1,4 @@
-import { issueStandardDeliveryPilot, previewStandardDeliveryPilot, revokeStandardDeliveryPilot, type PilotScope, type PilotIssue } from 'src/payment/standard-delivery-pilot';
+import { standardDeliveryPilotCapability, issueStandardDeliveryPilot, previewStandardDeliveryPilot, revokeStandardDeliveryPilot, type PilotScope, type PilotIssue } from 'src/payment/standard-delivery-pilot';
 import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { adminPaymentCheckoutLinkSelect, confirmedPaymentFigures, linkedAdminPaymentOrders, safeAdminPaymentSnapshot } from './admin-payment-presentation';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
@@ -107,6 +107,10 @@ export class AdminFinanceService {
     @Optional()
     private readonly excessCaptureRefunds?: ExcessCaptureRefundsService,
   ) {}
+
+  getStandardDeliveryPilotCapability() {
+    return standardDeliveryPilotCapability(this.prisma);
+  }
 
   previewStandardDeliveryPilot(actorId: string, scope: PilotScope) {
     return this.prisma.$transaction(tx => previewStandardDeliveryPilot(tx, actorId, scope));
