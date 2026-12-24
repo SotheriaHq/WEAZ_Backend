@@ -10,7 +10,7 @@ CREATE TABLE "ReasonRefundCapture" (
   "environment" TEXT NOT NULL,
   "merchantId" TEXT NOT NULL,
   "providerTransactionId" TEXT NOT NULL,
-  UNIQUE ("provider","environment","providerTransactionId"),
+  CONSTRAINT "ReasonRefundCapture_provider_origin_tx_key" UNIQUE ("provider","environment","providerTransactionId"),
   "currency" VARCHAR(3) NOT NULL,
   "principalMinor" BIGINT NOT NULL CHECK ("principalMinor">0),
   "verifiedFeeMinor" BIGINT NOT NULL CHECK ("verifiedFeeMinor">=0),
@@ -79,6 +79,7 @@ CREATE TABLE "ReasonRefundObligation" (
   "voidLedgerId" UUID REFERENCES "LedgerTransaction"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
   "brandAdjustmentId" UUID REFERENCES "BrandBalanceAdjustment"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
   "providerRefundId" TEXT,
+  "submissionLeaseToken" UUID,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY ("paymentAttemptId","componentKey") REFERENCES "ReasonRefundComponent"("paymentAttemptId","componentKey") ON DELETE RESTRICT ON UPDATE CASCADE,
@@ -122,6 +123,10 @@ BEGIN
       )) THEN RAISE EXCEPTION 'REFUND_POLICY_OBLIGATION_TRANSITION_INVALID'; END IF;
     IF OLD."providerRefundId" IS NOT NULL AND NEW."providerRefundId" IS DISTINCT FROM OLD."providerRefundId"
       THEN RAISE EXCEPTION 'REFUND_POLICY_PROVIDER_ID_IMMUTABLE'; END IF;
+    IF OLD."submissionLeaseToken" IS NOT NULL AND NEW."submissionLeaseToken" IS DISTINCT FROM OLD."submissionLeaseToken"
+      THEN RAISE EXCEPTION 'REFUND_POLICY_SUBMISSION_LEASE_IMMUTABLE'; END IF;
+    IF NEW."netSourceId" IS NOT NULL AND NEW."status"='SUBMITTING' AND NEW."submissionLeaseToken" IS NULL
+      THEN RAISE EXCEPTION 'REFUND_POLICY_SUBMISSION_LEASE_REQUIRED'; END IF;
   ELSIF NEW."status"<>'RESERVED' OR NEW."providerRefundId" IS NOT NULL OR NEW."settlementLedgerId" IS NOT NULL OR NEW."voidLedgerId" IS NOT NULL THEN
     RAISE EXCEPTION 'REFUND_POLICY_INITIAL_RESERVATION_REQUIRED';
   END IF;
@@ -203,3 +208,23 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER reason_refund_obligation_guard BEFORE INSERT OR UPDATE OR DELETE ON "ReasonRefundObligation" FOR EACH ROW EXECUTE FUNCTION guard_reason_refund_obligation();
+
+-- A reason-linked canonical request must be claimed as a coordinated fee batch.
+-- The existing net-only submission worker has no such lease and fails closed.
+CREATE FUNCTION guard_legacy_reason_refund_submission() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE source_type TEXT;
+BEGIN
+  source_type:=CASE WHEN TG_TABLE_NAME='StandardOrderRefund' THEN 'STANDARD' ELSE 'CUSTOM' END;
+  IF NEW.status='SUBMITTING' AND OLD.status<>'SUBMITTING' AND EXISTS(
+    SELECT 1 FROM "ReasonRefundObligation" r WHERE r."netSourceType"=source_type AND r."netSourceId"=NEW.id AND r.status<>'VOIDED'
+  ) AND (
+    NEW."leaseToken" IS NULL OR EXISTS(
+      SELECT 1 FROM "ReasonRefundObligation" r WHERE r."netSourceType"=source_type AND r."netSourceId"=NEW.id AND r.status<>'VOIDED'
+        AND (r.status<>'SUBMITTING' OR r."submissionLeaseToken" IS DISTINCT FROM NEW."leaseToken")
+    )
+  ) THEN RAISE EXCEPTION 'REFUND_POLICY_COORDINATED_SUBMISSION_REQUIRED'; END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER guard_standard_reason_refund_submission BEFORE UPDATE ON "StandardOrderRefund" FOR EACH ROW EXECUTE FUNCTION guard_legacy_reason_refund_submission();
+CREATE TRIGGER guard_custom_reason_refund_submission BEFORE UPDATE ON "CustomOrderQueueRefund" FOR EACH ROW EXECUTE FUNCTION guard_legacy_reason_refund_submission();

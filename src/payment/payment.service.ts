@@ -11489,13 +11489,17 @@ export class PaymentService implements OnModuleInit {
     if (process.env.REASON_REFUND_POLICY_CAPTURE_ENABLED === 'true') {
       // This independent transaction must not prevent a successfully captured
       // payment from creating its order. Missing proof leaves refunds in review.
-      try {
-        const attempt = await this.prisma.paymentAttempt.findUnique({where:{reference},select:{id:true}});
-        if (attempt) await this.prisma.$transaction(tx=>freezeVerifiedReasonRefundCapture(tx,{
-          paymentAttemptId:attempt.id,orderIds:finalized.orderIds,customOrderIds:finalized.customOrderIds,
-        }));
-      } catch {
-        this.logger.warn('Reason refund capture snapshot requires reconciliation');
+      const attempt = await this.prisma.paymentAttempt.findUnique({where:{reference},select:{id:true,requestSnapshot:true}}).catch(()=>null);
+      if (attempt && this.asObject(attempt.requestSnapshot).reasonRefundBuyerTermsVersion===REASON_REFUND_POLICY_VERSION) {
+        const dedupeKey='reason-refund-snapshot:'+attempt.id;
+        try {
+          const frozen=await this.prisma.$transaction(tx=>freezeVerifiedReasonRefundCapture(tx,{
+            paymentAttemptId:attempt.id,orderIds:finalized.orderIds,customOrderIds:finalized.customOrderIds,
+          }));
+          if(frozen) await this.prisma.operationalAlert.updateMany({where:{dedupeKey,status:'OPEN'},data:{status:'RESOLVED',resolvedAt:new Date()}});
+        } catch {
+          await this.prisma.operationalAlert.upsert({where:{dedupeKey},create:{dedupeKey,category:'PAYMENT',severity:'ERROR',event:'REASON_REFUND_SNAPSHOT_REVIEW',entityType:'PaymentAttempt',entityId:attempt.id,message:'Captured order is preserved; original refund allocation and terms need reconciliation.'},update:{status:'OPEN',resolvedAt:null,lastSeenAt:new Date(),occurrenceCount:{increment:1}}}).catch(()=>this.logger.warn('Reason refund snapshot reconciliation marker unavailable'));
+        }
       }
     }
 

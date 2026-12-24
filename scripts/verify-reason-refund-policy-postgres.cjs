@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { Client } = require('pg');
-const { PrismaClient } = require('@prisma/client');
+const { PrismaClient, Prisma } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
 require('ts-node').register({transpileOnly:true});
 require('tsconfig-paths/register');
@@ -10,6 +10,7 @@ const { LedgerService } = require('../src/finance/ledger.service');
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 const { loadBrandPosition } = require('../src/finance/brand-position-query');
 const { allocateVerifiedFee, REASON_REFUND_POLICY_VERSION:version } = require('../src/finance/reason-refund-policy');
+const { claimReasonRefundExecution, linkReasonRefundExecution, markReasonRefundAmbiguous, settleReasonRefundFee } = require('../src/finance/reason-refund-execution');
 const { reserveReasonRefundFee } = require('../src/finance/reason-refund-fee-reservation');
 const { freezeVerifiedReasonRefundCapture } = require('../src/finance/reason-refund-capture');
 const { estimatePaystackLocalCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } = require('../src/payment/paystack-customer-fee');
@@ -86,7 +87,8 @@ async function main() {
     assert.deepEqual(held._sum,{principalMinor:15000n,feeMinor:500n});
     const hold=await prisma.escrowHold.create({data:{orderId:order.id,buyerId,brandId,totalAmount:'100.00',commissionRate:'10.00',commissionAmount:'10.00',netBrandAmount:'90.00',currency:'NGN',firstReleaseAmount:'30.00',firstReleaseCommissionAmount:'3.00',firstReleaseNetAmount:'27.00',secondReleaseAmount:'70.00',secondReleaseCommissionAmount:'7.00',secondReleaseNetAmount:'63.00'}});
     const canonical=await prisma.standardOrderRefund.create({data:{requestKey:'fixture-standard-refund',orderId:order.id,paymentAttemptId:snapshotAttempt.id,escrowHoldId:hold.id,provider:'PAYSTACK',trigger:'ADMIN',reason:'Fixture only',amount:'100.00',currency:'NGN',settlementAmount:'100.00',settlementCurrency:'NGN',breakdownJson:{}}});
-    const bridgeInput={paymentAttemptId:snapshotAttempt.id,sourceType:'STANDARD',sourceId:canonical.id,authority:{cause:'BRAND_CANCELLATION',actor:'BRAND',evidenceId:'fixture-approval',sellerTermsVersion:version},actorId:ownerId,eligible:[{componentKey:'standard:'+order.id,principalMinor:10000n}]};
+    const authorityEvent=await prisma.paymentEvent.create({data:{paymentAttemptId:snapshotAttempt.id,type:'REASON_REFUND_AUTHORITY_APPROVED',source:'reason-refund-authorized-command',processedAt:new Date(),payload:{sourceType:'STANDARD',sourceId:canonical.id,cause:'BRAND_CANCELLATION',actorType:'BRAND',actorId:ownerId}}});
+    const bridgeInput={paymentAttemptId:snapshotAttempt.id,sourceType:'STANDARD',sourceId:canonical.id,authority:{cause:'BRAND_CANCELLATION',actor:'BRAND',evidenceId:authorityEvent.id,sellerTermsVersion:version},actorId:ownerId,eligible:[{componentKey:'standard:'+order.id,principalMinor:10000n}]};
     const bridge=await prisma.$transaction(tx=>reserveReasonRefundFee(tx,ledger,debt,bridgeInput));
     assert.equal(bridge[0].netSourceId,canonical.id);
     assert.equal(bridge[0].feeMinor,BigInt(est.feeMinor));
@@ -95,6 +97,38 @@ async function main() {
     const bridgeReplay=await prisma.$transaction(tx=>reserveReasonRefundFee(tx,ledger,debt,bridgeInput));
     assert.equal(bridgeReplay[0].id,bridge[0].id);
     assert.equal((await loadBrandPosition(prisma,brandId,'NGN')).position.toFixed(2),balanceAfter.toFixed(2));
+    const key={paymentAttemptId:snapshotAttempt.id,sourceType:'STANDARD',sourceId:canonical.id};
+    // A legacy net-only worker cannot claim this reason-linked row.
+    await assert.rejects(prisma.standardOrderRefund.update({where:{id:canonical.id},data:{status:'SUBMITTING',leaseToken:randomUUID(),attempts:{increment:1}}}),/COORDINATED_SUBMISSION_REQUIRED/);
+    await assert.rejects(prisma.$transaction(tx=>claimReasonRefundExecution(tx,key)),/RECONCILIATION/);
+    // Local disposable test only. No provider request is issued in this script.
+    Object.assign(process.env,{REASON_REFUND_POLICY_EXECUTION_ENABLED:'true',PAYSTACK_EXECUTION_SUSPENDED:'false',PAYSTACK_REFUND_ENABLED:'true',PAYSTACK_FEE_REFUND_TEST_REFERENCES:original});
+    const claimed=await prisma.$transaction(tx=>claimReasonRefundExecution(tx,key));
+    assert.equal(claimed.target.amount.toFixed(2),(est.grossMinor/100).toFixed(2));
+    await assert.rejects(prisma.$transaction(tx=>claimReasonRefundExecution(tx,key)),/RECONCILIATION/);
+    const result={id:'synthetic-provider-refund',state:'PROCESSED',rawStatus:'processed',amount:new Prisma.Decimal(est.grossMinor).div(100),currency:'NGN',transactionId:'12345',transactionReference:original,note:'Synthetic; no network'};
+    await assert.rejects(prisma.$transaction(tx=>linkReasonRefundExecution(tx,key,claimed.leaseToken,{...result,amount:new Prisma.Decimal(100)})),/RECONCILIATION/);
+    await prisma.$transaction(tx=>linkReasonRefundExecution(tx,key,claimed.leaseToken,result));
+    await prisma.$transaction(tx=>markReasonRefundAmbiguous(tx,key,claimed.leaseToken));
+    assert.equal((await prisma.standardOrderRefund.findUniqueOrThrow({where:{id:canonical.id}})).status,'NEEDS_ATTENTION');
+    delete process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES;
+    delete process.env.REASON_REFUND_POLICY_EXECUTION_ENABLED;
+    // Simulated verified canonical settlement, then exact fee clearance. The
+    // dedicated bridge never triggers another submission or provider call.
+    await prisma.$transaction(async tx=>{
+      await ledger.postTransaction(tx,{idempotencyKey:'ledger:order:'+order.id+':refund_settled:'+canonical.id,type:'REFUND_ISSUED',description:'Synthetic canonical net settlement',referenceType:'StandardOrderRefund',referenceId:canonical.id,totalAmount:'100.00',currency:'NGN',lines:[
+        {code:'SYSTEM:REFUND_PAYABLE',name:'Refund Payable',type:'LIABILITY',subType:'REFUND_PAYABLE',isSystemAccount:true,direction:'DEBIT',amount:'100.00'},
+        {code:'SYSTEM:GATEWAY_RECEIVABLES',name:'Gateway Receivables',type:'ASSET',subType:'GATEWAY_RECEIVABLES',isSystemAccount:true,direction:'CREDIT',amount:'100.00'},
+      ]});
+      await tx.standardOrderRefund.update({where:{id:canonical.id},data:{status:'SETTLED',settledAt:new Date()}});
+      await settleReasonRefundFee(tx,ledger,key,result);
+    });
+    const settled=await prisma.reasonRefundObligation.findUniqueOrThrow({where:{id:bridge[0].id}});
+    assert.equal(settled.status,'SETTLED');
+    await prisma.$transaction(tx=>settleReasonRefundFee(tx,ledger,key,result));
+    assert.equal(await prisma.ledgerTransaction.count({where:{idempotencyKey:'settlement:'+bridge[0].sourceKey}}),1);
+    assert.equal((await loadBrandPosition(prisma,brandId,'NGN')).position.toFixed(2),balanceAfter.toFixed(2));
+
 
     console.log('Reason refund draft migration and ledger guards passed on disposable PostgreSQL (no provider)');
   } finally {

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { toExactMinorUnits } from 'src/common/utils/money.util';
 import { BrandBalanceService } from './brand-balance.service';
 import { LedgerService } from './ledger.service';
+import { isPaymentReviewActive } from 'src/payment/payment-review-state';
 import { REASON_REFUND_POLICY_VERSION, RefundAuthority, reasonRefundTerms } from './reason-refund-policy';
 
 type Tx=Prisma.TransactionClient;
@@ -29,9 +30,9 @@ export async function reserveReasonRefundFee(
   const attempt=await tx.paymentAttempt.findUniqueOrThrow({where:{id:input.paymentAttemptId},include:{reasonRefundCapture:{include:{components:true}}}});
   const cap=attempt.reasonRefundCapture;
   if(!cap || cap.currency!=='NGN' || cap.buyerTermsVersion!==REASON_REFUND_POLICY_VERSION ||
-     cap.providerTransactionId!==attempt.providerTransactionId)throw hold();
+     cap.providerTransactionId!==attempt.providerTransactionId || cap.provider!==attempt.provider || cap.environment!==attempt.paystackEnvironment || cap.merchantId!==attempt.paystackMerchantId || cap.principalMinor!==toExactMinorUnits(attempt.amount,attempt.currency))throw hold();
   const snapshot=attempt.responseSnapshot as Record<string,unknown>|null;
-  if(snapshot?.hasActivePaystackDispute || snapshot?.hasLostPaystackChargeback ||
+  if(isPaymentReviewActive(snapshot??{}) || snapshot?.hasActivePaystackDispute || snapshot?.hasLostPaystackChargeback ||
       await tx.lateCaptureRecovery.count({where:{paymentAttemptId:attempt.id}}) ||
       await tx.paymentCaptureRefund.count({where:{paymentAttemptId:attempt.id}}))
     throw hold();
@@ -46,6 +47,11 @@ export async function reserveReasonRefundFee(
   ];
   const current=netRows.find(row=>row.id===input.sourceId && row.sourceType===input.sourceType);
   if(!current || current.currency!=='NGN')throw hold();
+  const evidence=await tx.paymentEvent.findFirst({where:{id:input.authority.evidenceId,paymentAttemptId:attempt.id,type:'REASON_REFUND_AUTHORITY_APPROVED',source:'reason-refund-authorized-command',processedAt:{not:null}},select:{payload:true}});
+  const decision=evidence?.payload as Record<string,unknown>|null;
+  if(!decision || decision.sourceType!==input.sourceType || decision.sourceId!==input.sourceId ||
+     decision.cause!==input.authority.cause || decision.actorType!==input.authority.actor || decision.actorId!==input.actorId)
+    throw hold();
   if(!input.eligible.length || new Set(input.eligible.map(e=>e.componentKey)).size!==input.eligible.length ||
       input.eligible.reduce((sum,e)=>sum+e.principalMinor,0n)!==toExactMinorUnits(current.amount,'NGN'))
     throw hold();
@@ -61,7 +67,7 @@ export async function reserveReasonRefundFee(
     return existing;
   }
   // Unknown or previously attempted current refunds must not be repurposed.
-  if(current.status!=='REQUESTED' || current.attempts!==0 || current.providerRefundId)throw hold();
+  if(current.status!=='REQUESTED' || current.attempts!==0 || current.providerRefundId || current.leaseToken || current.lockedAt)throw hold();
   for(const previous of netRows.filter(row=>row.id!==current.id || row.sourceType!==current.sourceType)) {
     const linked=obligations.filter(row=>row.netSourceType===previous.sourceType && row.netSourceId===previous.id);
     // Across shared captures, prior independently settled, exactly matched

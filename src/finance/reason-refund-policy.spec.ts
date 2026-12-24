@@ -1,4 +1,4 @@
-import { allocateVerifiedFee, reasonRefundTerms, REASON_REFUND_POLICY_VERSION as version } from './reason-refund-policy';
+import { allocateVerifiedFee, reasonRefundTerms, preActiveReasonedPrincipal, REASON_REFUND_POLICY_VERSION as version } from './reason-refund-policy';
 const components = [
   { id:'z', kind:'CUSTOM' as const, principalMinor:100n, brandId:'b2' },
   { id:'a', kind:'STANDARD' as const, principalMinor:100n, brandId:'b1' },
@@ -34,5 +34,13 @@ describe('reason based refund draft', () => {
     const first=reasonRefundTerms({...base,eligiblePrincipalMinor:50n,authority});
     const next=reasonRefundTerms({...base,eligiblePrincipalMinor:50n,priorPrincipalMinor:50n,priorFeeMinor:first.processingFeeMinor,authority});
     expect(first.processingFeeMinor+next.processingFeeMinor).toBe(custom.feeMinor);
+  });
+  it('deducts only evidenced lawful voluntary charges, never tax or brand-caused fees',()=>{
+    const price={originalBuyerTermsVersion:version,garmentMinor:10000n,deliveryMinor:1000n,taxMinor:750n,jumpMinor:1000n,capturedPrincipalMinor:12750n};
+    const voluntary={cause:'SHOPPER_VOLUNTARY' as const,actor:'BUYER' as const,evidenceId:'cancel'};
+    expect(()=>preActiveReasonedPrincipal({...price,authority:voluntary})).toThrow();
+    expect(preActiveReasonedPrincipal({...price,authority:voluntary,lawfulVoluntaryCharges:{evidenceId:'fair-charge',fairGarmentMaximumMinor:700n,fairJumpMaximumMinor:200n}})).toEqual({principalMinor:11950n,garmentChargeMinor:700n,jumpChargeMinor:100n,taxChargeMinor:0n});
+    expect(preActiveReasonedPrincipal({...price,authority:{cause:'BRAND_CANCELLATION',actor:'BRAND',evidenceId:'brand',sellerTermsVersion:version}})).toMatchObject({principalMinor:12750n,taxChargeMinor:0n});
+    expect(preActiveReasonedPrincipal({...price,originalBuyerTermsVersion:'legacy',authority:{cause:'STATUTORY_REMEDY',actor:'ADMIN',evidenceId:'legal'}})).toMatchObject({principalMinor:12750n});
   });
 });

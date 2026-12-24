@@ -7576,7 +7576,7 @@ model ReasonRefundCapture {
   createdAt DateTime @default(now())
   components ReasonRefundComponent[]
   exposure ReasonRefundCaptureExposure?
-  @@unique([provider,environment,providerTransactionId])
+  @@unique([provider,environment,providerTransactionId],map:"ReasonRefundCapture_provider_origin_tx_key")
 }
 
 model ReasonRefundComponent {
@@ -7624,6 +7624,7 @@ model ReasonRefundObligation {
   brandAdjustmentId String? @db.Uuid
   brandAdjustment BrandBalanceAdjustment? @relation(fields:[brandAdjustmentId],references:[id],onDelete:Restrict)
   providerRefundId String?
+  submissionLeaseToken String? @db.Uuid
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
   @@index([paymentAttemptId,status],map:"ReasonRefundObligation_capture_status_idx")

@@ -146,3 +146,35 @@ export function presentReasonRefundPreview(input: Parameters<typeof reasonRefund
         : 'The processing fee is excluded from this remedy unless a mandatory consumer right requires otherwise.',
   };
 }
+
+/**
+ * Reasoned pre-Active principal eligibility. The 10% charges are ceilings, not
+ * automatic entitlements. Only a specifically documented lawful voluntary
+ * cancellation can deduct them; tax is never an automatic cancellation penalty.
+ */
+export function preActiveReasonedPrincipal(input:{
+  authority:RefundAuthority;
+  originalBuyerTermsVersion:string;
+  garmentMinor:bigint;
+  deliveryMinor:bigint;
+  taxMinor:bigint;
+  jumpMinor:bigint;
+  capturedPrincipalMinor:bigint;
+  lawfulVoluntaryCharges?:{evidenceId:string;fairGarmentMaximumMinor:bigint;fairJumpMaximumMinor:bigint};
+}) {
+  const {authority,garmentMinor,deliveryMinor,taxMinor,jumpMinor,capturedPrincipalMinor}=input;
+  if([garmentMinor,deliveryMinor,taxMinor,jumpMinor].some(n=>n<0n) ||
+     capturedPrincipalMinor<=0n || garmentMinor+deliveryMinor+taxMinor+jumpMinor!==capturedPrincipalMinor)
+    throw new Error('REFUND_POLICY_PRINCIPAL_SNAPSHOT_INVALID');
+  if(authority.cause!=='SHOPPER_VOLUNTARY') return {
+    principalMinor:capturedPrincipalMinor,garmentChargeMinor:0n,jumpChargeMinor:0n,taxChargeMinor:0n,
+  };
+  const lawful=input.lawfulVoluntaryCharges;
+  if(input.originalBuyerTermsVersion!==REASON_REFUND_POLICY_VERSION || !lawful?.evidenceId ||
+     lawful.fairGarmentMaximumMinor<0n || lawful.fairJumpMaximumMinor<0n)
+    throw new Error('REFUND_POLICY_LAWFUL_VOLUNTARY_CHARGE_REQUIRES_REVIEW');
+  const min=(a:bigint,b:bigint)=>a<b?a:b;
+  const garmentChargeMinor=min((garmentMinor+5n)/10n,lawful.fairGarmentMaximumMinor);
+  const jumpChargeMinor=min((jumpMinor+5n)/10n,lawful.fairJumpMaximumMinor);
+  return {principalMinor:capturedPrincipalMinor-garmentChargeMinor-jumpChargeMinor,garmentChargeMinor,jumpChargeMinor,taxChargeMinor:0n};
+}
