@@ -402,7 +402,11 @@ describe('BrandsService', () => {
         _sum: { threadsCount: 15 },
       });
 
+      mockPrisma.brand.findUnique.mockResolvedValue({businessContactPhone:'+2348031234567',businessContactPhonePublic:false});
       const response = await service.getBrandProfile('brand-1');
+      expect(response.contactInfo.phone).toBeNull();
+      expect(response.contactInfo.businessPhone).toBeNull();
+      expect(response.contactInfo.businessPhonePublic).toBeNull();
 
       expect(mockPrisma.collection.count).toHaveBeenCalledWith({
         where: expect.objectContaining({
@@ -531,7 +535,11 @@ describe('BrandsService', () => {
         _sum: { threadsCount: 0 },
       });
 
+      mockPrisma.brand.findUnique.mockResolvedValue({businessContactPhone:'+2348031234567',businessContactPhonePublic:false});
       const response = await service.getBrandProfile('owner-1', 'owner-1');
+      expect(response.contactInfo.phone).toBeNull();
+      expect(response.contactInfo.businessPhone).toBe('+2348031234567');
+      expect(response.contactInfo.businessPhonePublic).toBe(false);
 
       expect(response.contactInfo.email).toBe('owner@example.com');
       expect(response.cacNumber).toBe('RC-123');
