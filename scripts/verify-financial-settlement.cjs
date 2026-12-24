@@ -566,6 +566,102 @@ async function main() {
     assert.deepEqual(after, before, 'read paths change no row in any table');
     evidence.cases.push(`stock report, brand positions and additional-capture reads run inside READ ONLY with ${Object.keys(before).length} table checksums unchanged`);
 
+
+    // Prospective policy fixture emulates a reviewed policy effective 20 days ago
+    // in this disposable DB; historical stored snapshots remain untouched.
+    await prisma.brand.update({ where: { id: brandIds[2] }, data: { verificationStatus: 'APPROVED' } });
+    await prisma.user.update({ where: { id: brandOwners[2] }, data: { status: 'ACTIVE' } });
+    const policyStart = new Date(Date.now() - 20 * 86400000);
+    await prisma.settlementPolicy.create({ data: {
+      orderType: 'STANDARD_ORDER', scope: 'BRAND', brandId: brandIds[2], currency: 'NGN',
+      releaseMode: 'HOLD_UNTIL_DELIVERY', upfrontReleaseEnabled: false, upfrontReleasePercent: 0,
+      settlementDelayHours: 48, autoReleaseDays: 7, finalReleaseTrigger: 'BUYER_CONFIRMATION_IMMEDIATE',
+      isDefault: false, isActive: true, effectiveFrom: policyStart,
+    } });
+    const newOrder = async (daysAgo = 1) => {
+      const id = randomUUID();
+      const attempt = await prisma.paymentAttempt.create({ data: {
+        buyerId, provider: 'PAYSTACK', providerMode: 'test', paymentMethod: 'PAYSTACK',
+        status: 'PAID', reference: 'immediate-proof-' + randomUUID(), amount: 100,
+        currency: 'NGN', orderIds: [id],
+      } });
+      const row = await prisma.order.create({ data: {
+        ...order(), id, brandId: brandIds[2], status: 'DELIVERED',
+        paymentReference: attempt.reference, deliveredAt: new Date(Date.now() - daysAgo * 86400000),
+        createdAt: new Date(Date.now() - (daysAgo + 1) * 86400000),
+      } });
+      await prisma.$transaction(tx => escrow.ensureHoldsForPaidOrders(tx, [row], 100, 'NGN'));
+      const snapshot = await prisma.settlementSnapshot.findFirst({ where: { orderId: id } });
+      assert.equal(snapshot.finalReleaseTrigger, 'BUYER_CONFIRMATION_IMMEDIATE');
+      assert.equal(snapshot.settlementDelayHours, 48);
+      assert.equal(snapshot.autoReleaseDays, 7);
+      return { ...row, attemptId: attempt.id };
+    };
+    const confirm = async (tx, row) => {
+      await tx.order.update({ where: { id: row.id }, data: { buyerConfirmedDeliveryAt: new Date() } });
+      await escrow.markBuyerDeliveryConfirmed(tx, row.id);
+    };
+    const readHold = (row) => prisma.escrowHold.findUniqueOrThrow({ where: { orderId: row.id } });
+    const postings = (row) => prisma.ledgerTransaction.count({ where: { idempotencyKey: 'ledger:order:' + row.id + ':final_release' } });
+    const blockedOrder = await newOrder();
+    await prisma.$transaction(tx => confirm(tx, blockedOrder));
+    assert((await readHold(blockedOrder)).secondReleaseEligibleAt <= new Date());
+    const lockEntered = deferred(), allowCommit = deferred();
+    const complaint = prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'order-dispute-' + blockedOrder.id}, 0))`;
+      const row = await tx.dispute.create({ data: {
+        id: randomUUID(), type: 'ORDER', targetType: 'ORDER', targetId: blockedOrder.id,
+        reporterId: buyerId, description: 'Synthetic concurrent complaint', status: 'OPEN',
+      } });
+      lockEntered.resolve();
+      await allowCommit.promise;
+      return row;
+    }, { timeout: 30000 });
+    await lockEntered.promise;
+    const worker = escrow.releaseEligibleFinalPortions();
+    try { await waitForBlocked(); } finally { allowCommit.resolve(); }
+    const complaintRow = await complaint;
+    await worker;
+    assert.equal((await readHold(blockedOrder)).status, 'HELD');
+    assert.equal(await postings(blockedOrder), 0);
+    await prisma.dispute.update({ where: { id: complaintRow.id }, data: { status: 'RESOLVED', resolvedAt: new Date() } });
+    await prisma.brand.update({ where: { id: brandIds[2] }, data: { verificationStatus: 'PENDING' } });
+    await escrow.releaseEligibleFinalPortions();
+    assert.equal(await postings(blockedOrder), 0, 'brand restriction prevents release even after complaint resolves');
+    await prisma.brand.update({ where: { id: brandIds[2] }, data: { verificationStatus: 'APPROVED' } });
+    await prisma.paymentAttempt.update({ where: { id: blockedOrder.attemptId }, data: { responseSnapshot: { hasActivePaystackDispute: true } } });
+    await escrow.releaseEligibleFinalPortions();
+    assert.equal(await postings(blockedOrder), 0, 'provider dispute blocks release');
+    await prisma.paymentAttempt.update({ where: { id: blockedOrder.attemptId }, data: { responseSnapshot: {} } });
+    await Promise.all([escrow.releaseEligibleFinalPortions(), escrow.releaseEligibleFinalPortions()]);
+    assert.equal((await readHold(blockedOrder)).status, 'RELEASED');
+    assert.equal(await postings(blockedOrder), 1, 'concurrent workers book final release once');
+    evidence.cases.push('prospective explicit receipt immediately schedules eligibility; concurrent complaint, brand restriction and provider dispute block it; after clearance two workers release once');
+
+    const autoRace = await newOrder(8);
+    const explicitEntered = deferred(), finishExplicit = deferred();
+    const explicit = prisma.$transaction(async tx => {
+      await confirm(tx, autoRace);
+      explicitEntered.resolve();
+      await finishExplicit.promise;
+    }, { timeout: 30000 });
+    await explicitEntered.promise;
+    const auto = escrow.autoConfirmDeliveredOrders();
+    try { await waitForBlocked(); } finally { finishExplicit.resolve(); }
+    await Promise.all([explicit, auto]);
+    const won = await readHold(autoRace);
+    assert.equal(won.secondReleaseCondition, 'BUYER_DELIVERY_CONFIRMED');
+    assert(won.secondReleaseEligibleAt <= new Date(), 'stale auto-confirm scan cannot postpone explicit receipt');
+    const autoOnly = await newOrder(8);
+    await escrow.autoConfirmDeliveredOrders();
+    const timed = await readHold(autoOnly);
+    assert.equal(timed.secondReleaseCondition, 'BUYER_TIMEOUT');
+    assert(timed.secondReleaseEligibleAt > new Date(Date.now() + 47 * 3600000), 'unconfirmed automatic path retains existing 48-hour post-timeout delay');
+    const historicalSnapshot = await prisma.settlementSnapshot.findFirst({ where: { orderId: arriving.id } });
+    assert.equal(historicalSnapshot.finalReleaseTrigger, 'BUYER_CONFIRMATION');
+    assert.equal(historicalSnapshot.settlementDelayHours, 48);
+    evidence.cases.push('explicit receipt wins auto-confirm race without overwritten due time; automatic 7d+48h and legacy snapshots unchanged');
+
     evidence.passed = true;
   } finally {
     process.env = savedEnv;

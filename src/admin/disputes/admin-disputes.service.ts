@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { lockForTransaction } from 'src/common/transaction-lock.util';
 import { AdminAuditAction, AdminDisputeStatus, Role } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
@@ -69,6 +70,7 @@ export class AdminDisputesService {
     req: Request,
   ) {
     const dispute = await this.prisma.$transaction(async (tx) => {
+      if (dto.targetType === 'ORDER') await lockForTransaction(tx, `order-dispute-${dto.targetId}`);
       const result = await tx.dispute.create({
         data: {
           id: uuidv4(),
@@ -129,6 +131,7 @@ export class AdminDisputesService {
         : dispute.status;
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (dispute.targetType === 'ORDER') await lockForTransaction(tx, `order-dispute-${dispute.targetId}`);
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: {
@@ -191,6 +194,7 @@ export class AdminDisputesService {
     this.assertOwnership(dispute.assignedToId, actorId, actorRole);
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (dispute.targetType === 'ORDER') await lockForTransaction(tx, `order-dispute-${dispute.targetId}`);
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: {
@@ -288,6 +292,7 @@ export class AdminDisputesService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (dispute.targetType === 'ORDER') await lockForTransaction(tx, `order-dispute-${dispute.targetId}`);
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: updateData,
@@ -347,6 +352,7 @@ export class AdminDisputesService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (dispute.targetType === 'ORDER') await lockForTransaction(tx, `order-dispute-${dispute.targetId}`);
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: {

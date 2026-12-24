@@ -129,6 +129,7 @@ export class SettlementPolicyService {
   async createPolicy(actorId: string | null, input: SettlementPolicyInput) {
     const normalized = this.normalizeInput(input);
     this.validateInput(normalized);
+    this.assertProspectiveImmediatePolicy(normalized);
 
     return withSecurityTransaction(this.prisma, async (tx) => {
       await this.assertNoDuplicateActiveDefaultPolicy(tx, normalized);
@@ -161,6 +162,7 @@ export class SettlementPolicyService {
 
     const normalized = this.normalizeInput(input, existing);
     this.validateInput(normalized);
+    this.assertProspectiveImmediatePolicy(normalized, existing);
 
     return withSecurityTransaction(this.prisma, async (tx) => {
       await this.assertNoDuplicateActiveDefaultPolicy(tx, normalized, id);
@@ -195,6 +197,7 @@ export class SettlementPolicyService {
       existing,
     );
     this.validateInput(normalized);
+    this.assertProspectiveImmediatePolicy(normalized, existing);
 
     return withSecurityTransaction(this.prisma, async (tx) => {
       await this.assertNoDuplicateActiveDefaultPolicy(tx, normalized, id);
@@ -524,18 +527,19 @@ export class SettlementPolicyService {
     if (!Number.isFinite(upfrontReleasePercentRaw) || upfrontReleasePercentRaw < 0 || upfrontReleasePercentRaw > 100 || new Prisma.Decimal(upfrontReleasePercentRaw).dp() > 2) {
       throw new BadRequestException('upfrontReleasePercent must be between 0 and 100 with up to two decimal places');
     }
-    const settlementDelayHours =
-      input.settlementDelayHours ??
-      existing?.settlementDelayHours ??
-      DEFAULT_SEED_SETTLEMENT_DELAY_HOURS;
-    const autoReleaseDays =
-      input.autoReleaseDays ??
-      existing?.autoReleaseDays ??
-      DEFAULT_SEED_AUTO_RELEASE_DAYS;
     const finalReleaseTrigger =
       input.finalReleaseTrigger ??
       existing?.finalReleaseTrigger ??
       SettlementFinalReleaseTrigger.BUYER_CONFIRMATION;
+    const settlementDelayHours =
+      input.settlementDelayHours ??
+      (orderType === SettlementOrderType.CUSTOM_ORDER &&
+        finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE
+        ? 0 : existing?.settlementDelayHours ?? DEFAULT_SEED_SETTLEMENT_DELAY_HOURS);
+    const autoReleaseDays =
+      input.autoReleaseDays ??
+      existing?.autoReleaseDays ??
+      DEFAULT_SEED_AUTO_RELEASE_DAYS;
     const isDefault = input.isDefault ?? existing?.isDefault ?? false;
     const isActive = input.isActive ?? existing?.isActive ?? true;
 
@@ -562,6 +566,24 @@ export class SettlementPolicyService {
       effectiveFrom,
       effectiveTo,
     };
+  }
+
+  private assertProspectiveImmediatePolicy(
+    input: ReturnType<typeof this.normalizeInput>,
+    existing?: SettlementPolicyRecord,
+  ) {
+    if (input.finalReleaseTrigger !== SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE) return;
+    if (input.orderType === SettlementOrderType.CUSTOM_ORDER && input.settlementDelayHours !== 0) {
+      throw new BadRequestException('Custom-order immediate buyer confirmation policies must record a zero post-confirmation delay');
+    }
+    const alreadyImmediate = existing?.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE;
+    if (alreadyImmediate && existing!.isActive &&
+        input.effectiveFrom.getTime() !== existing!.effectiveFrom.getTime()) {
+      throw new BadRequestException('The effective start of an active immediate confirmation policy is immutable');
+    }
+    if ((!alreadyImmediate || !existing?.isActive) && input.isActive && input.effectiveFrom.getTime() < Date.now()) {
+      throw new BadRequestException('Immediate buyer confirmation policies must start prospectively');
+    }
   }
 
   private validateInput(input: ReturnType<typeof this.normalizeInput>) {
