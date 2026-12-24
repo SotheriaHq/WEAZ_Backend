@@ -6,6 +6,7 @@ import * as crypto from 'crypto';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { UploadService } from 'src/upload/upload.service';
 import { MediaProcessingService } from 'src/media-processing/media-processing.service';
+import type { TinyImagePreview } from 'src/media-processing/tiny-image-preview';
 import {
   IMAGE_PROCESSING_QUEUE,
   IMAGE_PROCESS_SINGLE_JOB,
@@ -120,8 +121,19 @@ export class ImageProcessingProcessor extends WorkerHost {
       const variants = this.mediaProcessing.generateVariantsIter(originalBuffer, { mimeType: file.mimeType });
       const nextVersion = file.assetVersion + (reencode ? 1 : 0);
       const encoded: Prisma.FileVariantUncheckedCreateInput[] = [];
+      let preview: TinyImagePreview | null = null;
+      let previewAttempted = false;
       for await (const variant of variants) {
         if (lostLease()) throw new Error('Image processing lease lost');
+        if (!previewAttempted && file.fileType === 'POST_IMAGE' && !probe.hasAlpha &&
+            !probe.isAnimated && variant.kind === 'THUMB') {
+          previewAttempted = true;
+          try {
+            preview = await this.mediaProcessing.buildTinyImagePreview(variant.buffer);
+          } catch {
+            // Optional placeholder must never make an otherwise valid upload fail.
+          }
+        }
         const baseKey = this.uploadService.buildVariantS3Key({ variantKind: variant.kind, fileId, assetVersion: nextVersion, ext: variant.ext });
         const key = baseKey.replace(/\/([^/]+)$/, `/${token}/$1`);
         await this.prisma.storageObjectDeletion.createMany({ data: [{ s3Key: key,
@@ -143,6 +155,7 @@ export class ImageProcessingProcessor extends WorkerHost {
         const owned = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT "_id" AS id FROM "FileUpload" WHERE "_id"=${fileId}::uuid
           AND "processingLeaseToken"=${token}::uuid AND "processingLeaseUntil">(clock_timestamp() AT TIME ZONE 'UTC')
+          AND "assetVersion"=${file.assetVersion}
         `;
         if (!owned.length) return false;
         for (const variant of encoded) {
@@ -163,6 +176,15 @@ export class ImageProcessingProcessor extends WorkerHost {
             processingLeaseToken: null, processingLeaseUntil: null,
           },
         });
+        if (preview) {
+          await tx.fileImagePreview.upsert({
+            where: { fileUploadId: fileId },
+            create: { fileUploadId: fileId, assetVersion: nextVersion, ...preview },
+            update: { assetVersion: nextVersion, ...preview },
+          });
+        } else if (file.fileType === 'POST_IMAGE') {
+          await tx.fileImagePreview.deleteMany({ where: { fileUploadId: fileId } });
+        }
         if (reencode) {
           await tx.$executeRaw`
             INSERT INTO "StorageObjectDeletion" ("s3Key", "nextAttemptAt")

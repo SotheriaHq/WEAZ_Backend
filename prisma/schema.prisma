@@ -204,6 +204,7 @@ model FileUpload {
   productMedias      ProductMedia[]      @relation("FileUpload_to_ProductMedia")
   userProfileBanners UserProfile[]       @relation("UserProfileBannerImage")
   variants           FileVariant[]
+  imagePreview       FileImagePreview?
   messageAttachments MessageAttachment[]
   sizeChartAssets StoreSizeChartAsset[]
 
@@ -261,6 +262,14 @@ model ProfilePhotoView {
   @@unique([ownerId, viewerId, photoUpdatedAt])
   @@index([ownerId, photoUpdatedAt])
   @@index([viewerId, viewedAt])
+}
+
+model FileImagePreview {
+  fileUploadId String @id @db.Uuid
+  file FileUpload @relation(fields: [fileUploadId], references: [id], onDelete: Cascade)
+  assetVersion Int
+  blurHash String @db.VarChar(40)
+  dominantColor String @db.VarChar(7)
 }
 
 model FileVariant {

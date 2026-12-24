@@ -404,6 +404,10 @@ async function main() {
       'real product-media unlink keeps the file used by a second product and queues its original/versions only after the last link is removed',
     );
     const rollback = await file({ fileType: 'POST_IMAGE' });
+    await prisma.fileImagePreview.create({ data: {
+      fileUploadId: rollback.id, assetVersion: rollback.assetVersion,
+      blurHash: 'LWG@{1541]|{zpOBbHsARioMbHay', dominantColor: '#c75a96',
+    } });
     await variants([rollback]);
     await assert.rejects(
       prisma.$transaction(async (tx) => {
@@ -413,6 +417,7 @@ async function main() {
       /Rollback fixture/,
     );
     assert(await prisma.fileUpload.findUnique({ where: { id: rollback.id } }));
+    assert(await prisma.fileImagePreview.findUnique({ where: { fileUploadId: rollback.id } }));
     assert.equal(
       await prisma.fileVariant.count({ where: { fileUploadId: rollback.id } }),
       2,
@@ -586,6 +591,16 @@ async function main() {
     evidence.cases.push(
       'processing eligibility follows the actual lease fields: active leases refuse deletion and expired leases permit owned cleanup',
     );
+    const previewFile = await file({ fileType: 'POST_IMAGE' });
+    await prisma.fileImagePreview.create({ data: {
+      fileUploadId: previewFile.id, assetVersion: previewFile.assetVersion,
+      blurHash: 'LWG@{1541]|{zpOBbHsARioMbHay', dominantColor: '#c75a96',
+    } });
+    const beforePreviewDelete = await prisma.storageObjectDeletion.count();
+    await uploads.deleteFile(previewFile.id, ownerId);
+    assert.equal(await prisma.fileImagePreview.findUnique({ where: { fileUploadId: previewFile.id } }), null);
+    assert.equal(await prisma.storageObjectDeletion.count(), beforePreviewDelete + 1);
+    evidence.cases.push('derived preview metadata cascades on authorized unreferenced photo deletion without extra storage jobs');
     await prisma.$executeRawUnsafe(
       "CREATE FUNCTION refuse_deletion_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Deletion outbox fixture failure'; END $$",
     );
@@ -610,6 +625,7 @@ async function main() {
       [...new Set(schemaChecks.map((row) => row.relname))].sort(),
       [
         'CollectionMedia',
+        'FileImagePreview',
         'FileVariant',
         'MessageAttachment',
         'Post',

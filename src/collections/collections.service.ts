@@ -911,6 +911,7 @@ export class CollectionsService {
     file: any;
     mediaType?: string | null;
     orderIndex?: number | null;
+    allowPublicPreview?: boolean;
   }): Promise<FeedMediaAssetDto | null> {
     const file = args.file;
     if (!this.isReadyFeedFile(file)) {
@@ -945,6 +946,15 @@ export class CollectionsService {
     const aspectRatio =
       width && height && width > 0 && height > 0 ? width / height : null;
 
+    const preview = args.allowPublicPreview === true &&
+      file.fileType === 'POST_IMAGE' &&
+      !this.isVideoFileType(args.mediaType ?? file.fileType) &&
+      file.imagePreview?.assetVersion === file.assetVersion &&
+      typeof file.imagePreview?.blurHash === 'string' &&
+      /^[0-9A-Za-z#$%*+,.\-:;=?@\[\]\^_{|}~]{22,28}$/.test(file.imagePreview.blurHash) &&
+      /^#[0-9a-f]{6}$/i.test(file.imagePreview.dominantColor)
+        ? file.imagePreview
+        : null;
     return {
       id: String(args.id ?? file.id),
       fileId: typeof file.id === 'string' && file.id.trim() ? file.id : null,
@@ -954,8 +964,8 @@ export class CollectionsService {
       displayUrl,
       thumbnailUrl: await this.getPreferredVariantUrl(file, ['THUMB']),
       previewUrl: await this.getPreferredVariantUrl(file, ['CARD', 'DETAIL']),
-      blurHash: null,
-      dominantColor: null,
+      blurHash: preview?.blurHash ?? null,
+      dominantColor: preview?.dominantColor ?? null,
       width,
       height,
       aspectRatio,
@@ -3230,6 +3240,7 @@ export class CollectionsService {
           file: {
             include: {
               variants: true,
+              imagePreview: { select: { assetVersion: true, blurHash: true, dominantColor: true } },
             },
           },
         },
@@ -3378,6 +3389,10 @@ export class CollectionsService {
                   file: entry.file,
                   mediaType: entry.mediaType,
                   orderIndex: entry.orderIndex,
+                  allowPublicPreview: collection.domain === 'DESIGN' &&
+                    collection.status === 'PUBLISHED' &&
+                    collection.visibility === CollectionVisibility.PUBLIC &&
+                    !collection.deletedAt,
                 }),
               ),
             )

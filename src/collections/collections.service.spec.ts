@@ -29,6 +29,18 @@ describe('CollectionsService brand catalog access', () => {
       brandAccessService,
     );
 
+  it('only emits version-matched valid placeholder for a specifically allowed public image', async () => {
+    const service = createService({}) as any;
+    const file = { id: 'file', fileType: 'POST_IMAGE', s3Url: 'https://images.example.test/fixture.webp', processingStatus: 'READY', assetVersion: 2, width: 640, height: 960, imagePreview: { assetVersion: 2, blurHash: 'LWG@{1541]|{zpOBbHsARioMbHay', dominantColor: '#c75a96' } };
+    expect(await service.buildFeedMediaAsset({ id: 'media', file, allowPublicPreview: true })).toMatchObject({ blurHash: file.imagePreview.blurHash, dominantColor: '#c75a96', width: 640, height: 960, aspectRatio: 2/3 });
+    for (const input of [
+      { file, allowPublicPreview: false },
+      { file: { ...file, assetVersion: 3 }, allowPublicPreview: true },
+      { file: { ...file, fileType: 'MESSAGE_IMAGE' }, allowPublicPreview: true },
+      { file: { ...file, imagePreview: undefined }, allowPublicPreview: true },
+    ]) expect(await service.buildFeedMediaAsset({ id: 'media', ...input })).toMatchObject({ blurHash: null, dominantColor: null });
+  });
+
   it('projects only authoritative brand identity in consumer views', async () => {
     const service = createService({}) as any;
     const account = {

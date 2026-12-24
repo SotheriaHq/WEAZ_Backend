@@ -7,6 +7,7 @@ import {
   assertSafeImageMetadata,
 } from './image-content-security';
 const sharp = createRequire(__filename)('sharp') as typeof sharpTypes;
+import { encodeTinyImagePreview, type TinyImagePreview } from './tiny-image-preview';
 import {
   IMAGE_VARIANT_PROFILES,
   IMAGE_MIME_TYPES,
@@ -66,6 +67,18 @@ export class MediaProcessingService {
   private readonly maxMegapixels = 50;
   private activeUploadEncodes = 0;
   private readonly uploadEncodeWaiters: Array<() => void> = [];
+
+  async buildTinyImagePreview(thumb: Buffer): Promise<TinyImagePreview> {
+    const { data, info } = await sharp(thumb, { ...SECURE_IMAGE_OPTIONS, animated: false })
+      .timeout({ seconds: 2 })
+      .resize({ width: 32, height: 32, fit: 'inside', withoutEnlargement: true })
+      .toColourspace('srgb')
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    if (info.channels !== 3) throw new Error('Unexpected preview channels');
+    return encodeTinyImagePreview(data, info.width, info.height);
+  }
 
   isSupportedImageMime(mimeType: string): boolean {
     return IMAGE_MIME_TYPES.has(String(mimeType || '').toLowerCase());
