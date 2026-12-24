@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PaymentService } from './payment.service';
+import { PaymentController } from './payment.controller';
 import { LedgerService } from 'src/finance/ledger.service';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
@@ -21,7 +22,7 @@ import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, provePaystackCustomerFee } from './
 const { Client } = require('pg');
 const integration = process.env.RUN_PAYMENT_REVIEW_SLA_PG_TESTS === '1' ? describe : describe.skip;
 
-integration('actual terminal seller delivery capture handler on disposable migrated DB', () => {
+integration('owned payment verification entry point on disposable migrated DB', () => {
   jest.setTimeout(240000);
   let database = '';
   let admin: any;
@@ -52,7 +53,7 @@ integration('actual terminal seller delivery capture handler on disposable migra
     jest.restoreAllMocks();
   });
 
-  it('keeps changed promise in real liability, adopts exact recorded capture only once when terms match',async()=>{
+  it('keeps changed promise in real liability, retries an owned exact-reference verification and adopts one capture when terms match',async()=>{
     const buyerId=randomUUID(),ownerId=randomUUID(),sellerId=randomUUID(),itemId=randomUUID(),variantId=randomUUID(),cartId=randomUUID();
     const sessionId=randomUUID(),quoteId=randomUUID(),lineId=randomUUID(),attemptId=randomUUID(),providerId=randomUUID();
     const reference='TH-UC-disposable-'+randomUUID(), addressId='owned-fixture';
@@ -116,20 +117,41 @@ integration('actual terminal seller delivery capture handler on disposable migra
     const proof=provePaystackCustomerFee({policy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,currency:'NGN',expectedNetMinor:terms.netMinor,
       evidence:providerEvidence});
     expect(proof.outcome).toBe('PROVEN');
-    service.verifyPaystackAttempt=jest.fn().mockResolvedValue({reference,transactionId:providerId,currency:'NGN',
-      evidence:{outcome:'CONFIRMED',customerFeeProof:proof}});
-    const receive=(suffix='repeat')=>service.recordLatePaymentOnTerminalAttempt(attempt,'PAYSTACK',{},terms.grossMinor/100,
-      'NGN',providerId,'evt-'+suffix,'corr','webhook-reconcile');
+    const verification={status:'PAID',rawStatus:'success',reference,transactionId:providerId,
+      currency:'NGN',amount:terms.grossMinor/100,channel:'CARD',
+      evidence:{outcome:'CONFIRMED',customerFeeProof:proof}};
+    service.verifyPaystackAttempt=jest.fn().mockResolvedValue(verification);
+    const controller=new PaymentController(service,{} as never,{} as never);
+    const verify=(actor=buyerId)=>controller.verify({reference,gateway:'PAYSTACK'},{user:{id:actor}} as never);
+    await expect(verify(ownerId)).rejects.toThrow('No payment attempt found');
+    expect(service.verifyPaystackAttempt).not.toHaveBeenCalled();
     await prisma.storePolicy.update({where:{brandId:sellerId},data:{standardDeliveryRules:[{...rule,transitMaxDays:6}]}});
-    await receive('first');
+    const first=await verify();
+    expect(first.success).toBe(false);
+    expect(first.orderIds).toEqual([]);
     const held=await prisma.lateCaptureRecovery.findUnique({where:{paymentAttemptId:attemptId}});
     expect(held?.status).toBe('DETECTED');
     expect(held?.unappliedLedgerTxId).toBeTruthy();
     expect(await prisma.order.count({where:{paymentReference:reference}})).toBe(0);
     expect(await prisma.standardDeliveryCheckoutQuote.findUnique({where:{id:quoteId}})).not.toBeNull();
+    const changed=await verify();
+    expect(changed.success).toBe(false);
+    expect(await prisma.lateCaptureRecovery.count({where:{paymentAttemptId:attemptId}})).toBe(1);
+    expect(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId,disposition:'LATE_LIABILITY'}})).toBe(1);
     await prisma.storePolicy.update({where:{brandId:sellerId},data:{standardDeliveryRules:[rule]}});
-    await Promise.all([receive(),receive(),receive()]);
+    process.env.STANDARD_DELIVERY_RECOVERY_ENABLED='false';
+    const denied=await verify();
+    expect(denied.success).toBe(false);
+    process.env.STANDARD_DELIVERY_RECOVERY_ENABLED='true';
+    service.verifyPaystackAttempt.mockResolvedValueOnce({...verification,transactionId:randomUUID()});
+    const mismatched=await verify();
+    expect(mismatched.success).toBe(false);
+    const concurrent=await Promise.all([verify(),verify(),verify()]);
+    expect(concurrent.some(result=>result.success)).toBe(true);
+    const replay=await verify();
+    expect(replay.success).toBe(true);
     const orders=await prisma.order.findMany({where:{paymentReference:reference}});
+    expect(replay.orderIds).toEqual(orders.map(order=>order.id));
     expect(orders).toHaveLength(1);
     expect(orders[0].paymentStatus).toBe('PAID');
     expect(Number(orders[0].totalAmount)).toBe(97500);
@@ -138,6 +160,7 @@ integration('actual terminal seller delivery capture handler on disposable migra
     expect((await prisma.productVariant.findUnique({where:{id:variantId}}))?.stock).toBe(4);
     expect(await prisma.escrowHold.count({where:{orderId:orders[0].id}})).toBe(1);
     expect(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId,disposition:'APPLIED'}})).toBe(1);
+    expect(await prisma.paymentEvent.count({where:{paymentAttemptId:attemptId,type:'STANDARD_CAPTURE_EXPLICIT_RECOVERY_APPLIED'}})).toBe(1);
     expect(await prisma.ledgerTransaction.count({where:{idempotencyKey:`ledger:late-capture:${attemptId}:reconcile_reversal`}})).toBe(1);
     expect((await prisma.lateCaptureRecovery.findUnique({where:{paymentAttemptId:attemptId}}))?.status).toBe('RECONCILED_PAID');
     expect(await prisma.standardDeliveryCheckoutQuote.findUnique({where:{id:quoteId}})).toBeNull();
