@@ -63,6 +63,7 @@ describe('BrandsService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockPrisma.user.findUnique.mockReset();
     mockPrisma.$transaction.mockImplementation((callback) =>
       callback(mockPrisma),
     );
@@ -76,7 +77,7 @@ describe('BrandsService', () => {
         { provide: UploadService, useValue: {} },
         { provide: NotificationsService, useValue: { create: jest.fn() } },
         { provide: SystemTagsService, useValue: { syncTags: jest.fn() } },
-        { provide: TagIndexService, useValue: { syncEntityTags: jest.fn() } },
+        { provide: TagIndexService, useValue: { syncEntityTags: jest.fn(), registerPendingCreatorTags: jest.fn() } },
         {
           provide: ProfilePhotoViewService,
           useValue: mockProfilePhotoViewService,
