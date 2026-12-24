@@ -6,6 +6,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Header,
   Param,
   ParseEnumPipe,
   ParseUUIDPipe,
@@ -26,12 +27,16 @@ import { AdminPermissionGuard } from 'src/admin/guards/admin-permission.guard';
 import { RequirePermissions } from 'src/admin/decorators/require-permissions.decorator';
 import { ADMIN_PERMISSIONS as P } from 'src/admin/constants/permissions';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
+import { assertPermitApprovalContext, issueTestRefundPermit, previewTestRefundPermit } from 'src/finance/sit-test-fee-refund-permit';
 import { CustomOrderQueueService } from './custom-order-queue.service';
 import { CustomOrderQueueRefundsService } from './custom-order-queue-refunds.service';
 import {
   QueuePublishNoticeDto,
   QueueReconcileRefundDto,
   QueueRefundListDto,
+  QueueTestRefundPermitPreviewDto,
+  QueueTestRefundPermitIssueDto,
 } from './custom-order-queue.dto';
 import {
   QueueAssignTierDto,
@@ -166,6 +171,24 @@ export class AdminCustomOrderQueueController {
       refunds: rows.slice(0, 100),
       nextCursor: rows.length > 100 ? rows[99].id : null,
     };
+  }
+  @Get('orders/:id/test-fee-refund-permit')
+  @Roles(Role.SuperAdmin)
+  @RequirePermissions(P.DISPUTES_REFUND)
+  @Throttle({default:{limit:6,ttl:60000}})
+  @Header('Cache-Control','no-store')
+  previewTestPermit(@Req() req:ActorRequest,@Param('id',ParseUUIDPipe) id:string,@Query() dto:QueueTestRefundPermitPreviewDto) {
+    return this.prisma.$transaction(tx=>previewTestRefundPermit(tx,id,dto.disputeId,req.user.id,dto.reference));
+  }
+  @Post('orders/:id/test-fee-refund-permit')
+  @Roles(Role.SuperAdmin)
+  @RequirePermissions(P.DISPUTES_REFUND)
+  @Throttle({default:{limit:3,ttl:60000}})
+  @Header('Cache-Control','no-store')
+  issueTestPermit(@Req() req:ActorRequest,@Param('id',ParseUUIDPipe) id:string,@Body() dto:QueueTestRefundPermitIssueDto) {
+    assertPermitApprovalContext(req.user.id);
+    if(dto.approved!==true)throw new ForbiddenException('Explicit permit approval is required');
+    return withSecurityTransaction(this.prisma,tx=>issueTestRefundPermit(tx,id,req.user.id,dto));
   }
   @Post('refunds/:id/reconcile')
   @RequirePermissions(P.DISPUTES_REFUND)

@@ -1,3 +1,5 @@
+import { issueTestRefundPermit, previewTestRefundPermit } from 'src/finance/sit-test-fee-refund-permit';
+import { estimatePaystackLocalCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from 'src/payment/paystack-customer-fee';
 import { AdminBrandsService } from 'src/admin/brands/admin-brands.service';
 import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
@@ -785,4 +787,88 @@ integration('paid queue PostgreSQL transaction integration', () => {
       ),
     ).toBe(10);
   }, 30000);
+
+  it('admits exactly one owner-approved fresh TEST gross capture and posts only its net through the existing worker',async()=>{
+    const saved=Object.fromEntries(['APP_ENV','PAYSTACK_DEPLOYMENT','PAYSTACK_SANDBOX_ACTOR_IDS','PAYSTACK_FEE_REFUND_TEST_REFERENCES'].map(key=>[key,process.env[key]]));
+    const fetchBefore=global.fetch;
+    try {
+      Object.assign(process.env,{APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_SANDBOX_ACTOR_IDS:buyerId});
+      delete process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES;
+      const approverId=randomUUID(),claimantId=randomUUID();
+      await prisma.user.createMany({data:[
+        {id:approverId,username:'permit-approver-'+approverId,email:approverId+'@example.invalid',role:'SuperAdmin'},
+        {id:claimantId,username:'permit-claimant-'+claimantId,email:claimantId+'@example.invalid',role:'Admin'},
+      ]});
+      await prisma.adminPermissionGrant.create({data:{id:randomUUID(),userId:claimantId,permissionCode:'disputes.refund',grantedById:approverId}});
+      const reference='fixture-exact-permit-'+randomUUID();
+      const providerTransactionId='987654321';
+      const proof=estimatePaystackLocalCustomerFee(105000);
+      const attempt=await prisma.paymentAttempt.create({data:{
+        reference,provider:'PAYSTACK',providerMode:'test',providerTransactionId,paymentMethod:'PAYSTACK',status:'PAID',amount:1050,currency:'NGN',settlementCurrency:'NGN',settlementAmount:1050,
+        buyerId,subjectType:'UNIFIED_CHECKOUT',paystackMerchantId:'fixture',paystackEnvironment:'test',
+        requestSnapshot:{customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,customerFeeAcceptedAt:new Date().toISOString()},
+        responseSnapshot:{providerVerificationCurrency:'NGN',providerVerificationAmount:proof.grossMinor/100,providerVerificationTransactionId:providerTransactionId,providerVerificationFeesMinor:proof.feeMinor,providerCustomerFeeBreakdown:{outcome:'PROVEN',...proof}},
+      }});
+      await prisma.paymentCaptureEvidence.create({data:{
+        paymentAttemptId:attempt.id,provider:'PAYSTACK',environment:'test',paystackMerchantId:'fixture',providerTransactionId,
+        reference,currency:'NGN',amountMinor:BigInt(proof.grossMinor),disposition:'APPLIED',discoverySource:'synthetic-unit-fixture',
+      }});
+      const order=await paidOrder();
+      await prisma.customOrder.update({where:{id:order.id},data:{paymentReference:reference}});
+      await prisma.brand.update({where:{id:brandId},data:{activeOrderCapOverride:100,verificationStatus:'APPROVED'}});
+      await prisma.$transaction(tx=>queue.admitPaid(tx,order.id));
+      await prisma.customOrder.update({where:{id:order.id},data:{status:'DISPUTED',adminInterventionAt:new Date()}});
+      const dispute=await prisma.customOrderDispute.create({data:{
+        customOrderId:order.id,openedById:buyerId,reasonType:'OTHER',buyerStatement:'Synthetic refund fixture',claimedByAdminId:claimantId,claimedAt:new Date(),claimDueAt:new Date(Date.now()+3600000),
+      }});
+      const args={reference,disputeId:dispute.id,netMinor:String(proof.orderNetMinor),grossMinor:String(proof.grossMinor),reason:'Fixture explicit approval'};
+      const before=await prisma.$transaction(tx=>previewTestRefundPermit(tx,order.id,dispute.id,approverId,reference));
+      expect(before.expectedRefundMinor).toBe(String(proof.orderNetMinor));
+      expect(before.activePermit).toBe(false);
+      await expect(prisma.$transaction(tx=>issueTestRefundPermit(tx,order.id,approverId,{...args,grossMinor:String(proof.grossMinor+1)}))).rejects.toThrow('RECONCILIATION');
+      // This isolated integration calls the trusted transaction helper directly.
+      // Public route requires the separate exact action-bound MFA guard.
+      // Expired admissions cannot leak into the next action. A fresh explicit
+      // owner approval can replace an unused expired record, never a used one.
+      const expired=await prisma.paystackTestRefundPermit.create({data:{
+        paymentAttemptId:attempt.id,customOrderId:order.id,disputeId:dispute.id,reference,
+        transactionId:providerTransactionId,merchantId:'fixture',buyerId,claimedAdminId:claimantId,claimedAt:dispute.claimedAt!,claimedAdminAuthVersion:0,approvedById:approverId,approvedByAuthVersion:0,
+        netMinor:BigInt(proof.orderNetMinor),grossMinor:BigInt(proof.grossMinor),feeMinor:BigInt(proof.feeMinor),reason:'Expired synthetic permit',
+        issuedAt:new Date(Date.now()-120000),expiresAt:new Date(Date.now()-60000),
+      }});
+      expect((await prisma.$transaction(tx=>previewTestRefundPermit(tx,order.id,dispute.id,approverId,reference))).activePermit).toBe(false);
+      const permit=await prisma.$transaction(tx=>issueTestRefundPermit(tx,order.id,approverId,args));
+      expect(permit.status).toBe('ISSUED');
+      expect((await prisma.paystackTestRefundPermit.findUniqueOrThrow({where:{id:expired.id}})).revokedAt).not.toBeNull();
+      expect(await prisma.customOrderQueueRefund.count({where:{paymentAttemptId:attempt.id}})).toBe(0);
+      await expect(prisma.$transaction(tx=>issueTestRefundPermit(tx,order.id,approverId,args))).rejects.toThrow('RECONCILIATION');
+      const disputes=new CustomOrderDisputeService(prisma as any,new CustomOrderRefundService(queue),{enqueueNotification:async()=>undefined} as any);
+      await (disputes as any).applyResolution(dispute.id,claimantId,{resolution:'FULL_REFUND',note:'Synthetic independently approved full net remedy'},new Date());
+      const refund=await prisma.customOrderQueueRefund.findFirstOrThrow({where:{paymentAttemptId:attempt.id}});
+      expect(refund.amount.toFixed(2)).toBe('1050.00');
+      const posts:number[]=[];
+      global.fetch=jest.fn(async(url,init)=>{
+        const target=String(url);
+        if(target.includes('/transaction/verify/')) return {ok:true,json:async()=>({status:true,data:{id:Number(providerTransactionId),reference,amount:proof.grossMinor,currency:'NGN',status:'success'}})} as Response;
+        if(target.includes('/refund?')) return {ok:true,json:async()=>({status:true,data:[],meta:{page:1,pageCount:0,total:0,skipped:0}})} as Response;
+        if(target.endsWith('/refund')&&init?.method==='POST') {
+          posts.push(JSON.parse(String(init.body)).amount);
+          return {ok:true,json:async()=>({status:true,data:{id:9876543210,amount:proof.orderNetMinor,currency:'NGN',status:'processed',transaction:{id:Number(providerTransactionId),reference}}})} as Response;
+        }
+        throw new Error('Unexpected synthetic provider request');
+      }) as any;
+      await (refunds as any).processOne(refund.id);
+      expect(posts).toEqual([proof.orderNetMinor]);
+      const consumed=await prisma.paystackTestRefundPermit.findUniqueOrThrow({where:{id:permit.id}});
+      expect(consumed.consumedRefundId).toBe(refund.id);
+      expect(consumed.consumedAt).not.toBeNull();
+      expect((await prisma.customOrderQueueRefund.findUniqueOrThrow({where:{id:refund.id}})).status).toBe('SETTLED');
+      await (refunds as any).processOne(refund.id);
+      expect(posts).toHaveLength(1);
+      await expect(prisma.$transaction(tx=>issueTestRefundPermit(tx,order.id,approverId,args))).rejects.toThrow('RECONCILIATION');
+    } finally {
+      global.fetch=fetchBefore;
+      for(const [key,value] of Object.entries(saved)) {if(value===undefined)delete process.env[key];else process.env[key]=value;}
+    }
+  },30000);
 });

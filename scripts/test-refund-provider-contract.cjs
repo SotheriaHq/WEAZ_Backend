@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { Prisma } = require('@prisma/client');
 require('ts-node').register({ transpileOnly: true });
+require('tsconfig-paths/register');
 const { RefundProviderClient } = require('../src/finance/refund-provider.client');
 
 const capture = { reference: 'charge-reference', provider: 'PAYSTACK', paystackMerchantId: 'fixture', paystackEnvironment: 'test', providerMode: 'test', providerTransactionId: '12345', amount: new Prisma.Decimal(100), currency: 'NGN', settlementAmount: null, settlementCurrency: null };
