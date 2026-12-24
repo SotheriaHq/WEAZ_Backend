@@ -1,3 +1,4 @@
+import { readSellerPilot } from 'src/payment/standard-delivery-pilot';
 import { sellerRulesFitSettingsContract, standardDeliverySettingsContract } from './standard-delivery-settings';
 import { parseSellerDeliveryRules } from './standard-delivery-terms';
 import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
@@ -10249,12 +10250,14 @@ export class StoreService {
   async getStandardDeliverySettings(ownerId: string) {
     const accessible = await this.getStorePolicies(ownerId);
     const policy = await this.prisma.storePolicy.findUnique({ where: { brandId: accessible.brandId } });
-    return standardDeliverySettingsContract(policy, this.standardDeliverySettingsConfig());
+    return standardDeliverySettingsContract(policy, await this.standardDeliverySettingsConfig(this.prisma, accessible.brandId, ownerId));
   }
 
-  private standardDeliverySettingsConfig() {
-    return { enabled: process.env.STANDARD_DELIVERY_SETTINGS_ENABLED === 'true',
+  private async standardDeliverySettingsConfig(db: Prisma.TransactionClient | PrismaService, brandId: string, ownerId: string) {
+    if (process.env.STANDARD_DELIVERY_SETTINGS_ENABLED === 'true') return { enabled: true,
       destinationCatalog: process.env.STANDARD_DELIVERY_DESTINATION_CATALOG };
+    const pilot = await readSellerPilot(db, brandId, ownerId);
+    return { enabled: Boolean(pilot), destinationCatalog: pilot ? JSON.stringify(pilot.destinationCatalog) : undefined };
   }
 
   async updateStorePolicies(ownerId: string, dto: UpdateStorePoliciesDto) {
@@ -10377,7 +10380,7 @@ export class StoreService {
       if (deliveryRules !== undefined) {
         await tx.$queryRaw`SELECT "_id" FROM "StorePolicy" WHERE "brandId" = ${brand.id}::uuid FOR UPDATE`;
         const persisted = await tx.storePolicy.findUnique({ where: { brandId: brand.id } });
-        const contract = standardDeliverySettingsContract(persisted, this.standardDeliverySettingsConfig());
+        const contract = standardDeliverySettingsContract(persisted, await this.standardDeliverySettingsConfig(tx, brand.id, ownerId));
         if (!contract.enabled || !contract.revision || contract.revision !== dto.standardDeliveryRulesExpectedRevision) {
           throw new ConflictException({ code: 'STANDARD_DELIVERY_RULES_CHANGED',
             message: 'Delivery options or rules changed. Reload and review before saving.' });

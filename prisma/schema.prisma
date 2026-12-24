@@ -7558,3 +7558,24 @@ model PaystackTestRefundPermit {
   revokedAt DateTime?
   @@index([paymentAttemptId],map:"PaystackTestRefundPermit_capture_idx")
 }
+
+model StandardDeliveryPilotPermit {
+  id                String   @id @db.Uuid
+  shopperId         String   @db.Uuid
+  sellerId          String   @db.Uuid
+  sellerOwnerId     String   @db.Uuid
+  variantId         String   @db.Uuid
+  issuedById        String   @db.Uuid
+  issuedByAuthVersion Int
+  merchant          String
+  destinationCatalog Json
+  issuedAt          DateTime
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  quoteId           String?  @unique @db.Uuid
+  checkoutSessionId String?  @unique @db.Uuid
+  reference         String?  @unique
+
+  @@index([shopperId, expiresAt])
+  @@index([sellerId, expiresAt])
+}

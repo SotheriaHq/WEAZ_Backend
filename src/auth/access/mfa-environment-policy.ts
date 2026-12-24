@@ -21,3 +21,8 @@ export function requiresStrictTestRefundPermitMfa(method:string,route:string):bo
   const path=('/'+route).replace(/\/+/g,'/').replace(/\/$/,'');
   return method.toUpperCase()==='POST' && path==='/admin/custom-order-queue/orders/:id/test-fee-refund-permit';
 }
+
+export function requiresStrictStandardDeliveryPilotMfa(method: string, route: string): boolean {
+  const path = ('/' + route).replace(/\/+/g, '/').replace(/\/$/, '');
+  return method.toUpperCase() === 'POST' && (path === '/admin/finance/standard-delivery-pilot' || path === '/admin/finance/standard-delivery-pilot/:id/revoke');
+}

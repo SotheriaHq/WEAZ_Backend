@@ -1,3 +1,4 @@
+import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
 import { adoptRecordedLateCaptureLiability } from './late-capture-liability-adoption';
 import { classifyStandardRecovery, preserveAcceptedStandardRecovery } from './standard-capture-recovery-v2';
 import { standardDeliverySettingsContract } from 'src/store/standard-delivery-settings';
@@ -527,7 +528,9 @@ export class PaymentService implements OnModuleInit {
     requestMetadata?: LegalRequestMetadata,
   ): Promise<PaymentInitResult> {
     const deliveryAcceptance = dto.standardDeliveryAcceptance;
-    if (deliveryAcceptance && (!this.standardDeliveryFlag() || deliveryAcceptance.accepted !== true ||
+    const checkoutPilot = this.standardDeliveryFlag() ? null : await readShopperPilot(this.prisma, userId);
+    if (checkoutPilot && !deliveryAcceptance) throw deliveryRequote();
+    if (deliveryAcceptance && (!(this.standardDeliveryFlag() || checkoutPilot) || deliveryAcceptance.accepted !== true ||
         dto.paymentMethod !== PaymentMethod.PAYSTACK || dto.acceptPaystackProviderFee !== true || dto.promoCode)) {
       throw deliveryRequote();
     }
@@ -1034,6 +1037,7 @@ export class PaymentService implements OnModuleInit {
             throw new BadRequestException(`Product is no longer available: ${unavailable.productName}`);
           }
           await lockCheckoutVariants(tx, reservedLines.flatMap(line => line.variantId ? [line.variantId] : []));
+          let pilotPermitId: string | null = null;
           if (deliverySelection && deliveryAcceptance) {
             const sellerIds = [...new Set(standardLineDrafts.map(line => line.brandId))].sort();
             await tx.$queryRaw`SELECT "_id" FROM "UserProfile" WHERE "userId" = ${userId}::uuid FOR SHARE`;
@@ -1047,6 +1051,12 @@ export class PaymentService implements OnModuleInit {
             }
             await acceptDurableStandardDeliveryQuote(tx, { buyerId: userId, addressId: deliverySelection.addressId,
               sessionId: checkoutSession.id, quoteId: deliveryAcceptance.quoteId, now: new Date() }, fresh);
+            if (!this.standardDeliveryFlag()) {
+              if (freshLines.length !== 1 || !freshLines[0].variantId) throw deliveryRequote();
+              pilotPermitId = await bindShopperPilot(tx, { shopperId: userId, sellerId: freshLines[0].brandId,
+                variantId: freshLines[0].variantId, destinationId: deliverySelection.destinationId,
+                quoteId: deliveryAcceptance.quoteId, checkoutSessionId: checkoutSession.id, reference });
+            }
           }
           for (let index = 0; index < standardLineDrafts.length; index += 1) {
             const line = standardLineDrafts[index];
@@ -1207,6 +1217,10 @@ export class PaymentService implements OnModuleInit {
               ),
             },
           });
+          if (pilotPermitId) await tx.paymentEvent.create({ data: {
+            paymentAttemptId: createdAttempt.id, type: 'STANDARD_DELIVERY_PILOT_BOUND', source: 'standard-delivery-pilot',
+            correlationId, processedAt: new Date(), payload: { pilotPermitId, reference, quoteId: deliveryAcceptance!.quoteId },
+          } });
 
           const uniqueCustomIntentLinks = Array.from(
             new Map(
@@ -3304,7 +3318,7 @@ export class PaymentService implements OnModuleInit {
     snapshot: Record<string, any>,
   ): Promise<NonNullable<PaymentAttemptRecord>> {
     const buyerId = attempt.buyerId;
-    if (process.env.STANDARD_DELIVERY_RECOVERY_ENABLED !== 'true' || !this.standardDeliveryFlag() ||
+    if (!(await this.standardRecoveryAllowed(attempt)) ||
         process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() !== 'sit' ||
         !buyerId || !sandboxActorAllowed(buyerId) || !attempt.checkoutSessionId ||
         attempt.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT ||
@@ -12299,6 +12313,17 @@ export class PaymentService implements OnModuleInit {
     return process.env.STANDARD_DELIVERY_CHECKOUT_ENABLED === 'true';
   }
 
+  private async standardRecoveryAllowed(attempt: NonNullable<PaymentAttemptRecord>, tx?: Prisma.TransactionClient) {
+    if (process.env.STANDARD_DELIVERY_RECOVERY_ENABLED === 'true' && this.standardDeliveryFlag()) return true;
+    const db = tx ?? this.prisma;
+    const pilot = await boundShopperPilot(db, attempt);
+    if (!pilot) return false;
+    if (!tx) return true;
+    await tx.$queryRaw`SELECT id FROM "StandardDeliveryPilotPermit" WHERE id=${pilot.id}::uuid FOR SHARE`;
+    await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id"=${pilot.issuedById}::uuid FOR SHARE`;
+    return Boolean(await boundShopperPilot(tx, attempt));
+  }
+
   private checkoutDestinationMatches(
     address: NonNullable<ReturnType<typeof resolveOwnedDeliveryDestination>>,
     requested: Record<string, unknown>,
@@ -12331,7 +12356,11 @@ export class PaymentService implements OnModuleInit {
   private async standardDeliveryContext(
     db: Prisma.TransactionClient | PrismaService, buyerId: string, input: StandardDeliveryAddressDto, sellerIds: string[],
   ) {
-    const catalog = configuredStandardDeliveryDestinations(process.env.STANDARD_DELIVERY_DESTINATION_CATALOG);
+    const pilot = this.standardDeliveryFlag() ? null : await readShopperPilot(db, buyerId);
+    if (!this.standardDeliveryFlag() && (!pilot || sellerIds.length !== 1 || sellerIds[0] !== pilot.sellerId)) return null;
+    if (pilot && !(await db.brand.findFirst({ where: { id: pilot.sellerId, ownerId: pilot.sellerOwnerId }, select: { id: true } }))) return null;
+    const destinationCatalog = pilot ? JSON.stringify(pilot.destinationCatalog) : process.env.STANDARD_DELIVERY_DESTINATION_CATALOG;
+    const catalog = configuredStandardDeliveryDestinations(destinationCatalog);
     if (!input.destinationId || !sellerIds.length || !catalog.length) return null;
     const [profile, policies] = await Promise.all([
       db.userProfile.findUnique({ where: { userId: buyerId }, select: { deliveryAddresses: true } }),
@@ -12340,19 +12369,20 @@ export class PaymentService implements OnModuleInit {
     const address = resolveOwnedDeliveryDestination(profile?.deliveryAddresses, input.addressId, input.destinationId, catalog);
     if (!address || policies.length !== sellerIds.length) return null;
     const configured = new Map(policies.map(policy => [policy.brandId, standardDeliverySettingsContract(policy,
-      { enabled: true, destinationCatalog: process.env.STANDARD_DELIVERY_DESTINATION_CATALOG })]));
+      { enabled: true, destinationCatalog })]));
     if ([...configured.values()].some(contract => !contract.enabled ||
         !contract.destinations.some(row => row.destinationId === address.destinationId))) return null;
     return { address, policies, configured };
   }
 
   async standardDeliveryOptions(buyerId: string, input: StandardDeliveryAddressDto) {
-    if (!this.standardDeliveryFlag()) return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_CHECKOUT' } as const;
+    const pilot = this.standardDeliveryFlag() ? null : await readShopperPilot(this.prisma, buyerId);
+    if (!this.standardDeliveryFlag() && !pilot) return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_CHECKOUT' } as const;
     if (!input.destinationId) {
       const profile = await this.prisma.userProfile.findUnique({
         where: { userId: buyerId }, select: { deliveryAddresses: true },
       });
-      const catalog = configuredStandardDeliveryDestinations(process.env.STANDARD_DELIVERY_DESTINATION_CATALOG);
+      const catalog = configuredStandardDeliveryDestinations(pilot ? JSON.stringify(pilot.destinationCatalog) : process.env.STANDARD_DELIVERY_DESTINATION_CATALOG);
       const matches = catalog.filter(destination => resolveOwnedDeliveryDestination(
         profile?.deliveryAddresses, input.addressId, destination.id, catalog,
       ));
@@ -12365,7 +12395,8 @@ export class PaymentService implements OnModuleInit {
       this.loadUnifiedStandardLineDrafts(buyerId), this.loadUnifiedCustomLineDrafts(buyerId),
     ]);
     const sellerIds = [...new Set(lines.map(line => line.brandId))].sort();
-    if (custom.lines.length || custom.blocked.length || !lines.length || lines.some(line => line.currency !== 'NGN'))
+    if (custom.lines.length || custom.blocked.length || !lines.length || lines.some(line => line.currency !== 'NGN') ||
+        (pilot && (lines.length !== 1 || lines[0].brandId !== pilot.sellerId || lines[0].variantId !== pilot.variantId || lines[0].quantity !== 1)))
       return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_CHECKOUT' } as const;
     const context = await this.standardDeliveryContext(this.prisma, buyerId, input, sellerIds);
     if (!context) return { status: 'UNAVAILABLE', reason: 'DESTINATION_RECONFIRMATION_REQUIRED' } as const;
@@ -12391,6 +12422,12 @@ export class PaymentService implements OnModuleInit {
     if (!lines.length || lines.some(line => line.currency !== 'NGN' || !line.variantId ||
       !line.reserveInventory || line.requiredMeasurementKeys.length > 0 ||
       Object.keys(this.asObject(line.sizeFitData)).length > 0)) return null;
+    if (!this.standardDeliveryFlag()) {
+      const pilot = await readShopperPilot(db, buyerId);
+      if (!pilot || lines.length !== 1 || lines[0].brandId !== pilot.sellerId ||
+          lines[0].variantId !== pilot.variantId || lines[0].quantity !== 1 || input.destinationId !== 'ng-la' ||
+          (pilot.quoteId !== null && pilot.quoteId !== quoteId)) return null;
+    }
     if (String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY ?? '').trim() !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
         String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant() ||
         this.getProviderMode() === 'mock') return null;
@@ -12492,7 +12529,7 @@ export class PaymentService implements OnModuleInit {
     const customLineDrafts = customLineResult.lines;
     const quotedAt = new Date();
     const expiresAt = new Date(quotedAt.getTime() + UNIFIED_QUOTE_TTL_MS);
-    const deliveryOffer = this.standardDeliveryFlag() && standardDeliverySelection &&
+    const deliveryOffer = standardDeliverySelection && (this.standardDeliveryFlag() || await readShopperPilot(this.prisma, userId)) &&
       !customLineDrafts.length && !customLineResult.blocked.length
       ? await this.buildSellerDeliveryOffer(this.prisma, userId, standardDeliverySelection,
           standardLineDrafts, uuidv4(), quotedAt)
@@ -13127,7 +13164,7 @@ export class PaymentService implements OnModuleInit {
     resolutionSource: 'terminal-capture' | 'buyer-explicit-recovery' = 'terminal-capture',
   ) {
     const fee = verified.evidence.customerFeeProof;
-    if (process.env.STANDARD_DELIVERY_RECOVERY_ENABLED !== 'true' || !this.standardDeliveryFlag() ||
+    if (!(await this.standardRecoveryAllowed(attempt)) ||
         process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() !== 'sit' ||
         !attempt.buyerId || !sandboxActorAllowed(attempt.buyerId) || !attempt.checkoutSessionId ||
         attempt.subjectType !== PaymentSubjectType.UNIFIED_CHECKOUT || fee?.outcome !== 'PROVEN' ||
@@ -13138,7 +13175,8 @@ export class PaymentService implements OnModuleInit {
     const result = await this.prisma.$transaction(async tx => {
       const locked = await lockPaymentAttempt(tx, attempt.reference);
       if (!locked || locked.status === 'PAID' || locked.buyerId !== buyerId ||
-          locked.customOrderId || locked.orderIds.length || !locked.holdReleasedAt || !locked.checkoutSessionId) return null;
+          locked.customOrderId || locked.orderIds.length || !locked.holdReleasedAt || !locked.checkoutSessionId ||
+          !(await this.standardRecoveryAllowed(locked, tx))) return null;
       const session = await lockCheckoutSession(tx, locked.checkoutSessionId);
       if (!session || session.buyerId !== buyerId || session.status !== 'EXPIRED' ||
           session.failureReason !== 'ATTEMPT_EXPIRED' || session.lines.length !== 1) return null;
@@ -13251,7 +13289,7 @@ export class PaymentService implements OnModuleInit {
   ): Promise<void> {
     let sellerVerified: Awaited<ReturnType<PaymentService['verifyPaystackAttempt']>> | null = null;
     if (this.asObject(attempt.requestSnapshot).customerFeePolicy === PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY &&
-        process.env.STANDARD_DELIVERY_RECOVERY_ENABLED === 'true' && this.standardDeliveryFlag() &&
+        await this.standardRecoveryAllowed(attempt) &&
         process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() === 'sit' && !!attempt.buyerId &&
         sandboxActorAllowed(attempt.buyerId) && attempt.checkoutSessionId) {
       const session = await this.prisma.checkoutSession.findUnique({where:{id:attempt.checkoutSessionId},select:{summaryJson:true}});
