@@ -117,6 +117,7 @@ export function claimRefundSubmission(
     WITH clock AS (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now), candidate AS (
       SELECT q.id FROM ${tableName(table)} q,clock
       WHERE q.id=${id}::uuid AND q.status IN ('REQUESTED','FAILED') AND q."providerRefundId" IS NULL
+        AND q."lastError" IS DISTINCT FROM 'REFUND_ORIGINAL_CAPTURE_VERIFICATION_MISMATCH'
         AND q.attempts<${maxAttempts} AND q."nextAttemptAt"<=clock.now
       FOR UPDATE OF q SKIP LOCKED
     )
