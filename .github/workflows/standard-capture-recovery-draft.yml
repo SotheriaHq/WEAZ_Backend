@@ -4,9 +4,11 @@ on:
     paths:
       - 'src/payment/standard-capture-recovery-*.ts'
       - 'src/store/standard-delivery-terms*.ts'
+      - 'src/store/standard-delivery-settings*.ts'
       - 'src/payment/seller-rated-standard-recovery.ts'
       - 'src/payment/standard-delivery-quote-ledger*.ts'
       - 'src/payment/owned-delivery-destination*.ts'
+      - 'src/payment/late-capture-liability-adoption*.ts'
       - '.github/workflows/standard-capture-recovery-draft.yml'
 permissions:
   contents: read
@@ -37,4 +39,4 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
           RUN_PAYMENT_REVIEW_SLA_PG_TESTS: "1"
-        run: npm test -- src/store/standard-delivery-terms.spec.ts src/payment/standard-delivery-quote-ledger.spec.ts src/payment/owned-delivery-destination.spec.ts src/payment/standard-capture-recovery-v2.spec.ts src/payment/standard-capture-recovery-postgres.integration.spec.ts --runInBand
+        run: npm test -- src/store/standard-delivery-terms.spec.ts src/store/standard-delivery-settings.spec.ts src/payment/standard-delivery-quote-ledger.spec.ts src/payment/owned-delivery-destination.spec.ts src/payment/late-capture-liability-adoption.spec.ts src/payment/standard-capture-recovery-v2.spec.ts src/payment/standard-capture-recovery-postgres.integration.spec.ts src/payment/standard-capture-recovery-terminal-postgres.integration.spec.ts --runInBand

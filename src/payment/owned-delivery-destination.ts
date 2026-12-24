@@ -1,6 +1,7 @@
 export type DestinationCatalogEntry = Readonly<{
   id: string; countryCode: string; subdivisionCode: string;
   countryLabels: readonly string[]; subdivisionLabels: readonly string[];
+  timeZones?: readonly string[];
 }>;
 
 const label = (value: unknown) => typeof value === 'string'
@@ -41,6 +42,11 @@ export function configuredStandardDeliveryDestinations(raw: string | undefined):
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length > 500) return [];
+    const zoneValid = (zone: unknown) => {
+      if (typeof zone !== 'string' || zone.length > 64 || !/^(?:[A-Za-z_]+\/)+[A-Za-z_+-]+$/.test(zone)) return false;
+      try { return !!new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone; }
+      catch { return false; }
+    };
     const ids = new Set<string>();
     const locations = new Set<string>();
     for (const item of parsed) {
@@ -48,7 +54,10 @@ export function configuredStandardDeliveryDestinations(raw: string | undefined):
           !/^[A-Z]{2}$/.test(item.countryCode) || !/^[A-Z0-9]{1,6}$/.test(item.subdivisionCode) ||
           ![item.countryLabels, item.subdivisionLabels].every(values => Array.isArray(values) &&
             values.length > 0 && values.length <= 10 && values.every(value =>
-              typeof value === 'string' && value.length <= 120 && label(value)))) return [];
+              typeof value === 'string' && value.length <= 120 && label(value))) ||
+          (item.timeZones !== undefined && (!Array.isArray(item.timeZones) || !item.timeZones.length ||
+            item.timeZones.length > 5 || !item.timeZones.every(zoneValid) ||
+            new Set(item.timeZones).size !== item.timeZones.length))) return [];
       const location = `${item.countryCode}:${item.subdivisionCode}`;
       if (ids.has(item.id) || locations.has(location)) return [];
       ids.add(item.id);
