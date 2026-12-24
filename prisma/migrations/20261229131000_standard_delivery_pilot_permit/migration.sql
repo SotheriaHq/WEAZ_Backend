@@ -5,6 +5,7 @@ CREATE TABLE "StandardDeliveryPilotPermit" (
  "sellerOwnerId" UUID NOT NULL,
  "variantId" UUID NOT NULL,
  "issuedById" UUID NOT NULL,
+ "issuedByAuthVersion" INTEGER NOT NULL CHECK ("issuedByAuthVersion" >= 0),
  "merchant" TEXT NOT NULL CHECK (length("merchant") BETWEEN 1 AND 80),
  "destinationCatalog" JSONB NOT NULL CHECK (jsonb_typeof("destinationCatalog") = 'array'),
  "issuedAt" TIMESTAMP(3) NOT NULL,

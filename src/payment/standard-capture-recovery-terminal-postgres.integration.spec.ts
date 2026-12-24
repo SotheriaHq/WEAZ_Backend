@@ -94,7 +94,7 @@ integration('owned payment verification entry point on disposable migrated DB', 
       await expect(prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request))).rejects.toThrow('unavailable');
       expect((await prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).variantId).toBe(variantId);
       const context=jest.spyOn(securityContext,'getLiveSecurityContext').mockReturnValue({
-        operation:{actor:{id:adminId,role:'SuperAdmin'},policy:{sensitivity:'CRITICAL_CHANGE'},proof:'synthetic-proof',
+        operation:{actor:{id:adminId,role:'SuperAdmin',authVersion:0},policy:{sensitivity:'CRITICAL_CHANGE'},proof:'synthetic-proof',
           method:'POST',route:'admin/finance/standard-delivery-pilot'},
       } as never);
       const permit=await prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request));
@@ -104,6 +104,10 @@ integration('owned payment verification entry point on disposable migrated DB', 
       expect((await readShopperPilot(prisma,buyerId))?.id).toBe(pilotId);
       expect((await prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).activePermit?.id).toBe(pilotId);
       expect((await standardDeliveryPilotCapability(prisma)).activePermit?.id).toBe(pilotId);
+      await prisma.user.update({where:{id:adminId},data:{authVersion:1}});
+      expect(await readShopperPilot(prisma,buyerId)).toBeNull();
+      expect(await readSellerPilot(prisma,sellerId,ownerId)).toBeNull();
+      await prisma.user.update({where:{id:adminId},data:{authVersion:0}});
       expect(await readShopperPilot(prisma,ownerId)).toBeNull();
       expect((await readSellerPilot(prisma,sellerId,ownerId))?.id).toBe(pilotId);
       expect(await readSellerPilot(prisma,sellerId,buyerId)).toBeNull();

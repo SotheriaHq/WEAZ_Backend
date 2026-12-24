@@ -12320,6 +12320,7 @@ export class PaymentService implements OnModuleInit {
     if (!pilot) return false;
     if (!tx) return true;
     await tx.$queryRaw`SELECT id FROM "StandardDeliveryPilotPermit" WHERE id=${pilot.id}::uuid FOR SHARE`;
+    await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id"=${pilot.issuedById}::uuid FOR SHARE`;
     return Boolean(await boundShopperPilot(tx, attempt));
   }
 
