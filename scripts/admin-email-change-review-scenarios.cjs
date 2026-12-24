@@ -35,10 +35,10 @@ module.exports = async ({ prisma, makeUser, record }) => {
   const approveSelf = await request();
   await assert.rejects(controller.approveRequest(approveSelf.id, req(requester)), err => err.getStatus?.() === 403);
   await assertUnchanged(approveSelf.id);
-  await assert.rejects(controller.rejectRequest(rejectSelf.id, { reason: 'synthetic self-review' }, req(requester)), err => err.getStatus?.() === 403);
+  await assert.rejects(controller.rejectRequest(rejectSelf.id, req(requester), { reason: 'synthetic self-review' }), err => err.getStatus?.() === 403);
   await assertUnchanged(rejectSelf.id);
   record('SuperAdmin email-change self-approval and self-rejection deny without mutating verified mailbox, decision, notices or outbox');
-  await controller.rejectRequest(rejectSelf.id, { reason: 'independent synthetic review' }, req(reviewer));
+  await controller.rejectRequest(rejectSelf.id, req(reviewer), { reason: 'independent synthetic review' });
   const declined = await prisma.adminEmailChangeRequest.findUniqueOrThrow({ where: { id: rejectSelf.id } });
   assert.equal(declined.status, 'REJECTED');
   assert.equal(declined.reviewedById, reviewer.actor.id);
