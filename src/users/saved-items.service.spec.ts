@@ -50,3 +50,42 @@ describe('SavedItemsService.checkSavedStatus', () => {
     },
   );
 });
+
+describe('SavedItemsService public author identity', () => {
+  it('uses the actual product brand and redacts the owner profile identity', async () => {
+    const service = new SavedItemsService({
+      savedItem: { findMany: jest.fn().mockResolvedValue([{ id: 'saved', targetId: 'product', targetType: 'PRODUCT' }]) },
+      product: { findMany: jest.fn().mockResolvedValue([{
+        id: 'product', name: 'Kaftan', price: 100, images: [],
+        brand: {
+          id: 'actual-brand', name: 'Public Atelier', logo: 'public-logo',
+          owner: {
+            id: 'user', type: 'BRAND', username: 'private-handle',
+            brand: { name: 'Different brand' },
+            userProfile: { firstName: 'Private', lastName: 'Person', showUsername: false },
+          },
+        },
+      }]) },
+    } as any);
+
+    const [saved] = await service.getUserSavedItems('shopper');
+    expect(saved.brand).toMatchObject({
+      id: 'user', isBrand: true, brandFullName: 'Public Atelier', profileImage: 'public-logo',
+      username: '', firstName: '', lastName: '',
+    });
+  });
+
+  it('preserves the display name for an ordinary non-brand collection author', async () => {
+    const service = new SavedItemsService({
+      savedItem: { findMany: jest.fn().mockResolvedValue([{ id: 'saved', targetId: 'collection', targetType: 'COLLECTION' }]) },
+      collection: { findMany: jest.fn().mockResolvedValue([{
+        id: 'collection', title: 'Public collection', medias: [],
+        owner: { id: 'user', type: 'REGULAR', username: 'shopper', brand: null,
+          userProfile: { firstName: 'Public', lastName: 'Author', showUsername: true } },
+      }]) },
+    } as any);
+
+    const [saved] = await service.getUserSavedItems('shopper');
+    expect(saved.brand).toMatchObject({ isBrand: false, username: 'shopper', firstName: 'Public', lastName: 'Author' });
+  });
+});

@@ -67,11 +67,9 @@ import {
 } from './dto/messaging.dto';
 import { BRAND_PERMISSIONS } from 'src/brands/permissions/brand-permissions';
 import {
-  canonicalUserProfileSelect,
-  resolveProfileImage,
-  resolveRequiredProfileField,
+  publicUserProfileSelect,
 } from 'src/common/user-profile-source.helper';
-import { resolveDisplayName } from 'src/common/display-name.helper';
+import { messageNotificationCopy, publicMessagingName, publicMessagingParticipant } from './public-messaging-identity';
 import {
   resolveOutgoingDeliveryStatus,
   type OutgoingDeliveryStatus,
@@ -131,8 +129,8 @@ const MESSAGE_USER_DISPLAY_SELECT = {
   id: true,
   username: true,
   type: true,
-  brand: { select: { name: true } },
-  userProfile: { select: canonicalUserProfileSelect },
+  brand: { select: { name: true, logo: true } },
+  userProfile: { select: { ...publicUserProfileSelect, showUsername: true } },
 } as const;
 
 @Injectable()
@@ -152,19 +150,8 @@ export class MessagingService {
     private readonly customOrdersService: CustomOrdersService,
   ) {}
 
-  private mapUserDisplay(user: any) {
-    if (!user) return null;
-    return {
-      id: user.id,
-      username: user.username,
-      firstName: resolveRequiredProfileField(user, 'firstName'),
-      lastName: resolveRequiredProfileField(user, 'lastName'),
-      profileImage: resolveProfileImage(user).url,
-    };
-  }
-
-  private resolveUserDisplayName(user: any, fallback: string): string {
-    return resolveDisplayName(user, fallback);
+  private mapUserDisplay(user: any, role?: string) {
+    return publicMessagingParticipant(user, role);
   }
 
   async listCustomOrderMessagesForBuyer(
@@ -732,11 +719,6 @@ export class MessagingService {
         .map((entry) => ({ id: entry.userId, role: entry.role }));
 
       if (recipients.length > 0) {
-        const senderDisplayName = this.resolveUserDisplayName(
-          message.sender,
-          actorParticipant.role === 'BRAND_OWNER' ? 'Brand' : 'User',
-        );
-
         await tx.messageNotificationOutbox.createMany({
           data: recipients.map((recipient) => ({
             threadId: thread.id,
@@ -748,7 +730,7 @@ export class MessagingService {
               messageId: message.id,
               actorUserId: actorId,
               recipientRole: recipient.role,
-              message: `${senderDisplayName} sent a new message`,
+              message: messageNotificationCopy(message.sender, actorParticipant.role),
             }),
           })),
         });
@@ -784,7 +766,7 @@ export class MessagingService {
       thread,
       message: {
         ...message,
-        sender: this.mapUserDisplay(message.sender),
+        sender: this.mapUserDisplay(message.sender, message.senderRole),
       },
     };
   }
@@ -1103,7 +1085,7 @@ export class MessagingService {
             ).toUpperCase() === 'CUSTOM_FIT_INQUIRY');
         const isDirect = thread.contextType === MessageContextType.DIRECT;
         const counterpartName = counterpart?.user
-          ? this.resolveUserDisplayName(counterpart.user, '') || null
+          ? publicMessagingName(counterpart.user, '', counterpart.role) || null
           : null;
 
         const targetUrl = this.resolveThreadTargetUrl(
@@ -1152,7 +1134,7 @@ export class MessagingService {
                     .toUpperCase()}`,
           subtitle: thread.lastMessagePreview || 'No messages yet',
           participant: counterpart?.user
-            ? this.mapUserDisplay(counterpart.user)
+            ? this.mapUserDisplay(counterpart.user, counterpart.role)
             : null,
           lastMessageAt: thread.lastMessageAt,
           lastMessage: lastMessageByThread.get(thread.id) ?? null,
@@ -2672,7 +2654,7 @@ export class MessagingService {
                 .toUpperCase()}`,
         subtitle: thread.lastMessagePreview || 'No messages yet',
         participants: thread.participants.map((p) => ({
-          ...this.mapUserDisplay(p.user),
+          ...this.mapUserDisplay(p.user, p.role),
           role: p.role,
         })),
         lastMessageAt: thread.lastMessageAt,
@@ -3146,7 +3128,7 @@ export class MessagingService {
           thread,
           message: {
             ...existing,
-            sender: this.mapUserDisplay(existing.sender),
+            sender: this.mapUserDisplay(existing.sender, existing.senderRole),
             deliveryStatus: 'SENT' as const,
           },
           replay: true,
@@ -3265,11 +3247,6 @@ export class MessagingService {
         .filter((entry) => entry.id !== params.actorId);
 
       if (recipients.length > 0) {
-        const senderName = this.resolveUserDisplayName(
-          message.sender,
-          params.actorRole === 'BRAND_OWNER' ? 'Brand' : 'User',
-        );
-
         await tx.messageNotificationOutbox.createMany({
           data: recipients.map((recipient) => ({
             threadId: thread.id,
@@ -3281,7 +3258,7 @@ export class MessagingService {
               messageId: message.id,
               actorUserId: params.actorId,
               recipientRole: recipient.role,
-              message: `${senderName} sent a new message`,
+              message: messageNotificationCopy(message.sender, params.actorRole),
             }),
           })),
         });
@@ -3291,7 +3268,7 @@ export class MessagingService {
         thread,
         message: {
           ...message,
-          sender: this.mapUserDisplay(message.sender),
+          sender: this.mapUserDisplay(message.sender, message.senderRole),
           deliveryStatus: 'SENT' as const,
         },
         replay: false,

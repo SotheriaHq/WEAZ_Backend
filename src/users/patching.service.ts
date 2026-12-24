@@ -8,13 +8,6 @@ import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../prisma/prisma.service';
 import { PatchMode, PatchStatus, NotificationType } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
-import {
-  canonicalUserProfileSelect,
-  resolveBannerImage,
-  resolveNullableProfileField,
-  resolveProfileImage,
-  resolveRequiredProfileField,
-} from 'src/common/user-profile-source.helper';
 
 @Injectable()
 export class PatchingService {
@@ -223,7 +216,7 @@ export class PatchingService {
           select: {
             id: true,
             username: true,
-            userProfile: { select: canonicalUserProfileSelect },
+            userProfile: { select: { showUsername: true, showLocation: true } },
             brand: {
               select: {
                 name: true,
@@ -234,7 +227,6 @@ export class PatchingService {
                 country: true,
                 state: true,
                 city: true,
-                companyLocation: true,
               },
             },
           },
@@ -247,28 +239,25 @@ export class PatchingService {
 
     return patchConnections.map((connection) => {
       const target = connection.target;
-      const profileImage = resolveProfileImage(target);
-      const bannerImage = resolveBannerImage(target);
-      const location =
-        target.brand?.companyLocation ||
-        [target.brand?.city, target.brand?.state, target.brand?.country]
-          .filter(Boolean)
-          .join(', ') ||
-        resolveNullableProfileField(target, 'address') ||
-        null;
+      const location = target.userProfile?.showLocation === true
+        ? [target.brand?.city, target.brand?.state, target.brand?.country]
+            .filter(Boolean)
+            .join(', ') ||
+          null
+        : null;
 
       return {
         id: target.id,
-        username: target.username,
-        firstName: resolveRequiredProfileField(target, 'firstName'),
-        lastName: resolveRequiredProfileField(target, 'lastName'),
-        profileImage: profileImage.url,
-        brandName: target.brand?.name || target.username,
-        brandLogo: target.brand?.logo,
+        username: target.userProfile?.showUsername === true ? target.username : '',
+        firstName: '',
+        lastName: '',
+        profileImage: target.brand?.logo?.trim() || null,
+        brandName: target.brand?.name || 'Brand',
+        brandLogo: target.brand?.logo?.trim() || null,
         brandTitle: target.brand?.tagline || target.brand?.name || null,
         location,
         description: target.brand?.description || null,
-        bannerImage: target.brand?.banner || bannerImage.url,
+        bannerImage: target.brand?.banner || null,
         patchedAt: connection.createdAt,
       };
     });

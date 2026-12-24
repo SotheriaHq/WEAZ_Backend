@@ -165,6 +165,8 @@ describe('SearchService', () => {
           firstName: 'Avery',
           lastName: 'Agunji',
           profileImage: 'https://cdn.example/avatar.jpg',
+          showUsername: true,
+          isBrand: true,
           brandId: 'brand-avery',
           brandName: 'Avery Cotour',
           brandDescription: 'Closed-store profile',
@@ -199,12 +201,17 @@ describe('SearchService', () => {
       }),
     ]);
     expect(response.counts.profile).toBe(1);
+    expect((service as any).getCachedSearchResult).not.toHaveBeenCalled();
+    expect((service as any).setCachedSearchResult).not.toHaveBeenCalled();
 
     const sqlText = prisma.$queryRaw.mock.calls
       .map(([sql]: any[]) => sql.strings.join(' '))
       .join('\n');
     expect(sqlText).toContain('up."profileVisibility"');
     expect(sqlText).toContain('u.status');
+    expect(sqlText).toContain("u.role = 'User'");
+    expect(sqlText).toContain('up."showUsername"');
+    expect(sqlText).toContain('CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = \'BRAND\') THEN \'\' ELSE CONCAT_WS');
     expect(sqlText).not.toContain('b."isStoreOpen" = true');
   });
 
@@ -651,6 +658,8 @@ describe('SearchService', () => {
         firstName: 'Avery',
         lastName: 'Agunji',
         profileImage: null,
+        showUsername: true,
+        isBrand: true,
         brandId: 'brand-avery',
         brandName: 'Avery Cotour',
         brandDescription: null,
@@ -668,29 +677,52 @@ describe('SearchService', () => {
     expect(item.matchReason).toBe('exact-handle');
   });
 
-  it('owner full-name query (Avery Agunji) resolves to an exact identity tier', async () => {
+  it('never ranks or renders a brand identity from the owner name, avatar or hidden handle', async () => {
     const { service } = createService();
     const item = (service as any).profileToItem(
       {
-        id: 'user-avery',
-        username: 'averycotour',
-        firstName: 'Avery',
-        lastName: 'Agunji',
-        profileImage: null,
-        brandId: 'brand-avery',
-        brandName: 'Avery Cotour',
+        id: 'synthetic-brand-owner',
+        username: 'hiddenhandle',
+        firstName: 'Privategiven',
+        lastName: 'Privatefamily',
+        profileImage: 'https://example.invalid/private-avatar',
+        showUsername: false,
+        isBrand: true,
+        brandId: 'synthetic-brand',
+        brandName: 'Public Atelier',
         brandDescription: null,
         brandTagline: null,
         brandLogo: null,
         brandTags: [],
         isStoreOpen: false,
-        score: 900,
+        score: 0,
       },
-      'avery agunji',
-      ['avery', 'agunji'],
+      'privategiven privatefamily hiddenhandle',
+      ['privategiven', 'privatefamily', 'hiddenhandle'],
     );
+    expect(item.title).toBe('Public Atelier');
+    expect(item.subtitle).toBeNull();
+    expect(item.description).toBeNull();
+    expect(item.imageUrl).toBeNull();
+    expect(item.metadata).toMatchObject({ isBrand: true, brandLogo: null, username: null });
+    expect(item.matchTier).not.toBe(0);
+    expect(item.matchedTokens).toEqual([]);
+    expect(JSON.stringify(item)).not.toMatch(/privategiven|privatefamily|hiddenhandle|private-avatar/i);
+  });
 
+  it('preserves ordinary unlocked profile identity without exposing a hidden username', async () => {
+    const { service } = createService();
+    const item = (service as any).profileToItem({
+      id: 'synthetic-shopper', username: 'hiddenhandle', firstName: 'Public', lastName: 'Shopper',
+      profileImage: 'https://example.invalid/avatar', showUsername: false, isBrand: false,
+      brandId: null, brandName: null, brandDescription: null, brandLogo: null, brandTagline: null,
+      brandTags: null, isStoreOpen: false, score: 0,
+    }, 'public shopper', ['public', 'shopper']);
     expect(item.matchTier).toBe(0);
+    expect(item.title).toBe('Public Shopper');
+    expect(item.imageUrl).toBe('https://example.invalid/avatar');
+    expect(item.metadata.username).toBeNull();
+    expect(item.metadata.isBrand).toBe(false);
   });
 
   it('removes tag suggestions when a tag is not approved', async () => {
@@ -739,5 +771,62 @@ describe('SearchService recent searches', () => {
       'search:recent:user-1',
       RECENT_SEARCH_TTL_SECONDS,
     );
+  });
+});
+
+describe('public design search presentation', () => {
+  const design1 = {
+    id: 'design-a',
+    title: 'Emerald couture',
+    description: 'Five garment views',
+    ownerId: 'owner-a',
+    coverMediaId: 'chosen-cover',
+    owner: { username: 'private-owner', brand: { name: 'Public Atelier' } },
+    medias: [
+      { id: 'earlier', fileUploadId: 'earlier-file', mediaType: 'POST_IMAGE' },
+      { id: 'chosen-cover', fileUploadId: 'cover-file', mediaType: 'POST_IMAGE' },
+    ],
+  };
+  const design2 = {
+    ...design1, id: 'design-b', ownerId: 'owner-b',
+    owner: { username: 'private-no-brand', brand: null },
+    coverMediaId: null,
+    medias: [{ id: 'blocked', fileUploadId: 'blocked-file', mediaType: 'POST_IMAGE' }],
+  };
+  const fixture = () => {
+    const prisma = { collection: { findMany: jest.fn().mockResolvedValue([design1, design2]) }, $queryRaw: jest.fn() };
+    const upload = {
+      getBatchAuthorizedDisplayUrls: jest.fn().mockResolvedValue(new Map([['cover-file', 'https://cdn.example.test/cover']])),
+      getBatchVariantDisplayUrls: jest.fn().mockResolvedValue(new Map([['cover-file', 'https://cdn.example.test/card']])),
+    };
+    const service = new SearchService(prisma as never, {} as never, undefined, undefined, undefined, upload as never) as any;
+    return { service, prisma, upload };
+  };
+  it('keeps ranked identities, revalidates public scope and authorizes covers in a single batch', async () => {
+    const { service, prisma, upload } = fixture();
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { ...design2, score: 20 }, { ...design1, score: 12 },
+    ]).mockResolvedValueOnce([{ total: BigInt(2) }]);
+    const result = await service.searchDesignsPage('emerald', ['emerald'], 10, 0);
+    expect(result.items.map((item: { id: string }) => item.id)).toEqual(['design-b', 'design-a']);
+    expect(result.items[0]).toMatchObject({ subtitle: null, imageUrl: null });
+    expect(result.items[1]).toMatchObject({ subtitle: 'Public Atelier', imageUrl: 'https://cdn.example.test/card' });
+    expect(result.total).toBe(2);
+    expect(prisma.collection.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.collection.findMany.mock.calls[0][0].where).toMatchObject({ visibility: 'PUBLIC', status: 'PUBLISHED' });
+    expect(upload.getBatchAuthorizedDisplayUrls).toHaveBeenCalledTimes(1);
+    expect(upload.getBatchAuthorizedDisplayUrls).toHaveBeenCalledWith(['cover-file', 'blocked-file'], [
+      { fileId: 'cover-file', source: { type: 'DESIGN', id: 'design-a' } },
+      { fileId: 'blocked-file', source: { type: 'DESIGN', id: 'design-b' } },
+    ]);
+    expect(upload.getBatchVariantDisplayUrls).toHaveBeenCalledWith(['cover-file'], 'CARD');
+  });
+  it('replaces stale indexed art and brand names, and omits a now-private suggestion', async () => {
+    const { service } = fixture();
+    const items = await service.revalidateCommerceItems(['design-a', 'private-design'].map(id => ({
+      id, type: 'design', title: 'Old title', subtitle: 'Design', imageUrl: 'stale-image',
+    })));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ id: 'design-a', title: 'Emerald couture', subtitle: 'Public Atelier', imageUrl: 'https://cdn.example.test/card' });
   });
 });

@@ -249,6 +249,7 @@ async function main() {
     await prisma.user.delete({ where: { id: c.actor.id } });
     assert.equal(await prisma.securitySessionHistory.count({ where: { userId: c.actor.id } }), 0);
     record('account deletion cascades session history without trigger/FK failures');
+    await require('./public-profile-search-privacy-scenarios.cjs')({ prisma, makeUser, record });
     evidence.passed = true;
   } finally {
     if (riskService) await riskService.onModuleDestroy();

@@ -1,3 +1,4 @@
+import { UploadService } from 'src/upload/upload.service';
 import {
   eligibleProductSql,
   eligibleProductWhere,
@@ -143,10 +144,12 @@ interface BrandSearchRow {
 
 interface ProfileSearchRow {
   id: string;
-  username: string;
-  firstName: string;
-  lastName: string;
+  username: string | null;
+  firstName: string | null;
+  lastName: string | null;
   profileImage: string | null;
+  showUsername: boolean;
+  isBrand: boolean;
   brandId: string | null;
   brandName: string | null;
   brandDescription: string | null;
@@ -235,6 +238,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     @Optional() searchCore?: SearchCoreService,
     @Optional()
     private readonly productIntelligence?: SearchProductIntelligence,
+    @Optional() private readonly uploadService?: UploadService,
   ) {
     this.searchCore = searchCore ?? new SearchCoreService();
   }
@@ -429,7 +433,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     variant?: string;
   }) {
     return [
-      'search:results:v4',
+      'search:results:v5',
       params.query,
       params.types.join(','),
       params.page,
@@ -1057,22 +1061,20 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     query: string,
     tokens: string[],
   ): SearchItem {
-    const fullName = [profile.firstName, profile.lastName]
+    const isBrand = profile.isBrand === true || Boolean(profile.brandId);
+    const username = (isBrand ? Boolean(profile.brandId) && profile.showUsername === true : profile.showUsername !== false)
+      ? profile.username : null;
+    const fullName = isBrand ? '' : [profile.firstName, profile.lastName]
       .map((part) => String(part || '').trim())
       .filter(Boolean)
       .join(' ');
-    const title = profile.brandName || fullName || `@${profile.username}`;
-    const subtitle = profile.username ? `@${profile.username}` : null;
-    const description =
-      profile.brandTagline || profile.brandDescription || fullName || null;
+    const title = isBrand ? profile.brandName?.trim() || 'Brand' :
+      fullName || (username ? `@${username}` : 'Profile');
+    const subtitle = username ? `@${username}` : null;
+    const description = isBrand ? profile.brandTagline || profile.brandDescription || null : fullName || null;
     const computedScore =
       Number(profile.score || 0) +
-      this.scoreField(
-        profile.username,
-        this.compactHandleQuery(query),
-        tokens,
-        14,
-      ) +
+      this.scoreField(username, this.compactHandleQuery(query), tokens, 14) +
       this.scoreField(title, query, tokens, 10) +
       this.scoreField(fullName, query, tokens, 8) +
       this.scoreTagArray(profile.brandTags, tokens, 2);
@@ -1081,18 +1083,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       tier: SEARCH_TIER_IDENTITY_FUZZY,
       reason: 'identity-fuzzy',
     };
-    const exactHandle = this.searchCore.exactHandleTier(
-      profile.username,
-      query,
-    );
-    if (exactHandle) {
-      identity = exactHandle;
-    }
-    for (const candidate of [profile.brandName, fullName, profile.username]) {
+    const exactHandle = this.searchCore.exactHandleTier(username, query);
+    if (exactHandle) identity = exactHandle;
+    for (const candidate of [isBrand ? profile.brandName : fullName, username]) {
       const candidateTier = this.identityTier(candidate, query);
-      if (candidateTier.tier < identity.tier) {
-        identity = candidateTier;
-      }
+      if (candidateTier.tier < identity.tier) identity = candidateTier;
     }
 
     return {
@@ -1104,20 +1099,22 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         tokens,
         title,
         fullName,
-        profile.username,
+        username,
         profile.brandTags,
       ),
       resultKind: 'identity',
       title,
       subtitle,
       description,
-      imageUrl: profile.brandLogo || profile.profileImage || null,
+      imageUrl: isBrand ? profile.brandLogo || null : profile.profileImage || null,
       href: `/profile/${profile.id}`,
       score: computedScore,
       metadata: {
         ownerId: profile.id,
         profileUserId: profile.id,
-        username: profile.username,
+        username,
+        isBrand,
+        brandLogo: isBrand ? profile.brandLogo || null : null,
         brandId: profile.brandId,
         brandName: profile.brandName,
         isStoreOpen: Boolean(profile.isStoreOpen),
@@ -1464,6 +1461,54 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     return parsed;
   }
 
+  private async readPublicDesignPresentations(ids: string[]) {
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length === 0) return new Map<string, {
+      title: string | null; description: string | null; ownerId: string; brandName: string | null; imageUrl: string | null;
+    }>();
+    const rows = await this.prisma.collection.findMany({
+      where: { ...eligibleDesignWhere(), id: { in: uniqueIds } },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        ownerId: true,
+        coverMediaId: true,
+        owner: { select: { brand: { select: { name: true } } } },
+        medias: {
+          where: {
+            file: { processingStatus: 'READY', originalDeletedAt: null, s3Url: { not: '' } },
+          },
+          select: { id: true, fileUploadId: true, mediaType: true },
+          orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }],
+        },
+      },
+    });
+    const entries = rows.map(row => {
+      const image = row.medias?.find(media => media.id === row.coverMediaId) ?? row.medias?.[0];
+      return { row, cover: image?.fileUploadId ?? null, clip: /VIDEO/i.test(image?.mediaType ?? '') };
+    });
+    const approvals = entries.flatMap(({ row, cover }) => cover ? [{
+      fileId: cover,
+      source: { type: 'DESIGN' as const, id: row.id },
+    }] : []);
+    const fileIds = [...new Set(approvals.map(({ fileId }) => fileId))];
+    const originals = this.uploadService && fileIds.length
+      ? await this.uploadService.getBatchAuthorizedDisplayUrls(fileIds, approvals).catch(() => new Map<string, string>())
+      : new Map<string, string>();
+    const approved = fileIds.filter(id => originals.has(id));
+    const variants = this.uploadService && approved.length
+      ? await this.uploadService.getBatchVariantDisplayUrls(approved, 'CARD').catch(() => new Map<string, string>())
+      : new Map<string, string>();
+    return new Map(entries.map(({ row, cover, clip }) => [row.id, {
+      title: row.title,
+      description: row.description,
+      ownerId: row.ownerId,
+      brandName: row.owner?.brand?.name?.trim() || null,
+      imageUrl: cover ? variants.get(cover) ?? (clip ? null : originals.get(cover) ?? null) : null,
+    }]));
+  }
+
   private async revalidateCommerceItems(
     items: SearchItem[],
   ): Promise<SearchItem[]> {
@@ -1494,20 +1539,13 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
             select: { id: true },
           })
         : [],
-      designs.length ? this.prisma.collection.findMany({
-        where: { ...eligibleDesignWhere(), id: { in: designs } },
-        select: { id: true, title: true, description: true, ownerId: true },
-      }) : [],
+      this.readPublicDesignPresentations(designs),
     ]);
     const productMap = new Map(
       productRows
         .filter((row) => isEligibleProduct(row))
         .map((row) => [row.id, this.createProductSuggestionPayload(row)]),
     );
-    const designMap = new Map<string, SuggestionPayload>();
-    for (const row of designRows) {
-      designMap.set(row.id, this.createDesignSuggestionPayload(row));
-    }
     const brandIds = new Set(brandRows.map((row) => row.id));
     const collectionIds = new Set(collectionRows.map((row) => row.id));
     return items.flatMap((item) => {
@@ -1515,8 +1553,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       if (item.type === 'collection')
         return collectionIds.has(item.id) ? [item] : [];
       if (item.type === 'design') {
-        const design = designMap.get(item.id);
-        return design ? [{ ...item, title: design.title, description: design.description, metadata: design.metadata }] : [];
+        const design = designRows.get(item.id);
+        return design ? [{
+          ...item, title: design.title || 'Untitled design', description: design.description,
+          subtitle: design.brandName, imageUrl: design.imageUrl, metadata: { ownerId: design.ownerId, brandName: design.brandName, publicCover: Boolean(design.imageUrl) },
+        }] : [];
       }
       if (item.type !== 'product') return [item];
       const current = productMap.get(item.id);
@@ -1679,10 +1720,12 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       WITH public_profiles AS (
         SELECT
           u."_id" AS id,
-          u.username,
-          up."firstName" AS "firstName",
-          up."lastName" AS "lastName",
-          up."profileImage" AS "profileImage",
+          CASE WHEN (NOT (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') AND up."showUsername" IS NOT FALSE) OR (b."_id" IS NOT NULL AND up."showUsername" IS TRUE) THEN u.username ELSE NULL END AS username,
+          CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN NULL ELSE up."firstName" END AS "firstName",
+          CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN NULL ELSE up."lastName" END AS "lastName",
+          CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN NULL ELSE up."profileImage" END AS "profileImage",
+          up."showUsername" AS "showUsername",
+          (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') AS "isBrand",
           b."_id" AS "brandId",
           b.name AS "brandName",
           b.description AS "brandDescription",
@@ -1690,14 +1733,15 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           b.logo AS "brandLogo",
           b.tags AS "brandTags",
           b."isStoreOpen" AS "isStoreOpen",
-          lower(regexp_replace(immutable_unaccent(COALESCE(u.username, '')), '[^[:alnum:]]+', '', 'g')) AS compact_username,
+          lower(regexp_replace(immutable_unaccent(COALESCE(CASE WHEN (NOT (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') AND up."showUsername" IS NOT FALSE) OR (b."_id" IS NOT NULL AND up."showUsername" IS TRUE) THEN u.username ELSE NULL END, '')), '[^[:alnum:]]+', '', 'g')) AS compact_username,
           immutable_unaccent(COALESCE(b.name, '')) AS normalized_brand_name,
-          immutable_unaccent(CONCAT_WS(' ', up."firstName", up."lastName")) AS normalized_full_name
+          immutable_unaccent(CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN '' ELSE CONCAT_WS(' ', up."firstName", up."lastName") END) AS normalized_full_name
         FROM "User" u
         INNER JOIN "UserProfile" up ON up."userId" = u."_id"
         LEFT JOIN "Brand" b ON b."ownerId" = u."_id"
         WHERE u.status = ${UserStatus.ACTIVE}
           AND u."isActive" = 'Active'
+          AND u.role = 'User'
           AND up."profileVisibility" = ${ProfileVisibility.UNLOCKED}
       )
       SELECT
@@ -1706,6 +1750,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         "firstName",
         "lastName",
         "profileImage",
+        "showUsername",
+        "isBrand",
         "brandId",
         "brandName",
         "brandDescription",
@@ -1755,15 +1801,16 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       WITH public_profiles AS (
         SELECT
           u."_id" AS id,
-          lower(regexp_replace(immutable_unaccent(COALESCE(u.username, '')), '[^[:alnum:]]+', '', 'g')) AS compact_username,
+          lower(regexp_replace(immutable_unaccent(COALESCE(CASE WHEN (NOT (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') AND up."showUsername" IS NOT FALSE) OR (b."_id" IS NOT NULL AND up."showUsername" IS TRUE) THEN u.username ELSE NULL END, '')), '[^[:alnum:]]+', '', 'g')) AS compact_username,
           immutable_unaccent(COALESCE(b.name, '')) AS normalized_brand_name,
-          immutable_unaccent(CONCAT_WS(' ', up."firstName", up."lastName")) AS normalized_full_name,
+          immutable_unaccent(CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = 'BRAND') THEN '' ELSE CONCAT_WS(' ', up."firstName", up."lastName") END) AS normalized_full_name,
           b.tags AS "brandTags"
         FROM "User" u
         INNER JOIN "UserProfile" up ON up."userId" = u."_id"
         LEFT JOIN "Brand" b ON b."ownerId" = u."_id"
         WHERE u.status = ${UserStatus.ACTIVE}
           AND u."isActive" = 'Active'
+          AND u.role = 'User'
           AND up."profileVisibility" = ${ProfileVisibility.UNLOCKED}
       )
       SELECT COUNT(*)::bigint AS total
@@ -2282,8 +2329,19 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       ) ranked
     `);
 
+    const designs = await this.readPublicDesignPresentations(rows.map(row => row.id));
     return {
-      items: rows.map((row) => this.designToItem(row, query, tokens)),
+      items: rows.flatMap(row => {
+        const display = designs.get(row.id);
+        return display ? [{
+          ...this.designToItem(row, query, tokens),
+          title: display.title || 'Untitled design',
+          description: display.description,
+          subtitle: display.brandName,
+          imageUrl: display.imageUrl,
+          metadata: { ownerId: display.ownerId, brandName: display.brandName, publicCover: Boolean(display.imageUrl) },
+        }] : [];
+      }),
       total,
     };
   }
@@ -3533,7 +3591,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         : undefined,
     });
 
-    let cached = await this.getCachedSearchResult(cacheKey);
+    const cacheable = !types.includes('profile');
+    let cached = cacheable ? await this.getCachedSearchResult(cacheKey) : null;
     if (cached) {
       const currentItems = await this.revalidateCommerceItems(cached.items);
       cached =
@@ -3746,7 +3805,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         : {}),
     };
 
-    await this.setCachedSearchResult(cacheKey, response);
+    if (cacheable) await this.setCachedSearchResult(cacheKey, response);
     this.logSearchEvent('search', {
       mode: parsedQuery.mode,
       normalizedQueryLength: normalizedQuery.length,
