@@ -26,6 +26,7 @@ const ACTIVE_DEBT_STATUSES: BrandBalanceAdjustmentStatus[] = [
 
 const DEBT_TYPES: BrandBalanceAdjustmentType[] = [
   BrandBalanceAdjustmentType.REFUND_CLAWBACK,
+  BrandBalanceAdjustmentType.REFUND_FEE_REIMBURSEMENT,
   BrandBalanceAdjustmentType.CHARGEBACK,
   BrandBalanceAdjustmentType.MANUAL_DEBIT,
 ];

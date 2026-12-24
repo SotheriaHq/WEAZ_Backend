@@ -1,4 +1,5 @@
 import { buyerRefundFeeDisclosure } from 'src/payment/paystack-customer-fee';
+import { previewWaitingReasonRefund } from 'src/finance/reason-refund-preview';
 import {
   BadRequestException,
   ConflictException,
@@ -877,7 +878,19 @@ export class CustomOrderQueueService {
     const order = await this.assertParticipant(userId, id);
     if (!order.lane || !WAITING.includes(order.lane))
       throw new ConflictException('CUSTOM_ORDER_NO_LONGER_WAITING');
-    return this.quoteWithSettlement(order, order.buyerId === userId);
+    const buyer = order.buyerId === userId;
+    const legacy = await this.quoteWithSettlement(order, buyer);
+    // Off by default; this read-only preview never enables the new execution policy.
+    if (process.env.REASON_REFUND_POLICY_PREVIEW_ENABLED !== 'true') return legacy;
+    if (!buyer) {
+      await this.permissions.assertPermission(userId, order.brandId, BRAND_PERMISSIONS.ORDERS_UPDATE);
+      await this.permissions.assertPermission(userId, order.brandId, BRAND_PERMISSIONS.PAYOUTS_READ);
+    }
+    const reasonPolicy = await this.prisma.$transaction(
+      tx => previewWaitingReasonRefund(tx, order, buyer),
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+    return { ...legacy, reasonPolicy };
   }
 
   async quoteWithSettlement(order: Prisma.CustomOrderGetPayload<object>, includeBuyerFee = false) {

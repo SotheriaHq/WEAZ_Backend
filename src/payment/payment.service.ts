@@ -1,3 +1,4 @@
+import { REASON_REFUND_POLICY_VERSION } from 'src/finance/reason-refund-policy';
 import { configuredStandardDeliveryDestinations, resolveOwnedDeliveryDestination } from './owned-delivery-destination';
 import { bindSellerRatedStandardRecovery } from './seller-rated-standard-recovery';
 import { parseSellerDeliveryRules, rateSellerDelivery } from 'src/store/standard-delivery-terms';
@@ -1187,7 +1188,12 @@ export class PaymentService implements OnModuleInit {
                 customLineCount: customLineDrafts.length,
                 blockedLines: blockedCustomLines,
               } as Prisma.InputJsonValue,
-              requestSnapshot: { ...paymentData, customerFeePolicy, ...(customerFeePolicy ? {
+              requestSnapshot: { ...paymentData,
+                reasonRefundBuyerTermsVersion: process.env.REASON_REFUND_POLICY_CAPTURE_ENABLED === 'true' &&
+                  this.legalService?.getDocument(LegalDocumentKey.PAYMENT_POLICY)?.version === REASON_REFUND_POLICY_VERSION &&
+                  this.extractLegalAcceptances(paymentData).some(entry => entry.documentKey === LegalDocumentKey.PAYMENT_POLICY && entry.version === REASON_REFUND_POLICY_VERSION)
+                  ? REASON_REFUND_POLICY_VERSION : null,
+                customerFeePolicy, ...(customerFeePolicy ? {
                 customerFeeAcceptedAt: new Date().toISOString(),
                 customerFeeEstimate: estimatePaystackLocalCustomerFee(Number(toExactMinorUnits(grandTotal, currency))),
               } : {}) } as Prisma.InputJsonValue,

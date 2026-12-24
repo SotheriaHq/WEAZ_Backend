@@ -53,7 +53,7 @@ export async function loadBrandPosition(
         WHERE p."brandId" = ${brandId}::uuid AND p.currency = ${currency} AND p.status = 'PAID') AS "paidOut",
       (SELECT COALESCE(SUM(CASE
           WHEN a.type = 'MANUAL_CREDIT' THEN -a.amount
-          WHEN a.type IN ('MANUAL_DEBIT', 'CHARGEBACK') THEN a.amount
+          WHEN a.type IN ('MANUAL_DEBIT', 'CHARGEBACK', 'REFUND_FEE_REIMBURSEMENT') THEN a.amount
           ELSE 0 END), 0)
         FROM "BrandBalanceAdjustment" a
         WHERE a."brandId" = ${brandId}::uuid AND a.currency = ${currency} AND a.status <> 'WAIVED') AS "manualNetDebit"

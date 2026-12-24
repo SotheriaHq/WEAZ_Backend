@@ -210,6 +210,7 @@ jobs:
           node scripts/verify-bulk-import-postgres.cjs
           node scripts/verify-file-deletion-postgres.cjs
           node scripts/verify-standard-refund-integrity.cjs
+          node scripts/verify-reason-refund-policy-postgres.cjs
           node scripts/verify-fresh-schema.cjs --seed
           node scripts/verify-reset-bootstrap.cjs
 
