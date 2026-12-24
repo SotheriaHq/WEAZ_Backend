@@ -306,7 +306,11 @@ export class StandardOrderEscrowService {
 
       const confirmed = await withSecurityTransaction(this.prisma, async (tx) => {
         const updated = await tx.order.updateMany({
-          where: { id: candidate.orderId!, buyerConfirmedDeliveryAt: null },
+          where: {
+            id: candidate.orderId!, buyerConfirmedDeliveryAt: null,
+            status: OrderStatus.DELIVERED, paymentStatus: PaymentStatus.PAID,
+            deliveredAt: candidate.deliveredAt,
+          },
           data: { buyerConfirmedDeliveryAt: new Date() },
         });
         // A concurrent explicit buyer receipt won; never overwrite its schedule.

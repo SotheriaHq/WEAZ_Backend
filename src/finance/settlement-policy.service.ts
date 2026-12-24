@@ -572,11 +572,16 @@ export class SettlementPolicyService {
     input: ReturnType<typeof this.normalizeInput>,
     existing?: SettlementPolicyRecord,
   ) {
+    const alreadyImmediate = existing?.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE;
+    if (alreadyImmediate && existing!.isActive &&
+        (input.finalReleaseTrigger !== SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE ||
+         input.orderType !== existing!.orderType)) {
+      throw new BadRequestException('The trigger and order type of an active immediate confirmation policy are immutable');
+    }
     if (input.finalReleaseTrigger !== SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE) return;
     if (input.orderType === SettlementOrderType.CUSTOM_ORDER && input.settlementDelayHours !== 0) {
       throw new BadRequestException('Custom-order immediate buyer confirmation policies must record a zero post-confirmation delay');
     }
-    const alreadyImmediate = existing?.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE;
     if (alreadyImmediate && existing!.isActive &&
         input.effectiveFrom.getTime() !== existing!.effectiveFrom.getTime()) {
       throw new BadRequestException('The effective start of an active immediate confirmation policy is immutable');
