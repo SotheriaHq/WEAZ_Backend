@@ -172,6 +172,7 @@ export class BrandsController {
   }
 
   @Get('brands/:id')
+  @Header('Cache-Control', 'private, no-store')
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   @UseGuards(OptionalJwtAuthGuard)
   async getBrandProfile(
@@ -185,6 +186,25 @@ export class BrandsController {
       id,
       req?.user?.id ?? req?.user?.sub,
     );
+  }
+
+  @Get('brands/:id/business-contact-phone')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(JwtAuthGuard)
+  async getOwnerBusinessContactPhone(@Param('id', ParseUUIDPipe) id: string, @Req() req: Request & { user: { id: string } }) {
+    return this.brandsService.getOwnerBusinessContactPhone(id, req.user.id);
+  }
+
+  @Patch('brands/:id/business-contact-phone')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(TransformInterceptor)
+  async updateBusinessContactPhone(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: unknown,
+    @Req() req: Request & { user: { id: string } },
+  ) {
+    return this.brandsService.updateBusinessContactPhone(id, req.user.id, dto);
   }
 
   @Patch('brands/:id')

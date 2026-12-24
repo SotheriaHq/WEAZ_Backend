@@ -38,6 +38,7 @@ describe('BrandsService', () => {
     brand: {
       findUnique: jest.fn(),
       upsert: jest.fn(),
+      update: jest.fn(),
     },
     collection: {
       count: jest.fn(),
@@ -63,6 +64,7 @@ describe('BrandsService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockPrisma.user.findUnique.mockReset();
     mockPrisma.$transaction.mockImplementation((callback) =>
       callback(mockPrisma),
     );
@@ -76,7 +78,7 @@ describe('BrandsService', () => {
         { provide: UploadService, useValue: {} },
         { provide: NotificationsService, useValue: { create: jest.fn() } },
         { provide: SystemTagsService, useValue: { syncTags: jest.fn() } },
-        { provide: TagIndexService, useValue: { syncEntityTags: jest.fn() } },
+        { provide: TagIndexService, useValue: { syncEntityTags: jest.fn(), registerPendingCreatorTags: jest.fn() } },
         {
           provide: ProfilePhotoViewService,
           useValue: mockProfilePhotoViewService,
@@ -85,6 +87,32 @@ describe('BrandsService', () => {
     }).compile();
 
     service = module.get<BrandsService>(BrandsService);
+  });
+
+  describe('updateBusinessContactPhone', () => {
+    const input = { businessContactPhone: '+2348031234567', businessContactPhonePublic: true };
+    beforeEach(()=>mockPrisma.user.findUnique.mockResolvedValue({id:'owner-1',type:UserType.BRAND,brand:{id:'brand-1'},userProfile:{phoneNumber:'+2348039999999'}}));
+    it('rejects a non-owner before any write even if brand ID is known',async()=>{
+      await expect(service.updateBusinessContactPhone('owner-1','other-owner',input)).rejects.toThrow('Only the brand owner');
+      expect(mockPrisma.brand.update).not.toHaveBeenCalled();
+    });
+    it('keeps private contact exclusively on the owner endpoint', async()=>{
+      mockPrisma.brand.findUnique.mockResolvedValue(input);
+      await expect(service.getOwnerBusinessContactPhone('owner-1','other')).rejects.toThrow('Only the brand owner');
+      await expect(service.getOwnerBusinessContactPhone('owner-1','owner-1')).resolves.toEqual(input);
+    });
+    it('rejects invalid values before any write',async()=>{
+      await expect(service.updateBusinessContactPhone('owner-1','owner-1',{businessContactPhone:'bad',businessContactPhonePublic:true})).rejects.toThrow();
+      expect(mockPrisma.brand.update).not.toHaveBeenCalled();
+    });
+    it('writes only independent business contact fields and clears visibility atomically',async()=>{
+      mockPrisma.brand.update.mockResolvedValue(input);
+      await expect(service.updateBusinessContactPhone('owner-1','owner-1',input)).resolves.toEqual(input);
+      expect(mockPrisma.brand.update).toHaveBeenCalledWith({where:{ownerId:'owner-1'},data:input,select:{businessContactPhone:true,businessContactPhonePublic:true}});
+      await service.updateBusinessContactPhone('owner-1','owner-1',{businessContactPhone:null,businessContactPhonePublic:true});
+      expect(mockPrisma.brand.update).toHaveBeenLastCalledWith({where:{ownerId:'owner-1'},data:{businessContactPhone:null,businessContactPhonePublic:false},select:{businessContactPhone:true,businessContactPhonePublic:true}});
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
   });
 
   describe('requestBrandPatch', () => {
@@ -380,7 +408,11 @@ describe('BrandsService', () => {
         _sum: { threadsCount: 15 },
       });
 
+      mockPrisma.brand.findUnique.mockResolvedValue({businessContactPhone:'+2348031234567',businessContactPhonePublic:false});
       const response = await service.getBrandProfile('brand-1');
+      expect(response.contactInfo.phone).toBeNull();
+      expect(response.contactInfo.businessPhone).toBeNull();
+      expect(response.contactInfo.businessPhonePublic).toBeNull();
 
       expect(mockPrisma.collection.count).toHaveBeenCalledWith({
         where: expect.objectContaining({
@@ -509,7 +541,11 @@ describe('BrandsService', () => {
         _sum: { threadsCount: 0 },
       });
 
+      mockPrisma.brand.findUnique.mockResolvedValue({businessContactPhone:'+2348031234567',businessContactPhonePublic:false});
       const response = await service.getBrandProfile('owner-1', 'owner-1');
+      expect(response.contactInfo.phone).toBeNull();
+      expect(response.contactInfo.businessPhone).toBeNull();
+      expect(response.contactInfo.businessPhonePublic).toBe(false);
 
       expect(response.contactInfo.email).toBe('owner@example.com');
       expect(response.cacNumber).toBe('RC-123');
