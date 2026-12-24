@@ -43,5 +43,14 @@ module.exports = async ({ prisma, makeUser, record }) => {
   assert.equal(handleItem.metadata.username, hiddenHandle);
   assert.equal(handleItem.imageUrl, null);
   assert(!JSON.stringify(handleItem).includes(privateName));
-  record('public profile search row and count never use hidden brand-owner identity; explicit brand name and opted-in handle remain discoverable');
+  const admin = await makeUser('SuperAdmin');
+  const adminName = 'adminprivate' + randomBytes(14).toString('hex');
+  await prisma.user.update({ where: { id: admin.actor.id }, data: { username: adminName, status: 'ACTIVE', isActive: 'Active' } });
+  await prisma.brand.update({ where: { id: admin.brandId }, data: { name: adminName } });
+  await prisma.userProfile.create({ data: { userId: admin.actor.id, firstName: adminName,
+    lastName: 'SyntheticAdmin', showUsername: true, profileVisibility: 'UNLOCKED' } });
+  const adminResult = await lookup(adminName);
+  assert(!adminResult.items.some(item => item.id === admin.actor.id));
+  assert.equal(adminResult.total, 0);
+  record('public profile search row and count never use hidden brand-owner identity or administrator profiles; explicit public brand name and opted-in handle remain discoverable');
 };

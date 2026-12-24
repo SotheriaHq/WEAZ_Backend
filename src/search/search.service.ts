@@ -1741,6 +1741,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         LEFT JOIN "Brand" b ON b."ownerId" = u."_id"
         WHERE u.status = ${UserStatus.ACTIVE}
           AND u."isActive" = 'Active'
+          AND u.role = 'User'
           AND up."profileVisibility" = ${ProfileVisibility.UNLOCKED}
       )
       SELECT
@@ -1809,6 +1810,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         LEFT JOIN "Brand" b ON b."ownerId" = u."_id"
         WHERE u.status = ${UserStatus.ACTIVE}
           AND u."isActive" = 'Active'
+          AND u.role = 'User'
           AND up."profileVisibility" = ${ProfileVisibility.UNLOCKED}
       )
       SELECT COUNT(*)::bigint AS total

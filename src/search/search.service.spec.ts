@@ -209,6 +209,7 @@ describe('SearchService', () => {
       .join('\n');
     expect(sqlText).toContain('up."profileVisibility"');
     expect(sqlText).toContain('u.status');
+    expect(sqlText).toContain("u.role = 'User'");
     expect(sqlText).toContain('up."showUsername"');
     expect(sqlText).toContain('CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = \'BRAND\') THEN \'\' ELSE CONCAT_WS');
     expect(sqlText).not.toContain('b."isStoreOpen" = true');
