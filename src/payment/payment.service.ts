@@ -1976,7 +1976,23 @@ export class PaymentService implements OnModuleInit {
   }
 
   async getBuyerPaymentHistoryItem(userId: string, reference: string) {
-    return getBuyerPaymentHistoryItem(this.prisma, userId, reference);
+    const row = await getBuyerPaymentHistoryItem(this.prisma, userId, reference);
+    let standardDeliveryRecoveryDecisionAvailable = false;
+    if (row.standardDeliveryRecoveryCanonical && row.state === 'REVIEW' && row.status === 'EXPIRED' &&
+        process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase() === 'sit' && sandboxActorAllowed(userId)) {
+      const attempt = await this.prisma.paymentAttempt.findUnique({ where: { reference } });
+      if (attempt?.buyerId === userId && attempt.paystackEnvironment === 'test' &&
+          this.asObject(attempt.responseSnapshot).lateProviderCaptureDetectedAt && attempt.checkoutSessionId &&
+          await this.standardRecoveryAllowed(attempt)) {
+        const [held, accepted] = await Promise.all([
+          this.prisma.lateCaptureRecovery.findUnique({ where: { paymentAttemptId: attempt.id }, select: { status: true } }),
+          this.prisma.standardDeliveryCheckoutQuote.findFirst({ where: { checkoutSessionId: attempt.checkoutSessionId,
+            buyerId: userId, acceptedAt: { not: null } }, select: { id: true } }),
+        ]);
+        standardDeliveryRecoveryDecisionAvailable = held?.status === LateCaptureRecoveryStatus.DETECTED && Boolean(accepted);
+      }
+    }
+    return { ...row, standardDeliveryRecoveryDecisionAvailable };
   }
 
   async getPaymentAttemptByReference(

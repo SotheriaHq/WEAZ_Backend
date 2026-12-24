@@ -61,6 +61,14 @@ import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 export class AdminFinanceController {
   constructor(private readonly financeService: AdminFinanceService) {}
 
+  @Get('standard-delivery-pilot/capability')
+  @Roles(Role.SuperAdmin)
+  @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)
+  @Header('Cache-Control', 'no-store')
+  standardDeliveryPilotCapability() {
+    return this.financeService.getStandardDeliveryPilotCapability();
+  }
+
   @Get('standard-delivery-pilot')
   @Roles(Role.SuperAdmin)
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)

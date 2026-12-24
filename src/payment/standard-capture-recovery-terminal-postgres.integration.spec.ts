@@ -4,7 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PaymentService } from './payment.service';
 import { PaymentController } from './payment.controller';
-import { bindShopperPilot, issueStandardDeliveryPilot, previewStandardDeliveryPilot, readSellerPilot, readShopperPilot } from './standard-delivery-pilot';
+import { standardDeliveryPilotCapability, bindShopperPilot, issueStandardDeliveryPilot, previewStandardDeliveryPilot, readSellerPilot, readShopperPilot } from './standard-delivery-pilot';
 import * as securityContext from 'src/auth/access/security-request-context';
 import { requiresStrictStandardDeliveryPilotMfa } from 'src/auth/access/mfa-environment-policy';
 import { classifyAdaptiveAction } from 'src/auth/access/adaptive-action-policy';
@@ -105,6 +105,8 @@ integration('owned payment verification entry point on disposable migrated DB', 
       await expect(prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request))).rejects.toThrow('scope changed');
       context.mockRestore();
       expect((await readShopperPilot(prisma,buyerId))?.id).toBe(pilotId);
+      expect((await prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).activePermit?.id).toBe(pilotId);
+      expect((await standardDeliveryPilotCapability(prisma)).activePermit?.id).toBe(pilotId);
       expect(await readShopperPilot(prisma,ownerId)).toBeNull();
       expect((await readSellerPilot(prisma,sellerId,ownerId))?.id).toBe(pilotId);
       expect(await readSellerPilot(prisma,sellerId,buyerId)).toBeNull();
@@ -181,6 +183,9 @@ integration('owned payment verification entry point on disposable migrated DB', 
       await expect(controller.getStandardDeliveryRecoveryProposal(reference,{user:{id:ownerId}} as never)).rejects.toThrow('unavailable');
       const proposal:any=await controller.getStandardDeliveryRecoveryProposal(reference,req);
       expect(proposal.status).toBe('DECISION_REQUIRED');
+      expect(await controller.getBuyerPaymentStatus(reference,req)).toMatchObject({
+        standardDeliveryRecoveryCanonical:true, standardDeliveryRecoveryDecisionAvailable:true,
+      });
       expect(proposal.canAcceptUpdatedTerms).toBe(scenario !== 'refund');
       expect(await prisma.standardDeliveryRecoveryDecision.count({where:{paymentAttemptId:attemptId}})).toBe(0);
       expect(await prisma.standardDeliveryCheckoutQuote.findUnique({where:{id:quoteId}})).not.toBeNull();
