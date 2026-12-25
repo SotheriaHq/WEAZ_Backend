@@ -260,6 +260,26 @@ describe('BrandVerificationService', () => {
     expect(readiness.pending.every((step) => Boolean(step.href))).toBe(true);
   });
 
+  it.each([
+    { status: BrandVerificationStatus.PENDING, ownerStatus: 'ACTIVE', cooldown: null, message: 'already have an active verification request' },
+    { status: BrandVerificationStatus.IN_REVIEW, ownerStatus: 'ACTIVE', cooldown: null, message: 'already have an active verification request' },
+    { status: BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED, ownerStatus: 'ACTIVE', cooldown: null, message: 'already have an active verification request' },
+    { status: BrandVerificationStatus.NOT_SUBMITTED, ownerStatus: 'SUSPENDED', cooldown: null, message: 'Owner account is not active' },
+    { status: BrandVerificationStatus.NOT_SUBMITTED, ownerStatus: 'ACTIVE', cooldown: new Date(Date.now() + 86_400_000), message: 'Verification cooldown is active' },
+  ])('refuses invalid owner or verification state before readiness and evidence writes ($message)', async ({ status, ownerStatus, cooldown, message }) => {
+    prisma.brand.findFirst.mockResolvedValue({
+      id: 'brand-1', ownerId: 'owner-1', name: 'Synthetic atelier', verificationStatus: status,
+      verificationAttemptNumber: 1, verificationCooldownExpiresAt: cooldown,
+      owner: { id: 'owner-1', email: 'owner@example.invalid', status: ownerStatus, deactivatedAt: null },
+    });
+    await expect(service.submit('owner-1', {} as any)).rejects.toThrow(message);
+    expect(prisma.brand.findUnique).not.toHaveBeenCalled();
+    expect(prisma.storePaymentAccount.findUnique).not.toHaveBeenCalled();
+    expect(prisma.brandVerificationAttempt.create).not.toHaveBeenCalled();
+    expect(prisma.brand.update).not.toHaveBeenCalled();
+    expect(notifications.create).not.toHaveBeenCalled();
+  });
+
   it('fails production draft encryption when the secret is missing or legacy', () => {
     const missing = new BrandVerificationService(
       prisma,
