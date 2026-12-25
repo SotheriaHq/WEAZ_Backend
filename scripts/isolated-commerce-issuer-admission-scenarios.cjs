@@ -142,9 +142,9 @@ module.exports=async({prisma,makeUser,access,config,tokenService,request,respons
     reference:initialized.reference,amount:100,currency:'NGN',settlementAmount:100,settlementCurrency:'NGN',checkoutSessionId:checkout.id,checkoutIntentId:intent.id,
     callbackUrl:row.callbackUrl,subjectType:'UNIFIED_CHECKOUT',paystackMerchantId:row.merchantId,paystackEnvironment:'test'}});
   const savedBuyer=await prisma.user.findUniqueOrThrow({where:{id:buyer.actor.id},select:{email:true}});
-  const request={buyerId:buyer.actor.id,currency:'NGN',netMinor:10000n,email:savedBuyer.email,callbackUrl:row.callbackUrl};
-  const initRead=(value=request)=>run(buyer,initOp,()=>prisma.$transaction(tx=>readRestrictedCheckoutAuthority(tx,writeManifest,initialized.reference,'initialize',value)));
-  await assert.rejects(()=>initRead({...request,netMinor:10001n}));
+  const providerRequest={buyerId:buyer.actor.id,currency:'NGN',netMinor:10000n,email:savedBuyer.email,callbackUrl:row.callbackUrl};
+  const initRead=(value=providerRequest)=>run(buyer,initOp,()=>prisma.$transaction(tx=>readRestrictedCheckoutAuthority(tx,writeManifest,initialized.reference,'initialize',value)));
+  await assert.rejects(()=>initRead({...providerRequest,netMinor:10001n}));
   const write=await initRead();assert.equal(write.binding.stage,'CHECKOUT');assert.equal(write.expected.netMinor,10000n);
   await assert.rejects(initRead);
   assert.equal(await prisma.paymentEvent.count({where:{paymentAttemptId:attempt.id,type:'ISOLATED_RESTRICTED_CHECKOUT_DISPATCH_AUTHORIZED'}}),1);
@@ -157,10 +157,10 @@ module.exports=async({prisma,makeUser,access,config,tokenService,request,respons
   process.env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE='CHECKOUT_READ';process.env.ARU_RESTRICTED_TEST_VERIFY_KEY=readKey;
   const readManifest={...manifest,providerStage:'CHECKOUT_READ'},verifyRoute='/payment/verify',verifyOp=operation(buyer,verifyRoute,verifyRoute,{});
   await access.authorize(verifyOp,risk(buyer));
-  const verifyRead=(ref=initialized.reference,value=request)=>run(buyer,verifyOp,()=>prisma.$transaction(tx=>readRestrictedCheckoutAuthority(tx,readManifest,ref,'verify',value)));
+  const verifyRead=(ref=initialized.reference,value=providerRequest)=>run(buyer,verifyOp,()=>prisma.$transaction(tx=>readRestrictedCheckoutAuthority(tx,readManifest,ref,'verify',value)));
   const read=await verifyRead();assert.equal(read.binding.stage,'CHECKOUT_VERIFY');assert.notEqual(read.binding.credentialSha256,write.binding.credentialSha256);
   await assert.rejects(()=>verifyRead('wrong-reference'));
-  await assert.rejects(()=>verifyRead(initialized.reference,{...request,netMinor:10001n}));
+  await assert.rejects(()=>verifyRead(initialized.reference,{...providerRequest,netMinor:10001n}));
   process.env.ARU_RESTRICTED_TEST_CHECKOUT_KEY=writeKey;await assert.rejects(verifyRead);delete process.env.ARU_RESTRICTED_TEST_CHECKOUT_KEY;
   delete process.env.ARU_RESTRICTED_TEST_VERIFY_KEY;process.env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE='CONTROL';
   await prisma.paymentAttempt.update({where:{id:attempt.id},data:{providerTransactionId:'1000',status:'PAID'}});
