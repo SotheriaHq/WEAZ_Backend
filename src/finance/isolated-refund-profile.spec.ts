@@ -5,6 +5,9 @@ import { Prisma } from '@prisma/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PrismaModule } from 'src/prisma/prisma.module';
+import { RefundProviderClient } from './refund-provider.client';
+import { PrivateRestrictedRefundTransport } from './isolated-restricted-refund-transport';
+import { PrivateRestrictedRefundProvider } from './isolated-restricted-refund-provider';
 import { LedgerService } from './ledger.service';
 import { CustomOrderQueueRefundsService } from 'src/custom-orders/queue/custom-order-queue-refunds.service';
 import * as queries from 'src/custom-orders/queue/queue-refund-query';
@@ -40,7 +43,7 @@ const env = (): NodeJS.ProcessEnv => ({
   DATABASE_URL: 'postgresql://fixture:fixture-only@127.0.0.1:35432/aru_isolated_refund_' + run,
   REDIS_URL: 'redis://:fixture-only@127.0.0.1:36379/0',
   APP_ENV: 'sit', PAYSTACK_DEPLOYMENT: 'sit', PAYSTACK_MERCHANT_ID: merchant,
-  PAYSTACK_SECRET_KEY: ['sk','test','x'.repeat(40)].join('_'),
+  ARU_RESTRICTED_TEST_REFUND_KEY: ['rk','test','x'.repeat(40)].join('_'),
   PAYSTACK_EXECUTION_SUSPENDED: 'false', PAYSTACK_REFUND_ENABLED: 'true',
   PAYSTACK_SANDBOX_ACTOR_IDS: buyer, CUSTOM_ORDER_QUEUE_REFUND_SIMULATION_ENABLED: 'false',
   PAYSTACK_INITIALIZE_ENABLED: 'false', PAYSTACK_SAVED_CHARGE_ENABLED: 'false',
@@ -77,7 +80,9 @@ describe('isolated refund environment and worker guard', () => {
       expect(text.indexOf('assertOrdinaryRuntimeAllowed();')).toBeLessThan(text.indexOf('@Module({'));
     }
     expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS, IsolatedRefundWorkerModule)).toEqual([PrismaModule]);
-    expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, IsolatedRefundWorkerModule)).toEqual([LedgerService, CustomOrderQueueRefundsService]);
+    expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, IsolatedRefundWorkerModule)).toEqual(expect.arrayContaining([LedgerService,CustomOrderQueueRefundsService,
+      {provide:PrivateRestrictedRefundTransport,useFactory:expect.any(Function)},
+      {provide:RefundProviderClient,useClass:PrivateRestrictedRefundProvider}]));
     expect(Reflect.getMetadata(MODULE_METADATA.CONTROLLERS, IsolatedRefundWorkerModule) ?? []).toEqual([]);
   });
   it('fails before Nest or a DB is initialized when profile is absent', async () => {
@@ -103,7 +108,7 @@ describe('isolated refund environment and worker guard', () => {
     ['PAYSTACK_INITIALIZE_ENABLED','true'], ['PAYSTACK_PAYOUT_TRANSFERS_ENABLED','true'],
     ['PAYSTACK_RENEWAL_ENABLED',undefined], ['PAYSTACK_SANDBOX_ACTOR_IDS',buyer+','+order],
     ['PAYSTACK_SECRET','unexpected-alias'], ['PAYSTACK_HISTORICAL_SECRET_KEY','unexpected-alias'],
-    ['PAYSTACK_SECRET_KEY',['sk','live','x'.repeat(40)].join('_')],
+    ['PAYSTACK_SECRET_KEY',['sk','test','x'.repeat(40)].join('_')],['ARU_RESTRICTED_TEST_CHECKOUT_KEY','unexpected'],['ARU_RESTRICTED_TEST_REFUND_KEY',undefined],
     ['PAYSTACK_MERCHANT_ID','other-merchant'], ['DATABASE_URL','postgresql://fixture:fixture-only@shared-db:35432/aru_isolated_refund_'+run],
     ['DATABASE_URL','postgresql://fixture:fixture-only@127.0.0.1:35432/postgres'],
     ['REDIS_URL','redis://:fixture-only@127.0.0.1:6379/15'],

@@ -1,4 +1,4 @@
-import { revalidatePrivateIssuerAdmission } from 'src/finance/isolated-commerce-private-scope';
+import { readRestrictedRefundAuthority } from 'src/finance/isolated-restricted-credential-authority';
 import { assertOrdinaryRuntimeAllowed, assertIsolatedRefundRow, assertIsolatedRefundPilot, readIsolatedRefundScope, type IsolatedRefundScope } from 'src/finance/isolated-refund-profile';
 import { consumeTestRefundPermit, authorizeConsumedPermitPost, type ExactTestFeeRefundAdmission } from 'src/finance/sit-test-fee-refund-permit';
 import {
@@ -166,7 +166,7 @@ export class CustomOrderQueueRefundsService {
     const [clock]=await tx.$queryRaw<Array<{now:Date}>>`SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now`;
     assertIsolatedRefundPilot(scope,pilot,clock.now);
     if(!pilot)throw new ConflictException('ISOLATED_REFUND_CONTEXT_MISSING');
-    await revalidatePrivateIssuerAdmission(tx,pilot,{pilotId:scope.pilotId,buyerId:scope.buyerId,merchantId:scope.merchantId,approverId:pilot.approverId},pilot.claimantId,'worker');
+    await readRestrictedRefundAuthority(tx,scope);
   }
 
   private async lockParents(

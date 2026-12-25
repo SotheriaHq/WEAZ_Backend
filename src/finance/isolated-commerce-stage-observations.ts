@@ -1,3 +1,4 @@
+import { readPrivateApiScope } from './isolated-commerce-api-readiness';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
@@ -26,7 +27,7 @@ export async function bindObservedIsolatedStage(tx:Prisma.TransactionClient,pilo
  if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||!live||
     live.transaction!==tx||live.operation.method!=='POST'||live.operation.route!==route)throw new ForbiddenException('Live isolated transaction required');
  const {run,now}=await lockIsolatedCommerceStage(tx,pilotId,stage);
- if(paystackMerchant()!==run.merchantId)throw reject();
+ if((live.operation.privateCommerce===true?readPrivateApiScope().merchantId:paystackMerchant())!==run.merchantId)throw reject();
  const actor=live.operation.actor, current=await lockCurrentSecurityActor(tx,actor);
  if(current.session.riskState!=='NORMAL'||actor.id!==run[`${actorKind}Id`]||actor.authVersion!==run[`${actorKind}AuthVersion`]||
    ((actorKind==='buyer'||actorKind==='sellerOwner')?actor.role!=='User':actorKind==='approver'?actor.role!=='SuperAdmin':!['Admin','SuperAdmin'].includes(actor.role)))throw reject();

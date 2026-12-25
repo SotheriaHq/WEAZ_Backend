@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { paystackMerchant, paystackExecutionEnabled } from 'src/common/utils/paystack-secret';
+import { paystackExecutionEnabled } from 'src/common/utils/paystack-secret';
 const deny=():never=>{throw new Error('ISOLATED_COMMERCE_API_RUNTIME_DENIED');};
 const requireText=(env:NodeJS.ProcessEnv,key:string,pattern:RegExp)=>{
  const value=env[key];if(typeof value!=='string'||!pattern.test(value))return deny();return value;
@@ -13,7 +13,7 @@ export function readPrivateApiScope(env:NodeJS.ProcessEnv=process.env,dotenvPres
  const allowed=['ARU_ISOLATED_COMMERCE_RUNTIME','ARU_ISOLATED_COMMERCE_PILOT_ID','ARU_ISOLATED_COMMERCE_RUN_ID','ARU_ISOLATED_COMMERCE_DB_PORT','ARU_ISOLATED_COMMERCE_REDIS_PORT','ARU_ISOLATED_COMMERCE_BUYER_ID','ARU_ISOLATED_COMMERCE_MERCHANT_ID','ARU_ISOLATED_COMMERCE_APPROVER_ID'];
  if(Object.keys(env).some(k=>k.startsWith('ARU_ISOLATED_COMMERCE_')&&!allowed.includes(k)))deny();
  for(const name of ['PAYSTACK_SAVED_CHARGE_ENABLED','PAYSTACK_RENEWAL_ENABLED','PAYSTACK_DESTINATION_ENABLED','PAYSTACK_PAYOUT_TRANSFERS_ENABLED','PAYSTACK_PAYOUT_FINALIZE_ENABLED'])if(env[name]!=='false')deny();
- for(const name of ['PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','SENTRY_DSN','TELEGRAM_BOT_TOKEN','RESEND_API_KEY','SMTP_URL','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_SESSION_TOKEN','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy','REDIS_HOST','REDIS_PORT','REDIS_USERNAME','REDIS_PASSWORD','REDIS_DB'])if(env[name])deny();
+ for(const name of ['PAYSTACK_SECRET_KEY','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','SENTRY_DSN','TELEGRAM_BOT_TOKEN','RESEND_API_KEY','SMTP_URL','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_SESSION_TOKEN','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy','REDIS_HOST','REDIS_PORT','REDIS_USERNAME','REDIS_PASSWORD','REDIS_DB'])if(env[name])deny();
  const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  const run=requireText(env,'ARU_ISOLATED_COMMERCE_RUN_ID',/^[a-f0-9]{24}$/);
  const pilotId=requireText(env,'ARU_ISOLATED_COMMERCE_PILOT_ID',uuid);
@@ -27,6 +27,8 @@ export function readPrivateApiScope(env:NodeJS.ProcessEnv=process.env,dotenvPres
    env.CUSTOM_ORDER_QUEUE_REFUND_SIMULATION_ENABLED!=='false')deny();
  localUrl(env.DATABASE_URL,['postgresql:','postgres:'],db,'aru_isolated_refund_'+run);
  localUrl(env.REDIS_URL,['redis:','rediss:'],redis,'0');
- try{if(paystackMerchant(env)!==merchantId)deny();}catch{deny();}
+ if(env.PAYSTACK_MERCHANT_ID!==merchantId||Object.keys(env).some(k=>k.startsWith('ARU_RESTRICTED_TEST_')&&k!=='ARU_RESTRICTED_TEST_CHECKOUT_KEY')||
+   !/^rk_test_[A-Za-z0-9]{16,128}$/.test(env.ARU_RESTRICTED_TEST_CHECKOUT_KEY??'')||
+   ['PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID'].some(k=>env[k]!==undefined))deny();
  return Object.freeze({pilotId,buyerId,merchantId,approverId,run});
 }

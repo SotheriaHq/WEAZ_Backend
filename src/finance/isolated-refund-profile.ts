@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { toExactMinorUnits } from 'src/common/utils/money.util';
-import { paystackMerchant, paystackExecutionEnabled } from 'src/common/utils/paystack-secret';
+import { paystackExecutionEnabled } from 'src/common/utils/paystack-secret';
 
 const PROFILE = 'exact-refund-worker-v1';
 const PREFIX = 'ARU_ISOLATED_REFUND_';
@@ -81,7 +81,9 @@ export function readIsolatedRefundScope(
   fencedUrl(env.DATABASE_URL, ['postgresql:', 'postgres:'], dbPort, 'aru_isolated_refund_' + run);
   fencedUrl(env.REDIS_URL, ['redis:', 'rediss:'], redisPort, '0');
   const merchantId = required(env, PREFIX + 'MERCHANT_ID', /^[a-zA-Z0-9-]{1,80}$/);
-  try { if (paystackMerchant(env) !== merchantId) return deny(); } catch { return deny(); }
+  if(env.PAYSTACK_MERCHANT_ID!==merchantId||Object.keys(env).some(k=>k.startsWith('ARU_RESTRICTED_TEST_')&&k!=='ARU_RESTRICTED_TEST_REFUND_KEY')||
+    !/^rk_test_[A-Za-z0-9]{16,128}$/.test(env.ARU_RESTRICTED_TEST_REFUND_KEY??'')||
+    ['PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID'].some(k=>env[k]!==undefined))return deny();
   const buyerId = required(env, PREFIX + 'BUYER_ID', UUID);
   if (env.PAYSTACK_SANDBOX_ACTOR_IDS !== buyerId) return deny();
   const stage = required(env, PREFIX + 'STAGE', /^(SUBMIT|POLL)$/) as IsolatedRefundScope['stage'];

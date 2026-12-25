@@ -1,3 +1,4 @@
+import { readPrivateApiScope } from 'src/finance/isolated-commerce-api-readiness';
 import { getLiveSecurityContext, createSecurityLease, securityRequestContext } from 'src/auth/access/security-request-context';
 import { bindObservedIsolatedStage } from 'src/finance/isolated-commerce-stage-observations';
 import { lockCurrentSecurityActor } from 'src/auth/access/security-actor';
@@ -551,7 +552,7 @@ export class PaymentService implements OnModuleInit {
       const {run,now}=await lockIsolatedCommerceStage(tx,pilotId,'BAGGED');
       const current=await lockCurrentSecurityActor(tx,live.operation.actor);
       if(current.session.riskState!=='NORMAL'||run.buyerId!==userId||run.buyerAuthVersion!==live.operation.actor.authVersion||
-         run.merchantId!==paystackMerchant()||run.callbackUrl!==callback||run.intentId!==custom.lines[0].checkoutIntentId||
+         run.merchantId!==(live.operation.privateCommerce===true?readPrivateApiScope().merchantId:paystackMerchant())||run.callbackUrl!==callback||run.intentId!==custom.lines[0].checkoutIntentId||
          run.customSessionId!==custom.lines[0].sessionId||await tx.paymentAttempt.count({where:{buyerId:userId}}))
         throw new ConflictException('Isolated quote scope mismatch');
       const session=await tx.customOrderCheckoutSession.findUnique({where:{id:custom.lines[0].sessionId},include:{checkoutIntent:true}});
@@ -585,6 +586,7 @@ export class PaymentService implements OnModuleInit {
     isolatedPilotId?: string,
   ): Promise<PaymentInitResult> {
     const isolatedContext=isolatedPilotId ? getLiveSecurityContext() : undefined;
+    if(isolatedContext?.operation.privateCommerce===true)throw new ServiceUnavailableException('Private restricted checkout initialization is not registered');
     if(isolatedPilotId && (process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
        !isolatedContext||isolatedContext.transaction||isolatedContext.operation.method!=='POST'||isolatedContext.operation.route!=='/payment/initialize-unified'||
        isolatedContext.operation.actor.id!==userId))throw new ForbiddenException('Dedicated isolated checkout authorization required');
@@ -3838,6 +3840,7 @@ export class PaymentService implements OnModuleInit {
     isolatedPilotId?:string,
   ): Promise<PaymentVerifyResult> {
     const isolatedContext=isolatedPilotId?getLiveSecurityContext():undefined;
+    if(isolatedContext?.operation.privateCommerce===true)throw new ServiceUnavailableException('Private restricted checkout verification is not registered');
     if(isolatedPilotId){
       if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
          !isolatedContext||isolatedContext.transaction||isolatedContext.operation.route!=='/payment/verify'||

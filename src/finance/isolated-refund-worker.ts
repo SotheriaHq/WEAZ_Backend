@@ -4,13 +4,18 @@ import { NestFactory } from '@nestjs/core';
 import { PrismaModule } from 'src/prisma/prisma.module';
 import { LedgerService } from './ledger.service';
 import { CustomOrderQueueRefundsService } from 'src/custom-orders/queue/custom-order-queue-refunds.service';
+import { RefundProviderClient } from './refund-provider.client';
+import { PrivateRestrictedRefundTransport } from './isolated-restricted-refund-transport';
+import { PrivateRestrictedRefundProvider } from './isolated-restricted-refund-provider';
 import { readIsolatedRefundScope } from './isolated-refund-profile';
 
 /** No HTTP listener, schedulers, general BullMQ workers, webhook handlers or
  * notification processors are started by this application context. */
 @Module({
   imports: [PrismaModule],
-  providers: [LedgerService, CustomOrderQueueRefundsService],
+  providers: [LedgerService, CustomOrderQueueRefundsService,
+    {provide:PrivateRestrictedRefundTransport,useFactory:()=>{readIsolatedRefundScope();return new PrivateRestrictedRefundTransport(fetch);}},
+    {provide:RefundProviderClient,useClass:PrivateRestrictedRefundProvider}],
 })
 export class IsolatedRefundWorkerModule {}
 
