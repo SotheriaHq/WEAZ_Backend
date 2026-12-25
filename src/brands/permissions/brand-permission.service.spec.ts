@@ -61,6 +61,17 @@ describe('BrandPermissionService', () => {
     ).resolves.toEqual(BRAND_PERMISSION_CODES);
   });
 
+  it('keeps verification submission separate from ordinary manager setup permissions', async () => {
+    mockMember(BrandMemberRole.MANAGER);
+    await expect(service.hasPermission('staff-1', 'brand-1', BRAND_PERMISSIONS.SETTINGS_UPDATE)).resolves.toBe(true);
+    await expect(service.hasPermission('staff-1', 'brand-1', BRAND_PERMISSIONS.VERIFICATION_SUBMIT)).resolves.toBe(false);
+    mockMember(BrandMemberRole.VIEWER, BrandMemberStatus.ACTIVE, [BRAND_PERMISSIONS.VERIFICATION_SUBMIT]);
+    await expect(service.hasPermission('staff-1', 'brand-1', BRAND_PERMISSIONS.VERIFICATION_SUBMIT)).resolves.toBe(true);
+    await expect(service.hasPermission('staff-1', 'brand-1', BRAND_PERMISSIONS.SETTINGS_UPDATE)).resolves.toBe(false);
+    mockMember(BrandMemberRole.VIEWER, BrandMemberStatus.SUSPENDED, [BRAND_PERMISSIONS.VERIFICATION_SUBMIT, BRAND_PERMISSIONS.SETTINGS_UPDATE]);
+    await expect(service.getEffectivePermissions('staff-1', 'brand-1')).resolves.toEqual([]);
+  });
+
   it('legacy owner gets all permissions', async () => {
     await expect(
       service.getEffectivePermissions('owner-1', 'brand-1'),
