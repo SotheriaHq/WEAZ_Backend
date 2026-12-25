@@ -28,7 +28,8 @@ export function classifyAdaptiveAction(
   const selfServiceMfa = path.startsWith('/auth/security/mfa') && !state.adminPermissions?.length;
   if ((administratorOnly && !selfServiceMfa) || state.adminPermissions?.length || path === '/admin' || path.startsWith('/admin/') ||
     path === '/dev-tools' || path.startsWith('/dev-tools/')) {
-    const critical = !read && (state.adminPermissions?.some(code => criticalAdministratorPermissions.has(code)) ||
+    const critical = !read && ((process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1'&&
+      (path==='/admin/isolated-commerce/:id/provider-credential-approval'||path==='/admin/isolated-commerce/:id/issuer-admission'||path==='/admin/dispute-queue/:id/claim')) || path === '/admin/isolated-commerce/:id/checkout-approval' || path === '/admin/dispute-queue/:id/test-fee-refund-resolution' || state.adminPermissions?.some(code => criticalAdministratorPermissions.has(code)) ||
       /^\/admin\/(?:security|finance|payouts|ledger|users|team|roles|permissions|email-change|break-glass|subscriptions|system-config|feature-flags|jobs)(?:\/|$)/.test(path));
     return { sensitivity: critical ? 'CRITICAL_CHANGE' : 'SENSITIVE_READ',
       action: critical ? 'admin.critical-change' : 'admin.access', scope: 'ADMIN' };

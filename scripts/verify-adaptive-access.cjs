@@ -54,6 +54,7 @@ async function main() {
     prisma = new PrismaService(); await prisma.onModuleInit();
     await prisma.$executeRawUnsafe('CREATE TABLE "SecurityApprovalEffect" ("id" UUID PRIMARY KEY, "amount" INTEGER NOT NULL)');
     record('all migrations apply to a fresh disposable database');
+    await require('./isolated-commerce-stage-scenarios.cjs')({prisma,record});
     await require('./scheduled-subscription-price-migration-scenarios.cjs')({ record });
     await require('./session-authority-migration-scenarios.cjs')({ record });
     const config = new ConfigService({ JWT_ACCESS_SECRET: randomBytes(32).toString('hex'), REFRESH_TOKEN_HASH_SECRET: randomBytes(32).toString('hex'),
@@ -83,6 +84,9 @@ async function main() {
       const actor = { id, sid: tokens.refreshToken.split('.')[0], authVersion: user.authVersion, role: user.role };
       return { user, actor, tokens, brandId };
     };
+    await require('./isolated-commerce-private-business-scenarios.cjs')({prisma,config,makeUser,record});
+    await require('./isolated-commerce-issuer-admission-scenarios.cjs')({prisma,makeUser,access,config,tokenService,request,response,email,getEmailCode:()=>sentCode,record});
+    await require('./isolated-commerce-extension-scenarios.cjs')({prisma,makeUser,access,strong,getEmailCode:()=>sentCode,record});
     const a = await makeUser();
     await require('./adaptive-password-rotation-scenarios.cjs')({ prisma, makeUser, access, config, tokenService, record });
     await require('./adaptive-command-response-scenarios.cjs')({ prisma, makeUser, access, config, record });

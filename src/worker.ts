@@ -12,6 +12,7 @@ import { QueueWorkerModule } from './queue/queue-worker.module';
 import { buildRedisConnection } from './queue/queue.config';
 
 async function bootstrap() {
+  if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME) throw new Error('ISOLATED_COMMERCE_SHARED_RUNTIME_DENIED');
   const app = await NestFactory.createApplicationContext(QueueWorkerModule, {
     logger: ['log', 'warn', 'error'],
   });

@@ -1,3 +1,4 @@
+import { assertOrdinaryRuntimeAllowed } from 'src/finance/isolated-refund-profile';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from 'src/prisma/prisma.module';
@@ -33,6 +34,8 @@ import { TelegramMonitoringScheduler } from 'src/telegram-monitoring/telegram-mo
 import { MarketIntelligenceWorkerModule } from '../market/intelligence/market-intelligence-worker.module';
 import { MARKET_LEXICON_REBUILDER } from '../market/intelligence/market-intelligence.contracts';
 import { SearchLexiconRebuilder } from '../search/lexicon/search-lexicon.rebuilder';
+
+assertOrdinaryRuntimeAllowed();
 
 @Module({
   imports: [
@@ -81,4 +84,8 @@ import { SearchLexiconRebuilder } from '../search/lexicon/search-lexicon.rebuild
     ReviewReminderProcessor,
   ],
 })
-export class QueueWorkerModule {}
+export class QueueWorkerModule {
+  constructor() {
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME) throw new Error('ISOLATED_COMMERCE_SHARED_RUNTIME_DENIED');
+  }
+}

@@ -1,3 +1,10 @@
+import { PrivateCheckoutLease } from 'src/finance/private-checkout-lease';
+import { PrivateRestrictedCheckoutProvider } from 'src/finance/isolated-restricted-checkout-provider';
+import { readPrivateApiScope } from 'src/finance/isolated-commerce-api-readiness';
+import { getLiveSecurityContext, createSecurityLease, securityRequestContext } from 'src/auth/access/security-request-context';
+import { bindObservedIsolatedStage } from 'src/finance/isolated-commerce-stage-observations';
+import { lockCurrentSecurityActor } from 'src/auth/access/security-actor';
+import { admitIsolatedCheckoutInitialization, lockIsolatedCommerceStage } from 'src/finance/isolated-commerce-stage-authority';
 import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
 import { adoptRecordedLateCaptureLiability, validateRecordedLateCaptureLiability } from './late-capture-liability-adoption';
 import { classifyStandardRecovery, preserveAcceptedStandardRecovery, type StandardRecoveryTermsV2 } from './standard-capture-recovery-v2';
@@ -12,7 +19,7 @@ import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-ca
 import { captureStandardCheckoutSelectionV1, firstReleasedCaptureMismatch, RELEASED_CAPTURE_FULFILLMENT_REASONS } from './released-capture-fulfillment-evidence';
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
 import { identityControls } from '../brand-verification/paystack-identity';
-import { UnauthorizedException } from '@nestjs/common';
+import { UnauthorizedException, ForbiddenException } from '@nestjs/common';
 import {
   authenticatePaystackWebhook,
   describePaystackWebhookRejection,
@@ -440,8 +447,8 @@ export class PaymentService implements OnModuleInit {
     private readonly fxRateService: FxRateService,
     private readonly standardOrderFinanceSyncService: StandardOrderFinanceSyncService,
     private readonly customOrderFinanceSyncService: CustomOrderFinanceSyncService,
-    private readonly notificationsService: NotificationsService,
-    private readonly webhookEventsQueue: WebhookEventsQueueService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+    @Optional() private readonly webhookEventsQueue?: WebhookEventsQueueService,
     @Optional()
     private readonly monitoring?: MonitoringService,
     @Optional()
@@ -468,9 +475,17 @@ export class PaymentService implements OnModuleInit {
     private readonly ledgerService?: LedgerService,
     @Optional()
     private readonly lateCaptureRecovery?: LateCaptureRecoveryService,
+    @Optional() private readonly privateRestrictedCheckoutProvider?: PrivateRestrictedCheckoutProvider,
+    @Optional() private readonly privateCheckoutLease?: PrivateCheckoutLease,
   ) {}
 
   onModuleInit(): void {
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1'){
+      readPrivateApiScope();
+      if(!this.privateRestrictedCheckoutProvider||!this.privateCheckoutLease||!this.legalService||!this.customOrderQueue||!this.standardEscrow||!this.brandBalance||!this.ledgerService||this.isMockMode())throw new Error('Private restricted checkout provider unavailable');
+      return;
+    }
+    if(!this.notificationsService||!this.webhookEventsQueue)throw new Error('Payment runtime dependencies unavailable');
     const runtimeEnv = String(process.env.NODE_ENV ?? '')
       .trim()
       .toLowerCase();
@@ -521,12 +536,73 @@ export class PaymentService implements OnModuleInit {
     this.assertProductionCheckoutCallbackConfiguration();
   }
 
+  async quoteIsolatedUnifiedCheckout(pilotId:string,dto:InitializeUnifiedCheckoutDto,userId:string) {
+    const live=getLiveSecurityContext();
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||!live||live.transaction||
+       live.operation.method!=='POST'||live.operation.route!=='/payment/quote-isolated-unified'||live.operation.actor.id!==userId||live.operation.actor.role!=='User')
+      throw new ForbiddenException('Dedicated authenticated isolated quote required');
+    const gateway=this.preparePaymentGatewayRequest(dto.paymentMethod,{...(dto.paymentData??{}),email:dto.email});
+    const payment=this.preparePaymentRequest(dto.paymentMethod,{...(dto.paymentData??{}),email:dto.email});
+    const address=this.asObject(dto.shippingAddress);
+    const shippingState=String(address.state??'').trim();
+    const key=String(dto.idempotencyKey??'').trim();
+    const callback=this.resolveCallbackBaseUrl(dto.callbackUrl);
+    if(!shippingState||!key||dto.paymentMethod!==PaymentMethod.PAYSTACK||dto.promoCode||dto.standardDeliveryAcceptance||dto.validationSessionId||
+      gateway.useSavedCard||this.hasRawPaystackCardDetails(gateway)||String(gateway.channel??'').toUpperCase()!=='CARD'||
+      !this.legalService||payment.consentAccepted!==true||dto.acceptPaystackProviderFee!==true||
+      this.getProviderMode()==='mock'||String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY??'').trim()!==PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY)
+      throw new ConflictException('Exact isolated secure checkout required');
+    const [standards,custom]=await Promise.all([this.loadUnifiedStandardLineDrafts(userId,this.buildActiveReservedAdjustments(null)),this.loadUnifiedCustomLineDrafts(userId)]);
+    if(standards.length||custom.lines.length!==1||custom.blocked.length)throw new ConflictException('Exact single custom checkout required');
+    const snapshot=this.computeUnifiedCheckoutSnapshot({userId,standardLineDrafts:standards,customLineDrafts:custom.lines,
+      shippingAddress:address,shippingState,paymentMethod:PaymentMethod.PAYSTACK,channel:'CARD',savedCardId:null});
+    const net=toExactMinorUnits(snapshot.grandTotal,snapshot.currency);
+    if(snapshot.currency!=='NGN'||snapshot.grandTotal>MAX_CHECKOUT_TOTAL_NGN)throw new ConflictException('Exact NGN checkout required');
+    return this.prisma.$transaction(async tx=>{
+      const {run,now}=await lockIsolatedCommerceStage(tx,pilotId,'BAGGED');
+      const current=await lockCurrentSecurityActor(tx,live.operation.actor);
+      if(current.session.riskState!=='NORMAL'||run.buyerId!==userId||run.buyerAuthVersion!==live.operation.actor.authVersion||
+         run.merchantId!==this.checkoutMerchant()||run.callbackUrl!==callback||run.intentId!==custom.lines[0].checkoutIntentId||
+         run.customSessionId!==custom.lines[0].sessionId||await tx.paymentAttempt.count({where:{buyerId:userId}}))
+        throw new ConflictException('Isolated quote scope mismatch');
+      const session=await tx.customOrderCheckoutSession.findUnique({where:{id:custom.lines[0].sessionId},include:{checkoutIntent:true}});
+      if(!session||session.buyerId!==userId||session.checkoutIntent.buyerId!==userId||session.checkoutIntentId!==run.intentId||
+        session.checkoutIntent.configurationId!==run.configurationId||session.checkoutIntent.configurationVersionId!==run.configurationVersionId||
+        session.checkoutIntent.expiresAt<=now||session.customOrderId||session.lastAttemptId||session.attemptsCount!==0||session.status!=='SUBMITTED')
+        throw new ConflictException('Isolated quote scope mismatch');
+      const expiresAt=new Date(Math.min(run.expiresAt.getTime(),session.checkoutIntent.expiresAt.getTime(),now.getTime()+UNIFIED_QUOTE_TTL_MS));
+      getLiveSecurityContext();
+      await tx.isolatedCommercePilot.update({where:{id:pilotId},data:{stage:'QUOTED',version:{increment:1},
+        quoteDigest:snapshot.snapshotDigest,quoteExpiresAt:expiresAt,idempotencyKey:key,netMinor:net}});
+      return {quoteDigest:snapshot.snapshotDigest,netMinor:net.toString(),currency:'NGN',idempotencyKey:key,callbackUrl:callback,expiresAt};
+    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+  }
+
+  async initializeIsolatedUnifiedCheckout(
+    pilotId:string, dto:InitializeUnifiedCheckoutDto, userId:string, requestCorrelationId?:string|null, requestMetadata?:LegalRequestMetadata
+  ):Promise<PaymentInitResult> {
+    const context=getLiveSecurityContext();
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
+       !context||context.transaction||context.operation.method!=='POST'||context.operation.route!=='/payment/initialize-unified'||
+       context.operation.actor.id!==userId)throw new ForbiddenException('Isolated checkout requires its dedicated authenticated API');
+    return this.initializeUnifiedCheckout(dto,userId,requestCorrelationId,requestMetadata,pilotId);
+  }
+
   async initializeUnifiedCheckout(
     dto: InitializeUnifiedCheckoutDto,
     userId: string,
     requestCorrelationId?: string | null,
     requestMetadata?: LegalRequestMetadata,
+    isolatedPilotId?: string,
   ): Promise<PaymentInitResult> {
+    const isolatedContext=isolatedPilotId ? getLiveSecurityContext() : undefined;
+    if(isolatedContext?.operation.privateCommerce===true){
+      if(!this.privateRestrictedCheckoutProvider)throw new ServiceUnavailableException('Private restricted checkout initialization is not registered');
+      await this.privateRestrictedCheckoutProvider.assertInitializationReady(userId,dto.email);
+    }
+    if(isolatedPilotId && (process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
+       !isolatedContext||isolatedContext.transaction||isolatedContext.operation.method!=='POST'||isolatedContext.operation.route!=='/payment/initialize-unified'||
+       isolatedContext.operation.actor.id!==userId))throw new ForbiddenException('Dedicated isolated checkout authorization required');
     const deliveryAcceptance = dto.standardDeliveryAcceptance;
     const checkoutPilot = this.standardDeliveryFlag() ? null : await readShopperPilot(this.prisma, userId);
     if (checkoutPilot && !deliveryAcceptance) throw deliveryRequote();
@@ -619,6 +695,7 @@ export class PaymentService implements OnModuleInit {
           orderBy: { createdAt: 'desc' },
         });
 
+        if(isolatedPilotId && existingSession) throw new ConflictException('Isolated checkout already exists; check its status instead.');
         if (existingSession?.paymentAttempt) {
           const quoteFromExisting = this.asObject(existingSession.summaryJson).standardDeliveryQuoteId;
           if ((quoteFromExisting ?? null) !== (deliveryAcceptance?.quoteId ?? null)) throw deliveryRequote();
@@ -757,6 +834,7 @@ export class PaymentService implements OnModuleInit {
           orderBy: { createdAt: 'desc' },
         });
 
+        if(isolatedPilotId && activeSession) throw new ConflictException('Isolated checkout already exists; check its status instead.');
         if (activeSession?.paymentAttempt) {
           const activeQuote = this.asObject(activeSession.summaryJson).standardDeliveryQuoteId;
           if ((activeQuote ?? null) !== (deliveryAcceptance?.quoteId ?? null) && (activeQuote || deliveryAcceptance)) {
@@ -881,6 +959,11 @@ export class PaymentService implements OnModuleInit {
           throw new ConflictException('Review the current NGN order total and payment processing fee before checkout.');
         }
         this.assertAcceptedCheckoutTotal(dto, currentSnapshot);
+        if(isolatedPilotId && (deliveryAcceptance || dto.promoCode || dto.validationSessionId || standardLineDrafts.length!==0 ||
+          customLineDrafts.length!==1 || blockedCustomLines.length!==0 || dto.paymentMethod!==PaymentMethod.PAYSTACK ||
+          providerMode==='mock'||!customerFeePolicy||currency!=='NGN'||gatewayPaymentData.useSavedCard||
+          this.hasRawPaystackCardDetails(gatewayPaymentData)||String(gatewayPaymentData.channel??'').toUpperCase()!=='CARD'||
+          !this.legalService||paymentData.consentAccepted!==true||dto.acceptPaystackProviderFee!==true)) throw new ConflictException('Only exact approved hosted TEST custom checkout is allowed.');
         if (grandTotal > MAX_CHECKOUT_TOTAL_NGN) {
           throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
         }
@@ -974,12 +1057,22 @@ export class PaymentService implements OnModuleInit {
         );
         const requestedGateway = String(dto.paymentMethod);
         if (requestedGateway === 'PAYSTACK') {
-          requirePaystackExecution('INITIALIZE');
+          this.requireCheckoutInitialization();
           if (gatewayPaymentData.useSavedCard) requirePaystackExecution('SAVED_CHARGE');
           assertSandboxActor(userId);
         }
 
         const created = await this.prisma.$transaction(async (tx) => {
+          if(isolatedPilotId && isolatedContext){
+            getLiveSecurityContext();
+            const transactionLease=createSecurityLease();
+            try {
+              await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease},()=>admitIsolatedCheckoutInitialization(tx,isolatedPilotId,{
+                customSessionId:customLineDrafts[0].sessionId,quoteDigest:snapshotDigest,idempotencyKey,
+                netMinor:toExactMinorUnits(grandTotal,currency),callbackUrl:callbackBaseUrl,
+              }));
+            } finally { transactionLease.close(); }
+          }
           await this.consumeCardValidationSessionForInitialize(
             tx,
             userId,
@@ -1146,7 +1239,7 @@ export class PaymentService implements OnModuleInit {
 
           if (customerFeePolicy && (
             customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
-            String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant()
+            String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== this.checkoutMerchant()
           )) {
             throw new ServiceUnavailableException('Payment processing fee configuration is unavailable for this checkout. Please try again later.');
           }
@@ -1170,7 +1263,7 @@ export class PaymentService implements OnModuleInit {
                 validatedCardSession?.canonicalSessionId ?? null,
               provider: requestedGateway,
               ...(requestedGateway === 'PAYSTACK' && providerMode !== 'mock'
-                ? { paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test' } : {}),
+                ? { paystackMerchantId: this.checkoutMerchant(), paystackEnvironment: 'test' } : {}),
               providerMode: requestedGateway === 'PAYSTACK' && providerMode !== 'mock' ? 'test' : providerMode,
               providerReference: null,
               providerTransactionId: null,
@@ -1295,11 +1388,15 @@ export class PaymentService implements OnModuleInit {
             },
           });
 
+          if(isolatedPilotId){
+            getLiveSecurityContext();
+            await tx.isolatedCommercePilot.update({where:{id:isolatedPilotId},data:{stage:'INITIALIZED',version:{increment:1},unifiedSessionId:checkoutSession.id,reference:createdAttempt.reference}});
+          }
           return {
             attempt: createdAttempt,
             checkoutSession,
           };
-        }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+        }, { isolationLevel: isolatedPilotId ? Prisma.TransactionIsolationLevel.Serializable : Prisma.TransactionIsolationLevel.ReadCommitted });
 
         let gatewayResult: GatewayInitializationResult;
         try {
@@ -1336,12 +1433,7 @@ export class PaymentService implements OnModuleInit {
             correlationId,
             error: this.extractErrorMessage(error),
           });
-          await this.applyAttemptStatus(
-            reference,
-            userId,
-            'FAILED',
-            'initialize',
-            {
+          const failurePayload = {
               correlationId,
               eventPayload: {
                 reason: 'PROVIDER_INITIALIZATION_FAILED',
@@ -1352,11 +1444,14 @@ export class PaymentService implements OnModuleInit {
                 gatewayInitializationFailedAt: new Date().toISOString(),
                 gatewayInitializationError: this.extractErrorMessage(error),
               },
-            },
-          );
-          throw new BadRequestException(
-            'Unable to initialize payment. Please retry checkout.',
-          );
+            };
+          if (isolatedPilotId) {
+            await this.applyAttemptStatus(reference, userId, 'FAILED', 'initialize', failurePayload, isolatedPilotId);
+          } else {
+            await this.applyAttemptStatus(reference, userId, 'FAILED', 'initialize', failurePayload);
+          }
+          throw new BadRequestException(isolatedPilotId ? 'Private checkout requires review. Do not retry payment.' :
+            'Unable to initialize payment. Please retry checkout.');
         }
 
         const gatewayAttemptExpiresAt = gatewayResult.expiresAt
@@ -3753,7 +3848,28 @@ export class PaymentService implements OnModuleInit {
   async verifyPayment(
     dto: VerifyPaymentDto,
     userId: string,
+    isolatedPilotId?:string,
   ): Promise<PaymentVerifyResult> {
+    const isolatedContext=isolatedPilotId?getLiveSecurityContext():undefined;
+    if(isolatedContext?.operation.privateCommerce===true&&(!this.privateRestrictedCheckoutProvider||readPrivateApiScope().providerStage!=='CHECKOUT_READ'))throw new ServiceUnavailableException('Private restricted checkout verification is not registered');
+    if(isolatedPilotId){
+      if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
+         !isolatedContext||isolatedContext.transaction||isolatedContext.operation.route!=='/payment/verify'||
+         isolatedContext.operation.method!=='POST'||isolatedContext.operation.actor.id!==userId||dto.gateway!=='PAYSTACK')
+        throw new ForbiddenException('Dedicated authenticated isolated verification required');
+      await this.prisma.$transaction(async tx=>{
+        const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'INITIALIZED');
+        const current=await lockCurrentSecurityActor(tx,isolatedContext.operation.actor);
+        const attempt=await tx.paymentAttempt.findUnique({where:{reference:dto.reference}});
+        if(current.session.riskState!=='NORMAL'||run.buyerId!==userId||run.buyerAuthVersion!==isolatedContext.operation.actor.authVersion||
+           run.reference!==dto.reference||run.merchantId!==this.checkoutMerchant()||!attempt||attempt.buyerId!==userId||
+           attempt.checkoutSessionId!==run.unifiedSessionId||attempt.checkoutIntentId!==run.intentId||
+           attempt.provider!=='PAYSTACK'||attempt.paystackEnvironment!=='test'||attempt.providerMode!=='test'||
+           attempt.paystackMerchantId!==run.merchantId||attempt.currency!=='NGN'||toExactMinorUnits(attempt.amount,'NGN')!==run.netMinor||
+           (attempt.status!=='PAID'&&this.isTerminalStatus(attempt.status as PaymentAttemptStatus)))throw new ConflictException('Isolated verification scope mismatch');
+      });
+    }
+    const finalizeForVerify=(reference:string)=>isolatedPilotId ? this.finalizeUnifiedCheckoutAttempt(reference,userId,isolatedPilotId) : this.finalizeUnifiedCheckoutAttempt(reference,userId);
     const attempt = await this.prisma.paymentAttempt.findUnique({
       where: { reference: dto.reference },
     });
@@ -3776,10 +3892,7 @@ export class PaymentService implements OnModuleInit {
 
     if (attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT) {
       if (attempt.status === 'PAID') {
-        const finalized = await this.finalizeUnifiedCheckoutAttempt(
-          attempt.reference,
-          userId,
-        );
+        const finalized = await finalizeForVerify(attempt.reference);
         return this.buildUnifiedVerifyResult(
           attempt,
           true,
@@ -3793,7 +3906,7 @@ export class PaymentService implements OnModuleInit {
           'verify-explicit',
         );
         const finalized = checkedAttempt.status === 'PAID'
-          ? await this.finalizeUnifiedCheckoutAttempt(checkedAttempt.reference, userId)
+          ? await finalizeForVerify(checkedAttempt.reference)
           : undefined;
         return this.buildUnifiedVerifyResult(checkedAttempt, checkedAttempt.status === 'PAID', finalized ?? undefined);
       }
@@ -3802,20 +3915,11 @@ export class PaymentService implements OnModuleInit {
         attempt,
         dto,
       );
-      const updatedAttempt = await this.applyAttemptStatus(
-        attempt.reference,
-        userId,
-        resolvedVerification.nextStatus,
-        'verify',
-        resolvedVerification,
-      );
+      const updatedAttempt = isolatedPilotId ? await this.applyAttemptStatus(attempt.reference,userId,resolvedVerification.nextStatus,'verify',resolvedVerification,isolatedPilotId) : await this.applyAttemptStatus(attempt.reference,userId,resolvedVerification.nextStatus,'verify',resolvedVerification);
 
       const finalized =
         updatedAttempt.status === 'PAID'
-          ? await this.finalizeUnifiedCheckoutAttempt(
-              updatedAttempt.reference,
-              userId,
-            )
+          ? await finalizeForVerify(updatedAttempt.reference)
           : undefined;
       return this.buildUnifiedVerifyResult(
         updatedAttempt,
@@ -4079,6 +4183,7 @@ export class PaymentService implements OnModuleInit {
     }
 
     try {
+      if(!this.webhookEventsQueue)throw new ServiceUnavailableException('Payment webhook queue unavailable');
       await this.webhookEventsQueue.enqueuePaymentWebhook({
         version: 2,
         receiptId: receipt.receiptId ?? undefined,
@@ -5480,14 +5585,19 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
-    requirePaystackExecution('INITIALIZE');
-    const secret = this.getRequiredPaystackSecret('live payment processing');
-    const response = await fetch(
+    this.requireCheckoutInitialization();
+    let response:Response;
+    if(getLiveSecurityContext()?.operation.privateCommerce===true){
+      if(channel!=='CARD'||!this.privateRestrictedCheckoutProvider||paymentData.useSavedCard||this.hasRawPaystackCardDetails(paymentData))
+        throw new ServiceUnavailableException('Private restricted checkout scope mismatch');
+      response=await this.privateRestrictedCheckoutProvider.initialize(reference,paymentData.email,amount,currency,callbackBaseUrl,context?.buyerId);
+    }else {
+      response = await fetch(
       'https://api.paystack.co/transaction/initialize',
       {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${secret}`,
+          Authorization: `Bearer ${this.getRequiredPaystackSecret('live payment processing')}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -5507,6 +5617,7 @@ export class PaymentService implements OnModuleInit {
         signal: AbortSignal.timeout(PAYSTACK_SUBMIT_TIMEOUT_MS),
       },
     );
+    }
 
     const payload = await this.parseJsonResponse(response);
     if (
@@ -6626,6 +6737,7 @@ export class PaymentService implements OnModuleInit {
     nextStatus: PaymentAttemptStatus,
     source: 'verify' | 'simulation' | 'webhook' | 'reconcile' | 'initialize',
     payload?: AttemptStatusUpdatePayload,
+    isolatedPilotId?:string,
   ) {
     const now = new Date();
     const eventPayload = payload?.eventPayload ?? null;
@@ -6806,7 +6918,7 @@ export class PaymentService implements OnModuleInit {
         },
       });
 
-      if (nextStatus === 'PAID' || nextStatus === 'FAILED' || nextStatus === 'CANCELLED' || nextStatus === 'EXPIRED') {
+      if (!isolatedPilotId && (nextStatus === 'PAID' || nextStatus === 'FAILED' || nextStatus === 'CANCELLED' || nextStatus === 'EXPIRED')) {
         await this.stageBuyerPaymentStatusNotice(tx, updated, nextStatus);
       }
       return {
@@ -6819,13 +6931,13 @@ export class PaymentService implements OnModuleInit {
     const updatedAttempt = transitionResult.attempt;
 
     if (
-      transitionResult.transitioned &&
+      !isolatedPilotId && transitionResult.transitioned &&
       ['PAID', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(updatedAttempt.status)
     ) {
       this.telegramEvents?.record(paymentOutcome(updatedAttempt, source));
     }
 
-    if (transitionResult.transitionedToPaid) {
+    if (!isolatedPilotId && transitionResult.transitionedToPaid) {
       await this.rememberVerifiedCheckoutCard(
         updatedAttempt,
         payload?.providerAuthorization,
@@ -6833,7 +6945,7 @@ export class PaymentService implements OnModuleInit {
     }
 
     if (updatedAttempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT) {
-      if (transitionResult.transitionedToPaid) {
+      if (transitionResult.transitionedToPaid && !isolatedPilotId) {
         await this.finalizeUnifiedCheckoutAttempt(
           updatedAttempt.reference,
           userId,
@@ -7084,6 +7196,7 @@ export class PaymentService implements OnModuleInit {
     const subjectLabel =
       orderCount === 1 ? 'standard order' : 'standard orders';
 
+    if(!this.notificationsService)throw new ServiceUnavailableException('Payment notifications unavailable');
     await this.notificationsService.createForRecipients(recipientIds, NotificationType.ADMIN_ACTION, {
       actorId: linkedOrders[0]?.buyerId ?? undefined,
       dedupeMs: 5 * 60 * 1000,
@@ -7436,6 +7549,7 @@ export class PaymentService implements OnModuleInit {
   ) {
     if (!events.length) return;
     try {
+      if(!this.notificationsService)throw new ServiceUnavailableException('Payment notifications unavailable');
       const results = await this.notificationsService.createEvents(events);
       const rejected = results.filter((result) => result.status === 'rejected');
       if (rejected.length)
@@ -8456,6 +8570,12 @@ export class PaymentService implements OnModuleInit {
     return url.toString();
   }
 
+  private checkoutMerchant(){return getLiveSecurityContext()?.operation.privateCommerce===true?readPrivateApiScope().merchantId:paystackMerchant();}
+  private requireCheckoutInitialization(){
+    if(getLiveSecurityContext()?.operation.privateCommerce===true){if(readPrivateApiScope().providerStage!=='CHECKOUT_WRITE'||!this.privateRestrictedCheckoutProvider)throw new ServiceUnavailableException('Private restricted checkout initialization unavailable');}
+    else requirePaystackExecution('INITIALIZE');
+  }
+
   private getProviderMode(): 'mock' | 'live' {
     return this.isMockMode() ? 'mock' : 'live';
   }
@@ -8511,6 +8631,11 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
+    if(getLiveSecurityContext()?.operation.privateCommerce===true){
+      if(!this.privateCheckoutLease)throw new InternalServerErrorException('Private checkout initialization lease unavailable');
+      return this.privateCheckoutLease.withLease(normalizedUserId,this.resolveUnifiedInitLockTtlMs(),callback);
+    }
+    if(!this.webhookEventsQueue)throw new InternalServerErrorException('Checkout initialization queue unavailable');
     const redis = await this.webhookEventsQueue
       .getRedisClient()
       .catch((error) => {
@@ -9879,8 +10004,13 @@ export class PaymentService implements OnModuleInit {
     feesMinor: number | null;
     legacyCustomerFeeCandidate?: ProviderCustomerFeeProof;
   }> {
+    let response:Response;
+    if(getLiveSecurityContext()?.operation.privateCommerce===true){
+      if(!this.privateRestrictedCheckoutProvider)throw new ServiceUnavailableException('Private restricted verification unavailable');
+      response=await this.privateRestrictedCheckoutProvider.verify(attempt.reference,attempt.buyerId,attempt.amount,attempt.currency);
+    }else {
     const secret = originatingPaystackSecret(attempt.paystackMerchantId, attempt.paystackEnvironment);
-    const response = await fetch(
+    response = await fetch(
       `${this.paystackVerificationBaseUrl.replace(/\/$/, '')}/transaction/verify/${encodeURIComponent(attempt.reference)}`,
       {
         headers: {
@@ -9890,6 +10020,7 @@ export class PaymentService implements OnModuleInit {
         signal: AbortSignal.timeout(PAYSTACK_VERIFY_TIMEOUT_MS),
       },
     );
+    }
 
     const payload = await this.parseJsonResponse(response);
     if (isPaystackTransactionNotFound(response.status, payload)) {
@@ -9920,7 +10051,7 @@ export class PaymentService implements OnModuleInit {
       ? provePaystackCustomerFee({ policy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, currency: evidence.currency, expectedNetMinor: evidence.expectedMinor, evidence: payload.data })
       : undefined;
     const authorization =
-      evidence.outcome === 'CONFIRMED'
+      evidence.outcome === 'CONFIRMED' && getLiveSecurityContext()?.operation.privateCommerce!==true
         ? this.extractPaystackAuthorizationSnapshot(payload?.data?.authorization)
         : null;
 
@@ -10904,19 +11035,36 @@ export class PaymentService implements OnModuleInit {
   private async finalizeUnifiedCheckoutAttempt(
     reference: string,
     userId: string,
+    isolatedPilotId?:string,
   ): Promise<UnifiedCheckoutFinalizeResult | null> {
     let finalized: UnifiedCheckoutFinalizeResult | null;
     try {
       finalized = await this.prisma.$transaction(
-        async (tx) => this.finalizeUnifiedCheckoutInTx(tx, reference, userId),
-        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+        async (tx) => {
+          const isolatedContext=isolatedPilotId?getLiveSecurityContext():undefined;
+          if(isolatedPilotId){
+            if(!isolatedContext||isolatedContext.transaction||isolatedContext.operation.actor.id!==userId||
+               isolatedContext.operation.route!=='/payment/verify')throw new ForbiddenException('Dedicated verification required');
+            const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'INITIALIZED');
+            if(run.reference!==reference||run.buyerId!==userId)throw new ConflictException('Exact capture scope mismatch');
+          }
+          const result=await this.finalizeUnifiedCheckoutInTx(tx,reference,userId);
+          if(isolatedPilotId&&isolatedContext&&result){
+            if(result.orderIds.length!==0||result.customOrderIds.length!==1)throw new ConflictException('Mixed or missing isolated order');
+            const lease=createSecurityLease();
+            try {await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease:lease},()=>bindObservedIsolatedStage(tx,isolatedPilotId,'CAPTURE',result.customOrderIds[0]));}
+            finally {lease.close();}
+          }
+          return result;
+        },
+        { isolationLevel: isolatedPilotId?Prisma.TransactionIsolationLevel.Serializable:Prisma.TransactionIsolationLevel.ReadCommitted },
       );
     } catch (error) {
       await this.recordUnifiedFinalizationFailure(reference, userId, error);
       throw error;
     }
 
-    if (finalized) {
+    if (finalized && !isolatedPilotId) {
       await this.postUnifiedCheckoutFinalizationSideEffects(
         reference,
         userId,
@@ -12453,7 +12601,7 @@ export class PaymentService implements OnModuleInit {
           (pilot.quoteId !== null && pilot.quoteId !== quoteId)) return null;
     }
     if (String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY ?? '').trim() !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
-        String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant() ||
+        String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== this.checkoutMerchant() ||
         this.getProviderMode() === 'mock') return null;
     const sellerIds = [...new Set(lines.map(line => line.brandId))].sort();
     if (input.sellers.length !== sellerIds.length ||

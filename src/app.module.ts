@@ -1,3 +1,4 @@
+import { assertOrdinaryRuntimeAllowed } from 'src/finance/isolated-refund-profile';
 import { Module } from '@nestjs/common';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -60,6 +61,8 @@ const isHardProduction =
   String(process.env.APP_ENV ?? '')
     .trim()
     .toLowerCase() === 'production';
+
+assertOrdinaryRuntimeAllowed();
 
 @Module({
   imports: [
@@ -127,4 +130,8 @@ const isHardProduction =
     { provide: APP_GUARD, useClass: AuthIntentGuard },
   ],
 })
-export class AppModule {}
+export class AppModule {
+  constructor() {
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME) throw new Error('ISOLATED_COMMERCE_SHARED_RUNTIME_DENIED');
+  }
+}
