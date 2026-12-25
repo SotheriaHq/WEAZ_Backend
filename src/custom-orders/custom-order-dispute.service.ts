@@ -745,7 +745,7 @@ export class CustomOrderDisputeService {
        context.operation.method!=='POST' || context.operation.route!=='/admin/dispute-queue/:id/test-fee-refund-resolution' ||
        context.operation.policy.sensitivity!=='CRITICAL_CHANGE' || context.operation.policy.scope!=='ADMIN')
       throw new ForbiddenException('Exact verified action required');
-    return this.applyResolution(disputeId,adminId,{resolution:CustomOrderDisputeResolution.FULL_REFUND},new Date(),permitId);
+    return this.applyResolution(disputeId,adminId,{resolution:CustomOrderDisputeResolution.CANCEL_AND_REFUND},new Date(),permitId);
   }
 
   private async applyResolution(
@@ -771,7 +771,7 @@ export class CustomOrderDisputeService {
       if (!dispute) throw new NotFoundException('Dispute not found');
       resolvedOrderId = dispute.customOrderId;
       if(admission){
-        if(admission.orderId!==resolvedOrderId||dto.resolution!==CustomOrderDisputeResolution.FULL_REFUND) throw new ForbiddenException('Exact permit mismatch');
+        if(admission.orderId!==resolvedOrderId||dto.resolution!==CustomOrderDisputeResolution.CANCEL_AND_REFUND) throw new ForbiddenException('Exact permit mismatch');
         const current=await tx.customOrderDispute.findUniqueOrThrow({where:{id:disputeId},include:this.disputeInclude});
         assertOwnedBy(current,adminId);
         assertResolutionAllowed({resolution:dto.resolution,context:this.resolutionContext(current.customOrder,current.reasonType)});
