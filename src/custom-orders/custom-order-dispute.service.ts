@@ -1,3 +1,9 @@
+import { toExactMinorUnits } from 'src/common/utils/money.util';
+import { bindObservedIsolatedStage } from 'src/finance/isolated-commerce-stage-observations';
+import { lockIsolatedCommerceStage } from 'src/finance/isolated-commerce-stage-authority';
+import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
+import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
+import { admitExactTestRefundResolution } from 'src/finance/sit-test-fee-refund-permit';
 import {
   BadRequestException,
   ForbiddenException,
@@ -357,7 +363,8 @@ export class CustomOrderDisputeService {
     };
   }
 
-  async claim(disputeId: string, adminId: string) {
+  async claim(disputeId: string, adminId: string, isolatedPilotId?:string) {
+    if(isolatedPilotId){const live=getLiveSecurityContext();if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||!live||live.transaction||live.operation.route!=='/admin/dispute-queue/:id/claim'||live.operation.actor.id!==adminId||live.operation.policy.scope!=='ADMIN'||!live.operation.requiredAdminPermissions.includes('disputes.claim'))throw new ForbiddenException('Dedicated claimant authority required');}
     const dispute = await this.prisma.customOrderDispute.findUnique({
       where: { id: disputeId },
     });
@@ -366,7 +373,9 @@ export class CustomOrderDisputeService {
     assertClaimAllowed(dispute, adminId);
 
     const now = new Date();
-    const updated = await this.prisma.customOrderDispute.updateMany({
+    const write=async (tx:Prisma.TransactionClient)=>{
+      if(isolatedPilotId){const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'DISPUTE_OPEN');if(run.disputeId!==disputeId||run.claimantId!==adminId)throw new ForbiddenException('Isolated claim mismatch');const fresh=await tx.customOrderDispute.findUniqueOrThrow({where:{id:disputeId}});assertClaimAllowed(fresh,adminId);}
+      const updated=await tx.customOrderDispute.updateMany({
       where: { id: disputeId, claimedByAdminId: null },
       data: {
         claimedByAdminId: adminId,
@@ -382,12 +391,16 @@ export class CustomOrderDisputeService {
     if (updated.count === 0) {
       throw new ForbiddenException('CUSTOM_ORDER_DISPUTE_CLAIMED_BY_ANOTHER_ADMIN');
     }
+      if(isolatedPilotId)await bindObservedIsolatedStage(tx,isolatedPilotId,'CLAIM',disputeId);
+    };
+    if(isolatedPilotId)await withSecurityTransaction(this.prisma,write,{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+    else await write(this.prisma);
 
     const order = await this.prisma.customOrder.findUnique({
       where: { id: dispute.customOrderId },
       select: { id: true, buyerId: true, brandId: true },
     });
-    if (order) {
+    if (order && !isolatedPilotId) {
       const brandOwner = await this.brandOwnerId(order.brandId);
       await this.notify({
         customOrderId: order.id,
@@ -735,6 +748,16 @@ export class CustomOrderDisputeService {
     return this.getDispute(disputeId);
   }
 
+  async resolveExactTestRefund(disputeId:string, adminId:string, permitId:string, isolatedPilotId?:string) {
+    const context=getLiveSecurityContext();
+    if(!context || context.transaction || context.operation.actor.id!==adminId ||
+       context.operation.method!=='POST' || context.operation.route!=='/admin/dispute-queue/:id/test-fee-refund-resolution' ||
+       context.operation.policy.sensitivity!=='CRITICAL_CHANGE' || context.operation.policy.scope!=='ADMIN')
+      throw new ForbiddenException('Exact verified action required');
+    if(!isolatedPilotId||process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1')throw new ForbiddenException('Dedicated isolated stage required');
+    return this.applyResolution(disputeId,adminId,{resolution:CustomOrderDisputeResolution.FULL_REFUND},new Date(),permitId,isolatedPilotId);
+  }
+
   private async applyResolution(
     disputeId: string,
     adminId: string,
@@ -745,16 +768,27 @@ export class CustomOrderDisputeService {
       refundAmount?: number;
     },
     now: Date,
+    isolatedPermitId?: string,
+    isolatedPilotId?: string,
   ) {
     let resolvedOrderId = '';
 
-    await this.prisma.$transaction(async (tx) => {
+    const work=async (tx:Prisma.TransactionClient) => {
+      if(isolatedPilotId){const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'PERMIT_ISSUED');if(run.disputeId!==disputeId||run.permitId!==isolatedPermitId||run.claimantId!==adminId)throw new ForbiddenException('Isolated resolution stage mismatch');}
+      let isolatedRefundId:string|undefined;
+      const admission=isolatedPermitId ? await admitExactTestRefundResolution(tx,disputeId,isolatedPermitId,adminId) : null;
       const dispute = await tx.customOrderDispute.findUnique({
         where: { id: disputeId },
         select: { id: true, customOrderId: true },
       });
       if (!dispute) throw new NotFoundException('Dispute not found');
       resolvedOrderId = dispute.customOrderId;
+      if(admission){
+        if(admission.orderId!==resolvedOrderId||dto.resolution!==CustomOrderDisputeResolution.FULL_REFUND) throw new ForbiddenException('Exact permit mismatch');
+        const current=await tx.customOrderDispute.findUniqueOrThrow({where:{id:disputeId},include:this.disputeInclude});
+        assertOwnedBy(current,adminId);
+        assertResolutionAllowed({resolution:dto.resolution,context:this.resolutionContext(current.customOrder,current.reasonType)});
+      }
 
       switch (dto.resolution) {
         case CustomOrderDisputeResolution.MEDIATED_EXTENSION:
@@ -768,12 +802,20 @@ export class CustomOrderDisputeService {
 
         case CustomOrderDisputeResolution.CANCEL_AND_REFUND:
         case CustomOrderDisputeResolution.FULL_REFUND:
-          await this.refundService.initiateRefund(tx, {
+          const refund = await this.refundService.initiateRefund(tx, {
             customOrderId: dispute.customOrderId,
             reason: dto.note ?? 'Dispute resolved in the buyer’s favour',
             actorType: CustomOrderActorType.ADMIN,
             actorId: adminId,
           });
+          if(admission){
+            if(!refund.refundId || refund.alreadyRefunded || refund.paymentAttemptId!==admission.paymentAttemptId) throw new ForbiddenException('Exact refund mismatch');
+            isolatedRefundId=refund.refundId;
+            const row=await tx.customOrderQueueRefund.findUniqueOrThrow({where:{id:refund.refundId}});
+            if(row.customOrderId!==admission.orderId||row.paymentAttemptId!==admission.paymentAttemptId||
+               row.status!=='REQUESTED'||row.attempts!==0||row.providerRefundId||row.currency!=='NGN'||
+               toExactMinorUnits(row.amount,'NGN')!==admission.netMinor) throw new ForbiddenException('Exact refund mismatch');
+          }
           if (dto.resolution === CustomOrderDisputeResolution.CANCEL_AND_REFUND) {
             await tx.customOrder.update({
               where: { id: dispute.customOrderId },
@@ -826,13 +868,16 @@ export class CustomOrderDisputeService {
           ...(resumedStatus ? { status: resumedStatus } : {}),
         },
       });
-    });
+      if(isolatedPilotId){if(!isolatedRefundId)throw new ForbiddenException('Exact isolated refund required');await bindObservedIsolatedStage(tx,isolatedPilotId,'HANDOFF',isolatedRefundId);}
+    };
+    if(isolatedPermitId) await withSecurityTransaction(this.prisma,work);
+    else await this.prisma.$transaction(work);
 
     const order = await this.prisma.customOrder.findUnique({
       where: { id: resolvedOrderId },
       select: { id: true, buyerId: true, brandId: true },
     });
-    if (order) {
+    if (order && !isolatedPermitId) {
       const brandOwner = await this.brandOwnerId(order.brandId);
       await this.notify({
         customOrderId: order.id,
