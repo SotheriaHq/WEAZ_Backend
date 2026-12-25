@@ -25,6 +25,7 @@ module.exports=async({prisma,config,makeUser,record})=>{
  let module,connection,createdTier=false;
  const ownedPrisma=new PrismaService();
  try{
+  const buyer=await makeUser(),seller=await makeUser();
   process.env.ARU_ISOLATED_COMMERCE_RUNTIME='exact-commerce-api-v1';
   const transport=new PrivateRestrictedCheckoutTransport(async()=>{throw Error('Provider transport must never run in this fixture');});
   module=await Test.createTestingModule({imports:[PrivateIsolatedCommerceBusinessModule]})
@@ -37,7 +38,6 @@ module.exports=async({prisma,config,makeUser,record})=>{
   assert.throws(()=>module.get(NotificationsService));
   assert.throws(()=>module.get(WebhookEventsQueueService));
   await assert.rejects(()=>module.get(CustomOrderSideEffectsService).dispatchPendingNotifications(),/dispatch unavailable/);
-  const buyer=await makeUser(),seller=await makeUser();
   await prisma.user.update({where:{id:buyer.actor.id},data:{type:'REGULAR'}});
   const tier=await prisma.subscriptionTier.findUnique({where:{key:'THREAD'}});
   if(!tier){await prisma.subscriptionTier.create({data:{key:'THREAD',name:'Synthetic disposable tier',monthlyPriceNgn:0,maxActive:1,maxInDelivery:1}});createdTier=true;}

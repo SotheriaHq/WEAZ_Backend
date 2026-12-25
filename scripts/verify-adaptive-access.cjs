@@ -85,7 +85,7 @@ async function main() {
       return { user, actor, tokens, brandId };
     };
     await require('./isolated-commerce-private-business-scenarios.cjs')({prisma,config,makeUser,record});
-    await require('./isolated-commerce-issuer-admission-scenarios.cjs')({prisma,makeUser,access,strong,getEmailCode:()=>sentCode,record});
+    await require('./isolated-commerce-issuer-admission-scenarios.cjs')({prisma,makeUser,access,config,tokenService,request,response,email,getEmailCode:()=>sentCode,record});
     await require('./isolated-commerce-extension-scenarios.cjs')({prisma,makeUser,access,strong,getEmailCode:()=>sentCode,record});
     const a = await makeUser();
     await require('./adaptive-password-rotation-scenarios.cjs')({ prisma, makeUser, access, config, tokenService, record });

@@ -1,3 +1,6 @@
+import { consumePrivateVerifiedPassword, type PrivateVerifiedPassword } from '../access/private-commerce-password-proof';
+import { authorizePrivateSessionMint, verifyPrivateSessionBinding } from '../access/private-commerce-session-authority';
+import type { readPrivateApiScope } from 'src/finance/isolated-commerce-api-readiness';
 import { issueOfflineLogoutProof, readOfflineLogoutProof } from './offline-logout-proof';
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
@@ -352,6 +355,7 @@ export class TokenService {
     accessToken: string,
     refreshToken: string,
     refreshTokenTtlMs: number,
+    accessTtlSeconds = this.accessTokenTtlSeconds,
   ) {
     const secure = this.isSecureCookieFor(res);
     res.cookie(this.refreshTokenCookieName, refreshToken, {
@@ -366,7 +370,7 @@ export class TokenService {
       httpOnly: true,
       secure,
       sameSite: 'strict',
-      maxAge: this.accessTokenTtlSeconds * 1000,
+      maxAge: accessTtlSeconds * 1000,
       path: '/',
     });
   }
@@ -403,12 +407,12 @@ export class TokenService {
 
   private async issueRefreshToken(
     userId: string, issuedAuthVersion: number, req: Request, ttlMs: number,
-    tx: Prisma.TransactionClient, parent?: RefreshToken | null,
+    tx: Prisma.TransactionClient, parent?: RefreshToken | null, exactExpiry?: Date,
   ) {
     const sessionId = uuidv4();
     const secret = this.mintRefreshSecret(sessionId, 0, issuedAuthVersion);
     const expiresAt = new Date(
-      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity),
+      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity,exactExpiry?.getTime()??Infinity),
     );
     const device = parent
       ? { deviceKey: parent.deviceKey, deviceName: parent.deviceName }
@@ -434,7 +438,7 @@ export class TokenService {
 
   private async rotateRefreshToken(
     currentToken: RefreshToken, req: Request, ttlMs: number, tx: Prisma.TransactionClient,
-    parent?: RefreshToken | null,
+    parent?: RefreshToken | null,exactExpiry?:Date,
   ) {
     const nextGeneration = currentToken.refreshGeneration + 1;
     const secret = this.mintRefreshSecret(
@@ -443,7 +447,7 @@ export class TokenService {
       currentToken.issuedAuthVersion,
     );
     const expiresAt = new Date(
-      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity),
+      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity,exactExpiry?.getTime()??Infinity),
     );
     const rotation = await tx.refreshToken.updateMany({
       where: {
@@ -477,7 +481,10 @@ export class TokenService {
     return user;
   }
 
-  private async createBoundSession(userId: string, req: Request, res: Response, handoffId?: string, expectedAuthVersion?: number, expectedEmail?: string) {
+  private async createBoundSession(userId: string, req: Request, res: Response, handoffId?: string, expectedAuthVersion?: number, expectedEmail?: string,privateAuthorization?:NonNullable<ReturnType<typeof consumePrivateVerifiedPassword>>) {
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1'&&!privateAuthorization)
+      throw new UnauthorizedException('Private pilot session admission required');
+    if(privateAuthorization&&(handoffId||privateAuthorization.id!==userId))throw new UnauthorizedException('Private pilot session mismatch');
     const tokens = await withSecurityTransaction(this.prisma, async (tx) => {
       const user = await this.lockAccount(tx, userId);
       if (!handoffId && (!Number.isSafeInteger(expectedAuthVersion) || expectedAuthVersion !== user.authVersion)) {
@@ -509,15 +516,21 @@ export class TokenService {
         }, data: { usedAt: new Date() } });
         if (claim.count !== 1) throw new UnauthorizedException('Studio handoff was already used');
       }
-      const ttl = this.getRefreshTtlForUser(user);
-      const refreshToken = await this.issueRefreshToken(userId, user.authVersion, req, ttl, tx, parent);
+      const binding=privateAuthorization?await authorizePrivateSessionMint(tx,privateAuthorization.scope,userId,user.authVersion):undefined;
+      const normalTtl=this.getRefreshTtlForUser(user);
+      const remaining=binding?binding.expiresAt.getTime()-Date.now():normalTtl;
+      if(binding&&(remaining<1000||remaining>normalTtl))throw new UnauthorizedException('Private pilot session lifetime unavailable');
+      const ttl=binding?remaining:normalTtl;
+      const accessTtl=binding?Math.min(this.accessTokenTtlSeconds,Math.floor(remaining/1000)):this.accessTokenTtlSeconds;
+      const refreshToken = await this.issueRefreshToken(userId, user.authVersion, req, ttl, tx, parent,binding?.expiresAt);
       const sid = this.parseRefreshToken(refreshToken).sessionId;
+      if(binding)await tx.isolatedCommerceSessionBinding.create({data:{...binding,sessionId:sid}});
       const accessToken = await this.jwtService.signAsync({ ...buildAuthTokenPayload(user), sid }, {
-        secret: this.accessTokenSecret, expiresIn: this.accessTokenTtlSeconds,
+        secret: this.accessTokenSecret, expiresIn: accessTtl,
       });
-      return { accessToken, refreshToken, ttl, ...issueOfflineLogoutProof({ sid, sub: userId, authVersion: user.authVersion }, Math.min(Date.now() + ttl, parent?.expiresAt.getTime() ?? Infinity), this.refreshTokenHashSecret) };
+      return { accessToken, refreshToken, ttl, accessTtl, ...issueOfflineLogoutProof({ sid, sub: userId, authVersion: user.authVersion }, Math.min(Date.now() + ttl, parent?.expiresAt.getTime() ?? Infinity,binding?.expiresAt.getTime()??Infinity), this.refreshTokenHashSecret) };
     });
-    this.attachAuthCookies(res, tokens.accessToken, tokens.refreshToken, tokens.ttl);
+    this.attachAuthCookies(res, tokens.accessToken, tokens.refreshToken, tokens.ttl,tokens.accessTtl);
     return tokens;
   }
 
@@ -536,13 +549,23 @@ export class TokenService {
       ...(this.isMobileClient(req) ? { refreshToken } : {}) };
   }
 
+  async generatePrivatePilotTokens(proof:PrivateVerifiedPassword,req:Request,res:Response){
+    const verified=consumePrivateVerifiedPassword(proof);
+    if(!verified)throw new UnauthorizedException('Private pilot password proof unavailable');
+    const {accessToken,refreshToken,logoutRevocationProof,logoutRevocationExpiresAt}=await this.createBoundSession(
+      verified.id,req,res,undefined,verified.authVersion,verified.email,verified);
+    return {accessToken,logoutRevocationProof,logoutRevocationExpiresAt,...(this.isMobileClient(req)?{refreshToken}:{})};
+  }
+
   async generateWebSessionForUserId(userId: string, req: Request, res: Response, handoffId?: string) {
     const tokens = await this.createBoundSession(userId, req, res, handoffId);
     return { accessToken: tokens.accessToken, logoutRevocationProof: tokens.logoutRevocationProof, logoutRevocationExpiresAt: tokens.logoutRevocationExpiresAt };
   }
 
-  async refreshToken(rawRefreshToken: string, req: Request, res: Response) {
+  async refreshToken(rawRefreshToken: string, req: Request, res: Response,privateScope?:ReturnType<typeof readPrivateApiScope>) {
     try {
+      if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1'&&!privateScope)throw new UnauthorizedException('Private pilot refresh admission required');
+      if(privateScope&&privateScope.providerStage!=='CONTROL')throw new UnauthorizedException('Private pilot refresh scope mismatch');
       const { sessionId, secret } = this.parseRefreshToken(rawRefreshToken);
       const expired = () =>
         new UnauthorizedException('Invalid or expired refresh token');
@@ -567,6 +590,7 @@ export class TokenService {
         throw new UnauthorizedException({ message: 'Sign in again to secure this session', code: 'AUTH_REAUTH_REQUIRED' });
       const outcome = await withSecurityTransaction(this.prisma, async (tx) => {
         const user = await this.lockAccount(tx, snapshot.userId);
+        const binding=privateScope?await verifyPrivateSessionBinding(tx,privateScope,user.id,sessionId,user.authVersion):undefined;
         const storedToken = await tx.refreshToken.findUnique({
           where: { id: sessionId },
         });
@@ -618,26 +642,32 @@ export class TokenService {
         if (this.isAdminRole(user.role) && Date.now() - origin.createdAt.getTime() > ADMIN_ABSOLUTE_SESSION_TTL_MS) {
           throw new UnauthorizedException({ message: 'Admin session expired. Please log in again', code: 'AUTH_REAUTH_REQUIRED' });
         }
-        const refreshTtl = Math.min(
+        const normalRefreshTtl = Math.min(
           this.getRefreshTtlForUser(user),
           this.isAdminRole(user.role)
             ? ADMIN_ABSOLUTE_SESSION_TTL_MS -
                 (Date.now() - origin.createdAt.getTime())
             : Infinity,
         );
-        const refreshExpiry = Math.min(Date.now() + refreshTtl, parent?.expiresAt.getTime() ?? Infinity);
+        const remaining=binding?binding.expiresAt.getTime()-Date.now():normalRefreshTtl;
+        if(binding&&remaining>normalRefreshTtl)throw expired();
+        const refreshTtl=binding?remaining:normalRefreshTtl;
+        if(binding&&refreshTtl<1000)throw expired();
+        const accessTtl=binding?Math.min(this.accessTokenTtlSeconds,Math.floor(refreshTtl/1000)):this.accessTokenTtlSeconds;
+        const refreshExpiry = Math.min(Date.now() + refreshTtl, parent?.expiresAt.getTime() ?? Infinity,binding?.expiresAt.getTime()??Infinity);
         const rotatedRefreshToken = await this.rotateRefreshToken(
           storedToken,
           req,
           refreshTtl,
           tx,
           parent,
+          binding?.expiresAt,
         );
         const accessToken = await this.jwtService.signAsync(
           { ...buildAuthTokenPayload(user), sid: storedToken.id },
           {
             secret: this.accessTokenSecret,
-            expiresIn: this.accessTokenTtlSeconds,
+            expiresIn: accessTtl,
           },
         );
         return {
@@ -645,6 +675,7 @@ export class TokenService {
           accessToken,
           rotatedRefreshToken,
           refreshTtl,
+          accessTtl,
           offlineLogout: issueOfflineLogoutProof({ sid: storedToken.id, sub: user.id, authVersion: user.authVersion },
                 refreshExpiry, this.refreshTokenHashSecret),
         };
@@ -673,9 +704,9 @@ export class TokenService {
         });
         throw rejected();
       }
-      const { accessToken, rotatedRefreshToken, refreshTtl } = outcome;
+      const { accessToken, rotatedRefreshToken, refreshTtl,accessTtl } = outcome;
 
-      this.attachAuthCookies(res, accessToken, rotatedRefreshToken, refreshTtl);
+      this.attachAuthCookies(res, accessToken, rotatedRefreshToken, refreshTtl,accessTtl);
 
       return {
         accessToken,

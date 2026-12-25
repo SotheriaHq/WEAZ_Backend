@@ -5,7 +5,12 @@ import { PassportModule } from '@nestjs/passport';
 import { Role } from '@prisma/client';
 import { IsArray, IsBoolean, IsIn, IsInt, IsISO8601, Matches, IsObject, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min } from 'class-validator';
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
-import { JwtStrategy } from 'src/auth/strategy/jwt.strategy';
+import { JwtModule } from '@nestjs/jwt';
+import { TokenService } from 'src/auth/helper/general.helper';
+import { LoginLockoutService } from 'src/auth/helper/login-lockout.service';
+import { PrivatePasswordVerifier } from 'src/auth/access/private-commerce-password-proof';
+import { PrivateCommerceLoginService,PrivateCommerceLoginRoutes } from './isolated-commerce-private-login';
+import { PrivateCommerceJwtStrategy } from './isolated-commerce-private-jwt.strategy';
 import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
 import { AuthIntentGuard } from 'src/auth/guard/auth-intent.guard';
 import { RolesGuard } from 'src/auth/guard/role.guard';
@@ -149,9 +154,9 @@ export class PrivateIsolatedStepUpRoutes {
 }
 
 @Module({
- imports:[PrivateIsolatedScopeModule,PassportModule.register({defaultStrategy:'jwt'})],
- controllers:[PrivateIsolatedIssuerRoutes,PrivateIsolatedStepUpRoutes],
- providers:[ConfigService,JwtStrategy,JwtAuthGuard,AuthIntentGuard,RolesGuard,AdminPermissionGuard,
+ imports:[PrivateIsolatedScopeModule,PassportModule.register({defaultStrategy:'jwt'}),JwtModule.register({})],
+ controllers:[PrivateIsolatedIssuerRoutes,PrivateIsolatedStepUpRoutes,PrivateCommerceLoginRoutes],
+ providers:[ConfigService,PrivateCommerceJwtStrategy,TokenService,LoginLockoutService,PrivatePasswordVerifier,PrivateCommerceLoginService,JwtAuthGuard,AuthIntentGuard,RolesGuard,AdminPermissionGuard,
   PasswordService,AdaptiveAccessService,AdaptiveAccessInterceptor,SessionRiskService,
   {provide:EmailService,inject:[ConfigService,PrismaService],useFactory:(config:ConfigService,prisma:PrismaService)=>{
     readPrivateApiScope();
