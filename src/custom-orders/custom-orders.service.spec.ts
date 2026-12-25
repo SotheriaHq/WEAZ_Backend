@@ -479,6 +479,7 @@ describe('CustomOrdersService', () => {
         payoutId: null,
         paidOutAt: null,
         reversedAt: null,
+        reversalReason: null,
       },
       data: {
         status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
