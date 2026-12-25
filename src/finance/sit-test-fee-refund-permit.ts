@@ -1,3 +1,7 @@
+import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
+import type { PrismaService } from 'src/prisma/prisma.service';
+import { bindObservedIsolatedStage } from 'src/finance/isolated-commerce-stage-observations';
+import { lockIsolatedCommerceStage } from 'src/finance/isolated-commerce-stage-authority';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { Prisma, AdminAuditAction } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
@@ -6,7 +10,6 @@ import { paystackExecutionEnabled, paystackMerchant, sandboxActorAllowed } from 
 import { presentPaymentBreakdown, PaymentBreakdownAttempt } from 'src/payment/payment-breakdown';
 import { isPaymentReviewActive } from 'src/payment/payment-review-state';
 import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
-import { requiresStrictTestRefundPermitMfa } from 'src/auth/access/mfa-environment-policy';
 import type { QueueRefundContext } from 'src/custom-orders/queue/queue-refund-query';
 
 type Tx=Prisma.TransactionClient;
@@ -100,7 +103,7 @@ export async function previewTestRefundPermit(tx:Tx,orderId:string,disputeId:str
 export function assertPermitApprovalContext(actorId:string) {
   const context=getLiveSecurityContext();
   if(!context||context.operation.actor.id!==actorId||context.operation.actor.role!=='SuperAdmin'||
-     !requiresStrictTestRefundPermitMfa(context.operation.method,context.operation.route)||
+     context.operation.method!=='POST'||context.operation.route!=='/admin/custom-order-queue/orders/:id/test-fee-refund-permit'||
      context.operation.policy.sensitivity!=='CRITICAL_CHANGE'||!context.operation.proof)throw unavailable();
 }
 
@@ -227,4 +230,44 @@ export async function authorizeConsumedPermitPost(tx:Tx,row:QueueRefundContext,a
   const authorized=await tx.paymentEvent.createMany({data:[{paymentAttemptId:row.paymentAttemptId,type:'SIT_EXACT_TEST_REFUND_POST_AUTHORIZED',source:'custom-order-queue-refund-worker',
     providerEventKey:'sit-exact-refund-permit:'+permit.id+':post',processedAt:new Date(),payload:{permitId:permit.id,refundId:row.id,reference:permit.reference,netMinor:permit.netMinor.toString()}}],skipDuplicates:true});
   if(authorized.count!==1)throw reject();
+}
+
+export async function admitExactTestRefundResolution(tx:Tx, disputeId:string, permitId:string, actorId:string) {
+  const context=getLiveSecurityContext();
+  if(!context || context.transaction!==tx || context.operation.method!=='POST' ||
+    context.operation.route!=='/admin/dispute-queue/:id/test-fee-refund-resolution' ||
+    context.operation.actor.id!==actorId || !context.operation.proof ||
+    context.operation.path!==('/admin/dispute-queue/'+disputeId+'/test-fee-refund-resolution') ||
+    object(context.operation.body).permitId!==permitId || Object.keys(object(context.operation.body)).length!==1 ||
+    context.operation.policy.sensitivity!=='CRITICAL_CHANGE'||context.operation.policy.scope!=='ADMIN' ||
+    !['disputes.resolve','disputes.refund'].every(code=>context.operation.requiredAdminPermissions.includes(code))) throw unavailable();
+  const initial=await tx.paystackTestRefundPermit.findUnique({where:{id:permitId}});
+  if(!initial || initial.disputeId!==disputeId || initial.claimedAdminId!==actorId) throw reject();
+  await tx.$queryRaw`SELECT id FROM "PaymentAttempt" WHERE id=${initial.paymentAttemptId}::uuid FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "CustomOrder" WHERE id=${initial.customOrderId}::uuid FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "CustomOrderDispute" WHERE id=${disputeId}::uuid FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "PaystackTestRefundPermit" WHERE id=${permitId}::uuid FOR UPDATE`;
+  const permit=await tx.paystackTestRefundPermit.findUniqueOrThrow({where:{id:permitId}});
+  const [clock]=await tx.$queryRaw<Array<{now:Date}>>`SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now`;
+  if(permit.revokedAt || permit.consumedAt || permit.expiresAt<=clock.now || permit.issuedAt>clock.now) throw reject();
+  const e=await eligible(tx,permit.customOrderId,disputeId,permit.approvedById,permit.reference);
+  if(e.attempt.id!==permit.paymentAttemptId || e.order.buyerId!==permit.buyerId ||
+     e.dispute.claimedByAdminId!==actorId || e.dispute.claimedAt?.getTime()!==permit.claimedAt.getTime() ||
+     e.claimant.authVersion!==permit.claimedAdminAuthVersion || e.approver.authVersion!==permit.approvedByAuthVersion ||
+     e.merchantId!==permit.merchantId || e.transactionId!==permit.transactionId || e.netMinor!==permit.netMinor ||
+     e.grossMinor!==permit.grossMinor || e.feeMinor!==permit.feeMinor) throw reject();
+  return {orderId:permit.customOrderId,paymentAttemptId:permit.paymentAttemptId,netMinor:permit.netMinor};
+}
+
+export async function issueIsolatedTestRefundPermit(prisma:PrismaService,pilotId:string,orderId:string,actorId:string,request:TestRefundPermitRequest){
+  if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1')throw unavailable();
+  assertPermitApprovalContext(actorId);
+  return withSecurityTransaction(prisma,async tx=>{
+    const {run}=await lockIsolatedCommerceStage(tx,pilotId,'CLAIMED');
+    if(run.orderId!==orderId||run.disputeId!==request.disputeId||run.reference!==request.reference||
+       run.approverId!==actorId||run.netMinor?.toString()!==request.netMinor||run.grossMinor?.toString()!==request.grossMinor)throw reject();
+    const result=await issueTestRefundPermit(tx,orderId,actorId,request);
+    await bindObservedIsolatedStage(tx,pilotId,'PERMIT',result.id);
+    return result;
+  });
 }
