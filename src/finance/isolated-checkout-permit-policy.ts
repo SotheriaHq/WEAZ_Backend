@@ -5,7 +5,7 @@
  * A client/body/header must NEVER supply these observation records. Returning
  * true is not authentication, actual proof validation, or an executable route.
  */
-export type PilotStage = 'EMPTY' | 'PREVIEWED' | 'ORDER_CREATED' | 'PREPARED' | 'QUOTED' |
+export type PilotStage = 'EMPTY' | 'PREVIEWED' | 'BAGGED' | 'QUOTED' |
   'INITIALIZED' | 'CAPTURED' | 'DISPUTE_OPEN' | 'CLAIMED' | 'PERMIT_ISSUED' | 'HANDOFF' | 'CLOSED';
 
 export type PilotAuthority = Readonly<{
@@ -31,7 +31,8 @@ export type Pilot = Readonly<{
   configurationId: string;
   intentId: string | null;
   orderId: string | null;
-  checkoutSessionId: string | null;
+  customCheckoutSessionId: string | null;
+  unifiedCheckoutSessionId: string | null;
   quoteDigest: string | null;
   idempotencyKey: string | null;
   reference: string | null;
@@ -41,6 +42,7 @@ export type Pilot = Readonly<{
   grossMinor: bigint | null;
   feeMinor: bigint | null;
   approvedCheckoutCallback: string;
+  approvedIssueType: string;
 }>;
 
 export type PilotActor = Readonly<{
@@ -67,7 +69,9 @@ type ResourceObservation = Readonly<{
   configurationId?: string;
   intentId?: string;
   orderId?: string;
-  checkoutSessionId?: string;
+  customCheckoutSessionId?: string;
+  unifiedCheckoutSessionId?: string;
+  checkoutBuyerId?: string;
   quoteDigest?: string;
   idempotencyKey?: string;
   reference?: string;
@@ -80,7 +84,8 @@ type ResourceObservation = Readonly<{
   noOtherCapture?: boolean;
   singleAppliedCapture?: boolean;
   buyerFeeAcceptance?: boolean;
-  activeDisputeClaimantId?: string;
+  activeOrder?: boolean;
+  activeDisputeClaimantId?: string | null;
   noOpenProposalOrHistory?: boolean;
   exactPermitUnconsumed?: boolean;
 }>;
@@ -107,6 +112,7 @@ type RequestObservation = Readonly<{
     explicitPermitApproval?: boolean;
     netMinor?: bigint;
     grossMinor?: bigint;
+    issueType?: string;
     resolution?: string;
     partialAmountOrExtension?: boolean;
   }>;
@@ -125,13 +131,12 @@ type RequestObservation = Readonly<{
   }>;
 }>;
 
-type Action = 'PRICE' | 'CREATE' | 'PREPARE' | 'QUOTE' | 'INITIALIZE' | 'VERIFY' |
+type Action = 'PRICE' | 'CREATE' | 'QUOTE' | 'INITIALIZE' | 'VERIFY' |
   'OPEN_DISPUTE' | 'CLAIM' | 'PREVIEW_PERMIT' | 'ISSUE_PERMIT' | 'RESOLVE';
 const ROUTES: Readonly<Record<string, Readonly<{ action: Action; stage: PilotStage; actor: 'buyer' | 'claimant' | 'approver' }>>> = Object.freeze({
   'POST /custom-orders/price-preview': {action:'PRICE',stage:'EMPTY',actor:'buyer'},
   'POST /custom-orders': {action:'CREATE',stage:'PREVIEWED',actor:'buyer'},
-  'POST /custom-orders/:id/checkout/prepare': {action:'PREPARE',stage:'ORDER_CREATED',actor:'buyer'},
-  'POST /payment/quote-unified': {action:'QUOTE',stage:'PREPARED',actor:'buyer'},
+  'POST /payment/quote-unified': {action:'QUOTE',stage:'BAGGED',actor:'buyer'},
   'POST /payment/initialize-unified': {action:'INITIALIZE',stage:'QUOTED',actor:'buyer'},
   'POST /payment/verify': {action:'VERIFY',stage:'INITIALIZED',actor:'buyer'},
   'POST /custom-orders/:id/report-issue': {action:'OPEN_DISPUTE',stage:'CAPTURED',actor:'buyer'},
@@ -165,15 +170,19 @@ function ownedOrder(pilot: Pilot, r: ResourceObservation): boolean {
   return nonempty(pilot.orderId) && r.orderId === pilot.orderId && r.orderBuyerId === pilot.buyer.id;
 }
 function exactCheckout(pilot: Pilot, r: ResourceObservation): boolean {
-  return ownedOrder(pilot,r) && nonempty(pilot.checkoutSessionId) &&
-    r.checkoutSessionId === pilot.checkoutSessionId && r.oneCustomBagLine === true;
+  return nonempty(pilot.intentId) && r.intentId === pilot.intentId &&
+    r.configurationId === pilot.configurationId && nonempty(pilot.customCheckoutSessionId) &&
+    r.customCheckoutSessionId === pilot.customCheckoutSessionId && r.checkoutBuyerId === pilot.buyer.id &&
+    pilot.orderId === null && r.oneCustomBagLine === true;
 }
 function captureBound(pilot: Pilot, r: ResourceObservation): boolean {
-  return ownedOrder(pilot,r) && nonempty(pilot.reference) && r.reference === pilot.reference &&
+  return nonempty(pilot.reference) && r.reference === pilot.reference &&
+    nonempty(pilot.unifiedCheckoutSessionId) && r.unifiedCheckoutSessionId === pilot.unifiedCheckoutSessionId &&
+    r.checkoutBuyerId === pilot.buyer.id && nonempty(pilot.intentId) && r.intentId === pilot.intentId &&
     r.merchantId === pilot.merchantId && r.captureMode === 'test';
 }
 function eligibleAppliedCapture(pilot: Pilot, r: ResourceObservation): boolean {
-  return captureBound(pilot,r) && r.singleAppliedCapture === true &&
+  return ownedOrder(pilot,r) && captureBound(pilot,r) && r.singleAppliedCapture === true &&
     r.buyerFeeAcceptance === true && r.noOpenProposalOrHistory === true &&
     pilot.netMinor !== null && pilot.netMinor > 0n &&
     pilot.feeMinor !== null && pilot.feeMinor > 0n && pilot.grossMinor === pilot.netMinor + pilot.feeMinor;
@@ -188,8 +197,9 @@ function exactClaim(pilot: Pilot, r: ResourceObservation): boolean {
 export function proposedIsolatedCommerceAdmission(pilot: Pilot, request: RequestObservation, dbNow: number): boolean {
   const rule = ROUTES[request.method + ' ' + request.route];
   if (!rule || pilot.environment !== 'sit' || pilot.merchantMode !== 'test' || !nonempty(pilot.merchantId) ||
-      pilot.revoked || !Number.isFinite(dbNow) || pilot.expiresAt <= dbNow || pilot.stage !== rule.stage ||
+      pilot.revoked || !Number.isFinite(dbNow) || !Number.isFinite(pilot.expiresAt) || pilot.expiresAt <= dbNow || pilot.stage !== rule.stage ||
       new Set([pilot.buyer.id,pilot.sellerOwnerId,pilot.claimant.id,pilot.approver.id]).size !== 4 ||
+      ![pilot.buyer.id,pilot.sellerOwnerId,pilot.claimant.id,pilot.approver.id].every(nonempty) || pilot.buyer.role !== 'User' ||
       !pilot.claimant.current || !pilot.approver.current || !pilot.claimant.verifiedMailbox ||
       !pilot.approver.verifiedMailbox || !pilot.claimant.verifiedFactor || !pilot.approver.verifiedFactor ||
       pilot.approver.role !== 'SuperAdmin' || !['Admin','SuperAdmin'].includes(pilot.claimant.role) ||
@@ -198,12 +208,11 @@ export function proposedIsolatedCommerceAdmission(pilot: Pilot, request: Request
   switch(rule.action) {
     case 'PRICE': return r.configurationId === pilot.configurationId && pilot.intentId === null && r.noOtherCapture === true;
     case 'CREATE': return r.configurationId === pilot.configurationId && nonempty(pilot.intentId) &&
-      r.intentId === pilot.intentId && pilot.orderId === null && r.noOtherCapture === true;
-    case 'PREPARE': return ownedOrder(pilot,r) && pilot.checkoutSessionId === null && r.noOtherCapture === true;
+      r.intentId === pilot.intentId && pilot.customCheckoutSessionId === null && pilot.orderId === null && r.noOtherCapture === true;
     case 'QUOTE': return exactCheckout(pilot,r) && r.noOtherCapture === true;
     case 'INITIALIZE': {
       const a = request.checkoutApproval;
-      return exactCheckout(pilot,r) && r.noOtherCapture === true && pilot.reference === null &&
+      return exactCheckout(pilot,r) && r.noOtherCapture === true && pilot.reference === null && pilot.unifiedCheckoutSessionId === null &&
         nonempty(pilot.quoteDigest) && r.quoteDigest === pilot.quoteDigest &&
         nonempty(pilot.idempotencyKey) && r.idempotencyKey === pilot.idempotencyKey &&
         pilot.netMinor !== null && pilot.netMinor > 0n && b.expectedTotalMinor === pilot.netMinor &&
@@ -216,10 +225,11 @@ export function proposedIsolatedCommerceAdmission(pilot: Pilot, request: Request
         a.netMinor === pilot.netMinor && a.expectedCurrency === 'NGN' &&
         a.callbackUrl === pilot.approvedCheckoutCallback && a.expiresAt > dbNow && a.consumedInThisTransaction;
     }
-    case 'VERIFY': return captureBound(pilot,r) && b.gateway === 'PAYSTACK';
-    case 'OPEN_DISPUTE': return eligibleAppliedCapture(pilot,r) && pilot.disputeId === null;
+    case 'VERIFY': return captureBound(pilot,r) && pilot.orderId === null && b.gateway === 'PAYSTACK';
+    case 'OPEN_DISPUTE': return eligibleAppliedCapture(pilot,r) && r.activeOrder === true && pilot.disputeId === null &&
+      nonempty(pilot.approvedIssueType) && b.issueType === pilot.approvedIssueType;
     case 'CLAIM': return eligibleAppliedCapture(pilot,r) && nonempty(pilot.disputeId) &&
-      r.disputeId === pilot.disputeId && !r.activeDisputeClaimantId && permitted(request,'disputes.claim');
+      r.disputeId === pilot.disputeId && r.activeDisputeClaimantId === null && permitted(request,'disputes.claim');
     case 'PREVIEW_PERMIT': return exactClaim(pilot,r) && permitted(request,'disputes.refund') && pilot.permitId === null;
     case 'ISSUE_PERMIT': return exactClaim(pilot,r) && permitted(request,'disputes.refund') &&
       pilot.permitId === null && b.explicitPermitApproval === true &&
