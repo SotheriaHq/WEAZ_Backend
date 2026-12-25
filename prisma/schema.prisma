@@ -7627,6 +7627,8 @@ model IsolatedCommercePilot {
   quoteExpiresAt       DateTime? @db.Timestamp(3)
   idempotencyKey       String? @unique
   netMinor             BigInt?
+  grossMinor           BigInt?
+  feeMinor             BigInt?
   callbackUrl          String
   unifiedSessionId     String? @unique @db.Uuid
   reference            String? @unique

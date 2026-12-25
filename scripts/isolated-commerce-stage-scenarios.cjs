@@ -1,11 +1,16 @@
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
+const {bindObservedIsolatedStage}=require('../src/finance/isolated-commerce-stage-observations');
+const {admitIsolatedCheckoutInitialization,issueIsolatedCheckoutApproval}=require('../src/finance/isolated-commerce-stage-authority');
 module.exports=async({prisma,record})=>{
  const id=randomUUID(), buyerId=randomUUID(), sellerOwnerId=randomUUID(), claimantId=randomUUID(), approverId=randomUUID();
  const root={id,environment:'sit',merchantId:'fixture-test-only',buyerId,buyerAuthVersion:1,sellerOwnerId,claimantId,claimantAuthVersion:1,approverId,approverAuthVersion:1,configurationId:randomUUID(),configurationVersionId:randomUUID(),expiresAt:new Date(Date.now()+600000),stage:'EMPTY',callbackUrl:'https://example.invalid/payment'};
  await assert.rejects(()=>prisma.isolatedCommercePilot.create({data:{...root,claimantId:buyerId}}));
  await assert.rejects(()=>prisma.isolatedCommercePilot.create({data:{...root,stage:'QUOTED'}}));
  await prisma.isolatedCommercePilot.create({data:root});
+ await assert.rejects(()=>prisma.$transaction(tx=>bindObservedIsolatedStage(tx,id,'PRICE',randomUUID())),/Live isolated transaction required/);
+ await assert.rejects(()=>prisma.$transaction(tx=>issueIsolatedCheckoutApproval(tx,id)),/Exact independently approved checkout action required/);
+ await assert.rejects(()=>prisma.$transaction(tx=>admitIsolatedCheckoutInitialization(tx,id,{})),/Live isolated checkout transaction required/);
  const move=(stage,data={})=>prisma.isolatedCommercePilot.update({where:{id},data:{...data,stage,version:{increment:1}}});
  await assert.rejects(()=>move('QUOTED'));
  const intent=randomUUID(),session=randomUUID();
