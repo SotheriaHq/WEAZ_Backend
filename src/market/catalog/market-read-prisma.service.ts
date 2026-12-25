@@ -6,6 +6,8 @@ import { createResilientPgPool } from '../../prisma/database-connection';
 import { createMarketPlanNames } from './market-read-plans';
 
 export const MARKET_READ_CONNECTIONS = 4;
+// Same acquisition ceiling already used by MarketCatalogReadService transactions.
+export const MARKET_READ_POOL_ACQUIRE_MS = 250;
 
 export const MARKET_READ_SESSION_OPTIONS =
   '-c default_transaction_read_only=on -c statement_timeout=250 -c lock_timeout=250 -c idle_in_transaction_session_timeout=5000';
@@ -26,6 +28,7 @@ export function createMarketReadPool(
 ): Pool {
   return createResilientPgPool(marketReadDatabaseUrl(databaseUrl), onError, {
     max: MARKET_READ_CONNECTIONS,
+    connectionTimeoutMillis: MARKET_READ_POOL_ACQUIRE_MS,
     idleTimeoutMillis: 60_000,
     maxLifetimeSeconds: 1_800,
   });
