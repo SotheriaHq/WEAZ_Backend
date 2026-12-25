@@ -27,13 +27,13 @@ module.exports=async({prisma,makeUser,access,config,tokenService,request,respons
   await prisma.user.update({where:{id:buyer.actor.id},data:{type:'REGULAR'}});
   const source=await prisma.collection.create({data:{id:randomUUID(),ownerId:seller.actor.id,title:'Synthetic issuer fixture'}});
   const basis=await prisma.customFabricRuleBasis.create({data:{label:'Synthetic issuer fixture',brandId:seller.brandId}});
-  const config=await prisma.customOrderConfiguration.create({data:{brandId:seller.brandId,sourceType:'DESIGN',sourceId:source.id,title:'Synthetic issuer fixture',fabricRuleBasisId:basis.id,
+  const commerceConfiguration=await prisma.customOrderConfiguration.create({data:{brandId:seller.brandId,sourceType:'DESIGN',sourceId:source.id,title:'Synthetic issuer fixture',fabricRuleBasisId:basis.id,
     baseProductionCharge:100,fabricCostPerYard:0,productionLeadDays:2,deliveryMinDays:1,deliveryMaxDays:2,deliveryScope:'LOCAL',revisionPolicy:'Fixture',returnPolicy:'Fixture',defectPolicy:'Fixture',fabricSourcingMode:'BRAND_SOURCED'}});
-  const version=await prisma.customOrderConfigurationVersion.create({data:{configurationId:config.id,version:1,snapshotJson:{},createdById:seller.actor.id}});
+  const version=await prisma.customOrderConfigurationVersion.create({data:{configurationId:commerceConfiguration.id,version:1,snapshotJson:{},createdById:seller.actor.id}});
   const row=await prisma.isolatedCommercePilot.create({data:{id:randomUUID(),environment:'sit',merchantId:'fixture-private-issuer',buyerId:buyer.actor.id,buyerAuthVersion:buyer.actor.authVersion,
     sellerOwnerId:seller.actor.id,sellerOwnerAuthVersion:seller.actor.authVersion,extensionTargetType:'PRODUCTION',extensionDays:2,
     claimantId:claimant.actor.id,claimantAuthVersion:claimant.actor.authVersion,approverId:owner.actor.id,approverAuthVersion:owner.actor.authVersion,
-    configurationId:config.id,configurationVersionId:version.id,stage:'EMPTY',expiresAt:new Date(Date.now()+600000),callbackUrl:'https://example.invalid/payment'}});
+    configurationId:commerceConfiguration.id,configurationVersionId:version.id,stage:'EMPTY',expiresAt:new Date(Date.now()+600000),callbackUrl:'https://example.invalid/payment'}});
   const manifest={pilotId:row.id,buyerId:row.buyerId,approverId:row.approverId,merchantId:row.merchantId,run:'a'.repeat(24),providerStage:'CONTROL'};
   const enrolled=async(person)=>{
    const request=await strong.requestEnrollmentEmail(person.actor,password);
@@ -105,7 +105,7 @@ module.exports=async({prisma,makeUser,access,config,tokenService,request,respons
   assert.equal((await prisma.isolatedCommercePilot.findUniqueOrThrow({where:{id:row.id}})).stage,'EMPTY');
   const move=(stage,data={})=>prisma.isolatedCommercePilot.update({where:{id:row.id},data:{stage,version:{increment:1},...data}});
   const quote='fixture-issuer-'+row.id;
-  const intent=await prisma.customOrderCheckoutIntent.create({data:{buyerId:buyer.actor.id,configurationId:config.id,configurationVersionId:version.id,
+  const intent=await prisma.customOrderCheckoutIntent.create({data:{buyerId:buyer.actor.id,configurationId:commerceConfiguration.id,configurationVersionId:version.id,
     previewHash:randomUUID(),requestSnapshotJson:{},buyerPriceSummaryJson:{grandTotal:100,currency:'NGN'},expiresAt:new Date(Date.now()+300000)}});
   await move('PREVIEWED',{intentId:intent.id});await move('BAGGED',{customSessionId:randomUUID()});
   const quoted=await move('QUOTED',{quoteDigest:quote,quoteExpiresAt:new Date(Date.now()+180000),idempotencyKey:quote,netMinor:10000n});
