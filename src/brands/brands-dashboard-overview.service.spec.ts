@@ -12,6 +12,8 @@ describe('brand Overview read-only metrics', () => {
       },
       customOrder: { count: jest.fn().mockResolvedValue(2) },
       brand: { findFirst: jest.fn().mockResolvedValue(brand) },
+      featureFlag: { findUnique: jest.fn().mockResolvedValue({ isEnabled: true }) },
+      review: { aggregate: jest.fn().mockResolvedValue({ _count: { rating: 2 }, _avg: { rating: 4.5 } }) },
       patchConnection: { count: jest.fn().mockResolvedValue(0) },
       product: { count: jest.fn().mockResolvedValue(2) },
       notification: { findMany: jest.fn().mockResolvedValue([]) },
@@ -27,6 +29,9 @@ describe('brand Overview read-only metrics', () => {
     const result = await service.getDashboardOverview(brand.id);
     expect(result.kpis).toMatchObject({ totalRevenue: 300, totalOrders: 6, paidOrders: 3, paidAmountCount: 3, avgOrderValue: 100, patches: 0, activeProducts: 2 });
     expect(result.range).toBe('all');
+    expect(result.kpis).toMatchObject({ reviewCount: 2, reviewScore: 4.5 });
+    expect(prisma.featureFlag.findUnique).toHaveBeenCalledWith({ where: { key: 'reviews.capture.enabled' }, select: { isEnabled: true } });
+    expect(prisma.review.aggregate).toHaveBeenCalledWith({ where: { brandId: brand.id, status: { not: 'DELETED' } }, _avg: { rating: true }, _count: { rating: true } });
     expect(prisma.order.aggregate).toHaveBeenCalledWith({
       where: { brandId: 'brand-id', paymentStatus: 'PAID' },
       _sum: { totalAmount: true }, _count: { _all: true, totalAmount: true },
@@ -53,6 +58,22 @@ describe('brand Overview read-only metrics', () => {
     expect(prisma.$queryRaw.mock.calls[0][2].values).toEqual([result.rangeStart, result.rangeEnd]);
     expect(prisma.patchConnection.count.mock.calls[0][0].where).not.toHaveProperty('createdAt');
     expect(prisma.product.count.mock.calls[0][0].where).not.toHaveProperty('createdAt');
+    expect(prisma.review.aggregate).toHaveBeenCalledTimes(1);
+    expect(prisma.review.aggregate.mock.calls[0][0].where).toEqual({ brandId: brand.id, status: { not: 'DELETED' } });
+    expect(result.kpis).toMatchObject({ reviewCount: 2, reviewScore: 4.5 });
+  });
+
+  it('distinguishes disabled and unavailable review evidence from a true empty brand', async () => {
+    const disabled = fixture();
+    disabled.prisma.featureFlag.findUnique.mockResolvedValue({ isEnabled: false });
+    expect((await disabled.service.getDashboardOverview(brand.id)).kpis).toMatchObject({ reviewCount: null, reviewScore: null });
+    expect(disabled.prisma.review.aggregate).not.toHaveBeenCalled();
+    const unavailable = fixture();
+    unavailable.prisma.review.aggregate.mockRejectedValue(new Error('Synthetic review read failure'));
+    expect((await unavailable.service.getDashboardOverview(brand.id)).kpis).toMatchObject({ totalOrders: 6, reviewCount: null, reviewScore: null });
+    const empty = fixture();
+    empty.prisma.review.aggregate.mockResolvedValue({ _count: { rating: 0 }, _avg: { rating: null } });
+    expect((await empty.service.getDashboardOverview(brand.id)).kpis).toMatchObject({ reviewCount: 0, reviewScore: null });
   });
 
   it('rejects unsupported ranges instead of silently reporting another range', async () => {
