@@ -2455,7 +2455,12 @@ export class AuthService {
     }
 
     await this.notifications.create(user.id, NotificationType.SIGNUP, {
-      payload: { action: 'EMAIL_VERIFIED', targetUrl: '/' },
+      payload: {
+        action: 'EMAIL_VERIFIED',
+        targetUrl: user.role === Role.Admin || user.role === Role.SuperAdmin
+          ? '/admin'
+          : '/settings?tab=account-security',
+      },
     }).catch(() => undefined);
     return { message: 'Email verified successfully', ...browserContinuation };
   }
