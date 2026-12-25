@@ -103,7 +103,7 @@ import type {
 import { AddToWishlistDto } from './dto/wishlist.dto';
 import { CheckoutDto } from './dto/checkout.dto';
 import { validateProductCommercialInput } from './product-commercial-input';
-import { requireCartQuantity } from '../bagging/cart-quantity';
+import { MAX_CART_QUANTITY, requireCartQuantity } from '../bagging/cart-quantity';
 import {
   BulkArchiveProductsDto,
   BulkDeleteProductsDto,
@@ -177,7 +177,7 @@ import {
 } from 'src/common/utils/paystack-secret';
 import { BrandAccessService } from 'src/brands/brand-access.service';
 import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
-import { ownerInGoodStandingWhere } from 'src/brands/permissions/owner-standing';
+import { ownerInGoodStanding, ownerInGoodStandingWhere, OWNER_STANDING_SELECT } from 'src/brands/permissions/owner-standing';
 import {
   BRAND_PERMISSIONS,
   BrandPermissionCode,
@@ -6299,6 +6299,7 @@ export class StoreService {
                 currency: true,
                 isStoreOpen: true,
                 ownerId: true,
+                owner: { select: { ...OWNER_STANDING_SELECT, deactivatedAt: true } },
               },
             },
             collections: {
@@ -6330,47 +6331,25 @@ export class StoreService {
         return false;
       }
 
-      const isProductAvailable =
+      // Preserve the owned cart selection when stock dries up. Keep existing
+      // storefront publication/access checks and reject withdrawn/revoked owners,
+      // but do not turn catalog merchandising (e.g. missing image) into deletion
+      // of an existing cart line. Inventory is projected separately.
+      const isProductVisible =
         !product.deletedAt &&
+        !product.archivedAt &&
         product.isActive &&
-        (product.publicationStatus ?? CollectionStatus.PUBLISHED) ===
-          CollectionStatus.PUBLISHED &&
+        product.publicationStatus === CollectionStatus.PUBLISHED &&
+        (!product.publishAt || product.publishAt <= new Date()) &&
         Boolean(product.brand?.isStoreOpen) &&
         product.brand?.ownerId !== userId &&
-        this.hasPublicStoreAccess(product) &&
-        this.isProductPubliclyInventoryEligible(product);
+        !product.brand?.owner?.deactivatedAt &&
+        ownerInGoodStanding(product.brand?.owner) &&
+        this.hasPublicStoreAccess(product);
 
-      if (!isProductAvailable) {
+      if (!isProductVisible) {
         unavailableItemIds.push(item.id);
         return false;
-      }
-
-      if (product.trackInventory && !product.allowBackorders) {
-        const variants = Array.isArray((product as any).variants)
-          ? ((product as any).variants as any[])
-          : [];
-        if (variants.length > 0) {
-          const match = variants.find(
-            (v) =>
-              (v.size || null) === (item.selectedSize || null) &&
-              (v.color || null) === (item.selectedColor || null),
-          );
-          const available = Number(match?.stock || 0);
-          if (!match || available <= 0) {
-            unavailableItemIds.push(item.id);
-            return false;
-          }
-        } else if (item.selectedSize && product.sizeStock) {
-          const sizeStock = product.sizeStock as Record<string, number>;
-          const available = sizeStock[item.selectedSize] || 0;
-          if (available <= 0) {
-            unavailableItemIds.push(item.id);
-            return false;
-          }
-        } else if (product.totalStock <= 0) {
-          unavailableItemIds.push(item.id);
-          return false;
-        }
       }
 
       return true;
@@ -6378,7 +6357,7 @@ export class StoreService {
 
     if (unavailableItemIds.length > 0) {
       await withSecurityWrite(this.prisma, async (tx) => tx.cartItem.deleteMany({
-        where: { id: { in: unavailableItemIds } },
+        where: { userId, id: { in: unavailableItemIds } },
       }));
     }
 
@@ -6398,6 +6377,23 @@ export class StoreService {
             )
           : null;
 
+      const staleSelection = (variants.length > 0 && !selectedVariant) ||
+        (product.sizes.length > 0 && (!item.selectedSize || !product.sizes.includes(item.selectedSize))) ||
+        (product.colors.length > 0 && (!item.selectedColor || !product.colors.includes(item.selectedColor)));
+      const stockLimit =
+        staleSelection
+          ? 0
+          : product.trackInventory && !product.allowBackorders
+            ? Number(selectedVariant
+                ? selectedVariant.stock
+                : item.selectedSize && product.sizeStock
+                  ? (product.sizeStock as Record<string, number>)[item.selectedSize] ?? 0
+                  : product.totalStock)
+            : MAX_CART_QUANTITY;
+      const maxQuantity = Number.isSafeInteger(stockLimit)
+        ? Math.max(0, Math.min(MAX_CART_QUANTITY, stockLimit))
+        : 0;
+
       const basePrice = selectedVariant?.price
         ? Number(selectedVariant.price)
         : Number(product.price);
@@ -6412,6 +6408,7 @@ export class StoreService {
         id: item.id,
         productId: item.productId,
         quantity: item.quantity,
+        maxQuantity,
         selectedSize: item.selectedSize,
         selectedColor: item.selectedColor,
         sizingMode: item.sizingMode,
@@ -6448,7 +6445,8 @@ export class StoreService {
             colorHex: v.colorHex,
           })),
         },
-        brand: item.product.brand,
+        brand: { id: product.brand.id, name: product.brand.name, currency: product.brand.currency,
+          isStoreOpen: product.brand.isStoreOpen, ownerId: product.brand.ownerId },
         itemTotal: effectivePrice * item.quantity,
       };
     });
@@ -6480,20 +6478,21 @@ export class StoreService {
         throw new NotFoundException('Cart item not found');
       }
 
+      const variants = Array.isArray((item.product as any).variants)
+        ? ((item.product as any).variants as any[])
+        : [];
+      const match = variants.find(
+        (v) =>
+          (v.size || null) === (item.selectedSize || null) &&
+          (v.color || null) === (item.selectedColor || null),
+      );
+      if ((variants.length > 0 && !match) ||
+          (item.product.sizes?.length > 0 && (!item.selectedSize || !item.product.sizes.includes(item.selectedSize))) ||
+          (item.product.colors?.length > 0 && (!item.selectedColor || !item.product.colors.includes(item.selectedColor)))) {
+        throw new BadRequestException('Selected variant is not available');
+      }
       if (item.product.trackInventory && !item.product.allowBackorders) {
-        const variants = Array.isArray((item.product as any).variants)
-          ? ((item.product as any).variants as any[])
-          : [];
-
         if (variants.length > 0) {
-          const match = variants.find(
-            (v) =>
-              (v.size || null) === (item.selectedSize || null) &&
-              (v.color || null) === (item.selectedColor || null),
-          );
-          if (!match) {
-            throw new BadRequestException('Selected variant is not available');
-          }
           const available = Number(match.stock || 0);
           if (available < dto.quantity) {
             throw new BadRequestException(`Only ${available} items available`);
