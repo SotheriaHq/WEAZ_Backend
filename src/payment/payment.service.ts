@@ -1,3 +1,5 @@
+import { getLiveSecurityContext, createSecurityLease, securityRequestContext } from 'src/auth/access/security-request-context';
+import { admitIsolatedCheckoutInitialization } from 'src/finance/isolated-commerce-stage-authority';
 import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
 import { adoptRecordedLateCaptureLiability, validateRecordedLateCaptureLiability } from './late-capture-liability-adoption';
 import { classifyStandardRecovery, preserveAcceptedStandardRecovery, type StandardRecoveryTermsV2 } from './standard-capture-recovery-v2';
@@ -12,7 +14,7 @@ import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-ca
 import { captureStandardCheckoutSelectionV1, firstReleasedCaptureMismatch, RELEASED_CAPTURE_FULFILLMENT_REASONS } from './released-capture-fulfillment-evidence';
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
 import { identityControls } from '../brand-verification/paystack-identity';
-import { UnauthorizedException } from '@nestjs/common';
+import { UnauthorizedException, ForbiddenException } from '@nestjs/common';
 import {
   authenticatePaystackWebhook,
   describePaystackWebhookRejection,
@@ -521,12 +523,27 @@ export class PaymentService implements OnModuleInit {
     this.assertProductionCheckoutCallbackConfiguration();
   }
 
+  async initializeIsolatedUnifiedCheckout(
+    pilotId:string, dto:InitializeUnifiedCheckoutDto, userId:string, requestCorrelationId?:string|null, requestMetadata?:LegalRequestMetadata
+  ):Promise<PaymentInitResult> {
+    const context=getLiveSecurityContext();
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
+       !context||context.transaction||context.operation.method!=='POST'||context.operation.route!=='/payment/initialize-unified'||
+       context.operation.actor.id!==userId)throw new ForbiddenException('Isolated checkout requires its dedicated authenticated API');
+    return this.initializeUnifiedCheckout(dto,userId,requestCorrelationId,requestMetadata,pilotId);
+  }
+
   async initializeUnifiedCheckout(
     dto: InitializeUnifiedCheckoutDto,
     userId: string,
     requestCorrelationId?: string | null,
     requestMetadata?: LegalRequestMetadata,
+    isolatedPilotId?: string,
   ): Promise<PaymentInitResult> {
+    const isolatedContext=isolatedPilotId ? getLiveSecurityContext() : undefined;
+    if(isolatedPilotId && (process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
+       !isolatedContext||isolatedContext.transaction||isolatedContext.operation.method!=='POST'||isolatedContext.operation.route!=='/payment/initialize-unified'||
+       isolatedContext.operation.actor.id!==userId))throw new ForbiddenException('Dedicated isolated checkout authorization required');
     const deliveryAcceptance = dto.standardDeliveryAcceptance;
     const checkoutPilot = this.standardDeliveryFlag() ? null : await readShopperPilot(this.prisma, userId);
     if (checkoutPilot && !deliveryAcceptance) throw deliveryRequote();
@@ -619,6 +636,7 @@ export class PaymentService implements OnModuleInit {
           orderBy: { createdAt: 'desc' },
         });
 
+        if(isolatedPilotId && existingSession) throw new ConflictException('Isolated checkout already exists; check its status instead.');
         if (existingSession?.paymentAttempt) {
           const quoteFromExisting = this.asObject(existingSession.summaryJson).standardDeliveryQuoteId;
           if ((quoteFromExisting ?? null) !== (deliveryAcceptance?.quoteId ?? null)) throw deliveryRequote();
@@ -757,6 +775,7 @@ export class PaymentService implements OnModuleInit {
           orderBy: { createdAt: 'desc' },
         });
 
+        if(isolatedPilotId && activeSession) throw new ConflictException('Isolated checkout already exists; check its status instead.');
         if (activeSession?.paymentAttempt) {
           const activeQuote = this.asObject(activeSession.summaryJson).standardDeliveryQuoteId;
           if ((activeQuote ?? null) !== (deliveryAcceptance?.quoteId ?? null) && (activeQuote || deliveryAcceptance)) {
@@ -881,6 +900,11 @@ export class PaymentService implements OnModuleInit {
           throw new ConflictException('Review the current NGN order total and payment processing fee before checkout.');
         }
         this.assertAcceptedCheckoutTotal(dto, currentSnapshot);
+        if(isolatedPilotId && (deliveryAcceptance || dto.promoCode || dto.validationSessionId || standardLineDrafts.length!==0 ||
+          customLineDrafts.length!==1 || blockedCustomLines.length!==0 || dto.paymentMethod!==PaymentMethod.PAYSTACK ||
+          providerMode==='mock'||!customerFeePolicy||currency!=='NGN'||gatewayPaymentData.useSavedCard||
+          this.hasRawPaystackCardDetails(gatewayPaymentData)||String(gatewayPaymentData.channel??'').toUpperCase()!=='CARD'||
+          !this.legalService||paymentData.consentAccepted!==true||dto.acceptPaystackProviderFee!==true)) throw new ConflictException('Only exact approved hosted TEST custom checkout is allowed.');
         if (grandTotal > MAX_CHECKOUT_TOTAL_NGN) {
           throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
         }
@@ -980,6 +1004,16 @@ export class PaymentService implements OnModuleInit {
         }
 
         const created = await this.prisma.$transaction(async (tx) => {
+          if(isolatedPilotId && isolatedContext){
+            getLiveSecurityContext();
+            const transactionLease=createSecurityLease();
+            try {
+              await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease},()=>admitIsolatedCheckoutInitialization(tx,isolatedPilotId,{
+                customSessionId:customLineDrafts[0].sessionId,quoteDigest:snapshotDigest,idempotencyKey,
+                netMinor:toExactMinorUnits(grandTotal,currency),callbackUrl:callbackBaseUrl,
+              }));
+            } finally { transactionLease.close(); }
+          }
           await this.consumeCardValidationSessionForInitialize(
             tx,
             userId,
@@ -1295,11 +1329,15 @@ export class PaymentService implements OnModuleInit {
             },
           });
 
+          if(isolatedPilotId){
+            getLiveSecurityContext();
+            await tx.isolatedCommercePilot.update({where:{id:isolatedPilotId},data:{stage:'INITIALIZED',version:{increment:1},unifiedSessionId:checkoutSession.id,reference:createdAttempt.reference}});
+          }
           return {
             attempt: createdAttempt,
             checkoutSession,
           };
-        }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+        }, { isolationLevel: isolatedPilotId ? Prisma.TransactionIsolationLevel.Serializable : Prisma.TransactionIsolationLevel.ReadCommitted });
 
         let gatewayResult: GatewayInitializationResult;
         try {
