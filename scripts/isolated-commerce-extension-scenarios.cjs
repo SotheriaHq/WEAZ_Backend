@@ -1,11 +1,13 @@
 const assert=require('node:assert/strict');
 const {randomUUID,randomBytes}=require('node:crypto');
+const {TOTP,Secret}=require('otpauth');
+const {CustomOrderDisputeService}=require('../src/custom-orders/custom-order-dispute.service');
 const {CustomOrdersService}=require('../src/custom-orders/custom-orders.service');
 const {CustomOrderAccessService}=require('../src/custom-orders/custom-order-access.service');
 const {BrandPermissionService}=require('../src/brands/permissions/brand-permission.service');
 const {createSecurityLease,securityRequestContext}=require('../src/auth/access/security-request-context');
 
-module.exports=async({prisma,makeUser,access,record})=>{
+module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
  const names=['APP_ENV','ARU_ISOLATED_COMMERCE_RUNTIME','PAYSTACK_DEPLOYMENT','PAYSTACK_MERCHANT_ID','PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID'];
  const previous=Object.fromEntries(names.map(name=>[name,process.env[name]]));
  try{
@@ -62,6 +64,20 @@ module.exports=async({prisma,makeUser,access,record})=>{
   const dispute=await prisma.customOrderDispute.findUniqueOrThrow({where:{id:state.disputeId}});
   assert.equal(dispute.reasonType,'UNREASONABLE_DELAY');assert.equal(dispute.openedById,buyer.actor.id);
   assert.equal(await prisma.customOrderQueueRefund.count({where:{customOrderId:order.id}}),0);
-  record('Canonical seller acceptance and extension, buyer rejection and DISPUTED status commit with durable exact stages from a synthetic paid baseline on disposable PostgreSQL; no provider/refund invoked');
+  await prisma.adminPermissionGrant.create({data:{id:randomUUID(),userId:claimant.actor.id,permissionCode:'disputes.claim',grantedById:approver.actor.id}});
+  const enrollmentRequest=await strong.requestEnrollmentEmail(claimant.actor,'correct fixture password');
+  const enrollmentApproval=await strong.confirmEnrollmentEmail(claimant.actor,enrollmentRequest.challengeId,getEmailCode());
+  const setup=await strong.beginTotp(claimant.actor,'correct fixture password',enrollmentApproval.enrollmentProof);
+  const factor=await strong.confirmTotp(claimant.actor,setup.factorId,new TOTP({secret:Secret.fromBase32(setup.secret),period:30,digits:6}).generate());
+  const claimRoute='/admin/dispute-queue/:id/claim';
+  const claimOp={actor:claimant.actor,policy:{scope:'ADMIN',sensitivity:'SENSITIVE_READ',action:'admin.access'},method:'POST',route:claimRoute,path:'/admin/dispute-queue/'+dispute.id+'/claim',body:{},requiredAdminPermissions:['disputes.claim'],requestId:randomUUID()};
+  claimOp.operationDigest=access.digest(claimOp);
+  const claimRisk={actorId:claimant.actor.id,sessionId:claimant.actor.sid,authVersion:claimant.actor.authVersion,sequence:1,observedAt:Date.now(),state:'NORMAL',score:0,reasons:[]};
+  try{await access.authorize(claimOp,claimRisk);}catch(error){assert.equal(error.getStatus(),428);claimOp.proof=(await strong.verify(claimant.actor,error.getResponse().challengeId,{recoveryCode:factor.recoveryCodes[0]})).actionProof;await access.authorize(claimOp,claimRisk);}
+  const claimLease=createSecurityLease();
+  try{await securityRequestContext.run({operation:claimOp,request:claimLease,riskObservation:claimRisk},()=>new CustomOrderDisputeService(prisma,{initiateRefund:fail},{enqueueNotification:fail}).claim(dispute.id,claimant.actor.id,id));}finally{claimLease.close();}
+  state=await prisma.isolatedCommercePilot.findUniqueOrThrow({where:{id}});assert.equal(state.stage,'CLAIMED');
+  assert.equal((await prisma.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}})).claimedByAdminId,claimant.actor.id);
+  record('Canonical seller acceptance and extension, buyer rejection, DISPUTED status and real independently authenticated claimant commit with durable exact stages from a synthetic paid baseline on disposable PostgreSQL; no provider/refund invoked');
  }finally{for(const [name,value]of Object.entries(previous)){if(value===undefined)delete process.env[name];else process.env[name]=value;}}
 };
