@@ -1,3 +1,4 @@
+import { PrivateRestrictedCheckoutProvider } from 'src/finance/isolated-restricted-checkout-provider';
 import { readPrivateApiScope } from 'src/finance/isolated-commerce-api-readiness';
 import { getLiveSecurityContext, createSecurityLease, securityRequestContext } from 'src/auth/access/security-request-context';
 import { bindObservedIsolatedStage } from 'src/finance/isolated-commerce-stage-observations';
@@ -473,9 +474,15 @@ export class PaymentService implements OnModuleInit {
     private readonly ledgerService?: LedgerService,
     @Optional()
     private readonly lateCaptureRecovery?: LateCaptureRecoveryService,
+    @Optional() private readonly privateRestrictedCheckoutProvider?: PrivateRestrictedCheckoutProvider,
   ) {}
 
   onModuleInit(): void {
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1'){
+      readPrivateApiScope();
+      if(!this.privateRestrictedCheckoutProvider||this.isMockMode())throw new Error('Private restricted checkout provider unavailable');
+      return;
+    }
     const runtimeEnv = String(process.env.NODE_ENV ?? '')
       .trim()
       .toLowerCase();
@@ -552,7 +559,7 @@ export class PaymentService implements OnModuleInit {
       const {run,now}=await lockIsolatedCommerceStage(tx,pilotId,'BAGGED');
       const current=await lockCurrentSecurityActor(tx,live.operation.actor);
       if(current.session.riskState!=='NORMAL'||run.buyerId!==userId||run.buyerAuthVersion!==live.operation.actor.authVersion||
-         run.merchantId!==(live.operation.privateCommerce===true?readPrivateApiScope().merchantId:paystackMerchant())||run.callbackUrl!==callback||run.intentId!==custom.lines[0].checkoutIntentId||
+         run.merchantId!==this.checkoutMerchant()||run.callbackUrl!==callback||run.intentId!==custom.lines[0].checkoutIntentId||
          run.customSessionId!==custom.lines[0].sessionId||await tx.paymentAttempt.count({where:{buyerId:userId}}))
         throw new ConflictException('Isolated quote scope mismatch');
       const session=await tx.customOrderCheckoutSession.findUnique({where:{id:custom.lines[0].sessionId},include:{checkoutIntent:true}});
@@ -586,7 +593,10 @@ export class PaymentService implements OnModuleInit {
     isolatedPilotId?: string,
   ): Promise<PaymentInitResult> {
     const isolatedContext=isolatedPilotId ? getLiveSecurityContext() : undefined;
-    if(isolatedContext?.operation.privateCommerce===true)throw new ServiceUnavailableException('Private restricted checkout initialization is not registered');
+    if(isolatedContext?.operation.privateCommerce===true){
+      if(!this.privateRestrictedCheckoutProvider)throw new ServiceUnavailableException('Private restricted checkout initialization is not registered');
+      await this.privateRestrictedCheckoutProvider.assertInitializationReady(userId,dto.email);
+    }
     if(isolatedPilotId && (process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
        !isolatedContext||isolatedContext.transaction||isolatedContext.operation.method!=='POST'||isolatedContext.operation.route!=='/payment/initialize-unified'||
        isolatedContext.operation.actor.id!==userId))throw new ForbiddenException('Dedicated isolated checkout authorization required');
@@ -1044,7 +1054,7 @@ export class PaymentService implements OnModuleInit {
         );
         const requestedGateway = String(dto.paymentMethod);
         if (requestedGateway === 'PAYSTACK') {
-          requirePaystackExecution('INITIALIZE');
+          this.requireCheckoutInitialization();
           if (gatewayPaymentData.useSavedCard) requirePaystackExecution('SAVED_CHARGE');
           assertSandboxActor(userId);
         }
@@ -1226,7 +1236,7 @@ export class PaymentService implements OnModuleInit {
 
           if (customerFeePolicy && (
             customerFeePolicy !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
-            String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant()
+            String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== this.checkoutMerchant()
           )) {
             throw new ServiceUnavailableException('Payment processing fee configuration is unavailable for this checkout. Please try again later.');
           }
@@ -1250,7 +1260,7 @@ export class PaymentService implements OnModuleInit {
                 validatedCardSession?.canonicalSessionId ?? null,
               provider: requestedGateway,
               ...(requestedGateway === 'PAYSTACK' && providerMode !== 'mock'
-                ? { paystackMerchantId: paystackMerchant(), paystackEnvironment: 'test' } : {}),
+                ? { paystackMerchantId: this.checkoutMerchant(), paystackEnvironment: 'test' } : {}),
               providerMode: requestedGateway === 'PAYSTACK' && providerMode !== 'mock' ? 'test' : providerMode,
               providerReference: null,
               providerTransactionId: null,
@@ -3840,7 +3850,7 @@ export class PaymentService implements OnModuleInit {
     isolatedPilotId?:string,
   ): Promise<PaymentVerifyResult> {
     const isolatedContext=isolatedPilotId?getLiveSecurityContext():undefined;
-    if(isolatedContext?.operation.privateCommerce===true)throw new ServiceUnavailableException('Private restricted checkout verification is not registered');
+    if(isolatedContext?.operation.privateCommerce===true&&(!this.privateRestrictedCheckoutProvider||readPrivateApiScope().providerStage!=='CHECKOUT_READ'))throw new ServiceUnavailableException('Private restricted checkout verification is not registered');
     if(isolatedPilotId){
       if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
          !isolatedContext||isolatedContext.transaction||isolatedContext.operation.route!=='/payment/verify'||
@@ -3851,7 +3861,7 @@ export class PaymentService implements OnModuleInit {
         const current=await lockCurrentSecurityActor(tx,isolatedContext.operation.actor);
         const attempt=await tx.paymentAttempt.findUnique({where:{reference:dto.reference}});
         if(current.session.riskState!=='NORMAL'||run.buyerId!==userId||run.buyerAuthVersion!==isolatedContext.operation.actor.authVersion||
-           run.reference!==dto.reference||run.merchantId!==paystackMerchant()||!attempt||attempt.buyerId!==userId||
+           run.reference!==dto.reference||run.merchantId!==this.checkoutMerchant()||!attempt||attempt.buyerId!==userId||
            attempt.checkoutSessionId!==run.unifiedSessionId||attempt.checkoutIntentId!==run.intentId||
            attempt.provider!=='PAYSTACK'||attempt.paystackEnvironment!=='test'||attempt.providerMode!=='test'||
            attempt.paystackMerchantId!==run.merchantId||attempt.currency!=='NGN'||toExactMinorUnits(attempt.amount,'NGN')!==run.netMinor||
@@ -5573,14 +5583,19 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
-    requirePaystackExecution('INITIALIZE');
-    const secret = this.getRequiredPaystackSecret('live payment processing');
-    const response = await fetch(
+    this.requireCheckoutInitialization();
+    let response:Response;
+    if(getLiveSecurityContext()?.operation.privateCommerce===true){
+      if(channel!=='CARD'||!this.privateRestrictedCheckoutProvider||paymentData.useSavedCard||this.hasRawPaystackCardDetails(paymentData))
+        throw new ServiceUnavailableException('Private restricted checkout scope mismatch');
+      response=await this.privateRestrictedCheckoutProvider.initialize(reference,paymentData.email,amount,currency,callbackBaseUrl,context?.buyerId);
+    }else {
+      response = await fetch(
       'https://api.paystack.co/transaction/initialize',
       {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${secret}`,
+          Authorization: `Bearer ${this.getRequiredPaystackSecret('live payment processing')}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -5600,6 +5615,7 @@ export class PaymentService implements OnModuleInit {
         signal: AbortSignal.timeout(PAYSTACK_SUBMIT_TIMEOUT_MS),
       },
     );
+    }
 
     const payload = await this.parseJsonResponse(response);
     if (
@@ -8550,6 +8566,12 @@ export class PaymentService implements OnModuleInit {
     return url.toString();
   }
 
+  private checkoutMerchant(){return getLiveSecurityContext()?.operation.privateCommerce===true?readPrivateApiScope().merchantId:paystackMerchant();}
+  private requireCheckoutInitialization(){
+    if(getLiveSecurityContext()?.operation.privateCommerce===true){if(readPrivateApiScope().providerStage!=='CHECKOUT_WRITE'||!this.privateRestrictedCheckoutProvider)throw new ServiceUnavailableException('Private restricted checkout initialization unavailable');}
+    else requirePaystackExecution('INITIALIZE');
+  }
+
   private getProviderMode(): 'mock' | 'live' {
     return this.isMockMode() ? 'mock' : 'live';
   }
@@ -9973,8 +9995,13 @@ export class PaymentService implements OnModuleInit {
     feesMinor: number | null;
     legacyCustomerFeeCandidate?: ProviderCustomerFeeProof;
   }> {
+    let response:Response;
+    if(getLiveSecurityContext()?.operation.privateCommerce===true){
+      if(!this.privateRestrictedCheckoutProvider)throw new ServiceUnavailableException('Private restricted verification unavailable');
+      response=await this.privateRestrictedCheckoutProvider.verify(attempt.reference,attempt.buyerId,attempt.amount,attempt.currency);
+    }else {
     const secret = originatingPaystackSecret(attempt.paystackMerchantId, attempt.paystackEnvironment);
-    const response = await fetch(
+    response = await fetch(
       `${this.paystackVerificationBaseUrl.replace(/\/$/, '')}/transaction/verify/${encodeURIComponent(attempt.reference)}`,
       {
         headers: {
@@ -9984,6 +10011,7 @@ export class PaymentService implements OnModuleInit {
         signal: AbortSignal.timeout(PAYSTACK_VERIFY_TIMEOUT_MS),
       },
     );
+    }
 
     const payload = await this.parseJsonResponse(response);
     if (isPaystackTransactionNotFound(response.status, payload)) {
@@ -10014,7 +10042,7 @@ export class PaymentService implements OnModuleInit {
       ? provePaystackCustomerFee({ policy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, currency: evidence.currency, expectedNetMinor: evidence.expectedMinor, evidence: payload.data })
       : undefined;
     const authorization =
-      evidence.outcome === 'CONFIRMED'
+      evidence.outcome === 'CONFIRMED' && getLiveSecurityContext()?.operation.privateCommerce!==true
         ? this.extractPaystackAuthorizationSnapshot(payload?.data?.authorization)
         : null;
 
@@ -12564,7 +12592,7 @@ export class PaymentService implements OnModuleInit {
           (pilot.quoteId !== null && pilot.quoteId !== quoteId)) return null;
     }
     if (String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY ?? '').trim() !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
-        String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant() ||
+        String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== this.checkoutMerchant() ||
         this.getProviderMode() === 'mock') return null;
     const sellerIds = [...new Set(lines.map(line => line.brandId))].sort();
     if (input.sellers.length !== sellerIds.length ||

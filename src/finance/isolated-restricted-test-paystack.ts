@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
-type Stage = 'CHECKOUT' | 'REFUND_SUBMIT' | 'REFUND_POLL';
+type Stage = 'CHECKOUT' | 'CHECKOUT_VERIFY' | 'REFUND_SUBMIT' | 'REFUND_POLL';
 type Scope = 'transactions:write' | 'transactions:read' | 'disputes_refunds:write' | 'disputes_refunds:read';
 export type RestrictedTestBinding = Readonly<{
   stage: Stage;
@@ -14,6 +14,7 @@ export type RestrictedTestBinding = Readonly<{
 const deny = (): never => { throw new Error('ISOLATED_RESTRICTED_TEST_CREDENTIAL_DENIED'); };
 const requiredScopes: Record<Stage, readonly Scope[]> = {
   CHECKOUT: ['transactions:write'],
+  CHECKOUT_VERIFY: ['transactions:read'],
   REFUND_SUBMIT: ['transactions:read', 'disputes_refunds:write'],
   REFUND_POLL: ['transactions:read', 'disputes_refunds:write'],
 };
@@ -52,13 +53,13 @@ export function resolveIsolatedRestrictedTestKey(binding: RestrictedTestBinding,
       binding.expiresAt.getTime() - now.getTime() > 7 * 86_400_000) return deny();
   for (const name of ['PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API',
     'PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID']) if (env[name] !== undefined) return deny();
-  const checkout = binding.stage === 'CHECKOUT';
+  const checkout = binding.stage === 'CHECKOUT' || binding.stage === 'CHECKOUT_VERIFY';
   if (checkout ? env.ARU_ISOLATED_COMMERCE_RUNTIME !== 'exact-commerce-api-v1' ||
-      env.ARU_ISOLATED_REFUND_RUNTIME !== undefined :
+      env.ARU_ISOLATED_REFUND_RUNTIME !== undefined || env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE!==(binding.stage==='CHECKOUT'?'CHECKOUT_WRITE':'CHECKOUT_READ') :
       env.ARU_ISOLATED_REFUND_RUNTIME !== 'exact-refund-worker-v1' ||
       env.ARU_ISOLATED_COMMERCE_RUNTIME !== undefined ||
       env.ARU_ISOLATED_REFUND_STAGE !== (binding.stage === 'REFUND_SUBMIT' ? 'SUBMIT' : 'POLL')) return deny();
-  const selected = checkout ? 'ARU_RESTRICTED_TEST_CHECKOUT_KEY' : 'ARU_RESTRICTED_TEST_REFUND_KEY';
+  const selected = binding.stage==='CHECKOUT'?'ARU_RESTRICTED_TEST_CHECKOUT_KEY':binding.stage==='CHECKOUT_VERIFY'?'ARU_RESTRICTED_TEST_VERIFY_KEY':'ARU_RESTRICTED_TEST_REFUND_KEY';
   if (Object.keys(env).some(k => k.startsWith('ARU_RESTRICTED_TEST_') && k !== selected)) return deny();
   const key = env[selected];
   if (!key || !/^rk_test_[A-Za-z0-9]{16,128}$/.test(key)) return deny();
@@ -89,7 +90,7 @@ function successfulData(payload: unknown): Record<string, unknown> {
   return data;
 }
 export function assertRestrictedTestCapture(binding: RestrictedTestBinding, expected: ExactRestrictedPayment, payload: unknown): void {
-  if (binding.stage === 'REFUND_POLL') deny();
+  if (binding.stage === 'REFUND_POLL' || binding.stage === 'CHECKOUT') deny();
   assertPayment(binding, expected);
   const data = successfulData(payload);
   // Verify API's documented TEST response may omit integration. The exact credential
@@ -100,7 +101,7 @@ export function assertRestrictedTestCapture(binding: RestrictedTestBinding, expe
 }
 export function assertRestrictedTestRefund(binding: RestrictedTestBinding, expected: ExactRestrictedPayment,
     payload: unknown, expectedRefundId: string | null): string {
-  if (binding.stage === 'CHECKOUT' || (binding.stage === 'REFUND_POLL' && !expectedRefundId) ||
+  if (binding.stage === 'CHECKOUT' || binding.stage === 'CHECKOUT_VERIFY' || (binding.stage === 'REFUND_POLL' && !expectedRefundId) ||
       (binding.stage === 'REFUND_SUBMIT' && expectedRefundId !== null)) return deny();
   assertPayment(binding, expected);
   const data = successfulData(payload);
@@ -129,7 +130,7 @@ export function exactRestrictedTestRequest(binding:RestrictedTestBinding,expecte
  const base='https://api.paystack.co';
  switch(operation){
   case 'VERIFY_CAPTURE':
-   if(binding.stage==='REFUND_POLL')return deny();
+   if(binding.stage==='REFUND_POLL'||binding.stage==='CHECKOUT')return deny();
    return Object.freeze({method:'GET',url:base+'/transaction/verify/'+encodeURIComponent(expected.reference)});
   case 'REFUND_HISTORY':
    if(binding.stage!=='REFUND_SUBMIT')return deny();
