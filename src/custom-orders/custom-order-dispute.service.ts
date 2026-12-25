@@ -755,7 +755,7 @@ export class CustomOrderDisputeService {
        context.operation.policy.sensitivity!=='CRITICAL_CHANGE' || context.operation.policy.scope!=='ADMIN')
       throw new ForbiddenException('Exact verified action required');
     if(!isolatedPilotId||process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1')throw new ForbiddenException('Dedicated isolated stage required');
-    return this.applyResolution(disputeId,adminId,{resolution:CustomOrderDisputeResolution.FULL_REFUND},new Date(),permitId,isolatedPilotId);
+    return this.applyResolution(disputeId,adminId,{resolution:CustomOrderDisputeResolution.CANCEL_AND_REFUND},new Date(),permitId,isolatedPilotId);
   }
 
   private async applyResolution(
@@ -784,7 +784,7 @@ export class CustomOrderDisputeService {
       if (!dispute) throw new NotFoundException('Dispute not found');
       resolvedOrderId = dispute.customOrderId;
       if(admission){
-        if(admission.orderId!==resolvedOrderId||dto.resolution!==CustomOrderDisputeResolution.FULL_REFUND) throw new ForbiddenException('Exact permit mismatch');
+        if(admission.orderId!==resolvedOrderId||dto.resolution!==CustomOrderDisputeResolution.CANCEL_AND_REFUND) throw new ForbiddenException('Exact permit mismatch');
         const current=await tx.customOrderDispute.findUniqueOrThrow({where:{id:disputeId},include:this.disputeInclude});
         assertOwnedBy(current,adminId);
         assertResolutionAllowed({resolution:dto.resolution,context:this.resolutionContext(current.customOrder,current.reasonType)});
