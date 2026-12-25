@@ -396,13 +396,10 @@ export class StandardOrderEscrowService {
   ) {
     await this.lockProspectiveReceiptContext(tx, orderId);
     const existing = await this.lockHoldByOrderId(tx, orderId);
-    if (
-      !existing ||
-      existing.secondReleasedAt ||
-      !RELEASABLE.includes(existing.status)
-    ) {
-      return existing;
-    }
+    // An already-completed release is a no-op, never evidence that this
+    // caller caused a new financial transition (or its audit event).
+    if (existing?.secondReleasedAt) return null;
+    if (!existing || !RELEASABLE.includes(existing.status)) return existing;
 
     const snapshot = await this.settlementSnapshotService.getByOrderId(orderId, tx);
     if (snapshot?.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE) {
