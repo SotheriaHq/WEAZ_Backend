@@ -129,6 +129,19 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
     assert.equal(await prisma.adminAuditLog.count({ where: { targetId: pending.leaseId, targetType: 'ScopedSitPilotOperatorLease' } }), 1);
     assert.equal(await prisma.refreshToken.count({ where: { userId: created.id } }), 0);
     await assert.rejects(() => run({ ...op, requestId: randomUUID() }));
+    const { activateScopedPilotOperator } = require('../src/auth/access/scoped-sit-pilot-operator-activation');
+    const activateRaw = { ...raw, route: '/admin/users/scoped-sit-pilot-operator/:id/activate',
+      path: '/admin/users/scoped-sit-pilot-operator/' + pending.leaseId + '/activate',
+      body: { approved: true, reason: 'Synthetic incomplete onboarding fixture' } };
+    const activateOp = { ...activateRaw, operationDigest: access.digest(activateRaw), requestId: randomUUID() };
+    let activationChallenge;
+    try { await access.authorize(activateOp, { ...risk, observedAt: Date.now() }); assert.fail('Activation needs fresh exact proof'); }
+    catch (error) { assert.equal(error.getStatus(), 428); activationChallenge = error.getResponse().challengeId; }
+    activateOp.proof = (await strong.verify(issuer.actor, activationChallenge, { recoveryCode: enabled.recoveryCodes[1] })).actionProof;
+    await access.authorize(activateOp, { ...risk, observedAt: Date.now() });
+    await assert.rejects(() => securityRequestContext.run({ operation: activateOp, request: createSecurityLease() },
+      () => withSecurityTransaction(prisma, tx => activateScopedPilotOperator(tx))));
+    assert.equal((await leases.findUniqueOrThrow({ where: { id: pending.leaseId } })).activatedAt, null);
     const { revokeScopedPilotOperator } = require('../src/auth/access/scoped-sit-pilot-operator-revocation');
     const revokeRaw = { ...raw, route: '/admin/users/scoped-sit-pilot-operator/:id/revoke',
       path: '/admin/users/scoped-sit-pilot-operator/' + pending.leaseId + '/revoke',
@@ -137,7 +150,7 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
     let revokeChallenge;
     try { await access.authorize(revokeOp, { ...risk, observedAt: Date.now() }); assert.fail('Revocation needs fresh exact proof'); }
     catch (error) { assert.equal(error.getStatus(), 428); revokeChallenge = error.getResponse().challengeId; }
-    revokeOp.proof = (await strong.verify(issuer.actor, revokeChallenge, { recoveryCode: enabled.recoveryCodes[1] })).actionProof;
+    revokeOp.proof = (await strong.verify(issuer.actor, revokeChallenge, { recoveryCode: enabled.recoveryCodes[2] })).actionProof;
     await access.authorize(revokeOp, { ...risk, observedAt: Date.now() });
     const revocation = await securityRequestContext.run({ operation: revokeOp, request: createSecurityLease() },
       () => withSecurityTransaction(prisma, tx => revokeScopedPilotOperator(tx)));
