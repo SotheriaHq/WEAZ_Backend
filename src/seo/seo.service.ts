@@ -243,7 +243,7 @@ ${jsonLd}
         orderBy: { updatedAt: 'desc' },
       }),
       this.prisma.product.findMany({
-        where: eligibleProductWhere(),
+        where: eligibleProductWhere(new Date(), [{ slug: { not: null } }]),
         select: { id: true, slug: true, updatedAt: true, thumbnail: true, images: true },
         take: 10000,
         orderBy: { updatedAt: 'desc' },
