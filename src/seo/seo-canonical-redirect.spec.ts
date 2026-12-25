@@ -6,6 +6,9 @@ const PRODUCT_ID = '11111111-1111-4111-8111-111111111111';
 const BRAND_USER_ID = '22222222-2222-4222-8222-222222222222';
 
 describe('resolveCanonicalRedirect', () => {
+  const current = process.env;
+  beforeEach(() => { process.env = { ...current, WEB_APP_URL: 'https://aru.example' }; });
+  afterEach(() => { process.env = current; });
   it('redirects legacy product IDs to slug URLs', async () => {
     const prisma = {
       product: {
@@ -17,7 +20,7 @@ describe('resolveCanonicalRedirect', () => {
     const result = await resolveCanonicalRedirect(prisma as any, `/products/${PRODUCT_ID}`);
 
     expect(result).toEqual({
-      location: `http://localhost:3000/p/summer-dress`,
+      location: `https://aru.example/p/summer-dress`,
       statusCode: 301,
     });
   });
@@ -55,7 +58,7 @@ describe('resolveCanonicalRedirect', () => {
     const result = await resolveCanonicalRedirect(prisma as any, `/profile/${BRAND_USER_ID}`);
 
     expect(result).toEqual({
-      location: 'http://localhost:3000/brand/acme',
+      location: 'https://aru.example/brand/acme',
       statusCode: 301,
     });
   });
