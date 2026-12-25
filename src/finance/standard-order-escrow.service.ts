@@ -325,7 +325,8 @@ export class StandardOrderEscrowService {
       }
 
       const confirmed = await withSecurityTransaction(this.prisma, async (tx) => {
-        const prospective = await this.lockProspectiveReceiptContext(tx, candidate.orderId!);
+        const prospective = candidate.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE &&
+          await this.lockProspectiveReceiptContext(tx, candidate.orderId!);
         // A freeze can win after the background candidate scan. Do not mark
         // a frozen prospective order as confirmed without a release schedule.
         if (prospective) {
