@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Header,
   Post,
   Patch,
   Delete,
@@ -39,6 +40,7 @@ export class ReviewsController {
 
   @UseGuards(OptionalJwtAuthGuard)
   @Get('products/:productId/reviews')
+  @Header('Cache-Control', 'private, no-store')
   async getProductReviews(
     @Param('productId') productId: string,
     @Query(new ValidationPipe({ transform: true })) query: ReviewQueryDto,

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -15,6 +16,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { IsPublic } from '../auth/decorator/is-public.decorator';
+import { OptionalJwtAuthGuard } from '../auth/guard/optional-jwt-auth.guard';
 import { JwtAuthGuard } from '../auth/guard/jwt-auth.guard';
 import { IdempotencyInterceptor } from '../common/interceptors/idempotency.interceptor';
 import { CreateReviewDto, ReviewQueryDto, UpdateReviewDto } from './dto';
@@ -103,47 +105,61 @@ export class ReviewLifecycleController {
   }
 
   @IsPublic()
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('product/:productId')
+  @Header('Cache-Control', 'private, no-store')
   async getProductReviews(
     @Param('productId') productId: string,
     @Query(new ValidationPipe({ transform: true })) query: ReviewQueryDto,
+    @Req() req?: any,
   ) {
-    return this.reviewsService.getLifecycleProductReviews(productId, query);
+    return this.reviewsService.getLifecycleProductReviews(productId, query, req?.user?.id);
   }
 
   @IsPublic()
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('collection/:collectionId')
+  @Header('Cache-Control', 'private, no-store')
   async getCollectionReviews(
     @Param('collectionId') collectionId: string,
     @Query(new ValidationPipe({ transform: true })) query: ReviewQueryDto,
+    @Req() req?: any,
   ) {
     return this.reviewsService.getLifecycleCollectionReviews(
       collectionId,
       query,
+      req?.user?.id,
     );
   }
 
   @IsPublic()
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('design/:designId')
+  @Header('Cache-Control', 'private, no-store')
   async getDesignReviews(
     @Param('designId') designId: string,
     @Query(new ValidationPipe({ transform: true })) query: ReviewQueryDto,
+    @Req() req?: any,
   ) {
-    return this.reviewsService.getLifecycleDesignReviews(designId, query);
+    return this.reviewsService.getLifecycleDesignReviews(designId, query, req?.user?.id);
   }
 
   @IsPublic()
   @Get('brand/:brandId/summary')
+  @Header('Cache-Control', 'private, no-store')
   async getBrandSummary(@Param('brandId') brandId: string) {
     return this.reviewsService.getLifecycleBrandSummary(brandId);
   }
 
   @IsPublic()
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('brand/:brandId')
+  @Header('Cache-Control', 'private, no-store')
   async getBrandReviews(
     @Param('brandId') brandId: string,
     @Query(new ValidationPipe({ transform: true })) query: ReviewQueryDto,
+    @Req() req?: any,
   ) {
-    return this.reviewsService.getLifecycleBrandReviews(brandId, query);
+    return this.reviewsService.getLifecycleBrandReviews(brandId, query, req?.user?.id);
   }
 }
