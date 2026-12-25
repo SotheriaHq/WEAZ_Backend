@@ -181,8 +181,21 @@ jobs:
             set -e
             export DEPLOY_LOCK_HELD=1
             cd ~/WEAZ_Backend
+            deploy_branch="${{ github.ref_name }}"
+            deploy_sha="${{ github.sha }}"
+            [[ "$deploy_branch" = SIT || "$deploy_branch" = main ]] || exit 1
+            [[ "$deploy_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
             git fetch --all --prune
-            git checkout "${{ github.ref_name }}"
-            git reset --hard "origin/${{ github.ref_name }}"
-            DEPLOY_BRANCH="${{ github.ref_name }}" bash scripts/deploy.sh
+            remote_sha="$(git rev-parse --verify "refs/remotes/origin/$deploy_branch^{commit}")"
+            if [ "$remote_sha" != "$deploy_sha" ]; then
+              echo "Ref advanced after this run was validated; refusing stale deployment." >&2
+              exit 1
+            fi
+            # Execute the validated commit's deployment script without first
+            # changing the currently serving checkout. The script rechecks the
+            # ref while holding this lock and deploys only the pinned SHA.
+            deploy_script="$(mktemp)"
+            trap 'rm -f "$deploy_script"' EXIT
+            git show "$deploy_sha:scripts/deploy.sh" > "$deploy_script"
+            DEPLOY_BRANCH="$deploy_branch" DEPLOY_SHA="$deploy_sha" bash "$deploy_script"
             WIEZ_DEPLOY
