@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { assertOrdinaryRuntimeAllowed } from 'src/finance/isolated-refund-profile';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
@@ -60,6 +61,9 @@ const isHardProduction =
   String(process.env.APP_ENV ?? '')
     .trim()
     .toLowerCase() === 'production';
+
+// Dedicated exact refund runs must never boot the ordinary API or worker/schedulers.
+assertOrdinaryRuntimeAllowed();
 
 @Module({
   imports: [
