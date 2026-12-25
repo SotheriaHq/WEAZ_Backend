@@ -7644,6 +7644,7 @@ model IsolatedCommercePilot {
   issuerAdmission      IsolatedCommerceIssuerAdmission?
   restrictedCredentials IsolatedCommerceRestrictedCredential[]
   localEvents IsolatedCommerceLocalEvent[]
+  privateSessions IsolatedCommerceSessionBinding[]
 }
 
 model IsolatedCommerceCheckoutApproval {
@@ -7710,4 +7711,16 @@ model IsolatedCommerceLocalEvent {
   createdAt DateTime @default(now()) @db.Timestamp(3)
   @@unique([pilotId,recipientId,kind,targetId])
   @@index([pilotId,recipientId,createdAt])
+}
+
+
+model IsolatedCommerceSessionBinding {
+  pilotId String @db.Uuid
+  pilot IsolatedCommercePilot @relation(fields:[pilotId],references:[id],onDelete:Restrict)
+  actorId String @db.Uuid
+  actorAuthVersion Int
+  sessionId String @unique @db.Uuid
+  issuedAt DateTime @db.Timestamp(3)
+  expiresAt DateTime @db.Timestamp(3)
+  @@id([pilotId,actorId])
 }

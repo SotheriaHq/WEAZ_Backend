@@ -71,6 +71,7 @@ describe('isolated refund environment and worker guard', () => {
     expect(() => assertOrdinaryRuntimeAllowed({APP_ENV:'sit'})).not.toThrow();
     expect(() => assertOrdinaryRuntimeAllowed(env())).toThrow('ISOLATED_REFUND_RUNTIME_DENIED');
     expect(() => assertOrdinaryRuntimeAllowed({ARU_ISOLATED_REFUND_RUNTIME:''})).toThrow();
+    expect(() => assertOrdinaryRuntimeAllowed({APP_ENV:'sit',DATABASE_URL:'postgresql://fixture:fixture-only@127.0.0.1:35432/aru_isolated_refund_'+run})).toThrow();
   });
   it('rejects full API/worker bootstraps before module setup and has no general scheduling module', () => {
     const root = join(__dirname,'..');

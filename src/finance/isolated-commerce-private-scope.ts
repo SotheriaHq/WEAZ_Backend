@@ -1,3 +1,4 @@
+import { verifyPrivateSessionBinding } from 'src/auth/access/private-commerce-session-authority';
 import { ForbiddenException, Injectable, Module } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { AdminAuditAction, type Prisma, type IsolatedCommercePilot } from '@prisma/client';
@@ -78,6 +79,13 @@ export async function issuePrivateCommerceAdmission(tx:Prisma.TransactionClient,
  if(user.id!==run.approverId||user.authVersion!==run.approverAuthVersion||session.parentSessionId||session.riskState!=='NORMAL')throw reject();
  const issuer=await readAdmin(tx,run.approverId,run.approverAuthVersion,'approver',now,run.expiresAt,session.id);
  const claimant=await readAdmin(tx,run.claimantId,run.claimantAuthVersion,'claimant',now,run.expiresAt);
+ await verifyPrivateSessionBinding(tx,manifest,run.approverId,issuer.sessionId,run.approverAuthVersion);
+ await verifyPrivateSessionBinding(tx,manifest,run.claimantId,claimant.sessionId,run.claimantAuthVersion);
+ for(const [actorId,version] of [[run.buyerId,run.buyerAuthVersion],[run.sellerOwnerId,run.sellerOwnerAuthVersion]] as const){
+   const bound=await tx.isolatedCommerceSessionBinding.findUnique({where:{pilotId_actorId:{pilotId:run.id,actorId}}});
+   if(!bound)throw reject();
+   await verifyPrivateSessionBinding(tx,manifest,actorId,bound.sessionId,version);
+ }
  const [id]=(live.operation.proof??'').split('.');
  if(!/^[0-9a-f-]{36}$/i.test(id??''))throw reject();
  const proof=await tx.securityStepUpChallenge.findFirst({where:{id,userId:user.id,sessionId:issuer.sessionId,authVersion:user.authVersion,
@@ -113,6 +121,8 @@ export async function revalidatePrivateIssuerAdmission(tx:Prisma.TransactionClie
  const issuer=await readAdmin(tx,a.issuerId,a.issuerAuthVersion,'approver',now,run.expiresAt,a.issuerSessionId);
  const claimant=await readAdmin(tx,a.claimantId,a.claimantAuthVersion,'claimant',now,run.expiresAt,a.claimantSessionId);
  if(issuer.factorDigest!==a.issuerFactorDigest||claimant.factorDigest!==a.claimantFactorDigest)throw reject();
+ await verifyPrivateSessionBinding(tx,manifest,a.issuerId,a.issuerSessionId,a.issuerAuthVersion,runtime==='worker');
+ await verifyPrivateSessionBinding(tx,manifest,a.claimantId,a.claimantSessionId,a.claimantAuthVersion,runtime==='worker');
  return {issuer,claimant};
 }
 export async function requireCurrentIssuedPilot(tx:Prisma.TransactionClient,manifest:Manifest,actorId:string,route:string){
@@ -136,6 +146,7 @@ export async function requireCurrentIssuedPilot(tx:Prisma.TransactionClient,mani
  if(path!==exactPath)throw reject();
  const {issuer,claimant}=await revalidatePrivateIssuerAdmission(tx,run,manifest,actorId);
  const current=await lockCurrentSecurityActor(tx,live.operation.actor);
+ await verifyPrivateSessionBinding(tx,manifest,actorId,live.operation.actor.sid,live.operation.actor.authVersion);
  if(current.session.parentSessionId||current.session.riskState!=='NORMAL'||current.user.authVersion!==run[`${expected.role}AuthVersion` as const]||
    actorId!==run[`${expected.role}Id` as const])throw reject();
  if(expected.role==='approver'&&(current.user.role!==issuer.role||current.session.id!==issuer.sessionId))throw reject();

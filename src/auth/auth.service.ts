@@ -1,3 +1,4 @@
+import { validateCanonicalPasswordCredentials, normalizeCanonicalLoginIdentifier, hasCanonicalLocalPassword } from './helper/canonical-password-verification';
 import { invalidateMfaRecoveryForEmailChange } from './access/mfa-recovery-state';
 import { retrySignupGeneratedIdentifier } from './helper/signup-identifier-retry';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
@@ -109,9 +110,6 @@ const EMAIL_LOGIN_CODE_MAX_ATTEMPTS = 5;
 const EMAIL_LOGIN_CODE_ISSUE_LIMIT = 3;
 const EMAIL_LOGIN_CODE_ISSUE_WINDOW_MS = 15 * 60 * 1000;
 const EMAIL_CHANGE_TOKEN_PATTERN = /^[a-f0-9]{64}\.(\d{1,10})$/;
-const INVISIBLE_AUTH_SPACING_REGEX =
-  /[\u00A0\u1680\u180E\u2000-\u200D\u202F\u205F\u2060\u3000\uFEFF]/g;
-
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -156,13 +154,7 @@ export class AuthService {
     password?: string | null;
     passwordCredentialStatus?: PasswordCredentialStatus | null;
   }): boolean {
-    const status =
-      user.passwordCredentialStatus ?? PasswordCredentialStatus.ENABLED;
-    return (
-      status === PasswordCredentialStatus.ENABLED &&
-      typeof user.password === 'string' &&
-      user.password.length > 0
-    );
+    return hasCanonicalLocalPassword(user);
   }
 
   private async verifyOptionalPassword(
@@ -419,10 +411,7 @@ export class AuthService {
   }
 
   private normalizeLoginIdentifier(value: string): string {
-    return String(value ?? '')
-      .normalize('NFKC')
-      .replace(INVISIBLE_AUTH_SPACING_REGEX, '')
-      .trim();
+    return normalizeCanonicalLoginIdentifier(value);
   }
 
   private readHeaderValue(req: Request, name: string): string {
@@ -1828,213 +1817,15 @@ export class AuthService {
   }
 
   async validateUser(identifier: string, password: string) {
-    const normalizedIdentifier = this.normalizeLoginIdentifier(identifier);
-    const normalizedLower = normalizedIdentifier?.toLowerCase();
-
-    if (!normalizedIdentifier || !normalizedLower) {
-      return null;
-    }
-
-    const looksLikeEmail = normalizedIdentifier.includes('@');
-
-    try {
-      const loginUserSelect = {
-        ...authUserSelect,
-        password: true,
-        passwordCredentialStatus: true,
-        adminSuspendedReason: true,
-        failedLoginAttempts: true,
-        lastFailedLoginAt: true,
-        loginLockedUntil: true,
-      };
-
-      const user = await this.prisma.user
-        .findUnique({
-          where: looksLikeEmail
-            ? { email: normalizedLower }
-            : { username: normalizedIdentifier },
-          select: loginUserSelect,
-        })
-        .catch(() => null)
-        .then(
-          (exact) =>
-            exact ??
-            this.prisma.user.findFirst({
-              where: {
-                ...(looksLikeEmail
-                  ? {
-                      email: {
-                        equals: normalizedLower,
-                        mode: 'insensitive',
-                      },
-                    }
-                  : {
-                      OR: [
-                        {
-                          username: {
-                            equals: normalizedIdentifier,
-                            mode: 'insensitive',
-                          },
-                        },
-                        {
-                          email: {
-                            equals: normalizedLower,
-                            mode: 'insensitive',
-                          },
-                        },
-                      ],
-                    }),
-              },
-              select: loginUserSelect,
-            }),
-        )
-        .catch((dbError) => {
-          this.logger.error('Database error during user validation:', dbError);
-          return null;
-        });
-
-      if (!user) {
-        await this.loginLockout.registerUnmatchedIdentifierFailure(
-          normalizedLower,
-          () => this.runPasswordDecoy(password),
-        );
-        return null;
-      }
-
-      const {
-        password: hashedPassword,
-        passwordCredentialStatus,
-        adminSuspendedReason,
-        failedLoginAttempts,
-        lastFailedLoginAt,
-        loginLockedUntil,
-        ...publicUser
-      } = user;
-
-      if (
-        !this.hasLocalPassword({
-          password: hashedPassword,
-          passwordCredentialStatus,
-        })
-      ) {
-        await this.loginLockout.registerUnmatchedIdentifierFailure(
-          normalizedLower,
-          () => this.runPasswordDecoy(password),
-        );
-        return null;
-      }
-
-      const lockoutState = {
-        id: user.id,
-        status: user.status,
-        adminSuspendedReason,
-        failedLoginAttempts,
-        lastFailedLoginAt,
-        loginLockedUntil,
-      };
-
-      this.loginLockout.assertLoginAllowed(lockoutState);
-
-      const lease = await this.loginLockout.claimPasswordEvaluation(user.id);
-      try {
-        let currentState = lockoutState;
-        let currentHash = hashedPassword;
-        let currentStatus = user.status;
-        if (lease) {
-          const fresh = await this.prisma.user.findUnique({
-            where: { id: user.id },
-            select: {
-              status: true,
-              adminSuspendedReason: true,
-              failedLoginAttempts: true,
-              lastFailedLoginAt: true,
-              password: true,
-              passwordCredentialStatus: true,
-            },
-          });
-          if (!fresh || !this.hasLocalPassword(fresh)) {
-            return null;
-          }
-          currentState = {
-            id: user.id,
-            status: fresh.status,
-            adminSuspendedReason: fresh.adminSuspendedReason,
-            failedLoginAttempts: fresh.failedLoginAttempts,
-            lastFailedLoginAt: fresh.lastFailedLoginAt,
-            loginLockedUntil: null,
-          };
-          currentHash = fresh.password;
-          currentStatus = fresh.status;
-          this.loginLockout.assertLoginAllowed(currentState);
-        }
-
-        const isPasswordValid = await this.passwordService
-          .verifyPassword(currentHash!, password)
-          .catch((verifyError) => {
-            this.logger.error('Password verification failed:', verifyError);
-            return false;
-          });
-
-        if (!isPasswordValid) {
-          if (!this.loginLockout.isEnabled()) {
-            return null;
-          }
-
-          const attemptResult =
-            await this.loginLockout.registerFailedPasswordAttempt(currentState);
-
-          if (attemptResult.suspended) {
-            this.notifyLoginLockoutSuspension(user.id);
-            this.emitLoginLockoutAlert(user.id, 'suspended');
-            throw this.loginLockout.buildSuspendedException();
-          }
-
-          if (attemptResult.lockSeconds) {
-            this.emitLoginLockoutAlert(
-              user.id,
-              'locked',
-              attemptResult.lockSeconds,
-            );
-            throw this.loginLockout.buildJustLockedException(attemptResult);
-          }
-
-          throw this.loginLockout.buildInvalidCredentialsException();
-        }
-
-        if (currentStatus !== UserStatus.ACTIVE) {
-          throw new UnauthorizedException(
-            'User account is suspended or deactivated. Submit a reactivation request.',
-          );
-        }
-
-        if (
-          user.mustResetPassword &&
-          (user.role === Role.Admin || user.role === Role.SuperAdmin)
-        ) {
-          throw new UnauthorizedException(
-            'Password reset required for this admin account before login',
-          );
-        }
-
-        await this.loginLockout.registerSuccessfulLogin({
-          id: user.id,
-          failedLoginAttempts: currentState.failedLoginAttempts,
-          loginLockedUntil,
-        });
-
-        this.rehashPasswordIfStale(user.id, currentHash!, password);
-
-        return publicUser as AuthUser;
-      } finally {
-        await this.loginLockout.releasePasswordEvaluation(user.id, lease);
-      }
-    } catch (error) {
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      this.logger.error('User validation error:', error);
-      return null;
-    }
+    return validateCanonicalPasswordCredentials({
+      prisma:this.prisma,passwordService:this.passwordService,loginLockout:this.loginLockout,logger:this.logger,
+      normalizeLoginIdentifier:value=>this.normalizeLoginIdentifier(value),
+      hasLocalPassword:user=>this.hasLocalPassword(user),
+      runPasswordDecoy:value=>this.runPasswordDecoy(value),
+      notifyLoginLockoutSuspension:id=>this.notifyLoginLockoutSuspension(id),
+      emitLoginLockoutAlert:(id,outcome,seconds)=>this.emitLoginLockoutAlert(id,outcome,seconds),
+      rehashPasswordIfStale:(id,hash,value)=>this.rehashPasswordIfStale(id,hash,value),
+    },identifier,password);
   }
 
   private decoyPasswordHash?: Promise<string>;

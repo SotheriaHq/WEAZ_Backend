@@ -16,12 +16,13 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
  const names=['APP_ENV','ARU_ISOLATED_COMMERCE_RUNTIME','PAYSTACK_DEPLOYMENT','PAYSTACK_MERCHANT_ID','PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','PAYSTACK_EXECUTION_SUSPENDED','PAYSTACK_REFUND_ENABLED','PAYSTACK_SANDBOX_ACTOR_IDS'];
  const previous=Object.fromEntries(names.map(name=>[name,process.env[name]]));
  try{
-  process.env.APP_ENV='sit';process.env.ARU_ISOLATED_COMMERCE_RUNTIME='exact-commerce-api-v1';
+  process.env.APP_ENV='sit';delete process.env.ARU_ISOLATED_COMMERCE_RUNTIME;
   process.env.PAYSTACK_DEPLOYMENT='sit';process.env.PAYSTACK_MERCHANT_ID='fixture-isolated-extension';
   process.env.PAYSTACK_SECRET_KEY=['sk','test',randomBytes(20).toString('hex')].join('_');
   delete process.env.PAYSTACK_SECRET;delete process.env.PAYSTACK_SECRET_API;delete process.env.PAYSTACK_TEST_SECRET_API;
   delete process.env.PAYSTACK_HISTORICAL_SECRET_KEY;delete process.env.PAYSTACK_HISTORICAL_MERCHANT_ID;
   const buyer=await makeUser(),seller=await makeUser(),claimant=await makeUser('Admin'),approver=await makeUser('SuperAdmin');
+  process.env.ARU_ISOLATED_COMMERCE_RUNTIME='exact-commerce-api-v1';
   await prisma.user.update({where:{id:buyer.actor.id},data:{type:'REGULAR'}});
   const source=await prisma.collection.create({data:{id:randomUUID(),ownerId:seller.actor.id,title:'Synthetic extension fixture'}});
   const basis=await prisma.customFabricRuleBasis.create({data:{label:'Synthetic extension fixture',brandId:seller.brandId}});

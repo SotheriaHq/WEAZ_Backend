@@ -16,6 +16,11 @@ const required = (env: NodeJS.ProcessEnv, name: string, pattern: RegExp): string
  * fencing and operator approvals in B250 remain mandatory. */
 export function assertOrdinaryRuntimeAllowed(env: NodeJS.ProcessEnv = process.env): void {
   if (Object.keys(env).some(k => k.startsWith(PREFIX)) || env.ARU_ISOLATED_COMMERCE_RUNTIME !== undefined) deny();
+  if(env.DATABASE_URL){
+    let name:string;
+    try{name=decodeURIComponent(new URL(env.DATABASE_URL).pathname);}catch{return;}
+    if(/^\/aru_isolated_refund_[a-f0-9]{24}$/.test(name))deny();
+  }
 }
 
 export type IsolatedRefundScope = Readonly<{
