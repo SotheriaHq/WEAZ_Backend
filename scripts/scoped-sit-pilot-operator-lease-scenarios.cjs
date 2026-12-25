@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 
-module.exports = async ({ prisma, makeUser, record, tokenService, request, response }) => {
+module.exports = async ({ prisma, makeUser, record, tokenService, request, response, access, strong, readSentCode }) => {
   const issuer = await makeUser('SuperAdmin');
   const subject = await makeUser('User');
   const shopper = await makeUser('User');
@@ -61,5 +61,52 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
   await assert.rejects(() => leases.delete({ where: { id: base.id } }));
   assert.equal((await leases.findUniqueOrThrow({ where: { id: base.id } })).operatorAuthVersion, 2);
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: subject.actor.id } })).role, 'User');
+  const { TOTP, Secret } = require('otpauth');
+  const { readIndependentScopedIssuer } = require('../src/auth/access/scoped-sit-pilot-issuer-authority');
+  const { securityRequestContext, createSecurityLease } = require('../src/auth/access/security-request-context');
+  const { withSecurityTransaction } = require('../src/auth/access/transactional-enforcement');
+  const { ADMIN_PERMISSIONS } = require('../src/admin/constants/permissions');
+  const route = '/admin/users/scoped-sit-pilot-operator';
+  const saved = { APP_ENV: process.env.APP_ENV, SCOPED_SIT_PILOT_ISSUANCE_ENABLED: process.env.SCOPED_SIT_PILOT_ISSUANCE_ENABLED,
+    SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID: process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID };
+  try {
+    process.env.APP_ENV = 'sit';
+    process.env.SCOPED_SIT_PILOT_ISSUANCE_ENABLED = 'true';
+    process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID = issuer.actor.id;
+    const enrollmentEmail = await strong.requestEnrollmentEmail(issuer.actor, 'correct fixture password');
+    const mailboxProof = await strong.confirmEnrollmentEmail(issuer.actor, enrollmentEmail.challengeId, readSentCode());
+    const enrollment = await strong.beginTotp(issuer.actor, 'correct fixture password', mailboxProof.enrollmentProof);
+    const totp = new TOTP({ issuer: 'ARU', secret: Secret.fromBase32(enrollment.secret), algorithm: 'SHA1', digits: 6, period: 30 });
+    const enabled = await strong.confirmTotp(issuer.actor, enrollment.factorId, totp.generate());
+    const raw = { actor: issuer.actor, policy: { sensitivity: 'CRITICAL_CHANGE', scope: 'ADMIN', action: 'admin.critical-change' },
+      method: 'POST', route, path: route, body: { scope: { shopperId: base.shopperId, sellerId: base.sellerId, variantId: base.variantId, destinationId: base.destinationId } },
+      requiredAdminPermissions: [ADMIN_PERMISSIONS.USERS_ROLE_ASSIGN_ADMIN], requiredRoles: ['SuperAdmin'] };
+    const op = { ...raw, operationDigest: access.digest(raw), requestId: randomUUID() };
+    const risk = { actorId: issuer.actor.id, sessionId: issuer.actor.sid, authVersion: issuer.actor.authVersion,
+      sequence: 1, observedAt: Date.now(), state: 'NORMAL', score: 0, reasons: [] };
+    let challengeId;
+    try { await access.authorize(op, risk); assert.fail('Exact independent issuer proof required'); }
+    catch (error) { assert.equal(error.getStatus(), 428); challengeId = error.getResponse().challengeId; }
+    assert.ok(challengeId);
+    op.proof = (await strong.verify(issuer.actor, challengeId, { recoveryCode: enabled.recoveryCodes[0] })).actionProof;
+    await access.authorize(op, { ...risk, observedAt: Date.now() });
+    const run = value => securityRequestContext.run({ operation: value, request: createSecurityLease() },
+      () => withSecurityTransaction(prisma, tx => readIndependentScopedIssuer(tx)));
+    process.env.SCOPED_SIT_PILOT_ISSUANCE_ENABLED = 'false';
+    await assert.rejects(() => run(op));
+    process.env.SCOPED_SIT_PILOT_ISSUANCE_ENABLED = 'true';
+    process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID = subject.actor.id;
+    await assert.rejects(() => run(op));
+    process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID = issuer.actor.id;
+    const verifiedIssuer = await run(op);
+    assert.equal(verifiedIssuer.authority.id, issuer.actor.id);
+    assert.equal(verifiedIssuer.proof.operationDigest, op.operationDigest);
+    await assert.rejects(() => run({ ...op, requestId: randomUUID() }));
+    record('scoped issuer authority requires actual mailbox-factor enrollment, exact non-exempt proof consumed inside transaction, independently configured same principal, enabled SIT and no replay');
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
   record('scoped pilot lease immutable durable marker, exact authority and scope constraints, one atomic activation, mismatched permit refusal, irreversible revocation; no privilege assigned');
 };
