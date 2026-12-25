@@ -1,0 +1,86 @@
+name: Launch identity and onboarding regression
+on:
+  pull_request:
+    paths:
+      - 'src/auth/**'
+      - 'src/brand-verification/**'
+      - 'src/brands/**'
+      - 'src/store/**'
+      - 'src/legal/**'
+      - 'src/email/**'
+      - 'prisma/schema.prisma'
+      - 'prisma/migrations/**'
+      - 'scripts/verify-cycle-c-concurrency.cjs'
+      - 'scripts/verify-cycle-d-authorization.cjs'
+      - 'scripts/brand-identity-lifecycle-rehearsal.cjs'
+      - 'scripts/test-auth-verification-email-contract.cjs'
+      - '.github/workflows/launch-identity-onboarding.yml'
+permissions:
+  contents: read
+env:
+  APP_ENV: test
+  NODE_ENV: test
+  EMAIL_MODE: log_only
+  PAYSTACK_DEPLOYMENT: test
+  PAYSTACK_EXECUTION_SUSPENDED: 'true'
+jobs:
+  launch-identity-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+      - name: Install dependencies
+        id: dependencies
+        run: npm ci
+      - name: Additional auth change, reset-link and session boundaries
+        run: npm test -- src/auth/auth-account-change-security.spec.ts src/auth/auth-refresh-session.spec.ts src/auth/auth.controller.spec.ts src/auth/legacy-email-verification-link.spec.ts --runInBand
+      - name: Signup verification notices, acceptance and store setup consistency
+        if: ${{ !cancelled() && steps.dependencies.conclusion == 'success' }}
+        run: |
+          npm run test:auth-verification-email-contract
+          npm test -- src/legal/legal.service.spec.ts src/store/store-setup-completeness.spec.ts --runInBand
+      - name: Identity policy, privacy, approval and mocked provider boundaries
+        if: ${{ !cancelled() && steps.dependencies.conclusion == 'success' }}
+        run: npm test -- src/brand-verification/identity-approval.spec.ts src/brand-verification/identity-inbox.spec.ts src/brand-verification/identity-names.spec.ts src/brand-verification/identity-policy.spec.ts src/brand-verification/identity-privacy.spec.ts src/brand-verification/identity-reconciliation.spec.ts src/brand-verification/paystack-identity.spec.ts src/brand-verification/verification-privacy.spec.ts src/brand-verification/visit-windows.spec.ts --runInBand
+  launch-identity-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-disposable-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+      IDENTITY_REHEARSAL_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+      THREADLY_PRISMA_SKIP_SEED: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+      - name: Install dependencies
+        id: dependencies
+        run: npm ci
+      - name: Authentication concurrency, token lineage and email outbox (disposable PostgreSQL)
+        run: node -e "global.fetch=()=>{throw Error('Provider transport disabled in fixture')}; require('./scripts/verify-cycle-c-concurrency.cjs')"
+      - name: Brand member, store permission and suspension concurrency (disposable PostgreSQL)
+        if: ${{ !cancelled() && steps.dependencies.conclusion == 'success' }}
+        run: node -e "global.fetch=()=>{throw Error('Provider transport disabled in fixture')}; require('./scripts/verify-cycle-d-authorization.cjs')"
+      - name: Brand identity isolation, deduplication, expiry and approval (mock provider)
+        if: ${{ !cancelled() && steps.dependencies.conclusion == 'success' }}
+        run: |
+          npx prisma migrate deploy
+          node -r ts-node/register/transpile-only -r tsconfig-paths/register -e "global.fetch=()=>{throw Error('Provider transport disabled in fixture')}; require('./scripts/brand-identity-lifecycle-rehearsal.cjs')"

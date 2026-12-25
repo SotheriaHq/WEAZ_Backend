@@ -34,8 +34,14 @@ assert.match(
 
 assert.match(
   authService,
-  /if \(dispatchResult\.dispatchStatus === 'FAILED'\)[\s\S]*?ServiceUnavailableException/,
-  'resend delivery failure must not return a fake success',
+  /if \(dispatchResult\.dispatchStatus === 'FAILED' \|\| dispatchResult\.dispatchStatus === 'SKIPPED'\)\s*\{\s*throw new ServiceUnavailableException/,
+  'failed or skipped resend delivery must not return a fake success',
+);
+
+assert.match(
+  authService,
+  /if \(dispatchResult\.dispatchStatus === 'SUPPRESSED'\)\s*\{\s*throw new BadRequestException/,
+  'suppressed resend must not return a fake success',
 );
 
 assert.doesNotMatch(

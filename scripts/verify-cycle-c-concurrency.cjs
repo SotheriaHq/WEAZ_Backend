@@ -853,8 +853,12 @@ async function emailChangeNoticeScenarios(prisma, cases) {
 
 async function issuanceScenarios(prisma, cases) {
   const { service: passwords } = instrumentedPasswords();
-  const sent = [];
-  const auth = buildAuthService(prisma, passwords, sent);
+  const auth = buildAuthService(prisma, passwords);
+  // Production requests enqueue the message in the same transaction as the code.
+  // Use the real local outbox writer, not the older immediate-delivery mock.
+  const outbox = new EmailService({ get: (key, fallback) => (key === 'EMAIL_MODE' ? 'log_only' : fallback) }, prisma);
+  Object.defineProperty(outbox, 'logger', { value: quietLogger });
+  auth.emailService = outbox;
   const userId = await createUser(prisma, {
     password: null,
     passwordCredentialStatus: 'NOT_SET',
@@ -877,12 +881,18 @@ async function issuanceScenarios(prisma, cases) {
   assert.ok(responses.every((r) => r.ok), JSON.stringify(tally(responses)));
   assert.equal(issued, 3, 'per-account issuance budget is exact under concurrency');
   assert.equal(live, 1, 'only the newest code is live');
-  assert.equal(sent.length, 3);
+  const queued = await prisma.emailOutbox.findMany({
+    where: { recipientUserId: userId, scenarioKey: 'auth.email_login_code.password_setup' },
+    select: { idempotencyKey: true, priority: true },
+  });
+  assert.equal(queued.length, 3, 'the actual transaction enqueues exactly one message per issued code');
+  assert.equal(new Set(queued.map(row => row.idempotencyKey)).size, 3);
+  assert.ok(queued.every(row => row.priority === 'P0_SECURITY'));
   assert.equal(new Set(responses.map((r) => r.value.message)).size, 1);
   cases.push({
     id: 'C03-02',
-    claim: '10 simultaneous code requests for one account: 3 codes issued and mailed, 1 live, identical responses',
-    observed: { issued, live, mailed: sent.length, distinctResponses: 1 },
+    claim: '10 simultaneous code requests for one account: 3 codes issued and 3 security mail outbox entries committed, 1 live, identical responses',
+    observed: { issued, live, queued: queued.length, distinctResponses: 1 },
   });
 }
 
