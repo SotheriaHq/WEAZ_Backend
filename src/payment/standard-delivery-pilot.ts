@@ -234,7 +234,7 @@ export async function revokeStandardDeliveryPilot(tx: Tx, actorId: string, id: s
   await requireExistingPilotIssuer(tx, actorId, 'revoke');
   if (getLiveSecurityContext()?.operation.path !== '/admin/finance/standard-delivery-pilot/'+id+'/revoke') throw unavailable();
   const permit = await tx.standardDeliveryPilotPermit.findUnique({ where: { id } });
-  if (!permit) throw rejected();
+  if (!permit || permit.merchant !== activeMerchant()) throw rejected();
   if (permit.revokedAt) return { id, revokedAt: permit.revokedAt };
   const now = new Date();
   const revoked = await tx.standardDeliveryPilotPermit.updateMany({ where: { id, revokedAt: null }, data: { revokedAt: now } });

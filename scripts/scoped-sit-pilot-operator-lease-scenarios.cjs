@@ -221,13 +221,34 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
     catch(error){assert.equal(error.getStatus(),428);standardRevokeChallenge=error.getResponse().challengeId;}
     revokeStandardOp.proof=(await strong.verify(issuer.actor,standardRevokeChallenge,{recoveryCode:enabled.recoveryCodes[4]})).actionProof;
     await access.authorize(revokeStandardOp,{...risk,observedAt:Date.now()});
+    const wrongRevokeRaw={...revokeStandardRaw,path:standardRoute+'/'+exactPermit.id+'/revoke'};
+    const wrongRevokeOp={...wrongRevokeRaw,operationDigest:access.digest(wrongRevokeRaw),requestId:randomUUID()};
+    let wrongRevokeChallenge;
+    try {await access.authorize(wrongRevokeOp,{...risk,observedAt:Date.now()});assert.fail('Wrong merchant revoke still needs exact proof');}
+    catch(error){assert.equal(error.getStatus(),428);wrongRevokeChallenge=error.getResponse().challengeId;}
+    wrongRevokeOp.proof=(await strong.verify(issuer.actor,wrongRevokeChallenge,{recoveryCode:enabled.recoveryCodes[5]})).actionProof;
+    await access.authorize(wrongRevokeOp,{...risk,observedAt:Date.now()});
+    await assert.rejects(()=>securityRequestContext.run({operation:wrongRevokeOp,request:createSecurityLease()},
+      ()=>issuerFinance.revokeStandardDeliveryPilot(issuer.actor.id,exactPermit.id)));
+    const revokedPilot=await securityRequestContext.run({operation:revokeStandardOp,request:createSecurityLease()},
+      ()=>issuerFinance.revokeStandardDeliveryPilot(issuer.actor.id,issued.id));
+    assert.equal(revokedPilot.id,issued.id);
+    assert.ok(revokedPilot.revokedAt);
+    assert.equal(await readShopperPilot(prisma,base.shopperId),null);
+
+    const secondIssueOp={...standardRaw,operationDigest:access.digest(standardRaw),requestId:randomUUID()};
+    let secondIssueChallenge;
+    try {await access.authorize(secondIssueOp,{...risk,observedAt:Date.now()});assert.fail('A new permit needs fresh proof');}
+    catch(error){assert.equal(error.getStatus(),428);secondIssueChallenge=error.getResponse().challengeId;}
+    secondIssueOp.proof=(await strong.verify(issuer.actor,secondIssueChallenge,{recoveryCode:enabled.recoveryCodes[6]})).actionProof;
+    await access.authorize(secondIssueOp,{...risk,observedAt:Date.now()});
+    const secondIssued=await existingIssue(secondIssueOp);
+    assert.equal((await readShopperPilot(prisma,base.shopperId)).id,secondIssued.id);
     await prisma.securityFactor.update({where:{id:enrollment.factorId},data:{revokedAt:new Date()}});
     assert.equal(await readShopperPilot(prisma,base.shopperId),null);
     assert.equal(await readSellerPilot(prisma,base.sellerId,base.sellerOwnerId),null);
-    await assert.rejects(()=>securityRequestContext.run({operation:revokeStandardOp,request:createSecurityLease()},
-      ()=>issuerFinance.revokeStandardDeliveryPilot(issuer.actor.id,issued.id)));
-    assert.equal((await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:issued.id}})).revokedAt,null);
-    record('canonical existing independent standard pilot service: actual mailbox-factor enrollment and consumed strict proof, exact actor/merchant/scope/session/expiry, no replay or rebind, revoked factor denial, no provider action');
+    assert.equal((await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:secondIssued.id}})).revokedAt,null);
+    record('canonical existing independent standard pilot service: actual mailbox-factor enrollment and consumed strict proof, exact actor/merchant/scope/session/expiry, no replay or rebind, actual exact revocation and wrong merchant denial, revoked factor denial, no provider action');
 
   } finally {
     for (const [key, value] of Object.entries(saved)) {
