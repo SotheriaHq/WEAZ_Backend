@@ -1,4 +1,4 @@
-import { PayoutStatus } from '@prisma/client';
+import { BrandVerificationStatus, PayoutStatus } from '@prisma/client';
 import { AdminDashboardService } from './admin-dashboard.service';
 
 describe('AdminDashboardService', () => {
@@ -103,12 +103,41 @@ describe('AdminDashboardService', () => {
     const badges = await service.getLiveBadges();
 
     expect(badges).toEqual({
+      attentionCountVersion: 2,
       customOrdersNeedingAttention: 3,
       openDisputes: 2,
       pendingPayouts: 1,
       pendingVerifications: 4,
+      verificationQueueCount: 4,
       ordersNeedingAttention: 5,
     });
     expect(prisma.user.count).not.toHaveBeenCalled();
+  });
+  it('distinguishes unavailable attention and payout counts from confirmed zero', async () => {
+    const { prisma, service } = createService();
+    prisma.customOrder.count.mockRejectedValue(new Error('fixture unavailable'));
+    prisma.payout.count.mockRejectedValue(new Error('fixture unavailable'));
+    await expect(service.getLiveBadges()).resolves.toMatchObject({
+      customOrdersNeedingAttention: null, pendingPayouts: null, openDisputes: 0,
+    });
+    await expect(service.getStats()).resolves.toMatchObject({
+      customOrdersNeedingAttention: null, pendingPayouts: null, totalUsers: 0,
+      activeUsersMetric: 'USER_RECORD_UPDATED_30D', attentionCountVersion: 2,
+      signupDayTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+  });
+
+  it('distinguishes new pending verification from full document review queue and includes reopened disputes', async () => {
+    const { prisma, service } = createService();
+    const pending = { where: { verificationStatus: BrandVerificationStatus.PENDING } };
+    const open = { where: { verificationStatus: { in: [BrandVerificationStatus.PENDING,
+      BrandVerificationStatus.IN_REVIEW, BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED] } } };
+    await service.getLiveBadges();
+    await service.getStats();
+    expect(prisma.brand.count).toHaveBeenCalledWith(pending);
+    expect(prisma.brand.count).toHaveBeenCalledWith(open);
+    expect(prisma.dispute.count).toHaveBeenCalledWith({
+      where: { status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] } },
+    });
   });
 });
