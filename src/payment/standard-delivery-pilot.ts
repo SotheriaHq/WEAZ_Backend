@@ -1,3 +1,6 @@
+import { lockCurrentSecurityActor } from 'src/auth/access/security-actor';
+import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
+import { readScopedFactorAuthorityDigest } from 'src/auth/access/scoped-sit-pilot-factor-authority';
 import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { AdminAuditAction, Prisma, UserType } from '@prisma/client';
@@ -48,7 +51,7 @@ async function issuerCurrent(db: DB, permit: { issuedById: string; issuedByAuthV
 }
 
 async function currentPermitIssuer(db: DB, permit: { id: string; issuedById: string; issuedByAuthVersion: number;
-  shopperId: string; sellerId: string; sellerOwnerId: string; variantId: string; merchant: string; expiresAt: Date }, now: Date) {
+  shopperId: string; sellerId: string; sellerOwnerId: string; variantId: string; merchant: string; expiresAt: Date; issuedBySessionId?: string | null; issuedByFactorDigest?: string | null }, now: Date) {
   if (!(await issuerCurrent(db, permit))) return false;
   const actor = await db.user.findUnique({ where: { id: permit.issuedById }, select: {
     isEmailVerified: true, securityFactors: { where: { verifiedAt: { not: null }, revokedAt: null,
@@ -59,7 +62,19 @@ async function currentPermitIssuer(db: DB, permit: { id: string; issuedById: str
   } });
   if (!actor) return false;
   const lease = actor.scopedPilotOperatorLease;
-  if (!lease) return true;
+  if (!lease) {
+    if (!permit.issuedBySessionId && !permit.issuedByFactorDigest) return true;
+    if (!permit.issuedBySessionId || !permit.issuedByFactorDigest ||
+        permit.issuedById !== process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID ||
+        !actor.isEmailVerified || scopedFactorAuthorityDigest(actor.securityFactors) !== permit.issuedByFactorDigest) return false;
+    const current = await db.user.findUnique({ where: { id: permit.issuedById }, select: {
+      passwordCredentialStatus: true, refreshTokens: { where: {
+        id: permit.issuedBySessionId, issuedAuthVersion: permit.issuedByAuthVersion,
+        sessionVersion: 1, parentSessionId: null, riskState: 'NORMAL', expiresAt: { gt: now },
+      }, select: { id: true } },
+    } });
+    return current?.passwordCredentialStatus === 'ENABLED' && current.refreshTokens.length === 1;
+  }
   if (process.env.SCOPED_SIT_PILOT_OPERATOR_RUNTIME_ENABLED !== 'true' || process.env.APP_ENV !== 'sit' ||
       !actor.isEmailVerified || !lease.operatorFactorDigest || scopedFactorAuthorityDigest(actor.securityFactors) !== lease.operatorFactorDigest ||
       !lease.operatorSessionId || !lease.activatedAt || lease.revokedAt ||
@@ -101,7 +116,7 @@ export async function bindShopperPilot(tx: Tx, scope: { shopperId: string; selle
   if (!pilot || pilot.sellerId !== scope.sellerId || pilot.variantId !== scope.variantId ||
       scope.destinationId !== canonicalDestination[0].id || pilot.quoteId || pilot.checkoutSessionId || pilot.reference) throw rejected();
   await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id"=${pilot.issuedById}::uuid FOR SHARE`;
-  if (!(await issuerCurrent(tx, pilot))) throw rejected();
+  if (!(await currentPermitIssuer(tx, pilot, new Date()))) throw rejected();
   const now = new Date();
   const bound = await tx.standardDeliveryPilotPermit.updateMany({ where: { id: pilot.id, revokedAt: null,
     expiresAt: { gt: now }, quoteId: null, checkoutSessionId: null, reference: null },
@@ -158,18 +173,51 @@ export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scop
       quoteId: active.quoteId, checkoutSessionId: active.checkoutSessionId, reference: active.reference } : null };
 }
 
-export async function issueStandardDeliveryPilot(tx: Tx, actorId: string, scope: PilotIssue) {
+export async function requireExistingPilotIssuer(tx: Tx, actorId: string, action: 'issue' | 'revoke') {
   const actor = assertPilotApprovalContext(actorId);
-  if (!(await issuerCurrent(tx, { issuedById: actorId, issuedByAuthVersion: actor.authVersion }))) throw unavailable();
-  if (scope.approved !== true || !scope.reason.trim()) throw unavailable();
+  const ctx = getLiveSecurityContext();
+  const expectedRoute = action === 'issue' ? '/admin/finance/standard-delivery-pilot' : '/admin/finance/standard-delivery-pilot/:id/revoke';
+  if (!ctx || ctx.transaction !== tx || !activeMerchant() || actorId !== process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID ||
+      ctx.operation.policy.scope !== 'ADMIN' || ctx.operation.method !== 'POST' ||
+      ctx.operation.route !== expectedRoute || !ctx.operation.requiredRoles?.includes('SuperAdmin') ||
+      !ctx.operation.requiredAdminPermissions.includes(ADMIN_PERMISSIONS.PAYOUTS_PROCESS)) throw unavailable();
+  const { user, session } = await lockCurrentSecurityActor(tx, actor);
+  const account = await tx.user.findUnique({where:{id:actorId},select:{
+    isEmailVerified:true, passwordCredentialStatus:true, scopedPilotOperatorLease:{select:{id:true}},
+  }});
+  const [{now}] = await tx.$queryRaw<Array<{now:Date}>>`SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now`;
+  if (!account?.isEmailVerified || account.passwordCredentialStatus !== 'ENABLED' || account.scopedPilotOperatorLease ||
+      user.role !== 'SuperAdmin' || session.parentSessionId || session.riskState !== 'NORMAL' ||
+      session.expiresAt <= now) throw unavailable();
+  const factorDigest = await readScopedFactorAuthorityDigest(tx, actorId, now);
+  const [id] = (ctx.operation.proof ?? '').split('.');
+  if (!factorDigest || !/^[0-9a-f-]{36}$/i.test(id ?? '')) throw unavailable();
+  const challenge = await tx.securityStepUpChallenge.findFirst({where:{
+    id,userId:actorId,sessionId:actor.sid,authVersion:actor.authVersion,operationDigest:ctx.operation.operationDigest,
+    method:ctx.operation.method,route:ctx.operation.route,sensitivity:'CRITICAL_CHANGE',
+    usedByRequestId:ctx.operation.requestId,usedAt:{not:null},verifiedAt:{not:null},
+  },select:{verifiedAt:true,usedAt:true,expiresAt:true}});
+  if (!challenge?.verifiedAt || !challenge.usedAt || challenge.verifiedAt > now ||
+      challenge.usedAt > now || challenge.expiresAt <= now || now.getTime()-challenge.verifiedAt.getTime() >= 300_000) throw unavailable();
+  return {actor, factorDigest, now, sessionExpiresAt:session.expiresAt};
+}
+
+export async function issueStandardDeliveryPilot(tx: Tx, actorId: string, scope: PilotIssue) {
+  const {actor, factorDigest, sessionExpiresAt} = await requireExistingPilotIssuer(tx, actorId, 'issue');
+  const body = getLiveSecurityContext()?.operation.body as Partial<PilotIssue> | null;
+  if (!body || body.shopperId !== scope.shopperId || body.sellerId !== scope.sellerId ||
+      body.variantId !== scope.variantId || body.destinationId !== scope.destinationId ||
+      body.approved !== true || body.reason !== scope.reason || scope.approved !== true || !scope.reason.trim()) throw unavailable();
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(24870, 1)`;
   const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now`;
   await tx.standardDeliveryPilotPermit.updateMany({ where: { revokedAt: null, expiresAt: { lte: clock.now } }, data: { revokedAt: clock.now } });
   if (await tx.standardDeliveryPilotPermit.findFirst({ where: { revokedAt: null }, select: { id: true } })) throw rejected();
+  if (sessionExpiresAt.getTime() < clock.now.getTime() + TTL) throw unavailable();
   const eligible = await previewStandardDeliveryPilot(tx, actorId, scope);
   const permit = await tx.standardDeliveryPilotPermit.create({ data: {
     id: randomUUID(), shopperId: eligible.shopperId, sellerId: eligible.sellerId, sellerOwnerId: eligible.sellerOwnerId,
     variantId: eligible.variantId, merchant: eligible.merchant, issuedById: actorId, issuedByAuthVersion: actor.authVersion,
+    issuedBySessionId: actor.sid, issuedByFactorDigest: factorDigest,
     destinationCatalog: canonicalDestination as unknown as Prisma.InputJsonValue,
     issuedAt: clock.now, expiresAt: new Date(clock.now.getTime() + TTL),
   } });
@@ -177,12 +225,14 @@ export async function issueStandardDeliveryPilot(tx: Tx, actorId: string, scope:
     action: AdminAuditAction.ADMIN_SYSTEM_SETTINGS_UPDATE, targetType: 'StandardDeliveryPilotPermit',
     targetId: permit.id, newState: { shopperId: permit.shopperId, sellerId: permit.sellerId, variantId: permit.variantId,
       destinationId: scope.destinationId, expiresAt: permit.expiresAt.toISOString(), reason: scope.reason.trim() } } });
-  return permit;
+  const {issuedBySessionId,issuedByFactorDigest,...publicPermit}=permit;
+  void issuedBySessionId; void issuedByFactorDigest;
+  return publicPermit;
 }
 
 export async function revokeStandardDeliveryPilot(tx: Tx, actorId: string, id: string) {
-  assertPilotApprovalContext(actorId);
-  if (process.env.APP_ENV?.trim().toLowerCase() !== 'sit') throw unavailable();
+  await requireExistingPilotIssuer(tx, actorId, 'revoke');
+  if (getLiveSecurityContext()?.operation.path !== '/admin/finance/standard-delivery-pilot/'+id+'/revoke') throw unavailable();
   const permit = await tx.standardDeliveryPilotPermit.findUnique({ where: { id } });
   if (!permit) throw rejected();
   if (permit.revokedAt) return { id, revokedAt: permit.revokedAt };

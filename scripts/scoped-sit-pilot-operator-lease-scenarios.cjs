@@ -163,6 +163,70 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
     assert.equal(await prisma.refreshToken.count({ where: { userId: created.id } }), 0);
     assert.equal(await prisma.adminAuditLog.count({ where: { targetId: pending.leaseId, targetType: 'ScopedSitPilotOperatorLease' } }), 2);
     record('scoped issuer authority requires actual mailbox-factor enrollment, exact non-exempt proof consumed inside transaction, independently configured same principal, enabled SIT and no replay');
+    const {readShopperPilot, readSellerPilot} = require('../src/payment/standard-delivery-pilot');
+    const {AdminFinanceService}=require('../src/admin/finance/admin-finance.service');
+    const issuerFinance=Object.assign(Object.create(AdminFinanceService.prototype), {prisma});
+    const standardRoute='/admin/finance/standard-delivery-pilot';
+    const standardScope={shopperId:base.shopperId,sellerId:base.sellerId,variantId:base.variantId,destinationId:'ng-la',
+      approved:true,reason:'Independent existing verified fixture only'};
+    const standardRaw={...raw,route:standardRoute,path:standardRoute,body:standardScope,
+      requiredAdminPermissions:[ADMIN_PERMISSIONS.PAYOUTS_PROCESS],requiredRoles:['SuperAdmin']};
+    const standardOp={...standardRaw,operationDigest:access.digest(standardRaw),requestId:randomUUID()};
+    let standardChallenge;
+    try {await access.authorize(standardOp,{...risk,observedAt:Date.now()});assert.fail('Existing operator needs exact proof');}
+    catch(error){assert.equal(error.getStatus(),428);standardChallenge=error.getResponse().challengeId;}
+    const existingIssue=(operation,scope=standardScope)=>securityRequestContext.run({operation,request:createSecurityLease()},
+      ()=>issuerFinance.issueStandardDeliveryPilot(issuer.actor.id,scope));
+    await assert.rejects(()=>existingIssue(standardOp));
+    standardOp.proof=(await strong.verify(issuer.actor,standardChallenge,{recoveryCode:enabled.recoveryCodes[3]})).actionProof;
+    await access.authorize(standardOp,{...risk,observedAt:Date.now()});
+    process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID=subject.actor.id;
+    await assert.rejects(()=>existingIssue(standardOp));
+    process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID=issuer.actor.id;
+    process.env.APP_ENV='uat';
+    await assert.rejects(()=>existingIssue(standardOp));
+    process.env.APP_ENV='sit';
+    await assert.rejects(()=>existingIssue(standardOp,{...standardScope,variantId:randomUUID()}));
+    await assert.rejects(()=>existingIssue(standardOp,{...standardScope,shopperId:issuer.actor.id}));
+    assert.equal(await prisma.standardDeliveryPilotPermit.count({where:{merchant:fixtureEnvironment.PAYSTACK_MERCHANT_ID}}),0);
+    const issueResponse=await existingIssue(standardOp);
+    assert.equal(Object.hasOwn(issueResponse,'issuedBySessionId'),false);
+    assert.equal(Object.hasOwn(issueResponse,'issuedByFactorDigest'),false);
+    const issued=await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:issueResponse.id}});
+    assert.equal(issued.issuedById,issuer.actor.id);
+    assert.equal(issued.issuedBySessionId,issuer.actor.sid);
+    assert.match(issued.issuedByFactorDigest,/^[a-f0-9]{64}$/);
+    assert.equal(issued.merchant,fixtureEnvironment.PAYSTACK_MERCHANT_ID);
+    assert.equal(issued.shopperId,base.shopperId);
+    assert.equal(issued.sellerOwnerId,base.sellerOwnerId);
+    assert.equal(issued.variantId,base.variantId);
+    assert(issued.expiresAt.getTime()-issued.issuedAt.getTime()<=2*60*60*1000);
+    assert.equal((await readShopperPilot(prisma,base.shopperId)).id,issued.id);
+    assert.equal((await readSellerPilot(prisma,base.sellerId,base.sellerOwnerId)).id,issued.id);
+    assert.equal(await readShopperPilot(prisma,issuer.actor.id),null);
+    assert.equal(await readShopperPilot(prisma,base.shopperId,new Date(issued.expiresAt.getTime()+1)),null);
+    assert.equal(await readSellerPilot(prisma,base.sellerId,subject.actor.id),null);
+    assert.equal(await prisma.adminAuditLog.count({where:{targetId:issued.id,targetType:'StandardDeliveryPilotPermit'}}),1);
+    await assert.rejects(()=>existingIssue({...standardOp,requestId:randomUUID()}));
+    await assert.rejects(()=>prisma.standardDeliveryPilotPermit.update({where:{id:issued.id},data:{issuedBySessionId:randomUUID()}}));
+    process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID='mismatched-disposable-merchant';
+    assert.equal(await readShopperPilot(prisma,base.shopperId),null);
+    process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID=fixtureEnvironment.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID;
+    const revokeStandardRaw={...standardRaw,route:standardRoute+'/:id/revoke',path:standardRoute+'/'+issued.id+'/revoke',body:{}};
+    const revokeStandardOp={...revokeStandardRaw,operationDigest:access.digest(revokeStandardRaw),requestId:randomUUID()};
+    let standardRevokeChallenge;
+    try {await access.authorize(revokeStandardOp,{...risk,observedAt:Date.now()});assert.fail('Revocation needs exact proof');}
+    catch(error){assert.equal(error.getStatus(),428);standardRevokeChallenge=error.getResponse().challengeId;}
+    revokeStandardOp.proof=(await strong.verify(issuer.actor,standardRevokeChallenge,{recoveryCode:enabled.recoveryCodes[4]})).actionProof;
+    await access.authorize(revokeStandardOp,{...risk,observedAt:Date.now()});
+    await prisma.securityFactor.update({where:{id:enrollment.factorId},data:{revokedAt:new Date()}});
+    assert.equal(await readShopperPilot(prisma,base.shopperId),null);
+    assert.equal(await readSellerPilot(prisma,base.sellerId,base.sellerOwnerId),null);
+    await assert.rejects(()=>securityRequestContext.run({operation:revokeStandardOp,request:createSecurityLease()},
+      ()=>issuerFinance.revokeStandardDeliveryPilot(issuer.actor.id,issued.id)));
+    assert.equal((await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:issued.id}})).revokedAt,null);
+    record('canonical existing independent standard pilot service: actual mailbox-factor enrollment and consumed strict proof, exact actor/merchant/scope/session/expiry, no replay or rebind, revoked factor denial, no provider action');
+
   } finally {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
