@@ -84,6 +84,7 @@ async function main() {
       const actor = { id, sid: tokens.refreshToken.split('.')[0], authVersion: user.authVersion, role: user.role };
       return { user, actor, tokens, brandId };
     };
+    await require('./isolated-commerce-private-business-scenarios.cjs')({prisma,config,makeUser,record});
     await require('./isolated-commerce-issuer-admission-scenarios.cjs')({prisma,makeUser,access,strong,getEmailCode:()=>sentCode,record});
     await require('./isolated-commerce-extension-scenarios.cjs')({prisma,makeUser,access,strong,getEmailCode:()=>sentCode,record});
     const a = await makeUser();

@@ -1,3 +1,4 @@
+import {isPrivateLocalEventKind,stagePrivateLocalEvent} from './isolated-commerce-local-outbox';
 import { readPrivateApiScope } from './isolated-commerce-api-readiness';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
@@ -122,5 +123,7 @@ export async function bindObservedIsolatedStage(tx:Prisma.TransactionClient,pilo
    data.refundId=refund.id;
  }
  getLiveSecurityContext();
- return tx.isolatedCommercePilot.update({where:{id:pilotId},data});
+ const updated=await tx.isolatedCommercePilot.update({where:{id:pilotId},data});
+ if(live.operation.privateCommerce===true&&isPrivateLocalEventKind(next))await stagePrivateLocalEvent(tx,updated,next,resourceId);
+ return updated;
 }
