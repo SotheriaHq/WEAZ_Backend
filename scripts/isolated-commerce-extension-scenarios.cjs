@@ -1,6 +1,7 @@
 const assert=require('node:assert/strict');
 const {randomUUID,randomBytes}=require('node:crypto');
 const {TOTP,Secret}=require('otpauth');
+const {assertIsolatedRefundPilot}=require('../src/finance/isolated-refund-profile');
 const {issueIsolatedTestRefundPermit}=require('../src/finance/sit-test-fee-refund-permit');
 const {CustomOrderQueueService}=require('../src/custom-orders/queue/custom-order-queue.service');
 const {CustomOrderRefundService}=require('../src/custom-orders/custom-order-refund.service');
@@ -124,6 +125,9 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
   assert((await prisma.securityStepUpChallenge.findUniqueOrThrow({where:{id:resolveChallenge}})).usedAt);
   assert.equal((await prisma.paystackTestRefundPermit.findUniqueOrThrow({where:{id:permit.id}})).consumedAt,null);
   assert.equal(await prisma.customOrderQueueRefund.count({where:{customOrderId:order.id}}),1);
+  const workerScope={pilotId:id,stage:'SUBMIT',merchantId:state.merchantId,buyerId:buyer.actor.id,orderId:order.id,refundId:state.refundId,permitId:permit.id,reference,netMinor:10000n,grossMinor:10200n,providerRefundId:null};
+  assert.doesNotThrow(()=>assertIsolatedRefundPilot(workerScope,state,new Date()));
+  assert.throws(()=>assertIsolatedRefundPilot({...workerScope,refundId:randomUUID()},state,new Date()));
   record('Canonical seller acceptance and extension, buyer rejection, DISPUTED status and real independently authenticated claimant and strict owner permit commit (mock capture evidence) with durable exact stages from a synthetic paid baseline on disposable PostgreSQL; one exact net refund queued; no provider invoked');
  }finally{for(const [name,value]of Object.entries(previous)){if(value===undefined)delete process.env[name];else process.env[name]=value;}}
 };

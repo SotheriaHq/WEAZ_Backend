@@ -128,6 +128,9 @@ jobs:
       - name: Destructive reset safety checks
         run: node --test scripts/reset-safety.test.cjs
 
+      - name: Isolated refund worker guard and durable handoff
+        run: npm test -- src/finance/isolated-refund-profile.spec.ts src/finance/isolated-commerce-api-routes.spec.ts src/finance/isolated-commerce-api-readiness.spec.ts --runInBand
+
       - name: Refund, debt and integrity regressions
         run: npm test -- src/custom-orders/custom-order-refund.service.spec.ts src/order/order.service.spec.ts src/common/payments/order-payment-reconciliation.util.spec.ts src/custom-order-admin/custom-order-admin.service.spec.ts src/admin/brands/admin-brands-overview.spec.ts src/custom-order-admin/dispute-refund-capability.spec.ts src/payout/payout.service.spec.ts src/payout/destination-ownership src/store/payment-destination-confirmation.spec.ts src/store/store-payment-destination.spec.ts src/finance/refund-provider.client.spec.ts src/payment/currency-policy.spec.ts src/locations/locations.service.spec.ts src/admin/payouts/admin-payouts.service.spec.ts src/admin/payouts/admin-payouts-webhook.controller.spec.ts src/collections/collections.service.spec.ts src/categories/categories.service.spec.ts src/tags/tag-index.service.spec.ts --runInBand
       - name: Payment and financial safety regressions (late capture, refund ceiling, payouts)

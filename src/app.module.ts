@@ -1,3 +1,4 @@
+import { assertOrdinaryRuntimeAllowed } from 'src/finance/isolated-refund-profile';
 import { Module } from '@nestjs/common';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -60,6 +61,8 @@ const isHardProduction =
   String(process.env.APP_ENV ?? '')
     .trim()
     .toLowerCase() === 'production';
+
+assertOrdinaryRuntimeAllowed();
 
 @Module({
   imports: [
