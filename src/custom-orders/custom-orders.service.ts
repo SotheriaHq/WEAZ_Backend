@@ -39,6 +39,7 @@ import {
   isBrandStoreVerified,
 } from 'src/brand-verification/verification-truth.util';
 import { isPaymentReferencePaystackDisputed } from 'src/finance/brand-financial-safety';
+import { lockPaymentAttempt } from 'src/payment/payment-attempt-query';
 import { CustomOrderPricingService } from 'src/custom-order-pricing/custom-order-pricing.service';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { LedgerService } from 'src/finance/ledger.service';
@@ -2098,6 +2099,9 @@ export class CustomOrdersService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      // Provider dispute/refund processing locks the capture first. Observe the
+      // committed provider state before acquiring lifecycle/brand locks.
+      if (order.paymentReference) await lockPaymentAttempt(tx, order.paymentReference);
       const confirmedAt = this.queue
         ? await this.queue.lockBrand(tx, order.brandId)
         : new Date();
@@ -2115,6 +2119,8 @@ export class CustomOrdersService {
       });
       if (current.buyerId !== userId)
         throw new NotFoundException('Custom order not found');
+      if (current.paymentReference !== order.paymentReference || current.brandId !== order.brandId)
+        throw new ConflictException('CUSTOM_ORDER_CAPTURE_CHANGED');
       if (
         current.status !==
         CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION
@@ -2155,43 +2161,51 @@ export class CustomOrdersService {
         include: this.detailIncludes,
       });
 
-      if (canRelease)
-        await tx.customOrderLedgerAllocation.updateMany({
+      if (canRelease) {
+        // Receipt acceptance is not authority to reconstruct a previously
+        // eligible, reversed, forfeited or paid-out allocation. Only a clean
+        // fresh HELD transition can originate this final wallet posting.
+        const changed = await tx.customOrderLedgerAllocation.updateMany({
           where: {
             customOrderId,
-            allocationType:
-              CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+            allocationType: CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
             status: CustomOrderLedgerAllocationStatus.HELD,
+            eligibleAt: null,
+            payoutId: null,
+            paidOutAt: null,
+            reversedAt: null,
           },
           data: {
             status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
             eligibleAt: confirmedAt,
           },
         });
-
-      const finalAllocation = await tx.customOrderLedgerAllocation.findFirst({
-        where: {
-          customOrderId,
-          allocationType:
-            CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
-        },
-        select: {
-          amount: true,
-          commissionAmount: true,
-          netBrandAmount: true,
-          currency: true,
-        },
-      });
-
-      if (finalAllocation && canRelease) {
-        await this.ledgerService.postCustomOrderFinalRelease(tx, {
-          customOrderId,
-          brandId: order.brandId,
-          currency: finalAllocation.currency,
-          amount: Number(finalAllocation.amount),
-          commissionAmount: Number(finalAllocation.commissionAmount),
-          netBrandAmount: Number(finalAllocation.netBrandAmount),
-        });
+        if (changed.count > 1) throw new ConflictException('CUSTOM_ORDER_FINAL_ALLOCATION_NOT_UNIQUE');
+        if (changed.count === 1) {
+          const finalAllocation = await tx.customOrderLedgerAllocation.findFirst({
+            where: {
+              customOrderId,
+              allocationType: CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+              status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+              eligibleAt: confirmedAt,
+            },
+            select: {
+              amount: true,
+              commissionAmount: true,
+              netBrandAmount: true,
+              currency: true,
+            },
+          });
+          if (!finalAllocation) throw new ConflictException('CUSTOM_ORDER_FINAL_ALLOCATION_CHANGED');
+          await this.ledgerService.postCustomOrderFinalRelease(tx, {
+            customOrderId,
+            brandId: order.brandId,
+            currency: finalAllocation.currency,
+            amount: Number(finalAllocation.amount),
+            commissionAmount: Number(finalAllocation.commissionAmount),
+            netBrandAmount: Number(finalAllocation.netBrandAmount),
+          });
+        }
       }
 
       if (this.queue) await this.queue.drain(tx, order.brandId, confirmedAt);

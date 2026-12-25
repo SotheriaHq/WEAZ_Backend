@@ -475,6 +475,10 @@ describe('CustomOrdersService', () => {
         allocationType:
           CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
         status: CustomOrderLedgerAllocationStatus.HELD,
+        eligibleAt: null,
+        payoutId: null,
+        paidOutAt: null,
+        reversedAt: null,
       },
       data: {
         status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
@@ -486,6 +490,8 @@ describe('CustomOrdersService', () => {
         customOrderId: 'co_1',
         allocationType:
           CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+        status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+        eligibleAt: expect.any(Date),
       },
       select: {
         amount: true,
