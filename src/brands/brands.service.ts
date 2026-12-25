@@ -17,6 +17,7 @@ import {
   NotificationType,
   BrandVerificationStatus,
   AdminAuditAction,
+  ReviewStatus,
 } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
@@ -52,6 +53,7 @@ import {
   type BrandStoreStatus,
 } from './brand-metrics.service';
 import { BrandProfileLinkService } from './brand-profile-link.service';
+import { REVIEW_FEATURE_FLAGS } from '../reviews/review.constants';
 import {
   ProfilePhotoViewService,
   type ProfilePhotoViewState,
@@ -1540,6 +1542,32 @@ export class BrandsService {
     return brand;
   }
 
+  private async dashboardReviewMetrics(brandId: string): Promise<{ reviewCount: number | null; reviewScore: number | null }> {
+    try {
+      const flag = await this.prisma.featureFlag.findUnique({
+        where: { key: REVIEW_FEATURE_FLAGS.CAPTURE },
+        select: { isEnabled: true },
+      });
+      if (!flag?.isEnabled) return { reviewCount: null, reviewScore: null };
+      // Match the owner Studio lifecycle summary: all current non-deleted reviews
+      // for this single brand, independent of the sales period or list filters.
+      const rating = await this.prisma.review.aggregate({
+        where: { brandId, status: { not: ReviewStatus.DELETED } },
+        _avg: { rating: true },
+        _count: { rating: true },
+      });
+      const reviewCount = rating._count.rating;
+      const average = rating._avg.rating;
+      return {
+        reviewCount,
+        reviewScore: reviewCount > 0 && average !== null ? Math.round(average * 100) / 100 : null,
+      };
+    } catch {
+      // Review data being unavailable must not manufacture zero or break other KPIs.
+      return { reviewCount: null, reviewScore: null };
+    }
+  }
+
   async getDashboardOverview(brandId: string, range = 'all') {
     if (!['all', '7d', '30d', 'ytd'].includes(range)) {
       throw new BadRequestException('Unsupported dashboard range');
@@ -1567,6 +1595,7 @@ export class BrandsService {
       recentNotifications,
       recentOrders,
       actionRequired,
+      reviewMetrics,
     ] = await Promise.all([
       this.prisma.order.count({ where: { brandId: brand.id, ...createdWindow } }),
       this.prisma.customOrder.count({ where: { brandId: brand.id, ...createdWindow } }),
@@ -1625,6 +1654,7 @@ export class BrandsService {
         ownerId: brand.ownerId,
         verificationStatus: brand.verificationStatus,
       }),
+      this.dashboardReviewMetrics(brand.id),
     ]);
 
     const customSales = Number(customSalesAgg?.[0]?.total ?? 0);
@@ -1654,6 +1684,7 @@ export class BrandsService {
         pendingOrders,
         patches: patchesCount,
         activeProducts,
+        ...reviewMetrics,
       },
       store: {
         name: brand.name,
