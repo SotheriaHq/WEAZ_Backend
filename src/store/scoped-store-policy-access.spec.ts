@@ -15,7 +15,7 @@ const actor = { id: actorId, sid: '00000000-0000-4000-8000-000000000004', authVe
 
 const fixture = () => {
   const brand = { id: brandId, ownerId, responseTimeSla: '24h' };
-  const user = { id: actorId, role: Role.User, status: 'ACTIVE', type: UserType.REGULAR, isEmailVerified: true,
+  const user = { id: actorId, role: Role.User, status: 'ACTIVE', type: UserType.REGULAR as UserType, isEmailVerified: true,
     authVersion: actor.authVersion, mustResetPassword: false, email: 'manager@example.invalid' };
   const owner = { ...user, id: ownerId, type: UserType.BRAND };
   const permit = jest.fn().mockReturnValue(true);
