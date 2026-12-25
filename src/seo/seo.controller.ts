@@ -18,6 +18,7 @@ export class SeoController {
   ) {}
 
   @Get('resolve')
+  @Header('Cache-Control', 'no-store')
   @Throttle({ default: { limit: 180, ttl: 60000 } })
   async resolvePageMeta(@Query('path') path?: string) {
     return this.seoService.resolvePageMeta(path ?? '/');
@@ -26,6 +27,8 @@ export class SeoController {
   @Get('canonical-redirect')
   @Throttle({ default: { limit: 180, ttl: 60000 } })
   async canonicalRedirect(@Query('path') path: string | undefined, @Res() res: Response) {
+    // Product visibility can be withdrawn after a prior public redirect.
+    res.setHeader('Cache-Control', 'no-store');
     const redirect = await resolveCanonicalRedirect(this.prisma, path ?? '/');
     if (!redirect) {
       return res.status(204).send();
@@ -37,6 +40,7 @@ export class SeoController {
   @Throttle({ default: { limit: 180, ttl: 60000 } })
   @Header('Content-Type', 'text/html; charset=utf-8')
   async renderBotHtml(@Query('path') path: string | undefined, @Res() res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
     const meta = await this.seoService.resolvePageMeta(path ?? '/');
     res.setHeader('Content-Security-Policy', BOT_HTML_CONTENT_SECURITY_POLICY);
     res.status(meta.httpStatus).type('html').send(this.seoService.buildBotHtml(meta));
@@ -53,6 +57,7 @@ export class SeoController {
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   @Header('Content-Type', 'application/xml; charset=utf-8')
   async renderSitemapXml(@Res() res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
     const xml = await this.seoService.buildSitemapXml();
     res.status(200).type('application/xml').send(xml);
   }
