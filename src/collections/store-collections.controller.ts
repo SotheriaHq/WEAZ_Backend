@@ -85,24 +85,30 @@ export class StoreCollectionsController {
     @Query('visibility') visibility?: 'public' | 'private' | 'all',
     @Query('includeDeleted') includeDeleted?: string,
     @Query('onlyDeleted') onlyDeleted?: string,
+    @Query('view') view?: string,
     @Req() req?: any,
   ) {
-    return this.collectionsService.getUserCollections(userId, req?.user?.id, {
+    const requesterId = view === 'public' ? undefined : req?.user?.id;
+    return this.collectionsService.getUserCollections(userId, requesterId, {
       cursor,
       limit: queryLimit(limit),
-      visibility,
+      visibility: view === 'public' ? 'public' : visibility,
       scope: 'store',
-      includeDeleted: includeDeleted === 'true' || includeDeleted === '1',
-      onlyDeleted: onlyDeleted === 'true' || onlyDeleted === '1',
+      includeDeleted: view !== 'public' && (includeDeleted === 'true' || includeDeleted === '1'),
+      onlyDeleted: view !== 'public' && (onlyDeleted === 'true' || onlyDeleted === '1'),
     });
   }
 
   @UseGuards(OptionalJwtAuthGuard)
   @Get(':id')
-  async getStoreCollection(@Param('id') collectionId: string, @Req() req: any) {
+  async getStoreCollection(
+    @Param('id') collectionId: string,
+    @Req() req: any,
+    @Query('view') view?: string,
+  ) {
     return this.collectionsService.getCollection(
       collectionId,
-      req.user?.id,
+      view === 'public' ? undefined : req.user?.id,
       'store',
     );
   }

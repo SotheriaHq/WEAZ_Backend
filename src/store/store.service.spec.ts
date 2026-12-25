@@ -824,6 +824,49 @@ describe('published product media', () => {
 });
 
 
+describe('atomic product media replacement', () => {
+  const file = { originalname: 'replacement.jpg' } as Express.Multer.File;
+  const make = (uploadError = false, previousMissing = false) => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      product: {
+        findUnique: jest.fn().mockResolvedValue({ publicationStatus: CollectionStatus.DRAFT, images: ['front','back','left','right','detail','model'], thumbnail: 'front', brandId: 'brand' }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      fileUpload: { findFirst: jest.fn().mockResolvedValue({ s3Url: 'front' }) },
+      productMedia: {
+        findFirst: jest.fn().mockResolvedValue(previousMissing ? null : { id:'media', orderIndex: 0, viewSlot:'FRONT' }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    const uploadFile = uploadError ? jest.fn().mockRejectedValue(new Error('upload unavailable')) : jest.fn().mockResolvedValue({ id:'new-upload', url:'replacement' });
+    const service = Object.assign(Object.create(StoreService.prototype), {
+      assertBrandOwnsProduct: jest.fn().mockResolvedValue({ publicationStatus: CollectionStatus.DRAFT }),
+      uploadService: { uploadFile },
+      contentIntegrity: { normalizeViewSlot: (value: string) => value },
+      maxProductMediaCount: 6,
+      prisma: { $transaction: jest.fn().mockImplementation(work => work(tx)) },
+    });
+    return { service, tx, uploadFile };
+  };
+  it('replaces a full-cap product image only after upload, retaining slot/order and cover', async () => {
+    const { service, tx } = make();
+    await expect(service.uploadProductMedia('owner', 'product', file, false, 'FRONT', 'old-upload')).resolves.toEqual({id:'new-upload',url:'replacement'});
+    expect(service.assertBrandOwnsProduct).toHaveBeenCalledWith('owner','product',BRAND_PERMISSIONS.CATALOG_DELETE);
+    expect(tx.productMedia.update).toHaveBeenCalledWith({where:{id:'media'},data:expect.objectContaining({fileUploadId:'new-upload'})});
+    expect(tx.product.update).toHaveBeenCalledWith({where:{id:'product'},data:{images:['replacement','back','left','right','detail','model'],thumbnail:'replacement'}});
+  });
+  it('never writes current media if new transfer fails or the original changed in another session', async () => {
+    const failed = make(true);
+    await expect(failed.service.uploadProductMedia('owner','product',file,false,'FRONT','old-upload')).rejects.toThrow('upload unavailable');
+    expect(failed.tx.productMedia.update).not.toHaveBeenCalled();
+    const stale = make(false,true);
+    await expect(stale.service.uploadProductMedia('owner','product',file,false,'FRONT','old-upload')).rejects.toThrow('selected image changed');
+    expect(stale.tx.productMedia.update).not.toHaveBeenCalled();
+    expect(stale.tx.product.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('Product update collection admission', () => {
   const build = (count: number, systemGenerated = false) => {
     const tx = {

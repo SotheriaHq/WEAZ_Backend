@@ -284,7 +284,35 @@ export class CollectionMetadataDto {
   targetAgeGroup?: 'ADULT' | 'CHILD';
 }
 
+export class DesignMediaManifestItemDto {
+  @IsOptional()
+  @IsUUID()
+  mediaId?: string;
+  @IsOptional()
+  @IsUUID()
+  uploadId?: string;
+  @IsEnum(ContentMediaViewSlot)
+  viewSlot!: ContentMediaViewSlot;
+}
+
+export class DesignMediaManifestDto {
+  @IsArray()
+  @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
+  @IsUUID(undefined, { each: true })
+  baseMediaIds!: string[];
+  @IsArray()
+  @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
+  @ValidateNested({ each: true })
+  @Type(() => DesignMediaManifestItemDto)
+  items!: DesignMediaManifestItemDto[];
+}
+
 export class FinalizeCollectionDto {
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => DesignMediaManifestDto)
+  mediaManifest?: DesignMediaManifestDto;
+
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
