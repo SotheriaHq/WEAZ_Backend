@@ -556,7 +556,7 @@ export class PaymentService implements OnModuleInit {
       const session=await tx.customOrderCheckoutSession.findUnique({where:{id:custom.lines[0].sessionId},include:{checkoutIntent:true}});
       if(!session||session.buyerId!==userId||session.checkoutIntent.buyerId!==userId||session.checkoutIntentId!==run.intentId||
         session.checkoutIntent.configurationId!==run.configurationId||session.checkoutIntent.configurationVersionId!==run.configurationVersionId||
-        session.checkoutIntent.expiresAt<=now||session.customOrderId||session.lastAttemptId||session.attemptsCount!==0||session.status!=='READY_FOR_PAYMENT')
+        session.checkoutIntent.expiresAt<=now||session.customOrderId||session.lastAttemptId||session.attemptsCount!==0||session.status!=='SUBMITTED')
         throw new ConflictException('Isolated quote scope mismatch');
       const expiresAt=new Date(Math.min(run.expiresAt.getTime(),session.checkoutIntent.expiresAt.getTime(),now.getTime()+UNIFIED_QUOTE_TTL_MS));
       getLiveSecurityContext();

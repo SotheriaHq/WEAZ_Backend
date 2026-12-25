@@ -37,7 +37,7 @@ export async function admitIsolatedCheckoutInitialization(tx:Prisma.TransactionC
   if(currentApprover.session.riskState!=='NORMAL')throw reject();
   await tx.$queryRaw`SELECT id FROM "CustomOrderCheckoutSession" WHERE id=${exact.customSessionId}::uuid FOR UPDATE`;
   const session=await tx.customOrderCheckoutSession.findUnique({where:{id:exact.customSessionId},include:{checkoutIntent:true}});
-  if(!session||session.buyerId!==run.buyerId||session.checkoutIntentId!==run.intentId||session.checkoutIntent.buyerId!==run.buyerId||session.checkoutIntent.configurationId!==run.configurationId||session.checkoutIntent.configurationVersionId!==run.configurationVersionId||session.checkoutIntent.expiresAt<=now||session.customOrderId||session.lastAttemptId||session.attemptsCount!==0||session.status!=='READY_FOR_PAYMENT'||await tx.paymentAttempt.count({where:{buyerId:run.buyerId}}))throw reject();
+  if(!session||session.buyerId!==run.buyerId||session.checkoutIntentId!==run.intentId||session.checkoutIntent.buyerId!==run.buyerId||session.checkoutIntent.configurationId!==run.configurationId||session.checkoutIntent.configurationVersionId!==run.configurationVersionId||session.checkoutIntent.expiresAt<=now||session.customOrderId||session.lastAttemptId||session.attemptsCount!==0||session.status!=='SUBMITTED'||await tx.paymentAttempt.count({where:{buyerId:run.buyerId}}))throw reject();
   const changed=await tx.isolatedCommerceCheckoutApproval.updateMany({where:{pilotId:id,consumedAt:null,expiresAt:{gt:now}},data:{consumedAt:now,consumedRequestId:live.operation.requestId}});
   if(changed.count!==1)throw reject();
   return tx.isolatedCommercePilot.update({where:{id},data:{stage:'INITIALIZING',version:{increment:1}}});

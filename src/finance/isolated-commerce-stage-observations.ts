@@ -45,7 +45,7 @@ export async function bindObservedIsolatedStage(tx:Prisma.TransactionClient,pilo
    if(!session||session.buyerId!==run.buyerId||session.checkoutIntentId!==run.intentId||
       session.checkoutIntent.buyerId!==run.buyerId||session.checkoutIntent.configurationId!==run.configurationId||
       session.checkoutIntent.configurationVersionId!==run.configurationVersionId||session.checkoutIntent.expiresAt<=now||
-      session.customOrderId||session.lastAttemptId||session.attemptsCount!==0||session.status!=='READY_FOR_PAYMENT'||
+      session.customOrderId||session.lastAttemptId||session.attemptsCount!==0||session.status!=='SUBMITTED'||
       await tx.customOrderCheckoutSession.count({where:{buyerId:run.buyerId}})!==1||await tx.paymentAttempt.count({where:{buyerId:run.buyerId}}))throw reject();
    data.customSessionId=session.id;
  } else if(action==='CAPTURE'){
