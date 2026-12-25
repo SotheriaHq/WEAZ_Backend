@@ -6,7 +6,6 @@ import { paystackExecutionEnabled, paystackMerchant, sandboxActorAllowed } from 
 import { presentPaymentBreakdown, PaymentBreakdownAttempt } from 'src/payment/payment-breakdown';
 import { isPaymentReviewActive } from 'src/payment/payment-review-state';
 import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
-import { requiresStrictTestRefundPermitMfa } from 'src/auth/access/mfa-environment-policy';
 import type { QueueRefundContext } from 'src/custom-orders/queue/queue-refund-query';
 
 type Tx=Prisma.TransactionClient;
@@ -100,7 +99,7 @@ export async function previewTestRefundPermit(tx:Tx,orderId:string,disputeId:str
 export function assertPermitApprovalContext(actorId:string) {
   const context=getLiveSecurityContext();
   if(!context||context.operation.actor.id!==actorId||context.operation.actor.role!=='SuperAdmin'||
-     !requiresStrictTestRefundPermitMfa(context.operation.method,context.operation.route)||
+     context.operation.method!=='POST'||context.operation.route!=='/admin/custom-order-queue/orders/:id/test-fee-refund-permit'||
      context.operation.policy.sensitivity!=='CRITICAL_CHANGE'||!context.operation.proof)throw unavailable();
 }
 
