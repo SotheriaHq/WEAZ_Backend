@@ -114,7 +114,7 @@ export async function bindObservedIsolatedStage(tx:Prisma.TransactionClient,pilo
    const dispute=await tx.customOrderDispute.findUnique({where:{id:run.disputeId}});
    const refund=await tx.customOrderQueueRefund.findUnique({where:{id:resourceId}});
    if(!permit||!dispute||!refund||permit.revokedAt||permit.consumedAt||permit.expiresAt<=now||
-     dispute.status!=='RESOLVED'||dispute.resolution!=='FULL_REFUND'||dispute.resolvedByAdminId!==run.claimantId||
+     dispute.status!=='RESOLVED'||dispute.resolution!=='CANCEL_AND_REFUND'||dispute.resolvedByAdminId!==run.claimantId||
      refund.customOrderId!==run.orderId||refund.paymentAttemptId!==permit.paymentAttemptId||refund.status!=='REQUESTED'||
      refund.attempts!==0||refund.providerRefundId||refund.currency!=='NGN'||toExactMinorUnits(refund.amount,'NGN')!==run.netMinor||
      await tx.customOrderQueueRefund.count({where:{paymentAttemptId:permit.paymentAttemptId}})!==1)throw reject();
