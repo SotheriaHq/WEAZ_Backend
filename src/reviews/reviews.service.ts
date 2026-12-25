@@ -1544,18 +1544,37 @@ export class ReviewsService {
       .filter(Boolean)
       .join(' - ');
 
-    const updated =
-      review.status === ReviewStatus.FLAGGED && review.hiddenReason
-        ? review
-        : await this.prisma.review.update({
-            where: { id: reviewId },
-            data: {
-              status: ReviewStatus.FLAGGED,
-              hiddenReason: reason,
-            },
-            include: LIFECYCLE_REVIEW_CONTEXT_INCLUDE,
-          });
+    if (review.status === ReviewStatus.FLAGGED && review.hiddenReason) {
+      return this.mapLifecycleReviewWithContext(review, userId, {
+        includeReviewerEmail: false,
+      });
+    }
 
+    // Compare-and-set the exact authorized state. Two simultaneous brand reports
+    // must not overwrite the first accepted reason or any intervening moderation.
+    const write = await this.prisma.review.updateMany({
+      where: {
+        id: reviewId,
+        brandId,
+        status: review.status,
+        hiddenReason: review.hiddenReason,
+        updatedAt: review.updatedAt,
+      },
+      data: { status: ReviewStatus.FLAGGED, hiddenReason: reason },
+    });
+    const updated = await this.prisma.review.findUnique({
+      where: { id: reviewId },
+      include: LIFECYCLE_REVIEW_CONTEXT_INCLUDE,
+    });
+    if (!updated || updated.status === ReviewStatus.DELETED) {
+      throw new NotFoundException(REVIEW_ERRORS.NOT_FOUND);
+    }
+    if (updated.brandId !== brandId) {
+      throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
+    }
+    if (write.count !== 1 && !(updated.status === ReviewStatus.FLAGGED && updated.hiddenReason)) {
+      throw new ConflictException('Review changed. Refresh before reporting again.');
+    }
     return this.mapLifecycleReviewWithContext(updated, userId, {
       includeReviewerEmail: false,
     });
