@@ -192,6 +192,9 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
   const sqlText = (query: any) =>
     Array.isArray(query) ? query.join('?') : String(query?.sql ?? query);
   const tx: any = {
+    $executeRaw: jest.fn(async () => 1),
+    dispute: { findFirst: jest.fn(async () => null) },
+    sizingDispute: { findFirst: jest.fn(async () => null) },
     $queryRaw: jest.fn(async (query: any, ...values: any[]) => {
       const sql = sqlText(query);
       if (sql.includes('"EscrowHold" WHERE "orderId" = ANY('))
@@ -242,6 +245,7 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
           refundReason: null,
         };
         holds.push(created);
+        if (!orders.has(create.orderId)) orders.set(create.orderId, { id: create.orderId, brandId: create.brandId, buyerId: create.buyerId, paymentStatus: 'PAID' });
         count += 1;
         }
         return { count };
@@ -324,11 +328,12 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
                 },
               };
             }
-            return { id: hold.id };
+            return { id: hold.id, orderId: hold.orderId };
           });
       }),
     },
     order: {
+      findUnique: jest.fn(async ({ where }: any) => orders.get(where.id) ?? null),
       update: jest.fn(async ({ where, data }: any) => {
         const current = orders.get(where.id) ?? { id: where.id };
         const updated = { ...current, ...data };
@@ -655,8 +660,9 @@ describe('StandardOrderEscrowService', () => {
     try {
       const confirmedAt = new Date('2026-05-05T10:00:00.000Z');
       jest.setSystemTime(confirmedAt);
-      const { service, tx, holds, ledgerService } = buildHarness('HOLD');
+      const { service, tx, holds, orders, ledgerService } = buildHarness('HOLD');
       await service.ensureHoldsForPaidOrders(tx, [makeOrder()], 1000, 'NGN');
+      Object.assign(orders.get('order_1'), { status: 'DELIVERED', buyerConfirmedDeliveryAt: confirmedAt });
       await service.markBuyerDeliveryConfirmed(tx, 'order_1');
 
       const eligibleAt = new Date('2026-05-07T10:00:00.000Z');
@@ -694,8 +700,10 @@ describe('StandardOrderEscrowService', () => {
   });
 
   it('releases eligible final portion for a HELD hold', async () => {
-    const { service, tx, holds, ledgerService } = buildHarness('HOLD');
+    const { service, tx, holds, orders, ledgerService } = buildHarness('HOLD');
     await service.ensureHoldsForPaidOrders(tx, [makeOrder()], 1000, 'NGN');
+    Object.assign(orders.get('order_1'), { status: 'DELIVERED', buyerConfirmedDeliveryAt: now });
+    holds[0].secondReleaseCondition = EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED;
     holds[0].secondReleaseEligibleAt = new Date('2026-05-05T09:00:00.000Z');
 
     const count = await service.releaseEligibleFinalPortions();
@@ -757,8 +765,10 @@ describe('StandardOrderEscrowService', () => {
   });
 
   it('split-release final confirmation releases only the remaining tranche', async () => {
-    const { service, tx, holds, ledgerService } = buildHarness('SPLIT');
+    const { service, tx, holds, orders, ledgerService } = buildHarness('SPLIT');
     await service.ensureHoldsForPaidOrders(tx, [makeOrder()], 1000, 'NGN');
+    Object.assign(orders.get('order_1'), { status: 'DELIVERED', buyerConfirmedDeliveryAt: now });
+    holds[0].secondReleaseCondition = EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED;
     holds[0].secondReleaseEligibleAt = new Date('2026-05-05T09:00:00.000Z');
 
     await service.releaseEligibleFinalPortions();

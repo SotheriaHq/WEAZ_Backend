@@ -566,6 +566,58 @@ async function main() {
     assert.deepEqual(after, before, 'read paths change no row in any table');
     evidence.cases.push(`stock report, brand positions and additional-capture reads run inside READ ONLY with ${Object.keys(before).length} table checksums unchanged`);
 
+    // Legacy-policy safety only: use synthetic due fixtures in this disposable DB.
+    // No live order/hold timestamp or policy/snapshot is changed.
+    const legacyDue = async (confirmed = true) => {
+      const row = await prisma.order.create({ data: {
+        ...order(), status: 'DELIVERED', deliveredAt: new Date(Date.now() - 3 * 86400000),
+        buyerConfirmedDeliveryAt: confirmed ? new Date(Date.now() - 3 * 86400000) : null,
+      } });
+      await prisma.$transaction(tx => escrow.ensureHoldsForPaidOrders(tx, [row], 100, 'NGN'));
+      const due = new Date(Date.now() - 86400000);
+      await prisma.escrowHold.update({ where: { orderId: row.id }, data: {
+        secondReleaseEligibleAt: due, secondReleaseCondition: 'BUYER_DELIVERY_CONFIRMED',
+      } });
+      return { row, due, snapshot: await prisma.settlementSnapshot.findFirst({ where: { orderId: row.id } }) };
+    };
+    const contested = await legacyDue();
+    const eligible = await legacyDue();
+    const unconfirmed = await legacyDue(false);
+    const finalPosting = (fixture) => prisma.ledgerTransaction.count({ where: { idempotencyKey: 'ledger:order:' + fixture.row.id + ':final_release' } });
+    const currentHold = (fixture) => prisma.escrowHold.findUniqueOrThrow({ where: { orderId: fixture.row.id } });
+    const enteredComplaint = deferred(), commitComplaint = deferred();
+    const complaint = prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'order-dispute-' + contested.row.id}, 0))`;
+      const dispute = await tx.dispute.create({ data: {
+        id: randomUUID(), type: 'ORDER', targetType: 'ORDER', targetId: contested.row.id,
+        reporterId: buyerId, description: 'Synthetic legacy due complaint', status: 'OPEN',
+      } });
+      enteredComplaint.resolve();
+      await commitComplaint.promise;
+      return dispute;
+    }, { timeout: 30000 });
+    await enteredComplaint.promise;
+    const sweep = escrow.releaseEligibleFinalPortions();
+    try { await waitForBlocked(); } finally { commitComplaint.resolve(); }
+    const dispute = await complaint;
+    await sweep;
+    assert.equal((await currentHold(contested)).status, 'HELD');
+    assert.equal(await finalPosting(contested), 0);
+    assert.equal((await currentHold(contested)).secondReleaseEligibleAt.getTime(), contested.due.getTime());
+    assert.equal((await currentHold(eligible)).status, 'RELEASED');
+    assert.equal(await finalPosting(eligible), 1);
+    assert.equal(await finalPosting(unconfirmed), 0, 'a due timestamp alone is not receipt proof');
+    await prisma.$transaction(tx => escrow.releaseFinalPortionNow(tx, contested.row.id));
+    assert.equal(await finalPosting(contested), 0, 'manual exception cannot supersede an active dispute');
+    assert.equal((await currentHold(contested)).secondReleaseEligibleAt.getTime(), contested.due.getTime());
+    await prisma.dispute.update({ where: { id: dispute.id }, data: { status: 'RESOLVED', resolvedAt: new Date() } });
+    await Promise.all([escrow.releaseEligibleFinalPortions(), escrow.releaseEligibleFinalPortions()]);
+    assert.equal(await finalPosting(contested), 1);
+    assert.equal(await finalPosting(eligible), 1);
+    assert.equal((await currentHold(contested)).secondReleaseEligibleAt.getTime(), contested.due.getTime());
+    assert.deepEqual(await prisma.settlementSnapshot.findFirst({ where: { orderId: contested.row.id } }), contested.snapshot);
+    evidence.cases.push('historical due order remains held during concurrent general-order dispute, manual release blocked without rewriting due date, undisputed confirmed and later-cleared orders post once, forged due without receipt cannot release, snapshot unchanged');
+
     evidence.passed = true;
   } finally {
     process.env = savedEnv;
