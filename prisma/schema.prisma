@@ -7570,6 +7570,8 @@ model StandardDeliveryPilotPermit {
   variantId         String   @db.Uuid
   issuedById        String   @db.Uuid
   issuedByAuthVersion Int
+  issuedBySessionId String? @db.Uuid
+  issuedByFactorDigest String?
   merchant          String
   destinationCatalog Json
   issuedAt          DateTime
