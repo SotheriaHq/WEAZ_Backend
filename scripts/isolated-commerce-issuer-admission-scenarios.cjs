@@ -1,0 +1,93 @@
+const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+const {TOTP,Secret}=require('otpauth');
+const {withSecurityTransaction}=require('../src/auth/access/transactional-enforcement');
+const {createSecurityLease,securityRequestContext}=require('../src/auth/access/security-request-context');
+const {issuePrivateCommerceAdmission,requireCurrentIssuedPilot,revalidatePrivateIssuerAdmission}=require('../src/finance/isolated-commerce-private-scope');
+const {classifyAdaptiveAction}=require('../src/auth/access/adaptive-action-policy');
+module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
+ const oldEnv=process.env.APP_ENV,oldRuntime=process.env.ARU_ISOLATED_COMMERCE_RUNTIME,oldWorker=process.env.ARU_ISOLATED_REFUND_RUNTIME;
+ try {
+  process.env.APP_ENV='sit';process.env.ARU_ISOLATED_COMMERCE_RUNTIME='exact-commerce-api-v1';
+  const buyer=await makeUser(),seller=await makeUser(),claimant=await makeUser('SuperAdmin'),owner=await makeUser('SuperAdmin');
+  await prisma.user.update({where:{id:buyer.actor.id},data:{type:'REGULAR'}});
+  const source=await prisma.collection.create({data:{id:randomUUID(),ownerId:seller.actor.id,title:'Synthetic issuer fixture'}});
+  const basis=await prisma.customFabricRuleBasis.create({data:{label:'Synthetic issuer fixture',brandId:seller.brandId}});
+  const config=await prisma.customOrderConfiguration.create({data:{brandId:seller.brandId,sourceType:'DESIGN',sourceId:source.id,title:'Synthetic issuer fixture',fabricRuleBasisId:basis.id,
+    baseProductionCharge:100,fabricCostPerYard:0,productionLeadDays:2,deliveryMinDays:1,deliveryMaxDays:2,deliveryScope:'LOCAL',revisionPolicy:'Fixture',returnPolicy:'Fixture',defectPolicy:'Fixture',fabricSourcingMode:'BRAND_SOURCED'}});
+  const version=await prisma.customOrderConfigurationVersion.create({data:{configurationId:config.id,version:1,snapshotJson:{},createdById:seller.actor.id}});
+  const row=await prisma.isolatedCommercePilot.create({data:{id:randomUUID(),environment:'sit',merchantId:'fixture-private-issuer',buyerId:buyer.actor.id,buyerAuthVersion:buyer.actor.authVersion,
+    sellerOwnerId:seller.actor.id,sellerOwnerAuthVersion:seller.actor.authVersion,extensionTargetType:'PRODUCTION',extensionDays:2,
+    claimantId:claimant.actor.id,claimantAuthVersion:claimant.actor.authVersion,approverId:owner.actor.id,approverAuthVersion:owner.actor.authVersion,
+    configurationId:config.id,configurationVersionId:version.id,stage:'EMPTY',expiresAt:new Date(Date.now()+600000),callbackUrl:'https://example.invalid/payment'}});
+  const manifest={pilotId:row.id,buyerId:row.buyerId,approverId:row.approverId,merchantId:row.merchantId,run:'a'.repeat(24)};
+  const enrolled=async(person)=>{
+   const request=await strong.requestEnrollmentEmail(person.actor,'correct fixture password');
+   const proof=await strong.confirmEnrollmentEmail(person.actor,request.challengeId,getEmailCode());
+   const setup=await strong.beginTotp(person.actor,'correct fixture password',proof.enrollmentProof);
+   const confirmed=await strong.confirmTotp(person.actor,setup.factorId,new TOTP({secret:Secret.fromBase32(setup.secret),period:30,digits:6}).generate());
+   return {factorId:setup.factorId,recoveryCodes:confirmed.recoveryCodes};
+  };
+  const claimantMfa=await enrolled(claimant),ownerMfa=await enrolled(owner);
+  const risk=person=>({actorId:person.actor.id,sessionId:person.actor.sid,authVersion:person.actor.authVersion,sequence:1,observedAt:Date.now(),state:'NORMAL',score:0,reasons:[]});
+  const operation=(person,route,path,body,permissions=[],roles=undefined)=>{
+   const raw={actor:person.actor,policy:classifyAdaptiveAction('POST',route,{},{enrolledMfa:true,actorRole:person.actor.role,adminPermissions:permissions,requiredRoles:roles}),
+    method:'POST',route,path,body,requiredAdminPermissions:permissions,requiredRoles:roles,privateCommerce:true};
+   return {...raw,requestId:randomUUID(),operationDigest:access.digest(raw)};
+  };
+  const run=(person,op,work)=>{const lease=createSecurityLease();return securityRequestContext.run({operation:op,request:lease,riskObservation:risk(person)},work).finally(()=>lease.close());};
+  const buyerRoute='/custom-orders/price-preview',buyerOp=operation(buyer,buyerRoute,buyerRoute,{});
+  const buyerRead=()=>run(buyer,buyerOp,()=>prisma.$transaction(tx=>requireCurrentIssuedPilot(tx,manifest,buyer.actor.id,buyerRoute)));
+  await access.authorize(buyerOp,risk(buyer));
+  await assert.rejects(buyerRead);
+  const body={approved:true,pilotId:row.id,merchantId:row.merchantId,buyerId:row.buyerId,buyerAuthVersion:row.buyerAuthVersion,
+    sellerOwnerId:row.sellerOwnerId,sellerOwnerAuthVersion:row.sellerOwnerAuthVersion,claimantId:row.claimantId,claimantAuthVersion:row.claimantAuthVersion,
+    approverId:row.approverId,approverAuthVersion:row.approverAuthVersion,configurationId:row.configurationId,configurationVersionId:row.configurationVersionId,
+    extensionTargetType:row.extensionTargetType,extensionDays:row.extensionDays,callbackUrl:row.callbackUrl,expiresAt:row.expiresAt.toISOString()};
+  const route='/admin/isolated-commerce/:id/issuer-admission',op=operation(owner,route,'/admin/isolated-commerce/'+row.id+'/issuer-admission',body,['disputes.refund'],['SuperAdmin']);
+  assert.equal(op.policy.sensitivity,'CRITICAL_CHANGE');
+  const issue=(value=manifest)=>run(owner,op,()=>withSecurityTransaction(prisma,tx=>issuePrivateCommerceAdmission(tx,value)));
+  await assert.rejects(issue);
+  let challenge;try{await access.authorize(op,risk(owner));assert.fail('Genuine isolated issuer proof required');}catch(error){assert.equal(error.getStatus(),428);challenge=error.getResponse().challengeId;}
+  op.proof=(await strong.verify(owner.actor,challenge,{recoveryCode:ownerMfa.recoveryCodes[0]})).actionProof;
+  await access.authorize(op,risk(owner));
+  await assert.rejects(()=>issue({...manifest,approverId:claimant.actor.id}));
+  await assert.rejects(()=>issue({...manifest,merchantId:'wrong'}));
+  assert.equal(await prisma.isolatedCommerceIssuerAdmission.count({where:{pilotId:row.id}}),0);
+  const result=await issue();assert.equal(result.pilotId,row.id);
+  assert.equal(Object.keys(result).sort().join(','),'expiresAt,pilotId');
+  assert.equal(await buyerRead(),row.id);
+  await assert.rejects(issue);
+  await assert.rejects(()=>prisma.isolatedCommerceIssuerAdmission.update({where:{pilotId:row.id},data:{claimantSessionId:randomUUID()}}));
+  const wrongOp=operation(seller,buyerRoute,buyerRoute,{});
+  await assert.rejects(()=>run(seller,wrongOp,()=>prisma.$transaction(tx=>requireCurrentIssuedPilot(tx,manifest,seller.actor.id,buyerRoute))));
+  const wrongStage=operation(buyer,'/payment/initialize-unified','/payment/initialize-unified',{});
+  await assert.rejects(()=>run(buyer,wrongStage,()=>prisma.$transaction(tx=>requireCurrentIssuedPilot(tx,manifest,buyer.actor.id,wrongStage.route))));
+  assert.equal(await prisma.paymentAttempt.count({where:{buyerId:buyer.actor.id}}),0);
+  assert.equal((await prisma.isolatedCommercePilot.findUniqueOrThrow({where:{id:row.id}})).stage,'EMPTY');
+  const move=(stage,data={})=>prisma.isolatedCommercePilot.update({where:{id:row.id},data:{stage,version:{increment:1},...data}});
+  const quote='fixture-issuer-'+row.id;
+  await move('PREVIEWED',{intentId:randomUUID()});await move('BAGGED',{customSessionId:randomUUID()});
+  await move('QUOTED',{quoteDigest:quote,quoteExpiresAt:new Date(Date.now()+180000),idempotencyKey:quote,netMinor:10000n});
+  await prisma.isolatedCommerceCheckoutApproval.create({data:{pilotId:row.id,approverId:owner.actor.id,authVersion:owner.actor.authVersion,
+    sessionId:owner.actor.sid,quoteDigest:quote,idempotencyKey:quote,netMinor:10000n,callbackUrl:row.callbackUrl,expiresAt:new Date(Date.now()+120000)}});
+  await prisma.$transaction(async tx=>{await tx.isolatedCommerceCheckoutApproval.update({where:{pilotId:row.id},data:{consumedAt:new Date(),consumedRequestId:randomUUID()}});
+    await tx.isolatedCommercePilot.update({where:{id:row.id},data:{stage:'INITIALIZING',version:{increment:1}}});});
+  await move('INITIALIZED',{reference:'fixture-'+row.id,unifiedSessionId:randomUUID()});
+  await move('CAPTURED',{orderId:randomUUID(),grossMinor:10200n,feeMinor:200n});await move('BRAND_ACCEPTED');
+  await move('EXTENSION_REQUESTED',{extensionRequestId:randomUUID()});await move('DISPUTE_OPEN',{disputeId:randomUUID()});
+  await move('CLAIMED');await move('PERMIT_ISSUED',{permitId:randomUUID()});const handoff=await move('HANDOFF',{refundId:randomUUID()});
+  delete process.env.ARU_ISOLATED_COMMERCE_RUNTIME;process.env.ARU_ISOLATED_REFUND_RUNTIME='exact-refund-worker-v1';
+  const workerCheck=()=>prisma.$transaction(tx=>revalidatePrivateIssuerAdmission(tx,handoff,manifest,claimant.actor.id,'worker'));
+  assert.equal((await workerCheck()).issuer.sessionId,owner.actor.sid);
+  await assert.rejects(()=>prisma.$transaction(tx=>revalidatePrivateIssuerAdmission(tx,handoff,{...manifest,merchantId:'wrong'},claimant.actor.id,'worker')));
+  await prisma.securityFactor.update({where:{id:claimantMfa.factorId},data:{revokedAt:new Date()}});
+  await assert.rejects(workerCheck);
+  assert.equal(await prisma.paymentAttempt.count({where:{buyerId:buyer.actor.id}}),0);
+  record('Private custom commerce issuer admission actual independent mailbox-factor enrolled owner and claimant, exact consumed proof, persisted session binding and actor/stage denial, synthetic HANDOFF worker revalidates the genuine issuer/claimant admission and rejects factor revocation, no payment or provider action');
+ }finally{
+  if(oldEnv===undefined)delete process.env.APP_ENV;else process.env.APP_ENV=oldEnv;
+  if(oldRuntime===undefined)delete process.env.ARU_ISOLATED_COMMERCE_RUNTIME;else process.env.ARU_ISOLATED_COMMERCE_RUNTIME=oldRuntime;
+  if(oldWorker===undefined)delete process.env.ARU_ISOLATED_REFUND_RUNTIME;else process.env.ARU_ISOLATED_REFUND_RUNTIME=oldWorker;
+ }
+};
