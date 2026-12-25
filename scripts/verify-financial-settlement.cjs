@@ -663,6 +663,28 @@ async function main() {
     assert.equal(await postings(blockedOrder), 1, 'concurrent workers book final release once');
     evidence.cases.push('prospective authenticated receipt posts wallet allocation atomically and only once; unrelated capture, concurrent complaint, brand restriction and provider dispute block it; after clearance two workers release once');
 
+    // Provider dispute uses the same capture -> hold acquisition sequence;
+    // the competing receipt must observe the committed freeze, never deadlock.
+    const providerRace = await newOrder();
+    const providerLockEntered = deferred(), finishProvider = deferred();
+    const providerFreeze = prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "PaymentAttempt" WHERE id = ${providerRace.attemptId}::uuid FOR UPDATE`;
+      await escrow.freezeHold(tx, providerRace.id, ownerId, 'Synthetic provider dispute');
+      await tx.paymentAttempt.update({ where: { id: providerRace.attemptId }, data: { responseSnapshot: { hasActivePaystackDispute: true } } });
+      providerLockEntered.resolve();
+      await finishProvider.promise;
+    }, { timeout: 30000 });
+    await providerLockEntered.promise;
+    const receiptDuringFreeze = buyerService.confirmOrderDelivery(buyerId, providerRace.id);
+    try { await waitForBlocked(); } finally { finishProvider.resolve(); }
+    await Promise.all([providerFreeze, receiptDuringFreeze]);
+    assert.equal((await readHold(providerRace)).status, 'FROZEN');
+    assert.equal(await postings(providerRace), 0);
+    await prisma.paymentAttempt.update({ where: { id: providerRace.attemptId }, data: { responseSnapshot: {} } });
+    await prisma.$transaction(tx => escrow.unfreezeHold(tx, providerRace.id));
+    await escrow.releaseEligibleFinalPortions();
+    assert.equal(await postings(providerRace), 1);
+
     const autoRace = await newOrder(8);
     const explicitEntered = deferred(), finishExplicit = deferred();
     const explicit = prisma.$transaction(async tx => {

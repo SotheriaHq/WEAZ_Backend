@@ -253,13 +253,14 @@ export class StandardOrderEscrowService {
   // order, then escrow. Acquire this before the buyer's order update as well.
   async lockProspectiveReceiptContext(tx: Prisma.TransactionClient, orderId: string) {
     const snapshot = await this.settlementSnapshotService.getByOrderId(orderId, tx);
-    if (snapshot?.finalReleaseTrigger !== SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE) return;
+    if (snapshot?.finalReleaseTrigger !== SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE) return false;
     const order = await tx.order.findUnique({ where: { id: orderId }, select: { paymentReference: true } });
     if (order?.paymentReference) await lockPaymentAttempt(tx, order.paymentReference);
     await tx.$queryRaw`SELECT "_id" FROM "Order" WHERE "_id" = ${orderId}::uuid FOR UPDATE`;
     const lockedOrder = await tx.order.findUnique({ where: { id: orderId }, select: { paymentReference: true } });
     if (lockedOrder?.paymentReference !== order?.paymentReference) throw new ConflictException('ORDER_PAYMENT_REFERENCE_CHANGED');
     await lockForTransaction(tx, `order-dispute-${orderId}`);
+    return true;
   }
 
   async markBuyerDeliveryConfirmed(
@@ -324,7 +325,13 @@ export class StandardOrderEscrowService {
       }
 
       const confirmed = await withSecurityTransaction(this.prisma, async (tx) => {
-        await this.lockProspectiveReceiptContext(tx, candidate.orderId!);
+        const prospective = await this.lockProspectiveReceiptContext(tx, candidate.orderId!);
+        // A freeze can win after the background candidate scan. Do not mark
+        // a frozen prospective order as confirmed without a release schedule.
+        if (prospective) {
+          const currentHold = await this.lockHoldByOrderId(tx, candidate.orderId!);
+          if (!currentHold || !RELEASABLE.includes(currentHold.status) || currentHold.secondReleaseEligibleAt || currentHold.refundedAt) return false;
+        }
         const updated = await tx.order.updateMany({
           where: {
             id: candidate.orderId!, buyerConfirmedDeliveryAt: null,
@@ -582,6 +589,7 @@ export class StandardOrderEscrowService {
     requireEligible: boolean,
   ) {
     const hold = await this.lockHoldById(tx, holdId);
+    if (requireEligible && hold?.secondReleasedAt) return null;
     if (
       !hold ||
       hold.secondReleasedAt ||
@@ -662,6 +670,13 @@ export class StandardOrderEscrowService {
       select: { id: true },
     });
     if (dispute) return false;
+    // Existing item-level sizing disputes also block settlement; new standard
+    // order disputes use the shared advisory lock above.
+    const sizingDispute = await tx.sizingDispute.findFirst({
+      where: { orderItem: { orderId: hold.orderId }, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+      select: { id: true },
+    });
+    if (sizingDispute) return false;
     const attempt = await tx.paymentAttempt.findUnique({
       where: { reference: order.paymentReference },
       select: { buyerId: true, orderIds: true, checkoutSessionId: true, subjectType: true, status: true, settlementCurrency: true, responseSnapshot: true },
