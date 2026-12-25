@@ -553,7 +553,7 @@ export class StandardOrderEscrowService {
     await tx.$queryRaw`SELECT "_id" FROM "Order" WHERE "_id" = ${orderId}::uuid FOR UPDATE`;
     const current = await tx.order.findUnique({ where: { id: orderId }, select: { paymentReference: true } });
     if (current?.paymentReference !== head?.paymentReference) throw new ConflictException('ORDER_PAYMENT_REFERENCE_CHANGED');
-    await lockForTransaction(tx, `order-dispute-${orderId}`);
+    await lockForTransaction(tx, `order-dispute-${orderId.toLowerCase()}`);
   }
 
   private async canReleaseWithoutDispute(tx: Prisma.TransactionClient, hold: EscrowHold, scheduled: boolean) {
@@ -571,9 +571,10 @@ export class StandardOrderEscrowService {
         hold.secondReleaseCondition === EscrowReleaseCondition.BUYER_TIMEOUT;
       if (!historicalAuthority && (!receiptCondition || order.status !== OrderStatus.DELIVERED || !order.buyerConfirmedDeliveryAt)) return false;
     }
-    if (await tx.dispute.findFirst({ where: { targetType: 'ORDER', targetId: hold.orderId, status: { in: [
+    const disputes = await tx.dispute.findMany({ where: { targetId: hold.orderId, status: { in: [
       AdminDisputeStatus.OPEN, AdminDisputeStatus.ASSIGNED, AdminDisputeStatus.IN_PROGRESS, AdminDisputeStatus.REOPENED,
-    ] } }, select: { id: true } })) return false;
+    ] } }, select: { targetType: true } });
+    if (disputes.some(dispute => dispute.targetType.trim().toUpperCase() === 'ORDER')) return false;
     if (await tx.sizingDispute.findFirst({ where: { orderItem: { orderId: hold.orderId }, status: { in: ['OPEN', 'IN_PROGRESS'] } }, select: { id: true } })) return false;
     if (order.paymentReference) {
       const capture = await tx.paymentAttempt.findUnique({ where: { reference: order.paymentReference }, select: { status: true, responseSnapshot: true } });

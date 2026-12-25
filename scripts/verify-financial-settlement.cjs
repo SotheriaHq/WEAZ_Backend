@@ -14,6 +14,7 @@ const { SettlementCalculatorService } = require('../src/finance/settlement-calcu
 const { SettlementPolicyService } = require('../src/finance/settlement-policy.service');
 const { CommissionService } = require('../src/finance/commission.service');
 const { StandardOrderEscrowService } = require('../src/finance/standard-order-escrow.service');
+const { AdminDisputesService } = require('../src/admin/disputes/admin-disputes.service');
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 const { ReconciliationService } = require('../src/finance/reconciliation.service');
 const { RefundProviderClient } = require('../src/finance/refund-provider.client');
@@ -582,6 +583,16 @@ async function main() {
     };
     const contested = await legacyDue();
     const eligible = await legacyDue();
+    const adminDisputes = new AdminDisputesService(prisma);
+    const fixtureAdminRequest = { headers: {} };
+    const adminCaseInput = { type: 'ORDER', reporterId: buyerId, targetType: ' Order ', targetId: eligible.row.id, description: 'Synthetic normalized Admin dispute' };
+    await assert.rejects(adminDisputes.create({ ...adminCaseInput, targetId: randomUUID() }, ownerId, fixtureAdminRequest), /Order not found/);
+    const terminalCase = await adminDisputes.create(adminCaseInput, ownerId, fixtureAdminRequest);
+    assert.equal(terminalCase.targetType, 'ORDER');
+    await prisma.dispute.update({ where: { id: terminalCase.id }, data: { status: 'RESOLVED', resolvedAt: new Date() } });
+    // Two distinct valid objects may have the same UUID across entity tables.
+    await prisma.product.create({ data: { id: eligible.row.id, brandId: eligible.row.brandId, name: 'Synthetic unrelated dispute target', price: new Prisma.Decimal('100.00'), totalStock: 1 } });
+    await prisma.dispute.create({ data: { id: randomUUID(), type: 'PRODUCT', targetType: 'PRODUCT', targetId: eligible.row.id, reporterId: buyerId, description: 'Unrelated valid product dispute', status: 'OPEN' } });
     const unconfirmed = await legacyDue(false);
     const finalPosting = (fixture) => prisma.ledgerTransaction.count({ where: { idempotencyKey: 'ledger:order:' + fixture.row.id + ':final_release' } });
     const currentHold = (fixture) => prisma.escrowHold.findUniqueOrThrow({ where: { orderId: fixture.row.id } });

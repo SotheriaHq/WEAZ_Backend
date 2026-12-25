@@ -193,7 +193,7 @@ function buildHarness(mode: 'HOLD' | 'SPLIT' = 'HOLD') {
     Array.isArray(query) ? query.join('?') : String(query?.sql ?? query);
   const tx: any = {
     $executeRaw: jest.fn(async () => 1),
-    dispute: { findFirst: jest.fn(async () => null) },
+    dispute: { findMany: jest.fn(async () => []) },
     sizingDispute: { findFirst: jest.fn(async () => null) },
     $queryRaw: jest.fn(async (query: any, ...values: any[]) => {
       const sql = sqlText(query);
