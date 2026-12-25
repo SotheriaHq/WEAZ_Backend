@@ -579,7 +579,7 @@ async function main() {
       await prisma.escrowHold.update({ where: { orderId: row.id }, data: {
         secondReleaseEligibleAt: due, secondReleaseCondition: 'BUYER_DELIVERY_CONFIRMED',
       } });
-      return { row, due, snapshot: await prisma.settlementSnapshot.findFirst({ where: { orderId: row.id } }) };
+      return { row, due, initialHold: await prisma.escrowHold.findUniqueOrThrow({ where: { orderId: row.id } }), snapshot: await prisma.settlementSnapshot.findFirst({ where: { orderId: row.id } }) };
     };
     const contested = await legacyDue();
     const eligible = await legacyDue();
@@ -600,7 +600,7 @@ async function main() {
     const complaint = prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'order-dispute-' + contested.row.id}, 0))`;
       const dispute = await tx.dispute.create({ data: {
-        id: randomUUID(), type: 'ORDER', targetType: 'ORDER', targetId: contested.row.id,
+        id: randomUUID(), type: 'ORDER', targetType: ' order ', targetId: contested.row.id,
         reporterId: buyerId, description: 'Synthetic legacy due complaint', status: 'OPEN',
       } });
       enteredComplaint.resolve();
@@ -612,7 +612,9 @@ async function main() {
     try { await waitForBlocked(); } finally { commitComplaint.resolve(); }
     const dispute = await complaint;
     await sweep;
-    assert.equal((await currentHold(contested)).status, 'HELD');
+    assert.equal((await currentHold(contested)).status, contested.initialHold.status);
+    assert.equal((await currentHold(contested)).secondReleasedAt, null);
+    assert.equal((await currentHold(contested)).firstReleasedAt?.getTime(), contested.initialHold.firstReleasedAt?.getTime());
     assert.equal(await finalPosting(contested), 0);
     assert.equal((await currentHold(contested)).secondReleaseEligibleAt.getTime(), contested.due.getTime());
     assert.equal((await currentHold(eligible)).status, 'RELEASED');
