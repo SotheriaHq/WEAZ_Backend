@@ -1433,12 +1433,7 @@ export class PaymentService implements OnModuleInit {
             correlationId,
             error: this.extractErrorMessage(error),
           });
-          await this.applyAttemptStatus(
-            reference,
-            userId,
-            'FAILED',
-            'initialize',
-            {
+          const failurePayload = {
               correlationId,
               eventPayload: {
                 reason: 'PROVIDER_INITIALIZATION_FAILED',
@@ -1449,9 +1444,12 @@ export class PaymentService implements OnModuleInit {
                 gatewayInitializationFailedAt: new Date().toISOString(),
                 gatewayInitializationError: this.extractErrorMessage(error),
               },
-            },
-            isolatedPilotId,
-          );
+            };
+          if (isolatedPilotId) {
+            await this.applyAttemptStatus(reference, userId, 'FAILED', 'initialize', failurePayload, isolatedPilotId);
+          } else {
+            await this.applyAttemptStatus(reference, userId, 'FAILED', 'initialize', failurePayload);
+          }
           throw new BadRequestException(isolatedPilotId ? 'Private checkout requires review. Do not retry payment.' :
             'Unable to initialize payment. Please retry checkout.');
         }
