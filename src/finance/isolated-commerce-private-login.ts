@@ -32,10 +32,10 @@ export class PrivateCommerceLoginService {
 }
 @Controller('auth/private-commerce')
 @UseGuards(AuthIntentGuard)
-@Header('Cache-Control','no-store')
 export class PrivateCommerceLoginRoutes {
  constructor(private readonly loginService:PrivateCommerceLoginService,private readonly tokens:TokenService,private readonly config:ConfigService){}
  @IsPublic()
+ @Header('Cache-Control','no-store')
  @Post('login')
  @ThrottleByClientAddress()
  @Throttle({default:{limit:5,ttl:60000}})
@@ -43,6 +43,7 @@ export class PrivateCommerceLoginRoutes {
   return this.loginService.login(readPrivateApiScope(),dto,req,res);
  }
  @IsPublic()
+ @Header('Cache-Control','no-store')
  @Post('refresh')
  @ThrottleByClientAddress()
  @Throttle({default:{limit:10,ttl:60000}})
@@ -57,6 +58,7 @@ export class PrivateCommerceLoginRoutes {
     throw error;
   }
  }
+ @Header('Cache-Control','no-store')
  @Post('logout')
  @UseGuards(JwtAuthGuard)
  @Throttle({default:{limit:12,ttl:60000}})
