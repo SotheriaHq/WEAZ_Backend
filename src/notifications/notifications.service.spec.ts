@@ -237,6 +237,28 @@ describe('NotificationsService', () => {
     });
   });
 
+  describe('getMine', () => {
+    it('returns exactly the same canonical projection as the account list', async () => {
+      const row = { id: 'fixture-notification', type: NotificationType.THREAD, payload: {},
+        isRead: false, createdAt: new Date(), actor: null };
+      mockPrisma.notification.findMany.mockResolvedValue([row]);
+      mockPrisma.notification.findFirst.mockResolvedValue(row);
+      const list = await service.list('fixture-owner', { limit: 10 });
+      await expect(service.getMine('fixture-owner', row.id)).resolves.toEqual(list.items[0]);
+      expect(mockPrisma.notification.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: row.id, recipientId: 'fixture-owner' },
+      }));
+      expect(mockPrisma.notification.update).not.toHaveBeenCalled();
+    });
+
+    it('does not distinguish another recipient notification from a missing one', async () => {
+      mockPrisma.notification.findFirst.mockResolvedValue(null);
+      await expect(service.getMine('another-recipient', 'fixture-notification')).rejects.toMatchObject({ status: 404 });
+      expect(mockPrisma.notification.findUnique).not.toHaveBeenCalled();
+      expect(mockPrisma.notification.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('unreadCount', () => {
     it('should return cached count if available', async () => {
       cacheManager.get.mockResolvedValue(5);

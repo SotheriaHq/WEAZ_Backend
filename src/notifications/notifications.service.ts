@@ -295,27 +295,7 @@ export class NotificationsService {
     const hasNextPage = items.length > take;
     const sliced = hasNextPage ? items.slice(0, -1) : items;
 
-    const data = sliced.map((n) => {
-      const payload = n.payload as Record<string, any> | null;
-
-      const target = this.extractTarget(n.type, payload);
-      const subTargetId = payload?.subTargetId || payload?.commentId || null;
-      const targetUrl = this.sanitizeTargetUrl(payload?.targetUrl);
-
-      return {
-        id: n.id,
-        type: n.type,
-        version: 2 as const, // All responses now use v2 structured format
-        createdAt: n.createdAt,
-        isRead: n.isRead,
-        actor: this.mapActorDisplay(n.actor),
-        message: this.formatMessage(n),
-        target,
-        subTargetId,
-        targetUrl,
-        payload, // Include raw payload for backward compatibility
-      };
-    });
+    const data = sliced.map((notification) => this.toNotificationItem(notification));
 
     return {
       items: data,
@@ -323,6 +303,39 @@ export class NotificationsService {
       endCursor: data.length
         ? data[data.length - 1].createdAt.toISOString()
         : null,
+    };
+  }
+
+  async getMine(recipientId: string, id: string) {
+    const notification = await this.prisma.notification.findFirst({
+      where: { id, recipientId },
+      include: { actor: { select: NOTIFICATION_ACTOR_SELECT } },
+    });
+    if (!notification) throw new NotFoundException('Notification not found');
+    return this.toNotificationItem(notification);
+  }
+
+  private toNotificationItem(n: Prisma.NotificationGetPayload<{
+    include: { actor: { select: typeof NOTIFICATION_ACTOR_SELECT } };
+  }>) {
+    const payload = n.payload as Record<string, any> | null;
+
+    const target = this.extractTarget(n.type, payload);
+    const subTargetId = payload?.subTargetId || payload?.commentId || null;
+    const targetUrl = this.sanitizeTargetUrl(payload?.targetUrl);
+
+    return {
+      id: n.id,
+      type: n.type,
+      version: 2 as const, // All responses now use v2 structured format
+      createdAt: n.createdAt,
+      isRead: n.isRead,
+      actor: this.mapActorDisplay(n.actor),
+      message: this.formatMessage(n),
+      target,
+      subTargetId,
+      targetUrl,
+      payload, // Include raw payload for backward compatibility
     };
   }
 
