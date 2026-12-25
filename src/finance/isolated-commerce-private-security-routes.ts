@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { ConfigService } from '@nestjs/config';
 import { PassportModule } from '@nestjs/passport';
 import { Role } from '@prisma/client';
-import { IsBoolean, IsInt, IsISO8601, IsObject, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min } from 'class-validator';
+import { IsArray, IsBoolean, IsIn, IsInt, IsISO8601, Matches, IsObject, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min } from 'class-validator';
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import { JwtStrategy } from 'src/auth/strategy/jwt.strategy';
 import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
@@ -24,6 +24,8 @@ import { withSecurityTransaction } from 'src/auth/access/transactional-enforceme
 import { EmailService } from 'src/email/email.service';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { readPrivateApiScope } from './isolated-commerce-api-readiness';
+import { approveRestrictedCredentialBinding, restrictedCredentialScopeDigest } from './isolated-restricted-credential-authority';
+import { revalidatePrivateIssuerAdmission } from './isolated-commerce-private-scope';
 import { issuePrivateCommerceAdmission, PrivateIsolatedScopeModule } from './isolated-commerce-private-scope';
 
 const strict=new ValidationPipe({transform:true,whitelist:true,forbidNonWhitelisted:true});
@@ -48,6 +50,18 @@ class AdmissionDto {
  @IsString() @MaxLength(500) callbackUrl!:string;
  @IsISO8601({strict:true}) expiresAt!:string;
 }
+class RestrictedApprovalDto {
+ @IsBoolean() approved!:boolean;
+ @IsUUID() pilotId!:string;
+ @IsIn(['CHECKOUT','CHECKOUT_VERIFY','REFUND_SUBMIT','REFUND_POLL']) stage!:'CHECKOUT'|'CHECKOUT_VERIFY'|'REFUND_SUBMIT'|'REFUND_POLL';
+ @IsString() @MaxLength(80) merchantId!:string;
+ @IsString() @Matches(/^[1-9][0-9]{0,19}$/) integrationId!:string;
+ @IsString() @Matches(/^[a-f0-9]{64}$/) credentialSha256!:string;
+ @IsArray() scopes!:string[];
+ @IsString() @Matches(/^[a-f0-9]{64}$/) scopeDigest!:string;
+ @IsISO8601({strict:true}) expiresAt!:string;
+ @IsISO8601({strict:true}) approvedUntil!:string;
+}
 class VerifyDto {
  @IsOptional() @IsString() @Length(6,6) code?:string;
  @IsOptional() @IsString() @MaxLength(64) recoveryCode?:string;
@@ -65,8 +79,31 @@ export class PrivateIsolatedIssuerRoutes {
  @RequirePermissions(P.DISPUTES_REFUND)
  async admit(@Req() req:Request,@Param('id',ParseUUIDPipe) id:string,@Body(strict) body:AdmissionDto){
   const manifest=readPrivateApiScope();
-  if(req.user.id!==manifest.approverId||id!==manifest.pilotId||body.pilotId!==id||body.approved!==true)throw unavailable();
+  if(manifest.providerStage!=='CONTROL'||req.user.id!==manifest.approverId||id!==manifest.pilotId||body.pilotId!==id||body.approved!==true)throw unavailable();
   return withSecurityTransaction(this.prisma,tx=>issuePrivateCommerceAdmission(tx,manifest));
+ }
+ @Get(':id/provider-credential-approval')
+ @RequirePermissions(P.DISPUTES_REFUND)
+ async credentialScope(@Req() req:Request,@Param('id',ParseUUIDPipe) id:string){
+   const manifest=readPrivateApiScope();
+   if(manifest.providerStage!=='CONTROL'||req.user.id!==manifest.approverId||id!==manifest.pilotId)throw unavailable();
+   return this.prisma.$transaction(async tx=>{
+    const run=await tx.isolatedCommercePilot.findUnique({where:{id}});
+    if(!run)throw unavailable();
+    const current=await revalidatePrivateIssuerAdmission(tx,run,manifest,req.user.id);
+    if(current.issuer.sessionId!==req.user.sid)throw unavailable();
+    const stages=run.stage==='QUOTED'?['CHECKOUT'] as const:run.stage==='INITIALIZED'?['CHECKOUT_VERIFY'] as const:run.stage==='HANDOFF'?['REFUND_SUBMIT','REFUND_POLL'] as const:[];
+    return {pilotId:id,merchantId:run.merchantId,reference:run.reference,netMinor:run.netMinor?.toString()??null,grossMinor:run.grossMinor?.toString()??null,
+      expiresAt:run.expiresAt.toISOString(),stages:stages.map(stage=>({stage,scopeDigest:restrictedCredentialScopeDigest(run,stage)}))};
+   });
+ }
+ @Post(':id/provider-credential-approval')
+ @Throttle({default:{limit:3,ttl:60000}})
+ @RequirePermissions(P.DISPUTES_REFUND)
+ async bindCredential(@Req() req:Request,@Param('id',ParseUUIDPipe) id:string,@Body(strict) body:RestrictedApprovalDto){
+   const manifest=readPrivateApiScope();
+   if(manifest.providerStage!=='CONTROL'||req.user.id!==manifest.approverId||id!==manifest.pilotId||body.pilotId!==id||body.approved!==true)throw unavailable();
+   return withSecurityTransaction(this.prisma,tx=>approveRestrictedCredentialBinding(tx,manifest));
  }
 }
 
@@ -77,6 +114,7 @@ export class PrivateIsolatedStepUpRoutes {
  constructor(private readonly prisma:PrismaService,private readonly strong:StrongAuthenticationService){}
  private async assertChallenge(actor:SecurityActor,id:string){
   const manifest=readPrivateApiScope();
+  if(manifest.providerStage!=='CONTROL')throw unavailable();
   const run=await this.prisma.isolatedCommercePilot.findUnique({where:{id:manifest.pilotId},include:{issuerAdmission:true}});
   const now=new Date();
   if(!run||run.environment!=='sit'||run.merchantId!==manifest.merchantId||run.buyerId!==manifest.buyerId||
@@ -91,7 +129,7 @@ export class PrivateIsolatedStepUpRoutes {
   const claimantStages:Record<string,string>={'/admin/dispute-queue/:id/claim':'DISPUTE_OPEN',
    '/admin/dispute-queue/:id/test-fee-refund-resolution':'PERMIT_ISSUED'};
   if(isOwner){
-   if(actor.role!=='SuperAdmin'||actor.authVersion!==run.approverAuthVersion||ownerStages[challenge.route]!==run.stage||
+   if(actor.role!=='SuperAdmin'||actor.authVersion!==run.approverAuthVersion||(challenge.route==='/admin/isolated-commerce/:id/provider-credential-approval'? !['QUOTED','INITIALIZED','HANDOFF'].includes(run.stage): ownerStages[challenge.route]!==run.stage)||
       (challenge.route==='/admin/isolated-commerce/:id/issuer-admission'?Boolean(run.issuerAdmission):run.issuerAdmission?.issuerSessionId!==actor.sid))throw unavailable();
   }else if(actor.authVersion!==run.claimantAuthVersion||claimantStages[challenge.route]!==run.stage||
     run.issuerAdmission?.claimantSessionId!==actor.sid)throw unavailable();

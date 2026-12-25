@@ -29,6 +29,7 @@ const dtoPipe=new ValidationPipe({transform:true,whitelist:true,forbidNonWhiteli
 type ActorRequest=Request&{user:{id:string}};
 import { IndependentlyIssuedPilotScope } from './isolated-commerce-private-scope-contract';
 export { IndependentlyIssuedPilotScope } from './isolated-commerce-private-scope-contract';
+import { PrivateRestrictedCheckoutModule } from './isolated-restricted-checkout-provider';
 import { PrivateIsolatedSecurityModule } from './isolated-commerce-private-security-routes';
 class CheckoutApprovalDto {
   @IsString() @Matches(/^[a-f0-9]{64}$/) quoteDigest!:string;
@@ -46,6 +47,8 @@ export async function requireDedicatedRoute(scope:IndependentlyIssuedPilotScope,
     !live||live.transaction||live.operation.privateCommerce!==true||live.operation.actor.id!==actorId||live.operation.route!==route)
     throw new ForbiddenException('Dedicated authenticated scoped route required');
   const manifest=readPrivateApiScope();
+  const providerStage=route==='/payment/initialize-unified'?'CHECKOUT_WRITE':route==='/payment/verify'?'CHECKOUT_READ':'CONTROL';
+  if(manifest.providerStage!==providerStage)throw new ForbiddenException('Private provider stage mismatch');
   const id=await scope.requireCurrentPilot(actorId,route);
   if(id!==manifest.pilotId||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))throw new ForbiddenException('Independently issued pilot required');
   return id;
@@ -162,5 +165,5 @@ export class PrivateIsolatedAdminRoutes {
   }
 }
 
-@Module({imports:[PrivateIsolatedSecurityModule],controllers:[PrivateIsolatedBuyerRoutes,PrivateIsolatedPaymentRoutes,PrivateIsolatedSellerRoutes,PrivateIsolatedAdminRoutes]})
+@Module({imports:[PrivateIsolatedSecurityModule,PrivateRestrictedCheckoutModule],controllers:[PrivateIsolatedBuyerRoutes,PrivateIsolatedPaymentRoutes,PrivateIsolatedSellerRoutes,PrivateIsolatedAdminRoutes]})
 export class PrivateIsolatedCommerceRoutesModule {}

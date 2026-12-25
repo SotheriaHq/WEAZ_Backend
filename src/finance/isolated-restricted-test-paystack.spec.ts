@@ -12,7 +12,11 @@ describe('isolated restricted TEST provider boundary',()=>{
  test('resolves only separately bound role and exact restricted credential',()=>{
   expect(resolveIsolatedRestrictedTestKey(binding,now,env)).toBe(key);
   const c={...binding,stage:'CHECKOUT' as const,scopes:['transactions:write' as const]};
-  expect(resolveIsolatedRestrictedTestKey(c,now,{APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_MERCHANT_ID:binding.merchantId,ARU_ISOLATED_COMMERCE_RUNTIME:'exact-commerce-api-v1',ARU_RESTRICTED_TEST_CHECKOUT_KEY:key})).toBe(key);
+  expect(resolveIsolatedRestrictedTestKey(c,now,{APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_MERCHANT_ID:binding.merchantId,ARU_ISOLATED_COMMERCE_RUNTIME:'exact-commerce-api-v1',ARU_ISOLATED_COMMERCE_PROVIDER_STAGE:'CHECKOUT_WRITE',ARU_RESTRICTED_TEST_CHECKOUT_KEY:key})).toBe(key);
+  const v={...binding,stage:'CHECKOUT_VERIFY' as const,scopes:['transactions:read' as const]};
+  expect(resolveIsolatedRestrictedTestKey(v,now,{APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_MERCHANT_ID:binding.merchantId,ARU_ISOLATED_COMMERCE_RUNTIME:'exact-commerce-api-v1',ARU_ISOLATED_COMMERCE_PROVIDER_STAGE:'CHECKOUT_READ',ARU_RESTRICTED_TEST_VERIFY_KEY:key})).toBe(key);
+  expect(()=>exactRestrictedTestRequest(c,payment,'VERIFY_CAPTURE')).toThrow();
+  expect(()=>exactRestrictedTestRequest(v,payment,'SUBMIT_REFUND')).toThrow();
   expect(resolveIsolatedRestrictedTestKey({...binding,stage:'REFUND_POLL'},now,{...env,ARU_ISOLATED_REFUND_STAGE:'POLL'})).toBe(key);
  });
  test.each([{APP_ENV:'production'},{PAYSTACK_DEPLOYMENT:'production'},{PAYSTACK_MERCHANT_ID:'wrong'},{ARU_ISOLATED_REFUND_STAGE:'POLL'},{ARU_ISOLATED_COMMERCE_RUNTIME:'exact-commerce-api-v1'},

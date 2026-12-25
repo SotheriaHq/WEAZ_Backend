@@ -1,16 +1,16 @@
 const assert=require('node:assert/strict');
 const {randomUUID,createHash}=require('node:crypto');
-const {approveRestrictedCredentialBinding,readRestrictedRefundAuthority,restrictedCredentialScopeDigest}=require('../src/finance/isolated-restricted-credential-authority');
+const {approveRestrictedCredentialBinding,readRestrictedRefundAuthority,restrictedCredentialScopeDigest,readRestrictedCheckoutAuthority,assertRestrictedCheckoutWritePreflight}=require('../src/finance/isolated-restricted-credential-authority');
 const {TOTP,Secret}=require('otpauth');
 const {withSecurityTransaction}=require('../src/auth/access/transactional-enforcement');
 const {createSecurityLease,securityRequestContext}=require('../src/auth/access/security-request-context');
 const {issuePrivateCommerceAdmission,requireCurrentIssuedPilot,revalidatePrivateIssuerAdmission}=require('../src/finance/isolated-commerce-private-scope');
 const {classifyAdaptiveAction}=require('../src/auth/access/adaptive-action-policy');
 module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
- const names=['APP_ENV','ARU_ISOLATED_COMMERCE_RUNTIME','ARU_ISOLATED_REFUND_RUNTIME','ARU_ISOLATED_REFUND_STAGE','PAYSTACK_DEPLOYMENT','PAYSTACK_MERCHANT_ID','PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','ARU_RESTRICTED_TEST_CHECKOUT_KEY','ARU_RESTRICTED_TEST_REFUND_KEY'];
+ const names=['APP_ENV','ARU_ISOLATED_COMMERCE_RUNTIME','ARU_ISOLATED_COMMERCE_PROVIDER_STAGE','ARU_ISOLATED_REFUND_RUNTIME','ARU_ISOLATED_REFUND_STAGE','PAYSTACK_DEPLOYMENT','PAYSTACK_MERCHANT_ID','PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','ARU_RESTRICTED_TEST_CHECKOUT_KEY','ARU_RESTRICTED_TEST_VERIFY_KEY','ARU_RESTRICTED_TEST_REFUND_KEY'];
  const saved=Object.fromEntries(names.map(key=>[key,process.env[key]]));
  try {
-  process.env.APP_ENV='sit';process.env.ARU_ISOLATED_COMMERCE_RUNTIME='exact-commerce-api-v1';
+  process.env.APP_ENV='sit';process.env.ARU_ISOLATED_COMMERCE_RUNTIME='exact-commerce-api-v1';process.env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE='CONTROL';
   const buyer=await makeUser(),seller=await makeUser(),claimant=await makeUser('SuperAdmin'),owner=await makeUser('SuperAdmin');
   await prisma.user.update({where:{id:buyer.actor.id},data:{type:'REGULAR'}});
   const source=await prisma.collection.create({data:{id:randomUUID(),ownerId:seller.actor.id,title:'Synthetic issuer fixture'}});
@@ -22,7 +22,7 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
     sellerOwnerId:seller.actor.id,sellerOwnerAuthVersion:seller.actor.authVersion,extensionTargetType:'PRODUCTION',extensionDays:2,
     claimantId:claimant.actor.id,claimantAuthVersion:claimant.actor.authVersion,approverId:owner.actor.id,approverAuthVersion:owner.actor.authVersion,
     configurationId:config.id,configurationVersionId:version.id,stage:'EMPTY',expiresAt:new Date(Date.now()+600000),callbackUrl:'https://example.invalid/payment'}});
-  const manifest={pilotId:row.id,buyerId:row.buyerId,approverId:row.approverId,merchantId:row.merchantId,run:'a'.repeat(24)};
+  const manifest={pilotId:row.id,buyerId:row.buyerId,approverId:row.approverId,merchantId:row.merchantId,run:'a'.repeat(24),providerStage:'CONTROL'};
   const enrolled=async(person)=>{
    const request=await strong.requestEnrollmentEmail(person.actor,'correct fixture password');
    const proof=await strong.confirmEnrollmentEmail(person.actor,request.challengeId,getEmailCode());
@@ -69,13 +69,61 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
   assert.equal((await prisma.isolatedCommercePilot.findUniqueOrThrow({where:{id:row.id}})).stage,'EMPTY');
   const move=(stage,data={})=>prisma.isolatedCommercePilot.update({where:{id:row.id},data:{stage,version:{increment:1},...data}});
   const quote='fixture-issuer-'+row.id;
-  await move('PREVIEWED',{intentId:randomUUID()});await move('BAGGED',{customSessionId:randomUUID()});
-  await move('QUOTED',{quoteDigest:quote,quoteExpiresAt:new Date(Date.now()+180000),idempotencyKey:quote,netMinor:10000n});
+  const intent=await prisma.customOrderCheckoutIntent.create({data:{buyerId:buyer.actor.id,configurationId:config.id,configurationVersionId:version.id,
+    previewHash:randomUUID(),requestSnapshotJson:{},buyerPriceSummaryJson:{grandTotal:100,currency:'NGN'},expiresAt:new Date(Date.now()+300000)}});
+  await move('PREVIEWED',{intentId:intent.id});await move('BAGGED',{customSessionId:randomUUID()});
+  const quoted=await move('QUOTED',{quoteDigest:quote,quoteExpiresAt:new Date(Date.now()+180000),idempotencyKey:quote,netMinor:10000n});
+  const writeKey=['rk','test','w'.repeat(40)].join('_'),readKey=['rk','test','r'.repeat(40)].join('_');
+  const credentialRoute='/admin/isolated-commerce/:id/provider-credential-approval';
+  const approveCheckoutCredential=async(pilot,stage,key,code)=>{
+    const body={approved:true,pilotId:row.id,stage,merchantId:row.merchantId,integrationId:'42',
+      credentialSha256:createHash('sha256').update(key).digest('hex'),scopes:[stage==='CHECKOUT'?'transactions:write':'transactions:read'],
+      scopeDigest:restrictedCredentialScopeDigest(pilot,stage),expiresAt:new Date(Date.now()+300000).toISOString(),approvedUntil:new Date(Date.now()+180000).toISOString()};
+    const creditOp=operation(owner,credentialRoute,'/admin/isolated-commerce/'+row.id+'/provider-credential-approval',body,['disputes.refund'],['SuperAdmin']);
+    let challenge;
+    try{await access.authorize(creditOp,risk(owner));assert.fail('Exact Checkout key approval required');}
+    catch(error){assert.equal(error.getStatus(),428);challenge=error.getResponse().challengeId;}
+    creditOp.proof=(await strong.verify(owner.actor,challenge,{recoveryCode:code})).actionProof;
+    await access.authorize(creditOp,risk(owner));
+    return run(owner,creditOp,()=>withSecurityTransaction(prisma,tx=>approveRestrictedCredentialBinding(tx,manifest)));
+  };
+  await approveCheckoutCredential(quoted,'CHECKOUT',writeKey,ownerMfa.recoveryCodes[1]);
+  for(const name of ['PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','ARU_RESTRICTED_TEST_REFUND_KEY','ARU_RESTRICTED_TEST_VERIFY_KEY'])delete process.env[name];
+  process.env.PAYSTACK_DEPLOYMENT='sit';process.env.PAYSTACK_MERCHANT_ID=row.merchantId;
+  process.env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE='CHECKOUT_WRITE';process.env.ARU_RESTRICTED_TEST_CHECKOUT_KEY=writeKey;
+  const writeManifest={...manifest,providerStage:'CHECKOUT_WRITE'};
+  const initRoute='/payment/initialize-unified',initOp=operation(buyer,initRoute,initRoute,{});
+  await access.authorize(initOp,risk(buyer));
+  await run(buyer,initOp,()=>prisma.$transaction(tx=>assertRestrictedCheckoutWritePreflight(tx,quoted,writeManifest)));
   await prisma.isolatedCommerceCheckoutApproval.create({data:{pilotId:row.id,approverId:owner.actor.id,authVersion:owner.actor.authVersion,
     sessionId:owner.actor.sid,quoteDigest:quote,idempotencyKey:quote,netMinor:10000n,callbackUrl:row.callbackUrl,expiresAt:new Date(Date.now()+120000)}});
   await prisma.$transaction(async tx=>{await tx.isolatedCommerceCheckoutApproval.update({where:{pilotId:row.id},data:{consumedAt:new Date(),consumedRequestId:randomUUID()}});
     await tx.isolatedCommercePilot.update({where:{id:row.id},data:{stage:'INITIALIZING',version:{increment:1}}});});
-  await move('INITIALIZED',{reference:'fixture-'+row.id,unifiedSessionId:randomUUID()});
+  const checkout=await prisma.checkoutSession.create({data:{buyerId:buyer.actor.id,idempotencyKey:quote,paymentMethod:'PAYSTACK',currency:'NGN',
+    subtotal:100,grandTotal:100,expiresAt:new Date(Date.now()+300000)}});
+  const initialized=await move('INITIALIZED',{reference:'fixture-'+row.id,unifiedSessionId:checkout.id});
+  const attempt=await prisma.paymentAttempt.create({data:{buyerId:buyer.actor.id,provider:'PAYSTACK',providerMode:'test',paymentMethod:'PAYSTACK',status:'PROCESSING',
+    reference:initialized.reference,amount:100,currency:'NGN',settlementAmount:100,settlementCurrency:'NGN',checkoutSessionId:checkout.id,checkoutIntentId:intent.id,
+    callbackUrl:row.callbackUrl,subjectType:'UNIFIED_CHECKOUT',paystackMerchantId:row.merchantId,paystackEnvironment:'test'}});
+  const savedBuyer=await prisma.user.findUniqueOrThrow({where:{id:buyer.actor.id},select:{email:true}});
+  const request={buyerId:buyer.actor.id,currency:'NGN',netMinor:10000n,email:savedBuyer.email,callbackUrl:row.callbackUrl};
+  const initRead=(value=request)=>run(buyer,initOp,()=>prisma.$transaction(tx=>readRestrictedCheckoutAuthority(tx,writeManifest,initialized.reference,'initialize',value)));
+  await assert.rejects(()=>initRead({...request,netMinor:10001n}));
+  const write=await initRead();assert.equal(write.binding.stage,'CHECKOUT');assert.equal(write.expected.netMinor,10000n);
+  await assert.rejects(initRead);
+  assert.equal(await prisma.paymentEvent.count({where:{paymentAttemptId:attempt.id,type:'ISOLATED_RESTRICTED_CHECKOUT_DISPATCH_AUTHORIZED'}}),1);
+  delete process.env.ARU_RESTRICTED_TEST_CHECKOUT_KEY;process.env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE='CONTROL';
+  await approveCheckoutCredential(initialized,'CHECKOUT_VERIFY',readKey,ownerMfa.recoveryCodes[2]);
+  process.env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE='CHECKOUT_READ';process.env.ARU_RESTRICTED_TEST_VERIFY_KEY=readKey;
+  const readManifest={...manifest,providerStage:'CHECKOUT_READ'},verifyRoute='/payment/verify',verifyOp=operation(buyer,verifyRoute,verifyRoute,{});
+  await access.authorize(verifyOp,risk(buyer));
+  const verifyRead=(ref=initialized.reference,value=request)=>run(buyer,verifyOp,()=>prisma.$transaction(tx=>readRestrictedCheckoutAuthority(tx,readManifest,ref,'verify',value)));
+  const read=await verifyRead();assert.equal(read.binding.stage,'CHECKOUT_VERIFY');assert.notEqual(read.binding.credentialSha256,write.binding.credentialSha256);
+  await assert.rejects(()=>verifyRead('wrong-reference'));
+  await assert.rejects(()=>verifyRead(initialized.reference,{...request,netMinor:10001n}));
+  process.env.ARU_RESTRICTED_TEST_CHECKOUT_KEY=writeKey;await assert.rejects(verifyRead);delete process.env.ARU_RESTRICTED_TEST_CHECKOUT_KEY;
+  delete process.env.ARU_RESTRICTED_TEST_VERIFY_KEY;process.env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE='CONTROL';
+  await prisma.paymentAttempt.update({where:{id:attempt.id},data:{providerTransactionId:'1000',status:'PAID'}});
   await move('CAPTURED',{orderId:randomUUID(),grossMinor:10200n,feeMinor:200n});await move('BRAND_ACCEPTED');
   await move('EXTENSION_REQUESTED',{extensionRequestId:randomUUID()});await move('DISPUTE_OPEN',{disputeId:randomUUID()});
   await move('CLAIMED');await move('PERMIT_ISSUED',{permitId:randomUUID()});const handoff=await move('HANDOFF',{refundId:randomUUID()});
@@ -84,21 +132,17 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
     credentialSha256:createHash('sha256').update(key).digest('hex'),scopes:['transactions:read','disputes_refunds:write'],
     scopeDigest:restrictedCredentialScopeDigest(handoff,stage),
     expiresAt:new Date(Date.now()+300000).toISOString(),approvedUntil:new Date(Date.now()+180000).toISOString()};
-  const credentialRoute='/admin/isolated-commerce/:id/provider-credential-approval';
   const credentialOp=operation(owner,credentialRoute,'/admin/isolated-commerce/'+row.id+'/provider-credential-approval',credentialBody,['disputes.refund'],['SuperAdmin']);
   assert.equal(credentialOp.policy.sensitivity,'CRITICAL_CHANGE');
   let credentialChallenge;
   try{await access.authorize(credentialOp,risk(owner));assert.fail('Exact restricted credential approval required');}
   catch(error){assert.equal(error.getStatus(),428);credentialChallenge=error.getResponse().challengeId;}
-  credentialOp.proof=(await strong.verify(owner.actor,credentialChallenge,{recoveryCode:ownerMfa.recoveryCodes[1]})).actionProof;
+  credentialOp.proof=(await strong.verify(owner.actor,credentialChallenge,{recoveryCode:ownerMfa.recoveryCodes[3]})).actionProof;
   await access.authorize(credentialOp,risk(owner));
   const approved=await run(owner,credentialOp,()=>withSecurityTransaction(prisma,tx=>approveRestrictedCredentialBinding(tx,manifest)));
   assert.equal(approved.stage,stage);
   assert.equal(Object.keys(approved).sort().join(','),'approvedUntil,pilotId,stage');
   await assert.rejects(()=>run(owner,credentialOp,()=>withSecurityTransaction(prisma,tx=>approveRestrictedCredentialBinding(tx,manifest))));
-  await prisma.paymentAttempt.create({data:{buyerId:buyer.actor.id,provider:'PAYSTACK',providerMode:'test',paymentMethod:'PAYSTACK',status:'PAID',
-    reference:handoff.reference,providerTransactionId:'1000',amount:100,currency:'NGN',settlementAmount:100,settlementCurrency:'NGN',
-    subjectType:'UNIFIED_CHECKOUT',paystackMerchantId:row.merchantId,paystackEnvironment:'test'}});
   for(const name of ['PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','ARU_RESTRICTED_TEST_CHECKOUT_KEY'])delete process.env[name];
   process.env.PAYSTACK_DEPLOYMENT='sit';process.env.PAYSTACK_MERCHANT_ID=row.merchantId;
   delete process.env.ARU_ISOLATED_COMMERCE_RUNTIME;process.env.ARU_ISOLATED_REFUND_RUNTIME='exact-refund-worker-v1';
@@ -121,7 +165,7 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
   await assert.rejects(workerCheck);
   await assert.rejects(credentialRead);
   assert.equal(await prisma.paymentAttempt.count({where:{buyerId:buyer.actor.id}}),1);
-  record('Private custom commerce issuer admission actual independent mailbox-factor enrolled owner and claimant, exact consumed proof, persisted session binding and actor/stage denial, synthetic HANDOFF worker revalidates genuine issuer/claimant admission and actual credential approval, immutable fingerprint and wrong-key/factor revocation denial; no provider action');
+  record('Private custom commerce issuer admission actual independent mailbox-factor enrolled owner and claimant, exact consumed proof, persisted session binding and actor/stage denial, synthetic HANDOFF worker revalidates genuine issuer/claimant admission and actual separated Checkout write/read credential approvals, one dispatch authorization, immutable fingerprint and wrong-key/factor revocation denial; no provider action');
  }finally{
   for(const [key,value] of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
  }

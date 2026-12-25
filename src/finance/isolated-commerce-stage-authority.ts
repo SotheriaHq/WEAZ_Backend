@@ -1,3 +1,4 @@
+import { assertRestrictedCheckoutWritePreflight } from './isolated-restricted-credential-authority';
 import { paystackMerchant } from 'src/common/utils/paystack-secret';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
@@ -26,6 +27,7 @@ export async function admitIsolatedCheckoutInitialization(tx:Prisma.TransactionC
   if(!live||live.transaction!==tx||live.operation.method!=='POST'||live.operation.route!=='/payment/initialize-unified')
     throw new ForbiddenException('Live isolated checkout transaction required');
   const {run,now}=await lockIsolatedCommerceStage(tx,id,'QUOTED');
+  if(live.operation.privateCommerce===true)await assertRestrictedCheckoutWritePreflight(tx,run,readPrivateApiScope());
   if(process.env.PAYSTACK_DEPLOYMENT!=='sit'||(live.operation.privateCommerce===true?readPrivateApiScope().merchantId:paystackMerchant())!==run.merchantId)throw reject();
   const actor=live.operation.actor;
   const currentBuyer=await lockCurrentSecurityActor(tx,actor);
