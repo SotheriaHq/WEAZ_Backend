@@ -129,6 +129,23 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
     assert.equal(await prisma.adminAuditLog.count({ where: { targetId: pending.leaseId, targetType: 'ScopedSitPilotOperatorLease' } }), 1);
     assert.equal(await prisma.refreshToken.count({ where: { userId: created.id } }), 0);
     await assert.rejects(() => run({ ...op, requestId: randomUUID() }));
+    const { revokeScopedPilotOperator } = require('../src/auth/access/scoped-sit-pilot-operator-revocation');
+    const revokeRaw = { ...raw, route: '/admin/users/scoped-sit-pilot-operator/:id/revoke',
+      path: '/admin/users/scoped-sit-pilot-operator/' + pending.leaseId + '/revoke',
+      body: { approved: true, reason: 'Synthetic fixture cleanup only' } };
+    const revokeOp = { ...revokeRaw, operationDigest: access.digest(revokeRaw), requestId: randomUUID() };
+    let revokeChallenge;
+    try { await access.authorize(revokeOp, { ...risk, observedAt: Date.now() }); assert.fail('Revocation needs fresh exact proof'); }
+    catch (error) { assert.equal(error.getStatus(), 428); revokeChallenge = error.getResponse().challengeId; }
+    revokeOp.proof = (await strong.verify(issuer.actor, revokeChallenge, { recoveryCode: enabled.recoveryCodes[1] })).actionProof;
+    await access.authorize(revokeOp, { ...risk, observedAt: Date.now() });
+    const revocation = await securityRequestContext.run({ operation: revokeOp, request: createSecurityLease() },
+      () => withSecurityTransaction(prisma, tx => revokeScopedPilotOperator(tx)));
+    assert.equal(revocation.alreadyRevoked, false);
+    assert.ok((await leases.findUniqueOrThrow({ where: { id: pending.leaseId } })).revokedAt);
+    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: created.id } })).authVersion, created.authVersion + 1);
+    assert.equal(await prisma.refreshToken.count({ where: { userId: created.id } }), 0);
+    assert.equal(await prisma.adminAuditLog.count({ where: { targetId: pending.leaseId, targetType: 'ScopedSitPilotOperatorLease' } }), 2);
     record('scoped issuer authority requires actual mailbox-factor enrollment, exact non-exempt proof consumed inside transaction, independently configured same principal, enabled SIT and no replay');
   } finally {
     for (const [key, value] of Object.entries(saved)) {
