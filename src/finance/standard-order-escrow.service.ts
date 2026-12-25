@@ -259,7 +259,7 @@ export class StandardOrderEscrowService {
     await tx.$queryRaw`SELECT "_id" FROM "Order" WHERE "_id" = ${orderId}::uuid FOR UPDATE`;
     const lockedOrder = await tx.order.findUnique({ where: { id: orderId }, select: { paymentReference: true } });
     if (lockedOrder?.paymentReference !== order?.paymentReference) throw new ConflictException('ORDER_PAYMENT_REFERENCE_CHANGED');
-    await lockForTransaction(tx, `order-dispute-${orderId}`);
+    await lockForTransaction(tx, `order-dispute-${orderId.toLowerCase()}`);
     return true;
   }
 
@@ -641,7 +641,7 @@ export class StandardOrderEscrowService {
         ![EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED, EscrowReleaseCondition.BUYER_TIMEOUT].includes(hold.secondReleaseCondition as any)) return false;
     // Matches the Messaging and Admin standard-dispute writers. The escrow
     // row lock serializes refund/freeze/release; the brand lock serializes wallet safety.
-    await lockForTransaction(tx, `order-dispute-${hold.orderId}`);
+    await lockForTransaction(tx, `order-dispute-${hold.orderId.toLowerCase()}`);
     await this.brandBalance.lockBrand(tx, hold.brandId);
     const order = await tx.order.findUnique({
       where: { id: hold.orderId },
@@ -660,17 +660,17 @@ export class StandardOrderEscrowService {
         order.paymentStatus !== PaymentStatus.PAID || !order.buyerConfirmedDeliveryAt ||
         !order.paymentReference || order.brand.verificationStatus !== 'APPROVED' ||
         order.brand.owner.status !== 'ACTIVE') return false;
-    const dispute = await tx.dispute.findFirst({
+    const disputes = await tx.dispute.findMany({
       where: {
-        targetType: 'ORDER', targetId: hold.orderId,
+        targetId: hold.orderId,
         status: { in: [
           AdminDisputeStatus.OPEN, AdminDisputeStatus.ASSIGNED,
           AdminDisputeStatus.IN_PROGRESS, AdminDisputeStatus.REOPENED,
         ] },
       },
-      select: { id: true },
+      select: { targetType: true },
     });
-    if (dispute) return false;
+    if (disputes.some(dispute => dispute.targetType.trim().toUpperCase() === 'ORDER')) return false;
     // Existing item-level sizing disputes also block settlement; new standard
     // order disputes use the shared advisory lock above.
     const sizingDispute = await tx.sizingDispute.findFirst({

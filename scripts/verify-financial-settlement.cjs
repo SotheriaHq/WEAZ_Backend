@@ -14,6 +14,7 @@ const { SettlementCalculatorService } = require('../src/finance/settlement-calcu
 const { SettlementPolicyService } = require('../src/finance/settlement-policy.service');
 const { CommissionService } = require('../src/finance/commission.service');
 const { StandardOrderEscrowService } = require('../src/finance/standard-order-escrow.service');
+const { AdminDisputesService } = require('../src/admin/disputes/admin-disputes.service');
 const { StoreService } = require('../src/store/store.service');
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 const { ReconciliationService } = require('../src/finance/reconciliation.service');
@@ -610,6 +611,16 @@ async function main() {
       getMyOrder: async (_buyer, id) => prisma.escrowHold.findUniqueOrThrow({ where: { orderId: id } }),
     });
     const immediateOrder = await newOrder();
+    const adminDisputes = new AdminDisputesService(prisma);
+    const fixtureAdminRequest = { headers: {} };
+    const adminCaseInput = { type: 'ORDER', reporterId: buyerId, targetType: ' Order ', targetId: immediateOrder.id, description: 'Synthetic normalized Admin dispute' };
+    await assert.rejects(adminDisputes.create({ ...adminCaseInput, targetId: randomUUID() }, ownerId, fixtureAdminRequest), /Order not found/);
+    const terminalCase = await adminDisputes.create(adminCaseInput, ownerId, fixtureAdminRequest);
+    assert.equal(terminalCase.targetType, 'ORDER');
+    await prisma.dispute.update({ where: { id: terminalCase.id }, data: { status: 'RESOLVED', resolvedAt: new Date() } });
+    // Two distinct valid objects may have the same UUID across entity tables.
+    await prisma.product.create({ data: { id: immediateOrder.id, brandId: immediateOrder.brandId, name: 'Synthetic unrelated dispute target', price: new Prisma.Decimal('100.00'), totalStock: 1 } });
+    await prisma.dispute.create({ data: { id: randomUUID(), type: 'PRODUCT', targetType: 'PRODUCT', targetId: immediateOrder.id, reporterId: buyerId, description: 'Unrelated valid product dispute', status: 'OPEN' } });
     const manualBeforeReceipt = await prisma.$transaction(tx => escrow.releaseFinalPortionNow(tx, immediateOrder.id));
     assert.equal(manualBeforeReceipt.status, 'HELD');
     assert.equal(await postings(immediateOrder), 0);
@@ -634,7 +645,7 @@ async function main() {
     const complaint = prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'order-dispute-' + blockedOrder.id}, 0))`;
       const row = await tx.dispute.create({ data: {
-        id: randomUUID(), type: 'ORDER', targetType: 'ORDER', targetId: blockedOrder.id,
+        id: randomUUID(), type: 'ORDER', targetType: ' order ', targetId: blockedOrder.id,
         reporterId: buyerId, description: 'Synthetic concurrent complaint', status: 'OPEN',
       } });
       lockEntered.resolve();
