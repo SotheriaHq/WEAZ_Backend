@@ -1,0 +1,36 @@
+import 'reflect-metadata';
+import { MODULE_METADATA, PATH_METADATA, METHOD_METADATA, GUARDS_METADATA, INTERCEPTORS_METADATA } from '@nestjs/common/constants';
+import { RequestMethod } from '@nestjs/common';
+import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
+import { AuthIntentGuard } from 'src/auth/guard/auth-intent.guard';
+import { AdaptiveAccessInterceptor } from 'src/auth/access/adaptive-access.interceptor';
+import { PrivateIsolatedCommerceRoutesModule, requireDedicatedRoute, IndependentlyIssuedPilotScope } from './isolated-commerce-api-routes';
+describe('unregistered exact private commerce route layer',()=>{
+  it('declares only exact pilot routes and real authentication/context guards; imports no broad application graph',()=>{
+    const module=PrivateIsolatedCommerceRoutesModule;
+    expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS,module)??[]).toEqual([]);
+    expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS,module)??[]).not.toContain(IndependentlyIssuedPilotScope);
+    const controllers=Reflect.getMetadata(MODULE_METADATA.CONTROLLERS,module) as Array<Function>;
+    const routes=controllers.flatMap(cls=>{
+      expect(Reflect.getMetadata(GUARDS_METADATA,cls)).toEqual(expect.arrayContaining([JwtAuthGuard,AuthIntentGuard]));
+      expect(Reflect.getMetadata(INTERCEPTORS_METADATA,cls)).toContain(AdaptiveAccessInterceptor);
+      return Object.getOwnPropertyNames(cls.prototype).filter(key=>Reflect.hasMetadata(METHOD_METADATA,cls.prototype[key])).map(key=>{
+        const handler=cls.prototype[key],method=Reflect.getMetadata(METHOD_METADATA,handler),path=Reflect.getMetadata(PATH_METADATA,handler);
+        return RequestMethod[method]+' /'+[Reflect.getMetadata(PATH_METADATA,cls),path].map(part=>String(part??'').replace(/^\/+|\/+$/g,'')).filter(Boolean).join('/');
+      });
+    });
+    expect(routes.sort()).toEqual([
+      'POST /custom-orders/price-preview','POST /custom-orders','POST /custom-orders/:id/extension-requests/:requestId/respond',
+      'POST /payment/quote-isolated-unified','POST /payment/initialize-unified','POST /payment/verify',
+      'POST /brands/:brandId/custom-orders/:id/accept','POST /brands/:brandId/custom-orders/:id/extension-requests',
+      'POST /admin/isolated-commerce/:id/checkout-approval','POST /admin/dispute-queue/:id/claim',
+      'GET /admin/custom-order-queue/orders/:id/test-fee-refund-permit','POST /admin/custom-order-queue/orders/:id/test-fee-refund-permit',
+      'POST /admin/dispute-queue/:id/test-fee-refund-resolution',
+    ].sort());
+  });
+  it('rejects direct service call and cannot synthesize issuer authority',async()=>{
+    const scope={requireCurrentPilot:jest.fn()};
+    await expect(requireDedicatedRoute(scope,'fixture','/payment/initialize-unified')).rejects.toThrow('Dedicated authenticated scoped route required');
+    expect(scope.requireCurrentPilot).not.toHaveBeenCalled();
+  });
+});

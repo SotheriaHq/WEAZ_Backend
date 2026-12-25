@@ -1,0 +1,16 @@
+import { readPrivateApiScope } from './isolated-commerce-api-readiness';
+const id='11111111-1111-4111-8111-111111111111', buyer='22222222-2222-4222-8222-222222222222', run='a'.repeat(24),merchant='fixture-private-api';
+const env=():NodeJS.ProcessEnv=>({
+ ARU_ISOLATED_COMMERCE_RUNTIME:'exact-commerce-api-v1',ARU_ISOLATED_COMMERCE_PILOT_ID:id,ARU_ISOLATED_COMMERCE_RUN_ID:run,
+ ARU_ISOLATED_COMMERCE_DB_PORT:'35432',ARU_ISOLATED_COMMERCE_REDIS_PORT:'36379',ARU_ISOLATED_COMMERCE_BUYER_ID:buyer,ARU_ISOLATED_COMMERCE_MERCHANT_ID:merchant,
+ APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_EXECUTION_SUSPENDED:'false',PAYSTACK_INITIALIZE_ENABLED:'true',PAYSTACK_REFUND_ENABLED:'true',
+ PAYSTACK_SAVED_CHARGE_ENABLED:'false',PAYSTACK_RENEWAL_ENABLED:'false',PAYSTACK_DESTINATION_ENABLED:'false',PAYSTACK_PAYOUT_TRANSFERS_ENABLED:'false',PAYSTACK_PAYOUT_FINALIZE_ENABLED:'false',
+ PAYSTACK_SANDBOX_ACTOR_IDS:buyer,PAYSTACK_CUSTOMER_FEE_POLICY:'PAYSTACK_NG_LOCAL_AUTO_PASS_V1',PAYSTACK_CUSTOMER_FEE_MERCHANT_ID:merchant,CUSTOM_ORDER_QUEUE_REFUND_SIMULATION_ENABLED:'false',
+ PAYSTACK_MERCHANT_ID:merchant,PAYSTACK_SECRET_KEY:['sk','test','x'.repeat(40)].join('_'),
+ DATABASE_URL:'postgresql://fixture:fixture-only@127.0.0.1:35432/aru_isolated_refund_'+run,REDIS_URL:'redis://:fixture-only@127.0.0.1:36379/0'
+});
+describe('private API environment fence (not identity or isolation proof)',()=>{
+ it('returns only nonsecret immutable identifiers',()=>{const result=readPrivateApiScope(env(),false);expect(result).toEqual({pilotId:id,buyerId:buyer,merchantId:merchant,run});expect(Object.isFrozen(result)).toBe(true);});
+ it.each([{APP_ENV:'production'},{DATABASE_URL:'postgresql://fixture:fixture-only@shared:35432/postgres'},{PAYSTACK_SANDBOX_ACTOR_IDS:buyer+','+id},{PAYSTACK_SAVED_CHARGE_ENABLED:'true'},{PAYSTACK_PAYOUT_TRANSFERS_ENABLED:'true'},{PAYSTACK_TEST_SECRET_API:'unexpected'},{ARU_ISOLATED_REFUND_RUNTIME:'exact-refund-worker-v1'},{ARU_ISOLATED_COMMERCE_BYPASS:'1'},{RESEND_API_KEY:'unexpected'},{PAYSTACK_CUSTOMER_FEE_MERCHANT_ID:'wrong'}])('rejects mismatched environment',patch=>expect(()=>readPrivateApiScope({...env(),...patch},false)).toThrow('ISOLATED_COMMERCE_API_RUNTIME_DENIED'));
+ it('rejects dotenv and absence of marker',()=>{expect(()=>readPrivateApiScope(env(),true)).toThrow();expect(()=>readPrivateApiScope({},false)).toThrow();});
+});
