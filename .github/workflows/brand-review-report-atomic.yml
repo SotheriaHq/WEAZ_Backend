@@ -1,0 +1,24 @@
+name: Brand lifecycle review report regression
+on:
+  pull_request:
+    paths:
+      - 'src/reviews/reviews.service.ts'
+      - 'src/reviews/review-lifecycle.service.spec.ts'
+      - '.github/workflows/brand-review-report-atomic.yml'
+permissions:
+  contents: read
+jobs:
+  review-report-atomic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npx prisma generate
+      - name: Lifecycle review report state and separate admin feature gate
+        run: npm test -- src/reviews/review-lifecycle.service.spec.ts --runInBand

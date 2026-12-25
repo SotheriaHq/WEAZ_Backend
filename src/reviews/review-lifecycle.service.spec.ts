@@ -139,6 +139,7 @@ describe('completed-order review lifecycle', () => {
         findMany: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn(),
         aggregate: jest.fn(),
         groupBy: jest.fn(),
       },
@@ -989,13 +990,14 @@ describe('completed-order review lifecycle', () => {
 
   it('lets a brand report only its own lifecycle reviews without delete power', async () => {
     prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
-    prisma.review.findUnique.mockResolvedValue(buildContextReview());
-    prisma.review.update.mockResolvedValue(
-      buildContextReview({
+    const original = buildContextReview();
+    prisma.review.findUnique
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(buildContextReview({
         status: ReviewStatus.FLAGGED,
         hiddenReason: 'Brand report: OFF_TOPIC',
-      }),
-    );
+      }));
+    prisma.review.updateMany.mockResolvedValue({ count: 1 });
 
     const result = await service.reportLifecycleReviewForBrand(
       'brand_owner_1',
@@ -1003,14 +1005,11 @@ describe('completed-order review lifecycle', () => {
       { reason: 'OFF_TOPIC' as any },
     );
 
-    expect(prisma.review.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          status: ReviewStatus.FLAGGED,
-          hiddenReason: 'Brand report: OFF_TOPIC',
-        }),
-      }),
-    );
+    expect(prisma.review.updateMany).toHaveBeenCalledWith({
+      where: { id: 'review_1', brandId: 'brand_1', status: ReviewStatus.APPROVED, hiddenReason: null, updatedAt: original.updatedAt },
+      data: { status: ReviewStatus.FLAGGED, hiddenReason: 'Brand report: OFF_TOPIC' },
+    });
+    expect(prisma.review.update).not.toHaveBeenCalled();
     expect(result.status).toBe(ReviewStatus.FLAGGED);
 
     prisma.review.findUnique.mockResolvedValue(
@@ -1021,6 +1020,66 @@ describe('completed-order review lifecycle', () => {
         reason: 'SPAM' as any,
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('returns an already reported review without another write', async () => {
+    prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
+    const reported = buildContextReview({ status: ReviewStatus.FLAGGED, hiddenReason: 'Brand report: OFF_TOPIC' });
+    prisma.review.findUnique.mockResolvedValue(reported);
+    const result = await service.reportLifecycleReviewForBrand('brand_owner_1', 'review_1', { reason: 'SPAM' as any });
+    expect(result).toMatchObject({ status: ReviewStatus.FLAGGED, hiddenReason: 'Brand report: OFF_TOPIC' });
+    expect(prisma.review.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps the winning reason when concurrent reports read the same prior review', async () => {
+    prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
+    const original = buildContextReview();
+    let stored = original;
+    let firstReads = 0;
+    let releaseReads!: () => void;
+    const bothRead = new Promise<void>(resolve => { releaseReads = resolve; });
+    prisma.review.findUnique.mockImplementation(async () => {
+      if (++firstReads <= 2) {
+        if (firstReads === 2) releaseReads();
+        await bothRead;
+        return original;
+      }
+      return stored;
+    });
+    prisma.review.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (stored.status !== where.status || stored.hiddenReason !== where.hiddenReason) return { count: 0 };
+      stored = { ...stored, ...data };
+      return { count: 1 };
+    });
+    const results = await Promise.all([
+      service.reportLifecycleReviewForBrand('brand_owner_1', 'review_1', { reason: 'OFF_TOPIC' as any }),
+      service.reportLifecycleReviewForBrand('brand_owner_1', 'review_1', { reason: 'SPAM' as any }),
+    ]);
+    expect(prisma.review.updateMany).toHaveBeenCalledTimes(2);
+    expect(results[0].hiddenReason).toEqual(results[1].hiddenReason);
+    expect(results[0].hiddenReason).toEqual(stored.hiddenReason);
+    expect(results.every(result => result.status === ReviewStatus.FLAGGED)).toBe(true);
+  });
+
+  it('does not overwrite intervening admin moderation', async () => {
+    prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
+    prisma.review.findUnique
+      .mockResolvedValueOnce(buildContextReview())
+      .mockResolvedValueOnce(buildContextReview({ status: ReviewStatus.HIDDEN, hiddenReason: 'Admin moderation' }));
+    prisma.review.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.reportLifecycleReviewForBrand('brand_owner_1', 'review_1', { reason: 'SPAM' as any }))
+      .rejects.toThrow('Review changed. Refresh before reporting again.');
+    expect(prisma.review.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.review.update).not.toHaveBeenCalled();
+  });
+
+  it('requires the separate admin moderation flag for queue, detail and analytics', async () => {
+    featureFlags.isEnabled.mockImplementation(async (key: string) => key === REVIEW_FEATURE_FLAGS.CAPTURE);
+    await expect(service.adminGetLifecycleReviews({})).rejects.toThrow('REVIEW_FEATURE_DISABLED');
+    await expect(service.adminGetReviewAnalytics()).rejects.toThrow('REVIEW_FEATURE_DISABLED');
+    await expect(service.adminGetLifecycleReview('review_1')).rejects.toThrow('REVIEW_FEATURE_DISABLED');
+    expect(prisma.review.findMany).not.toHaveBeenCalled();
+    expect(prisma.review.aggregate).not.toHaveBeenCalled();
   });
 
   it('returns admin review analytics structure', async () => {
