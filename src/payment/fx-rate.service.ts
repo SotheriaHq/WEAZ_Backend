@@ -25,6 +25,7 @@ export class FxRateService {
   }
 
   async getDisplayRates(params: { country?: string; currency?: string }) {
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1')throw new BadRequestException('Private checkout does not fetch external FX rates');
     const supported = this.getQuotePreviewSupportedCurrencies();
     const override = params.currency ? this.normalizeCurrency(params.currency, { supportedCurrencies: supported }) : null;
     const countryInput = String(params.country ?? '').trim();
@@ -62,6 +63,7 @@ export class FxRateService {
   }> {
     const from = this.normalizeCurrency(params.from);
     const to = this.normalizeCurrency(params.to || this.baseCurrency);
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1'&&(from!=='NGN'||to!=='NGN'))throw new BadRequestException('Private checkout requires NGN parity');
     const amount = this.normalizeAmount(params.amount);
 
     const rateData =
@@ -132,6 +134,7 @@ export class FxRateService {
       };
     }
 
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1')throw new BadRequestException('Private checkout requires NGN parity');
     const rateData = await this.fetchFrankfurterRate(from, to);
     return {
       provider: 'FRANKFURTER',
@@ -161,6 +164,7 @@ export class FxRateService {
     const originalCurrency = this.normalizeCurrency(params.attempt.currency);
     const originalAmount = params.attempt.amount;
 
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1'&&originalCurrency!=='NGN')throw new BadRequestException('Private checkout requires NGN parity');
     if (originalCurrency === this.baseCurrency) {
       return {
         settlementCurrency: this.baseCurrency,

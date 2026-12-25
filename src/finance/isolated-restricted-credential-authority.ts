@@ -1,3 +1,4 @@
+import { stagePrivateLocalEvent } from './isolated-commerce-local-outbox';
 import { createHash } from 'node:crypto';
 import type { Prisma, IsolatedCommercePilot } from '@prisma/client';
 import { ForbiddenException } from '@nestjs/common';
@@ -155,6 +156,7 @@ export async function readRestrictedCheckoutAuthority(tx:Prisma.TransactionClien
      providerEventKey:'isolated-restricted-checkout-init:'+run.id,processedAt:now,
      payload:{pilotId:run.id,reference,netMinor:run.netMinor.toString(),merchantId:run.merchantId}}],skipDuplicates:true});
    if(event.count!==1)throw deny();
+   await stagePrivateLocalEvent(tx,run,'PAYMENT_RESERVED',reference);
  }
  return {binding,expected};
 }

@@ -1,3 +1,4 @@
+import { PrivateCheckoutLease } from 'src/finance/private-checkout-lease';
 import { PrivateRestrictedCheckoutProvider } from 'src/finance/isolated-restricted-checkout-provider';
 import { readPrivateApiScope } from 'src/finance/isolated-commerce-api-readiness';
 import { getLiveSecurityContext, createSecurityLease, securityRequestContext } from 'src/auth/access/security-request-context';
@@ -446,8 +447,8 @@ export class PaymentService implements OnModuleInit {
     private readonly fxRateService: FxRateService,
     private readonly standardOrderFinanceSyncService: StandardOrderFinanceSyncService,
     private readonly customOrderFinanceSyncService: CustomOrderFinanceSyncService,
-    private readonly notificationsService: NotificationsService,
-    private readonly webhookEventsQueue: WebhookEventsQueueService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+    @Optional() private readonly webhookEventsQueue?: WebhookEventsQueueService,
     @Optional()
     private readonly monitoring?: MonitoringService,
     @Optional()
@@ -475,14 +476,16 @@ export class PaymentService implements OnModuleInit {
     @Optional()
     private readonly lateCaptureRecovery?: LateCaptureRecoveryService,
     @Optional() private readonly privateRestrictedCheckoutProvider?: PrivateRestrictedCheckoutProvider,
+    @Optional() private readonly privateCheckoutLease?: PrivateCheckoutLease,
   ) {}
 
   onModuleInit(): void {
     if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME==='exact-commerce-api-v1'){
       readPrivateApiScope();
-      if(!this.privateRestrictedCheckoutProvider||this.isMockMode())throw new Error('Private restricted checkout provider unavailable');
+      if(!this.privateRestrictedCheckoutProvider||!this.privateCheckoutLease||!this.legalService||!this.customOrderQueue||!this.standardEscrow||!this.brandBalance||!this.ledgerService||this.isMockMode())throw new Error('Private restricted checkout provider unavailable');
       return;
     }
+    if(!this.notificationsService||!this.webhookEventsQueue)throw new Error('Payment runtime dependencies unavailable');
     const runtimeEnv = String(process.env.NODE_ENV ?? '')
       .trim()
       .toLowerCase();
@@ -1447,10 +1450,10 @@ export class PaymentService implements OnModuleInit {
                 gatewayInitializationError: this.extractErrorMessage(error),
               },
             },
+            isolatedPilotId,
           );
-          throw new BadRequestException(
-            'Unable to initialize payment. Please retry checkout.',
-          );
+          throw new BadRequestException(isolatedPilotId ? 'Private checkout requires review. Do not retry payment.' :
+            'Unable to initialize payment. Please retry checkout.');
         }
 
         const gatewayAttemptExpiresAt = gatewayResult.expiresAt
@@ -4182,6 +4185,7 @@ export class PaymentService implements OnModuleInit {
     }
 
     try {
+      if(!this.webhookEventsQueue)throw new ServiceUnavailableException('Payment webhook queue unavailable');
       await this.webhookEventsQueue.enqueuePaymentWebhook({
         version: 2,
         receiptId: receipt.receiptId ?? undefined,
@@ -7194,6 +7198,7 @@ export class PaymentService implements OnModuleInit {
     const subjectLabel =
       orderCount === 1 ? 'standard order' : 'standard orders';
 
+    if(!this.notificationsService)throw new ServiceUnavailableException('Payment notifications unavailable');
     await this.notificationsService.createForRecipients(recipientIds, NotificationType.ADMIN_ACTION, {
       actorId: linkedOrders[0]?.buyerId ?? undefined,
       dedupeMs: 5 * 60 * 1000,
@@ -7546,6 +7551,7 @@ export class PaymentService implements OnModuleInit {
   ) {
     if (!events.length) return;
     try {
+      if(!this.notificationsService)throw new ServiceUnavailableException('Payment notifications unavailable');
       const results = await this.notificationsService.createEvents(events);
       const rejected = results.filter((result) => result.status === 'rejected');
       if (rejected.length)
@@ -8627,6 +8633,11 @@ export class PaymentService implements OnModuleInit {
       );
     }
 
+    if(getLiveSecurityContext()?.operation.privateCommerce===true){
+      if(!this.privateCheckoutLease)throw new InternalServerErrorException('Private checkout initialization lease unavailable');
+      return this.privateCheckoutLease.withLease(normalizedUserId,this.resolveUnifiedInitLockTtlMs(),callback);
+    }
+    if(!this.webhookEventsQueue)throw new InternalServerErrorException('Checkout initialization queue unavailable');
     const redis = await this.webhookEventsQueue
       .getRedisClient()
       .catch((error) => {

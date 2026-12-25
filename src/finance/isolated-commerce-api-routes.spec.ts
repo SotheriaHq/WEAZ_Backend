@@ -5,14 +5,14 @@ import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
 import { AuthIntentGuard } from 'src/auth/guard/auth-intent.guard';
 import { AdaptiveAccessInterceptor } from 'src/auth/access/adaptive-access.interceptor';
 import { PrivateIsolatedCommerceRoutesModule, requireDedicatedRoute, IndependentlyIssuedPilotScope } from './isolated-commerce-api-routes';
-import { PrivateRestrictedCheckoutModule } from './isolated-restricted-checkout-provider';
+import { PrivateIsolatedCommerceBusinessModule } from './isolated-commerce-private-business.module';
 import { PrivateIsolatedSecurityModule, PrivateIsolatedIssuerRoutes, PrivateIsolatedStepUpRoutes } from './isolated-commerce-private-security-routes';
 import { PrivateIsolatedScopeModule, ExistingIndependentPrivatePilotScope } from './isolated-commerce-private-scope';
 import { PRIVATE_ISOLATED_COMMERCE_ROUTE, requiresPrivateCommerceContext } from 'src/auth/access/private-isolated-commerce-context';
 describe('unregistered exact private commerce route layer',()=>{
   it('declares only exact pilot routes and real authentication/context guards; imports no broad application graph',()=>{
     const module=PrivateIsolatedCommerceRoutesModule;
-    expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS,module)??[]).toEqual([PrivateIsolatedSecurityModule,PrivateRestrictedCheckoutModule]);
+    expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS,module)??[]).toEqual([PrivateIsolatedSecurityModule,PrivateIsolatedCommerceBusinessModule]);
     expect(Reflect.getMetadata(MODULE_METADATA.CONTROLLERS,PrivateIsolatedSecurityModule)).toEqual([PrivateIsolatedIssuerRoutes,PrivateIsolatedStepUpRoutes]);
     expect((Reflect.getMetadata(MODULE_METADATA.IMPORTS,PrivateIsolatedSecurityModule)??[])[0]).toBe(PrivateIsolatedScopeModule);
     const securityRoutes=[PrivateIsolatedIssuerRoutes,PrivateIsolatedStepUpRoutes].flatMap(cls=>{

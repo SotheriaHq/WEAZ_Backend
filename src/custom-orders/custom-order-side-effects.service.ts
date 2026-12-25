@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional, ForbiddenException } from '@nestjs/common';
 import {
   CustomOrderActorType,
   CustomOrderOutboxStatus,
@@ -45,13 +45,14 @@ export class CustomOrderSideEffectsService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly notificationsQueue: NotificationsQueueService,
-  ) {}
+    @Optional() private readonly notificationsQueue?: NotificationsQueueService,
+  ) {if(!notificationsQueue&&process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1')throw new ForbiddenException('Notification queue unavailable');}
 
   async enqueueNotification(
     params: EnqueueCustomOrderNotificationParams,
     tx?: Prisma.TransactionClient,
   ): Promise<void> {
+    if(!this.notificationsQueue)throw new ForbiddenException('External custom-order notification outbox unavailable in this runtime');
     const recipientIds = Array.from(
       new Set(params.recipientIds.filter(Boolean)),
     );
@@ -175,6 +176,7 @@ export class CustomOrderSideEffectsService {
   }
 
   async dispatchPendingNotifications(batchSize = 100): Promise<number> {
+    if(!this.notificationsQueue)throw new ForbiddenException('External notification dispatch unavailable');
     const take = Number.isFinite(batchSize)
       ? Math.max(0, Math.min(200, Math.trunc(batchSize)))
       : 100;
@@ -215,6 +217,7 @@ export class CustomOrderSideEffectsService {
     attempts: number;
     lockOwner: string | null;
   }): Promise<boolean> {
+    if(!this.notificationsQueue)throw new ForbiddenException('External notification dispatch unavailable');
     if (!event.lockOwner) throw new Error('Outbox claim owner is missing');
     const owned = {
       id: event.id,

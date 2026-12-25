@@ -659,6 +659,7 @@ export class CustomOrdersService {
     if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
        !context||context.transaction||context.operation.actor.id!==userId||context.operation.actor.role!=='User'||
        context.operation.method!=='POST'||context.operation.route!==route)throw new ForbiddenException('Dedicated authenticated isolated commerce request required');
+    if(context.operation.privateCommerce===true&&!this.queue)throw new ForbiddenException('Private canonical order intake unavailable');
     return context;
   }
 

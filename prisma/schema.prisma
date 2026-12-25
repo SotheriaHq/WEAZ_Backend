@@ -7643,6 +7643,7 @@ model IsolatedCommercePilot {
   approval             IsolatedCommerceCheckoutApproval?
   issuerAdmission      IsolatedCommerceIssuerAdmission?
   restrictedCredentials IsolatedCommerceRestrictedCredential[]
+  localEvents IsolatedCommerceLocalEvent[]
 }
 
 model IsolatedCommerceCheckoutApproval {
@@ -7696,4 +7697,17 @@ model IsolatedCommerceRestrictedCredential {
   createdAt DateTime @db.Timestamp(3)
 
   @@id([pilotId,stage])
+}
+
+
+model IsolatedCommerceLocalEvent {
+  id String @id @default(uuid()) @db.Uuid
+  pilotId String @db.Uuid
+  pilot IsolatedCommercePilot @relation(fields:[pilotId],references:[id],onDelete:Restrict)
+  recipientId String @db.Uuid
+  kind String
+  targetId String
+  createdAt DateTime @default(now()) @db.Timestamp(3)
+  @@unique([pilotId,recipientId,kind,targetId])
+  @@index([pilotId,recipientId,createdAt])
 }

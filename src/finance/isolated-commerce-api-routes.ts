@@ -29,7 +29,7 @@ const dtoPipe=new ValidationPipe({transform:true,whitelist:true,forbidNonWhiteli
 type ActorRequest=Request&{user:{id:string}};
 import { IndependentlyIssuedPilotScope } from './isolated-commerce-private-scope-contract';
 export { IndependentlyIssuedPilotScope } from './isolated-commerce-private-scope-contract';
-import { PrivateRestrictedCheckoutModule } from './isolated-restricted-checkout-provider';
+import { PrivateIsolatedCommerceBusinessModule } from './isolated-commerce-private-business.module';
 import { PrivateIsolatedSecurityModule } from './isolated-commerce-private-security-routes';
 class CheckoutApprovalDto {
   @IsString() @Matches(/^[a-f0-9]{64}$/) quoteDigest!:string;
@@ -165,5 +165,5 @@ export class PrivateIsolatedAdminRoutes {
   }
 }
 
-@Module({imports:[PrivateIsolatedSecurityModule,PrivateRestrictedCheckoutModule],controllers:[PrivateIsolatedBuyerRoutes,PrivateIsolatedPaymentRoutes,PrivateIsolatedSellerRoutes,PrivateIsolatedAdminRoutes]})
+@Module({imports:[PrivateIsolatedSecurityModule,PrivateIsolatedCommerceBusinessModule],controllers:[PrivateIsolatedBuyerRoutes,PrivateIsolatedPaymentRoutes,PrivateIsolatedSellerRoutes,PrivateIsolatedAdminRoutes]})
 export class PrivateIsolatedCommerceRoutesModule {}

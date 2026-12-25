@@ -112,6 +112,10 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
   const write=await initRead();assert.equal(write.binding.stage,'CHECKOUT');assert.equal(write.expected.netMinor,10000n);
   await assert.rejects(initRead);
   assert.equal(await prisma.paymentEvent.count({where:{paymentAttemptId:attempt.id,type:'ISOLATED_RESTRICTED_CHECKOUT_DISPATCH_AUTHORIZED'}}),1);
+  const local=await prisma.isolatedCommerceLocalEvent.findMany({where:{pilotId:row.id,kind:'PAYMENT_RESERVED'}});
+  assert.equal(local.length,1);assert.equal(local[0].recipientId,buyer.actor.id);assert.equal(local[0].targetId,initialized.reference);
+  await assert.rejects(()=>prisma.isolatedCommerceLocalEvent.create({data:{pilotId:row.id,recipientId:randomUUID(),kind:'PAYMENT_RESERVED',targetId:initialized.reference}}));
+  await assert.rejects(()=>prisma.isolatedCommerceLocalEvent.delete({where:{id:local[0].id}}));
   delete process.env.ARU_RESTRICTED_TEST_CHECKOUT_KEY;process.env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE='CONTROL';
   await approveCheckoutCredential(initialized,'CHECKOUT_VERIFY',readKey,ownerMfa.recoveryCodes[2]);
   process.env.ARU_ISOLATED_COMMERCE_PROVIDER_STAGE='CHECKOUT_READ';process.env.ARU_RESTRICTED_TEST_VERIFY_KEY=readKey;
