@@ -9,7 +9,7 @@ describe('resolveCanonicalRedirect', () => {
   it('redirects legacy product IDs to slug URLs', async () => {
     const prisma = {
       product: {
-        findFirst: jest.fn().mockResolvedValue({ slug: 'summer-dress' }),
+        findFirst: jest.fn().mockResolvedValue({ slug: 'summer-dress', thumbnail: 'https://images.example/dress.webp', images: [] }),
       },
       user: { findUnique: jest.fn() },
     };
@@ -20,6 +20,25 @@ describe('resolveCanonicalRedirect', () => {
       location: `http://localhost:3000/p/summer-dress`,
       statusCode: 301,
     });
+  });
+
+  it.each([' padded-slug ', '..', 'bad/slug', 'bad%slug'])('keeps a legacy UUID when alias cannot resolve exactly (%s)', async (slug) => {
+    const prisma = {
+      product: { findFirst: jest.fn().mockResolvedValue({ slug, thumbnail: 'https://images.example/dress.webp', images: [] }) },
+      user: { findUnique: jest.fn() },
+    };
+    expect(await resolveCanonicalRedirect(prisma as any, `/products/${PRODUCT_ID}`)).toBeNull();
+  });
+
+  it('does not redirect without a currently selectable usable product', async () => {
+    const findFirst = jest.fn().mockResolvedValue(null);
+    const prisma = { product: { findFirst } };
+    expect(await resolveCanonicalRedirect(prisma as any, `/products/${PRODUCT_ID}`)).toBeNull();
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ isActive: true, publicationStatus: 'PUBLISHED', deletedAt: null, archivedAt: null }),
+    }));
+    findFirst.mockResolvedValue({slug:'blank-cover', thumbnail:' ', images:[]});
+    expect(await resolveCanonicalRedirect(prisma as any, `/products/${PRODUCT_ID}`)).toBeNull();
   });
 
   it('redirects brand profile IDs to storefront slugs', async () => {
