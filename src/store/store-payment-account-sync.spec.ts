@@ -95,6 +95,47 @@ describe('payout-account admission boundary', () => {
     ).rejects.toMatchObject({ status: 409 });
     expect(provider).not.toHaveBeenCalled();
   });
+  it.each([
+    ['true','true'],
+    ['false','false'],
+  ])('denies synthetic first setup if destination is suspended/disabled (%s, %s)', async (suspended, enabled) => {
+    const oldEnv = process.env;
+    process.env = { ...oldEnv, PAYSTACK_DEPLOYMENT:'sit', PAYSTACK_EXECUTION_SUSPENDED:suspended, PAYSTACK_DESTINATION_ENABLED:enabled };
+    const identity = new StoreBankIdentity(randomBytes(32).toString('base64'));
+    const synthetic = { ...command, bankCode:'001', devBypass:true };
+    const setup = {
+      ...operation(),
+      policy:{ ...operation().policy, action:'brand.payout-account.setup', sensitivity:'ACCOUNT' as const },
+      body:synthetic,
+      serverState:{ payoutAccount:{brandId:command.brandId,id:null,updatedAt:null,recipientCode:null,bankFingerprint:null} },
+    };
+    const tx = {
+      $queryRaw:jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{keyId:identity.keyId,ready:true}]),
+      brand:{findUnique:jest.fn().mockResolvedValue({id:command.brandId,ownerId:command.actorId})},
+      storePaymentAccount:{findUnique:jest.fn().mockResolvedValue(null),upsert:jest.fn()},
+      storePaymentAccountSync:{findFirst:jest.fn(),create:jest.fn(),update:jest.fn()},
+      storePayoutBankClaim:{createMany:jest.fn()},
+      storePayoutRecipientRetirement:{findFirst:jest.fn()},
+    };
+    const database = { $transaction:jest.fn(async (work:any) => work(tx)) };
+    const callProvider = jest.fn();
+    const write = jest.fn();
+    const service = new StorePaymentAccountSynchronizer(database as any,callProvider,[randomBytes(32)],identity);
+    try {
+      await expect(securityRequestContext.run({operation:setup,request:createSecurityLease()}, () => service.synchronize(synthetic,write)))
+        .rejects.toMatchObject({ status:503,response:{code:'PAYOUT_DESTINATION_EXECUTION_UNAVAILABLE'} });
+      expect(tx.storePaymentAccount.findUnique).toHaveBeenCalledTimes(2);
+      expect(tx.storePaymentAccount.upsert).not.toHaveBeenCalled();
+      expect(tx.storePaymentAccountSync.findFirst).not.toHaveBeenCalled();
+      expect(tx.storePaymentAccountSync.create).not.toHaveBeenCalled();
+      expect(tx.storePaymentAccountSync.update).not.toHaveBeenCalled();
+      expect(tx.storePayoutBankClaim.createMany).not.toHaveBeenCalled();
+      expect(tx.storePayoutRecipientRetirement.findFirst).not.toHaveBeenCalled();
+      expect(callProvider).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    } finally { process.env = oldEnv; }
+  });
+
   it('denies a first-time setup granted outside brand ownership', async () => {
     const setup = operation();
     setup.policy.action = 'brand.payout-account.setup';
