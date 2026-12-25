@@ -1,5 +1,6 @@
 import { getLiveSecurityContext, createSecurityLease, securityRequestContext } from 'src/auth/access/security-request-context';
-import { admitIsolatedCheckoutInitialization } from 'src/finance/isolated-commerce-stage-authority';
+import { lockCurrentSecurityActor } from 'src/auth/access/security-actor';
+import { admitIsolatedCheckoutInitialization, lockIsolatedCommerceStage } from 'src/finance/isolated-commerce-stage-authority';
 import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
 import { adoptRecordedLateCaptureLiability, validateRecordedLateCaptureLiability } from './late-capture-liability-adoption';
 import { classifyStandardRecovery, preserveAcceptedStandardRecovery, type StandardRecoveryTermsV2 } from './standard-capture-recovery-v2';
@@ -521,6 +522,48 @@ export class PaymentService implements OnModuleInit {
     }
 
     this.assertProductionCheckoutCallbackConfiguration();
+  }
+
+  async quoteIsolatedUnifiedCheckout(pilotId:string,dto:InitializeUnifiedCheckoutDto,userId:string) {
+    const live=getLiveSecurityContext();
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||!live||live.transaction||
+       live.operation.method!=='POST'||live.operation.route!=='/payment/quote-isolated-unified'||live.operation.actor.id!==userId||live.operation.actor.role!=='User')
+      throw new ForbiddenException('Dedicated authenticated isolated quote required');
+    const gateway=this.preparePaymentGatewayRequest(dto.paymentMethod,{...(dto.paymentData??{}),email:dto.email});
+    const payment=this.preparePaymentRequest(dto.paymentMethod,{...(dto.paymentData??{}),email:dto.email});
+    const address=this.asObject(dto.shippingAddress);
+    const shippingState=String(address.state??'').trim();
+    const key=String(dto.idempotencyKey??'').trim();
+    const callback=this.resolveCallbackBaseUrl(dto.callbackUrl);
+    if(!shippingState||!key||dto.paymentMethod!==PaymentMethod.PAYSTACK||dto.promoCode||dto.standardDeliveryAcceptance||dto.validationSessionId||
+      gateway.useSavedCard||this.hasRawPaystackCardDetails(gateway)||String(gateway.channel??'').toUpperCase()!=='CARD'||
+      !this.legalService||payment.consentAccepted!==true||dto.acceptPaystackProviderFee!==true||
+      this.getProviderMode()==='mock'||String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY??'').trim()!==PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY)
+      throw new ConflictException('Exact isolated secure checkout required');
+    const [standards,custom]=await Promise.all([this.loadUnifiedStandardLineDrafts(userId,this.buildActiveReservedAdjustments(null)),this.loadUnifiedCustomLineDrafts(userId)]);
+    if(standards.length||custom.lines.length!==1||custom.blocked.length)throw new ConflictException('Exact single custom checkout required');
+    const snapshot=this.computeUnifiedCheckoutSnapshot({userId,standardLineDrafts:standards,customLineDrafts:custom.lines,
+      shippingAddress:address,shippingState,paymentMethod:PaymentMethod.PAYSTACK,channel:'CARD',savedCardId:null});
+    const net=toExactMinorUnits(snapshot.grandTotal,snapshot.currency);
+    if(snapshot.currency!=='NGN'||snapshot.grandTotal>MAX_CHECKOUT_TOTAL_NGN)throw new ConflictException('Exact NGN checkout required');
+    return this.prisma.$transaction(async tx=>{
+      const {run,now}=await lockIsolatedCommerceStage(tx,pilotId,'BAGGED');
+      const current=await lockCurrentSecurityActor(tx,live.operation.actor);
+      if(current.session.riskState!=='NORMAL'||run.buyerId!==userId||run.buyerAuthVersion!==live.operation.actor.authVersion||
+         run.merchantId!==paystackMerchant()||run.callbackUrl!==callback||run.intentId!==custom.lines[0].checkoutIntentId||
+         run.customSessionId!==custom.lines[0].sessionId||await tx.paymentAttempt.count({where:{buyerId:userId}}))
+        throw new ConflictException('Isolated quote scope mismatch');
+      const session=await tx.customOrderCheckoutSession.findUnique({where:{id:custom.lines[0].sessionId},include:{checkoutIntent:true}});
+      if(!session||session.buyerId!==userId||session.checkoutIntent.buyerId!==userId||session.checkoutIntentId!==run.intentId||
+        session.checkoutIntent.configurationId!==run.configurationId||session.checkoutIntent.configurationVersionId!==run.configurationVersionId||
+        session.checkoutIntent.expiresAt<=now||session.customOrderId||session.lastAttemptId||session.attemptsCount!==0||session.status!=='READY_FOR_PAYMENT')
+        throw new ConflictException('Isolated quote scope mismatch');
+      const expiresAt=new Date(Math.min(run.expiresAt.getTime(),session.checkoutIntent.expiresAt.getTime(),now.getTime()+UNIFIED_QUOTE_TTL_MS));
+      getLiveSecurityContext();
+      await tx.isolatedCommercePilot.update({where:{id:pilotId},data:{stage:'QUOTED',version:{increment:1},
+        quoteDigest:snapshot.snapshotDigest,quoteExpiresAt:expiresAt,idempotencyKey:key,netMinor:net}});
+      return {quoteDigest:snapshot.snapshotDigest,netMinor:net.toString(),currency:'NGN',idempotencyKey:key,callbackUrl:callback,expiresAt};
+    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
   }
 
   async initializeIsolatedUnifiedCheckout(

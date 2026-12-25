@@ -2,10 +2,10 @@ CREATE TABLE "IsolatedCommercePilot" (
  "id" UUID PRIMARY KEY, "environment" TEXT NOT NULL CHECK ("environment"='sit'), "merchantId" TEXT NOT NULL CHECK(length("merchantId")>0),
  "buyerId" UUID NOT NULL, "buyerAuthVersion" INTEGER NOT NULL, "sellerOwnerId" UUID NOT NULL,
  "claimantId" UUID NOT NULL, "claimantAuthVersion" INTEGER NOT NULL, "approverId" UUID NOT NULL, "approverAuthVersion" INTEGER NOT NULL,
- "configurationId" UUID NOT NULL, "expiresAt" TIMESTAMP(3) NOT NULL, "revokedAt" TIMESTAMP(3),
+ "configurationId" UUID NOT NULL, "configurationVersionId" UUID NOT NULL, "expiresAt" TIMESTAMP(3) NOT NULL, "revokedAt" TIMESTAMP(3),
  "stage" TEXT NOT NULL CHECK("stage" IN ('EMPTY','PREVIEWED','BAGGED','QUOTED','INITIALIZING','INITIALIZED','CAPTURED','DISPUTE_OPEN','CLAIMED','PERMIT_ISSUED','HANDOFF','CLOSED')),
  "version" INTEGER NOT NULL DEFAULT 0 CHECK("version">=0), "intentId" UUID UNIQUE, "customSessionId" UUID UNIQUE,
- "quoteDigest" TEXT, "idempotencyKey" TEXT UNIQUE, "netMinor" BIGINT, "callbackUrl" TEXT NOT NULL,
+ "quoteDigest" TEXT, "quoteExpiresAt" TIMESTAMP(3), "idempotencyKey" TEXT UNIQUE, "netMinor" BIGINT, "callbackUrl" TEXT NOT NULL,
  "unifiedSessionId" UUID UNIQUE, "reference" TEXT UNIQUE, "orderId" UUID UNIQUE, "disputeId" UUID UNIQUE, "permitId" UUID UNIQUE, "refundId" UUID UNIQUE,
  CHECK ("buyerId"<>"sellerOwnerId" AND "buyerId"<>"claimantId" AND "buyerId"<>"approverId" AND "sellerOwnerId"<>"claimantId" AND "sellerOwnerId"<>"approverId" AND "claimantId"<>"approverId"),
  CHECK ("netMinor" IS NULL OR "netMinor">0)
@@ -18,11 +18,11 @@ CREATE TABLE "IsolatedCommerceCheckoutApproval" (
  CHECK (("consumedAt" IS NULL) = ("consumedRequestId" IS NULL))
 );
 CREATE FUNCTION "isolatedCommercePilotGuard"() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE allowed text[]; keys text[] := ARRAY['stage','version','revokedAt','intentId','customSessionId','quoteDigest','idempotencyKey','netMinor','unifiedSessionId','reference','orderId','disputeId','permitId','refundId']; k text;
+DECLARE allowed text[]; keys text[] := ARRAY['stage','version','revokedAt','intentId','customSessionId','quoteDigest','quoteExpiresAt','idempotencyKey','netMinor','unifiedSessionId','reference','orderId','disputeId','permitId','refundId']; k text;
 BEGIN
  IF TG_OP='DELETE' THEN RAISE EXCEPTION 'isolated pilot cannot be deleted'; END IF;
  IF TG_OP='INSERT' THEN
-  IF NEW."stage"<>'EMPTY' OR NEW."version"<>0 OR NEW."revokedAt" IS NOT NULL OR NEW."expiresAt"<=clock_timestamp() AT TIME ZONE 'UTC' OR NEW."expiresAt">clock_timestamp() AT TIME ZONE 'UTC'+INTERVAL '1 day' OR NEW."intentId" IS NOT NULL OR NEW."customSessionId" IS NOT NULL OR NEW."quoteDigest" IS NOT NULL OR NEW."idempotencyKey" IS NOT NULL OR NEW."netMinor" IS NOT NULL OR NEW."unifiedSessionId" IS NOT NULL OR NEW."reference" IS NOT NULL OR NEW."orderId" IS NOT NULL OR NEW."disputeId" IS NOT NULL OR NEW."permitId" IS NOT NULL OR NEW."refundId" IS NOT NULL THEN RAISE EXCEPTION 'new pilot must be empty and short-lived'; END IF;
+  IF NEW."stage"<>'EMPTY' OR NEW."version"<>0 OR NEW."revokedAt" IS NOT NULL OR NEW."expiresAt"<=clock_timestamp() AT TIME ZONE 'UTC' OR NEW."expiresAt">clock_timestamp() AT TIME ZONE 'UTC'+INTERVAL '1 day' OR NEW."intentId" IS NOT NULL OR NEW."customSessionId" IS NOT NULL OR NEW."quoteDigest" IS NOT NULL OR NEW."quoteExpiresAt" IS NOT NULL OR NEW."idempotencyKey" IS NOT NULL OR NEW."netMinor" IS NOT NULL OR NEW."unifiedSessionId" IS NOT NULL OR NEW."reference" IS NOT NULL OR NEW."orderId" IS NOT NULL OR NEW."disputeId" IS NOT NULL OR NEW."permitId" IS NOT NULL OR NEW."refundId" IS NOT NULL THEN RAISE EXCEPTION 'new pilot must be empty and short-lived'; END IF;
   RETURN NEW;
  END IF;
  IF (to_jsonb(OLD)-keys) IS DISTINCT FROM (to_jsonb(NEW)-keys) THEN RAISE EXCEPTION 'immutable isolated pilot identity'; END IF;
@@ -35,17 +35,17 @@ BEGIN
   RETURN NEW;
  END IF;
  IF NEW."version"<>OLD."version"+1 OR array_position(ARRAY['EMPTY','PREVIEWED','BAGGED','QUOTED','INITIALIZING','INITIALIZED','CAPTURED','DISPUTE_OPEN','CLAIMED','PERMIT_ISSUED','HANDOFF','CLOSED'],NEW."stage") <> array_position(ARRAY['EMPTY','PREVIEWED','BAGGED','QUOTED','INITIALIZING','INITIALIZED','CAPTURED','DISPUTE_OPEN','CLAIMED','PERMIT_ISSUED','HANDOFF','CLOSED'],OLD."stage")+1 THEN RAISE EXCEPTION 'isolated pilot stage mismatch'; END IF;
- allowed := CASE NEW."stage" WHEN 'PREVIEWED' THEN ARRAY['intentId'] WHEN 'BAGGED' THEN ARRAY['customSessionId'] WHEN 'QUOTED' THEN ARRAY['quoteDigest','idempotencyKey','netMinor'] WHEN 'INITIALIZED' THEN ARRAY['unifiedSessionId','reference'] WHEN 'CAPTURED' THEN ARRAY['orderId'] WHEN 'DISPUTE_OPEN' THEN ARRAY['disputeId'] WHEN 'PERMIT_ISSUED' THEN ARRAY['permitId'] WHEN 'HANDOFF' THEN ARRAY['refundId'] ELSE ARRAY[]::text[] END;
+ allowed := CASE NEW."stage" WHEN 'PREVIEWED' THEN ARRAY['intentId'] WHEN 'BAGGED' THEN ARRAY['customSessionId'] WHEN 'QUOTED' THEN ARRAY['quoteDigest','quoteExpiresAt','idempotencyKey','netMinor'] WHEN 'INITIALIZED' THEN ARRAY['unifiedSessionId','reference'] WHEN 'CAPTURED' THEN ARRAY['orderId'] WHEN 'DISPUTE_OPEN' THEN ARRAY['disputeId'] WHEN 'PERMIT_ISSUED' THEN ARRAY['permitId'] WHEN 'HANDOFF' THEN ARRAY['refundId'] ELSE ARRAY[]::text[] END;
  IF (to_jsonb(OLD)-allowed-ARRAY['version','stage']) IS DISTINCT FROM (to_jsonb(NEW)-allowed-ARRAY['version','stage']) THEN RAISE EXCEPTION 'isolated binding wrong stage'; END IF;
  IF NEW."stage"='INITIALIZING' AND NOT EXISTS (SELECT 1 FROM "IsolatedCommerceCheckoutApproval" WHERE "pilotId"=NEW."id" AND "consumedAt" IS NOT NULL) THEN RAISE EXCEPTION 'checkout approval required'; END IF;
- IF NEW."stage"='PREVIEWED' AND NEW."intentId" IS NULL OR NEW."stage"='BAGGED' AND NEW."customSessionId" IS NULL OR NEW."stage"='QUOTED' AND (NEW."quoteDigest" IS NULL OR NEW."idempotencyKey" IS NULL OR NEW."netMinor" IS NULL) OR NEW."stage"='INITIALIZED' AND (NEW."unifiedSessionId" IS NULL OR NEW."reference" IS NULL) OR NEW."stage"='CAPTURED' AND NEW."orderId" IS NULL OR NEW."stage"='DISPUTE_OPEN' AND NEW."disputeId" IS NULL OR NEW."stage"='PERMIT_ISSUED' AND NEW."permitId" IS NULL OR NEW."stage"='HANDOFF' AND NEW."refundId" IS NULL THEN RAISE EXCEPTION 'isolated pilot binding missing'; END IF;
+ IF NEW."stage"='PREVIEWED' AND NEW."intentId" IS NULL OR NEW."stage"='BAGGED' AND NEW."customSessionId" IS NULL OR NEW."stage"='QUOTED' AND (NEW."quoteDigest" IS NULL OR NEW."quoteExpiresAt" IS NULL OR NEW."quoteExpiresAt"<=clock_timestamp() AT TIME ZONE 'UTC' OR NEW."quoteExpiresAt">NEW."expiresAt" OR NEW."idempotencyKey" IS NULL OR NEW."netMinor" IS NULL) OR NEW."stage"='INITIALIZED' AND (NEW."unifiedSessionId" IS NULL OR NEW."reference" IS NULL) OR NEW."stage"='CAPTURED' AND NEW."orderId" IS NULL OR NEW."stage"='DISPUTE_OPEN' AND NEW."disputeId" IS NULL OR NEW."stage"='PERMIT_ISSUED' AND NEW."permitId" IS NULL OR NEW."stage"='HANDOFF' AND NEW."refundId" IS NULL THEN RAISE EXCEPTION 'isolated pilot binding missing'; END IF;
  RETURN NEW;
 END $$;
 CREATE TRIGGER "isolatedCommercePilotGuard" BEFORE INSERT OR UPDATE OR DELETE ON "IsolatedCommercePilot" FOR EACH ROW EXECUTE FUNCTION "isolatedCommercePilotGuard"();
 CREATE FUNCTION "isolatedCommerceApprovalGuard"() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='INSERT' THEN
-  IF NEW."consumedAt" IS NOT NULL OR NEW."expiresAt"<=clock_timestamp() AT TIME ZONE 'UTC' OR NOT EXISTS (SELECT 1 FROM "IsolatedCommercePilot" p WHERE p.id=NEW."pilotId" AND p.stage='QUOTED' AND p."revokedAt" IS NULL AND p."expiresAt">=NEW."expiresAt" AND p."approverId"=NEW."approverId" AND p."approverAuthVersion"=NEW."authVersion" AND p."quoteDigest"=NEW."quoteDigest" AND p."idempotencyKey"=NEW."idempotencyKey" AND p."netMinor"=NEW."netMinor" AND p."callbackUrl"=NEW."callbackUrl") THEN RAISE EXCEPTION 'approval mismatch'; END IF;
+  IF NEW."consumedAt" IS NOT NULL OR NEW."expiresAt"<=clock_timestamp() AT TIME ZONE 'UTC' OR NOT EXISTS (SELECT 1 FROM "IsolatedCommercePilot" p WHERE p.id=NEW."pilotId" AND p.stage='QUOTED' AND p."revokedAt" IS NULL AND p."expiresAt">=NEW."expiresAt" AND p."quoteExpiresAt">=NEW."expiresAt" AND p."approverId"=NEW."approverId" AND p."approverAuthVersion"=NEW."authVersion" AND p."quoteDigest"=NEW."quoteDigest" AND p."idempotencyKey"=NEW."idempotencyKey" AND p."netMinor"=NEW."netMinor" AND p."callbackUrl"=NEW."callbackUrl") THEN RAISE EXCEPTION 'approval mismatch'; END IF;
   RETURN NEW;
  END IF;
  IF TG_OP='DELETE' THEN RAISE EXCEPTION 'approval append-only'; END IF;

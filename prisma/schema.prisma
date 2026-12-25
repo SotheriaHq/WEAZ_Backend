@@ -7616,6 +7616,7 @@ model IsolatedCommercePilot {
   approverId           String   @db.Uuid
   approverAuthVersion  Int
   configurationId      String   @db.Uuid
+  configurationVersionId String @db.Uuid
   expiresAt            DateTime @db.Timestamp(3)
   revokedAt            DateTime? @db.Timestamp(3)
   stage                String
@@ -7623,6 +7624,7 @@ model IsolatedCommercePilot {
   intentId             String? @unique @db.Uuid
   customSessionId      String? @unique @db.Uuid
   quoteDigest          String?
+  quoteExpiresAt       DateTime? @db.Timestamp(3)
   idempotencyKey       String? @unique
   netMinor             BigInt?
   callbackUrl          String
