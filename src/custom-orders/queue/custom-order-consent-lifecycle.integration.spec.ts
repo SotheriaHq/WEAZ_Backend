@@ -11,6 +11,7 @@ import { CustomOrderAccessService } from '../custom-order-access.service';
 import { CustomOrderQueueService } from './custom-order-queue.service';
 import { CustomOrderRefundService } from '../custom-order-refund.service';
 import { CustomOrdersService } from '../custom-orders.service';
+import { CustomOrderOpsCronService } from 'src/custom-order-ops/custom-order-ops.cron.service';
 
 const databaseUrl = process.env.QUEUE_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
@@ -20,6 +21,7 @@ integration('owned custom order delivery and consent hold against disposable Pos
   let prisma: PrismaClient;
   let queue: CustomOrderQueueService;
   let service: CustomOrdersService;
+  let cron: CustomOrderOpsCronService;
   const brandId = randomUUID(), ownerId = randomUUID(), buyerId = randomUUID(), foreignId = randomUUID();
   const externalFetch = global.fetch;
   const deniedFetch = jest.fn(async () => { throw new Error('External provider/network denied in lifecycle fixture'); });
@@ -53,6 +55,7 @@ integration('owned custom order delivery and consent hold against disposable Pos
     queue = new CustomOrderQueueService(db,permissions,finance,ledger,balance);
     service = new CustomOrdersService(db,null as any,{enqueueNotification:notice} as any,
       new CustomOrderRefundService(queue),ledger,new CustomOrderAccessService(db,permissions),null as any,balance,undefined,undefined,queue);
+    cron = new CustomOrderOpsCronService(db, {enqueueNotification:notice} as any, null as any, null as any, null as any, ledger, queue);
     await prisma.user.createMany({data:[
       {id:ownerId,username:'owner-'+ownerId,email:ownerId+'@example.invalid',type:'BRAND',status:'ACTIVE'},
       {id:buyerId,username:'buyer-'+buyerId,email:buyerId+'@example.invalid',type:'REGULAR',status:'ACTIVE'},
@@ -239,5 +242,73 @@ integration('owned custom order delivery and consent hold against disposable Pos
     expect(await completeEventCount(id)).toBe(1);
     expect(deniedFetch).not.toHaveBeenCalled();
   },30000);
+
+  const expireSynthetic = (id:string) => prisma.customOrder.update({
+    where:{id}, data:{buyerAcceptanceWindowEndsAt:new Date(Date.now()-1000)},
+  });
+
+  it('auto completion respects the existing acceptance window and shares exactly one fresh release with an explicit receipt',async()=>{
+    const id=await queuePaidOrder();
+    await deliver(id);
+    await cron.autoCompleteExpiredAcceptanceWindows();
+    expect((await current(id)).status).toBe(CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION);
+    expect(await journals(id)).toBe(0);
+    await expireSynthetic(id);
+    await Promise.allSettled([cron.autoCompleteExpiredAcceptanceWindows(),service.confirmDelivery(buyerId,id,{})]);
+    expect((await current(id)).status).toBe(CustomOrderStatus.COMPLETED);
+    expect((await finalAllocation(id)).status).toBe('PAYOUT_ELIGIBLE');
+    expect(await journals(id)).toBe(1);
+    expect(await completeEventCount(id)).toBe(1);
+    expect(deniedFetch).not.toHaveBeenCalled();
+  },30000);
+
+  it('automatic receipt does not promote inconsistent HELD allocation metadata',async()=>{
+    const id=await queuePaidOrder();
+    await deliver(id);
+    const allocation=await finalAllocation(id);
+    await prisma.customOrderLedgerAllocation.update({where:{id:allocation.id},data:{reversalReason:'Synthetic stale reversal metadata'}});
+    const before=await finalAllocation(id);
+    await expireSynthetic(id);
+    await cron.autoCompleteExpiredAcceptanceWindows();
+    expect((await current(id)).status).toBe(CustomOrderStatus.COMPLETED);
+    expect(await finalAllocation(id)).toEqual(before);
+    expect(await journals(id)).toBe(0);
+    expect(await completeEventCount(id)).toBe(1);
+  },30000);
+
+  it('automatic receipt waits on the exact provider capture before release and observes committed dispute',async()=>{
+    const id=await queuePaidOrder();
+    await deliver(id);
+    await expireSynthetic(id);
+    const row=await current(id);
+    const capture=await prisma.paymentAttempt.findUniqueOrThrow({where:{reference:row.paymentReference!}});
+    let enter!:()=>void,settle!:()=>void;
+    const locked=new Promise<void>(resolve=>{enter=resolve});
+    const proceed=new Promise<void>(resolve=>{settle=resolve});
+    const provider=prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM "PaymentAttempt" WHERE id=${capture.id}::uuid FOR UPDATE`;
+      await tx.paymentAttempt.update({where:{id:capture.id},data:{responseSnapshot:{hasActivePaystackDispute:true}}});
+      enter();
+      await proceed;
+    },{timeout:20000});
+    await locked;
+    const completion=cron.autoCompleteExpiredAcceptanceWindows();
+    try {
+      let waiting=false;
+      for(let attempt=0;attempt<500;attempt++){
+        const result=await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%PaymentAttempt%'");
+        if(result.rowCount){waiting=true;break;}
+        await new Promise(resolve=>setTimeout(resolve,5));
+      }
+      expect(waiting).toBe(true);
+    } finally {settle();}
+    await Promise.all([provider, completion]);
+    expect((await current(id)).status).toBe(CustomOrderStatus.COMPLETED);
+    expect((await finalAllocation(id)).status).toBe('HELD');
+    expect(await journals(id)).toBe(0);
+    expect(await completeEventCount(id)).toBe(1);
+    expect(deniedFetch).not.toHaveBeenCalled();
+  },30000);
+
 
 });
