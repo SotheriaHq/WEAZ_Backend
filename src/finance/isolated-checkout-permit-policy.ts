@@ -6,7 +6,7 @@
  * true is not authentication, actual proof validation, or an executable route.
  */
 export type PilotStage = 'EMPTY' | 'PREVIEWED' | 'BAGGED' | 'QUOTED' |
-  'INITIALIZED' | 'CAPTURED' | 'DISPUTE_OPEN' | 'CLAIMED' | 'PERMIT_ISSUED' | 'HANDOFF' | 'CLOSED';
+  'INITIALIZED' | 'CAPTURED' | 'BRAND_ACCEPTED' | 'EXTENSION_REQUESTED' | 'DISPUTE_OPEN' | 'CLAIMED' | 'PERMIT_ISSUED' | 'HANDOFF' | 'CLOSED';
 
 export type PilotAuthority = Readonly<{
   id: string;
@@ -25,7 +25,10 @@ export type Pilot = Readonly<{
   revoked: boolean;
   stage: PilotStage;
   buyer: PilotAuthority;
-  sellerOwnerId: string;
+  sellerOwner: PilotAuthority;
+  extensionTarget: string;
+  extensionDays: number;
+  extensionRequestId: string | null;
   claimant: PilotAuthority;
   approver: PilotAuthority;
   configurationId: string;
@@ -77,6 +80,10 @@ type ResourceObservation = Readonly<{
   reference?: string;
   disputeId?: string;
   permitId?: string;
+  sellerOwnerId?: string;
+  acceptedOrder?: boolean;
+  extensionRequestId?: string;
+  extensionOpen?: boolean;
   orderBuyerId?: string;
   merchantId?: string;
   captureMode?: string;
@@ -113,6 +120,9 @@ type RequestObservation = Readonly<{
     netMinor?: bigint;
     grossMinor?: bigint;
     issueType?: string;
+    extensionTarget?: string;
+    extensionDays?: number;
+    extensionResponse?: string;
     resolution?: string;
     partialAmountOrExtension?: boolean;
   }>;
@@ -132,18 +142,20 @@ type RequestObservation = Readonly<{
 }>;
 
 type Action = 'PRICE' | 'CREATE' | 'QUOTE' | 'INITIALIZE' | 'VERIFY' |
-  'OPEN_DISPUTE' | 'CLAIM' | 'PREVIEW_PERMIT' | 'ISSUE_PERMIT' | 'RESOLVE';
-const ROUTES: Readonly<Record<string, Readonly<{ action: Action; stage: PilotStage; actor: 'buyer' | 'claimant' | 'approver' }>>> = Object.freeze({
+  'ACCEPT_ORDER' | 'EXTENSION' | 'OPEN_DISPUTE' | 'CLAIM' | 'PREVIEW_PERMIT' | 'ISSUE_PERMIT' | 'RESOLVE';
+const ROUTES: Readonly<Record<string, Readonly<{ action: Action; stage: PilotStage; actor: 'buyer' | 'sellerOwner' | 'claimant' | 'approver' }>>> = Object.freeze({
   'POST /custom-orders/price-preview': {action:'PRICE',stage:'EMPTY',actor:'buyer'},
   'POST /custom-orders': {action:'CREATE',stage:'PREVIEWED',actor:'buyer'},
-  'POST /payment/quote-unified': {action:'QUOTE',stage:'BAGGED',actor:'buyer'},
+  'POST /payment/quote-isolated-unified': {action:'QUOTE',stage:'BAGGED',actor:'buyer'},
   'POST /payment/initialize-unified': {action:'INITIALIZE',stage:'QUOTED',actor:'buyer'},
   'POST /payment/verify': {action:'VERIFY',stage:'INITIALIZED',actor:'buyer'},
-  'POST /custom-orders/:id/report-issue': {action:'OPEN_DISPUTE',stage:'CAPTURED',actor:'buyer'},
+  'POST /brands/:brandId/custom-orders/:id/accept': {action:'ACCEPT_ORDER',stage:'CAPTURED',actor:'sellerOwner'},
+  'POST /brands/:brandId/custom-orders/:id/extension-requests': {action:'EXTENSION',stage:'BRAND_ACCEPTED',actor:'sellerOwner'},
+  'POST /custom-orders/:id/extension-requests/:requestId/respond': {action:'OPEN_DISPUTE',stage:'EXTENSION_REQUESTED',actor:'buyer'},
   'POST /admin/dispute-queue/:id/claim': {action:'CLAIM',stage:'DISPUTE_OPEN',actor:'claimant'},
   'GET /admin/custom-order-queue/orders/:id/test-fee-refund-permit': {action:'PREVIEW_PERMIT',stage:'CLAIMED',actor:'approver'},
   'POST /admin/custom-order-queue/orders/:id/test-fee-refund-permit': {action:'ISSUE_PERMIT',stage:'CLAIMED',actor:'approver'},
-  'POST /admin/dispute-queue/:id/resolution': {action:'RESOLVE',stage:'PERMIT_ISSUED',actor:'claimant'},
+  'POST /admin/dispute-queue/:id/test-fee-refund-resolution': {action:'RESOLVE',stage:'PERMIT_ISSUED',actor:'claimant'},
 });
 export function lookupIsolatedCommerceRoute(method: string, canonicalNestRoute: string): Action | null {
   // No decoding, normalization, prefix or wildcard matching here.
@@ -198,8 +210,8 @@ export function proposedIsolatedCommerceAdmission(pilot: Pilot, request: Request
   const rule = ROUTES[request.method + ' ' + request.route];
   if (!rule || pilot.environment !== 'sit' || pilot.merchantMode !== 'test' || !nonempty(pilot.merchantId) ||
       pilot.revoked || !Number.isFinite(dbNow) || !Number.isFinite(pilot.expiresAt) || pilot.expiresAt <= dbNow || pilot.stage !== rule.stage ||
-      new Set([pilot.buyer.id,pilot.sellerOwnerId,pilot.claimant.id,pilot.approver.id]).size !== 4 ||
-      ![pilot.buyer.id,pilot.sellerOwnerId,pilot.claimant.id,pilot.approver.id].every(nonempty) || pilot.buyer.role !== 'User' ||
+      new Set([pilot.buyer.id,pilot.sellerOwner.id,pilot.claimant.id,pilot.approver.id]).size !== 4 ||
+      ![pilot.buyer.id,pilot.sellerOwner.id,pilot.claimant.id,pilot.approver.id].every(nonempty) || pilot.buyer.role !== 'User' || pilot.sellerOwner.role!=='User' || !pilot.sellerOwner.current || !pilot.sellerOwner.verifiedMailbox ||
       !pilot.claimant.current || !pilot.approver.current || !pilot.claimant.verifiedMailbox ||
       !pilot.approver.verifiedMailbox || !pilot.claimant.verifiedFactor || !pilot.approver.verifiedFactor ||
       pilot.approver.role !== 'SuperAdmin' || !['Admin','SuperAdmin'].includes(pilot.claimant.role) ||
@@ -226,8 +238,9 @@ export function proposedIsolatedCommerceAdmission(pilot: Pilot, request: Request
         a.callbackUrl === pilot.approvedCheckoutCallback && a.expiresAt > dbNow && a.consumedInThisTransaction;
     }
     case 'VERIFY': return captureBound(pilot,r) && pilot.orderId === null && b.gateway === 'PAYSTACK';
-    case 'OPEN_DISPUTE': return eligibleAppliedCapture(pilot,r) && r.activeOrder === true && pilot.disputeId === null &&
-      nonempty(pilot.approvedIssueType) && b.issueType === pilot.approvedIssueType;
+    case 'ACCEPT_ORDER': return eligibleAppliedCapture(pilot,r)&&r.activeOrder===true&&r.sellerOwnerId===pilot.sellerOwner.id;
+    case 'EXTENSION': return eligibleAppliedCapture(pilot,r)&&r.activeOrder===true&&r.acceptedOrder===true&&r.sellerOwnerId===pilot.sellerOwner.id&&pilot.extensionRequestId===null&&b.extensionTarget===pilot.extensionTarget&&b.extensionDays===pilot.extensionDays;
+    case 'OPEN_DISPUTE': return eligibleAppliedCapture(pilot,r) && r.activeOrder === true && pilot.disputeId === null && nonempty(pilot.extensionRequestId)&&r.extensionRequestId===pilot.extensionRequestId&&r.extensionOpen===true&&b.extensionResponse==='REJECTED'&&pilot.approvedIssueType==='UNREASONABLE_DELAY';
     case 'CLAIM': return eligibleAppliedCapture(pilot,r) && nonempty(pilot.disputeId) &&
       r.disputeId === pilot.disputeId && r.activeDisputeClaimantId === null && permitted(request,'disputes.claim');
     case 'PREVIEW_PERMIT': return exactClaim(pilot,r) && permitted(request,'disputes.refund') && pilot.permitId === null;

@@ -5,6 +5,7 @@ const actorAuthority = (id: string,role: PilotAuthority['role']): PilotAuthority
   id,role,authVersion:2,current:true,verifiedMailbox:true,verifiedFactor:role !== 'User',
 });
 const buyer = actorAuthority('buyer','User');
+const sellerOwner = actorAuthority('seller','User');
 const claimant = actorAuthority('claimant','Admin');
 const approver = actorAuthority('approver','SuperAdmin');
 const actor = (p: PilotAuthority): PilotActor => ({
@@ -13,12 +14,12 @@ const actor = (p: PilotAuthority): PilotActor => ({
 });
 const pilot = (p: Partial<Pilot> = {}): Pilot => ({
   environment:'sit',merchantMode:'test',merchantId:'test-separate-merchant',
-  expiresAt:2000,revoked:false,stage:'QUOTED',buyer,claimant,approver,sellerOwnerId:'seller',
+  expiresAt:2000,revoked:false,stage:'QUOTED',buyer,claimant,approver,sellerOwner,extensionTarget:'PRODUCTION',extensionDays:2,extensionRequestId:null,
   configurationId:'config',intentId:'intent',orderId:null,
   customCheckoutSessionId:'custom-session', unifiedCheckoutSessionId:null,
   quoteDigest:'quote',idempotencyKey:'one-init',reference:null,disputeId:null,permitId:null,
   netMinor:100000n,grossMinor:null,feeMinor:null,
-  approvedCheckoutCallback:'https://isolated.invalid/return',approvedIssueType:'GARMENT_ISSUE',...p,
+  approvedCheckoutCallback:'https://isolated.invalid/return',approvedIssueType:'UNREASONABLE_DELAY',...p,
 });
 type Request = Parameters<typeof proposedIsolatedCommerceAdmission>[1];
 const checkoutResources = {
@@ -60,7 +61,7 @@ const issue = (r: Partial<Request> = {}): Request => ({
   resources:capturedResources, body:{explicitPermitApproval:true,netMinor:100000n,grossMinor:101600n},...r,
 });
 const resolve = (r: Partial<Request> = {}): Request => ({
-  method:'POST',route:'/admin/dispute-queue/:id/resolution',actor:actor(claimant),
+  method:'POST',route:'/admin/dispute-queue/:id/test-fee-refund-resolution',actor:actor(claimant),
   requestId:'request',operationDigest:'digest',proof:proof(claimant),
   resources:{...capturedResources,permitId:'permit',exactPermitUnconsumed:true},
   body:{resolution:'FULL_REFUND',partialAmountOrExtension:false},...r,
@@ -85,9 +86,9 @@ describe('proposal-only exact isolated ingress contract (no runtime wiring)', ()
     expect(proposedIsolatedCommerceAdmission(pilot({stage:'PREVIEWED',customCheckoutSessionId:null}),
       init({route:'/custom-orders',resources:{configurationId:'config',intentId:'intent',noOtherCapture:true}}),now)).toBe(true);
     expect(proposedIsolatedCommerceAdmission(pilot({stage:'BAGGED'}),
-      init({route:'/payment/quote-unified'}),now)).toBe(true);
+      init({route:'/payment/quote-isolated-unified'}),now)).toBe(true);
     expect(proposedIsolatedCommerceAdmission(pilot({stage:'BAGGED',orderId:'pre-existing'}),
-      init({route:'/payment/quote-unified'}),now)).toBe(false);
+      init({route:'/payment/quote-isolated-unified'}),now)).toBe(false);
   });
   it('binds fee-aware hosted checkout to exact one-time owner-approved quote and authority', () => {
     expect(proposedIsolatedCommerceAdmission(pilot(),init(),now)).toBe(true);
@@ -113,7 +114,7 @@ describe('proposal-only exact isolated ingress contract (no runtime wiring)', ()
       {environment:'production' as const},{merchantMode:'live' as const},{expiresAt:now},
       {expiresAt:Number.NaN},{revoked:true},{reference:'old-ref'},
       {unifiedCheckoutSessionId:'existing'},{stage:'INITIALIZED' as const},
-      {claimant:approver},{sellerOwnerId:buyer.id},{approver:{...approver,verifiedFactor:false}},
+      {claimant:approver},{sellerOwner:buyer},{approver:{...approver,verifiedFactor:false}},
       {approver:{...approver,verifiedMailbox:false}},{claimant:{...claimant,current:false}},
     ]) expect(proposedIsolatedCommerceAdmission(pilot(patch),init(),now)).toBe(false);
   });
@@ -126,13 +127,23 @@ describe('proposal-only exact isolated ingress contract (no runtime wiring)', ()
       expect(proposedIsolatedCommerceAdmission(p,{...r,resources:{...capturedResources,...patch}},now)).toBe(false);
     expect(proposedIsolatedCommerceAdmission({...p,orderId:'old-order'},r,now)).toBe(false);
   });
-  it('dispute is bound to verified single capture, approved reason and exact active order', () => {
-    const r = init({route:'/custom-orders/:id/report-issue',resources:capturedResources,body:{issueType:'GARMENT_ISSUE'}});
-    expect(proposedIsolatedCommerceAdmission(captured(),r,now)).toBe(true);
-    expect(proposedIsolatedCommerceAdmission(captured(),{...r,body:{issueType:'OTHER'}},now)).toBe(false);
-    for (const patch of [{activeOrder:false},{singleAppliedCapture:false},{buyerFeeAcceptance:false},{orderBuyerId:'foreign'}])
-      expect(proposedIsolatedCommerceAdmission(captured(),{...r,resources:{...capturedResources,...patch}},now)).toBe(false);
-    expect(proposedIsolatedCommerceAdmission(captured({feeMinor:0n}),r,now)).toBe(false);
+  it('only actual seller acceptance, exact extension and buyer rejection can open the required dispute',()=>{
+    const sellerResources={...capturedResources,sellerOwnerId:sellerOwner.id,acceptedOrder:true};
+    const accept=init({route:'/brands/:brandId/custom-orders/:id/accept',actor:actor(sellerOwner),resources:sellerResources});
+    expect(proposedIsolatedCommerceAdmission(captured(),accept,now)).toBe(true);
+    expect(proposedIsolatedCommerceAdmission(captured(),{...accept,actor:actor(buyer)},now)).toBe(false);
+    const extension=init({route:'/brands/:brandId/custom-orders/:id/extension-requests',actor:actor(sellerOwner),
+      resources:sellerResources,body:{extensionTarget:'PRODUCTION',extensionDays:2}});
+    expect(proposedIsolatedCommerceAdmission(captured({stage:'BRAND_ACCEPTED'}),extension,now)).toBe(true);
+    expect(proposedIsolatedCommerceAdmission(captured({stage:'BRAND_ACCEPTED'}),{...extension,body:{extensionTarget:'PRODUCTION',extensionDays:3}},now)).toBe(false);
+    const p=captured({stage:'EXTENSION_REQUESTED',extensionRequestId:'extension'});
+    const r=init({route:'/custom-orders/:id/extension-requests/:requestId/respond',
+      resources:{...capturedResources,extensionRequestId:'extension',extensionOpen:true},body:{extensionResponse:'REJECTED'}});
+    expect(proposedIsolatedCommerceAdmission(p,r,now)).toBe(true);
+    expect(proposedIsolatedCommerceAdmission(p,{...r,body:{extensionResponse:'ACCEPTED'}},now)).toBe(false);
+    expect(proposedIsolatedCommerceAdmission(p,{...r,resources:{...r.resources,extensionRequestId:'other'}},now)).toBe(false);
+    expect(proposedIsolatedCommerceAdmission(captured(),r,now)).toBe(false);
+    expect(lookupIsolatedCommerceRoute('POST','/custom-orders/:id/report-issue')).toBeNull();
   });
   it('claim and permit preview only work under exact distinct current actors and permissions', () => {
     const c = init({route:'/admin/dispute-queue/:id/claim',actor:actor(claimant),
