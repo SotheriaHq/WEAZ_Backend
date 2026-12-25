@@ -1,5 +1,6 @@
 import { malwareScanMode, requiresDocumentScan, scanDocumentStream, MalwareScanStatus } from './document-malware';
 import { UploadReadAccess } from './upload-read-access';
+import { currentPublicBrandLogoWhere, isPublicBrandLogoReference, matchesPublicBrandLogo, type PublicBrandLogoReference, type PublicBrandLogoAsset } from './public-brand-logo';
 import { readResourceContext, rememberReadResource, type FileReadSource,
   type AuthorizedDisplayFile, type FileReadResource } from 'src/auth/access/read-resource-context';
 import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
@@ -282,10 +283,10 @@ export class UploadService {
 
   private rememberFileRead(file: Pick<FileUpload, 'id' | 's3Key' | 'assetVersion'>,
     publicOnly: boolean, user?: { id?: string; role?: string | null }, variantKey?: string, expectedFileType?: string,
-    source?: FileReadSource) {
+    source?: FileReadSource, brandLogoId?: string) {
     rememberReadResource({ type: 'FILE', id: file.id, key: file.s3Key, assetVersion: file.assetVersion,
       viewer: publicOnly ? undefined : user?.id, role: publicOnly ? undefined : user?.role ?? undefined,
-      publicOnly, variantKey, expectedFileType, source,
+      publicOnly, variantKey, expectedFileType, source, brandLogoId,
       privateCollectionsEnabled: String(this.configService.get('FEATURE_PRIVATE_COLLECTIONS') ?? 'true') !== 'false' });
   }
 
@@ -1132,6 +1133,56 @@ export class UploadService {
     fileIds: string[],
   ): Promise<Map<string, string>> {
     return this.resolveBatchDisplayUrls(fileIds, false);
+  }
+
+  // Resolve only the current, explicit Brand.logo pointer to a ready, owned
+  // PROFILE_IMAGE. Never sign a raw caller URL/key or unrelated owner photo.
+  async getBatchPublicBrandLogoAssets(references: readonly PublicBrandLogoReference[]): Promise<Map<string, PublicBrandLogoAsset>> {
+    const requests = new Map(references.filter(isPublicBrandLogoReference).map(reference => [reference.brandId, reference]));
+    const result = new Map<string, PublicBrandLogoAsset>();
+    if (!requests.size) return result;
+    const brands = (await this.prisma.brand.findMany({
+      where: currentPublicBrandLogoWhere([...requests.keys()]),
+      select: { id: true, ownerId: true, logo: true },
+    })).filter(brand => {
+      const request = requests.get(brand.id);
+      return request && brand.ownerId === request.ownerId && brand.logo === request.logo;
+    });
+    if (!brands.length) return result;
+    const files = await this.prisma.fileUpload.findMany({
+      where: {
+        OR: brands.map(brand => ({ userId: brand.ownerId, s3Url: brand.logo! })),
+        fileType: 'PROFILE_IMAGE', processingStatus: 'READY', originalDeletedAt: null,
+        s3Key: { not: '' }, mimeType: { startsWith: 'image/' },
+      },
+      include: this.publicFileAccessInclude(),
+    });
+    const byOwnerUrl = new Map<string, typeof files>();
+    for (const file of files) {
+      const key = JSON.stringify([file.userId, file.s3Url]);
+      const existing = byOwnerUrl.get(key) ?? [];
+      existing.push(file);
+      byOwnerUrl.set(key, existing);
+    }
+    // An ambiguous canonical pointer is omitted rather than guessed.
+    await Promise.all(brands.map(async brand => {
+      const candidates = byOwnerUrl.get(JSON.stringify([brand.ownerId, brand.logo])) ?? [];
+      if (candidates.length !== 1) return;
+      const file = candidates[0];
+      if (!matchesPublicBrandLogo(brand, file) || !this.canReturnPublicFileUrl(file)) return;
+      const displayUrl = this.getStablePublicDisplayUrl(file) ??
+        await this.getTemporarySignedDisplayUrl(file).catch(() => null);
+      if (!displayUrl) return;
+      this.rememberFileRead(file, true, undefined, undefined, 'PROFILE_IMAGE', undefined, brand.id);
+      result.set(brand.id, { fileId: file.id, displayUrl, width: file.width, height: file.height });
+    }));
+    if (!result.size) return result;
+    const avatars = await this.getBatchVariantDisplayUrls([...new Set([...result.values()].map(asset => asset.fileId))], 'AVATAR').catch(() => new Map<string, string>());
+    for (const [brandId, asset] of result) {
+      const avatar = avatars.get(asset.fileId);
+      if (avatar) result.set(brandId, { ...asset, displayUrl: avatar });
+    }
+    return result;
   }
 
   async getBatchAuthorizedDisplayUrls(

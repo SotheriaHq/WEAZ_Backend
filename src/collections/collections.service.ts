@@ -115,6 +115,7 @@ import {
   rankFeedRows,
 } from './feed-ranking.util';
 import { UploadService } from 'src/upload/upload.service';
+import type { PublicBrandLogoAsset } from 'src/upload/public-brand-logo';
 import { StoreService } from 'src/store/store.service';
 import { CreateProductDto } from 'src/store/dto/create-product.dto';
 import { validateProductCommercialInput } from 'src/store/product-commercial-input';
@@ -970,26 +971,18 @@ export class CollectionsService {
   private async buildFeedBrandAvatar(
     owner: any,
     prefetchedAvatars?: ReadonlyMap<string, string>,
+    brandLogos?: ReadonlyMap<string, PublicBrandLogoAsset>,
   ): Promise<FeedMediaAssetDto | null> {
-    const profileImageFile = this.isCollectionBrandOwner(owner)
-      ? null
-      : (owner?.userProfile?.profileImageFile ?? null);
-    const brandLogoUrl =
-      typeof owner?.brand?.logo === 'string' &&
-      owner.brand.logo.trim().length > 0
-        ? owner.brand.logo.trim()
-        : null;
-    const file =
-      profileImageFile ??
-      (brandLogoUrl
-        ? {
-            id: null,
-            s3Url: brandLogoUrl,
-            fileType: 'PROFILE_IMAGE',
-            processingStatus: 'READY',
-            originalDeletedAt: null,
-          }
-        : null);
+    if (this.isCollectionBrandOwner(owner)) {
+      const logo = owner?.brand?.id ? brandLogos?.get(owner.brand.id) : undefined;
+      if (!logo) return null;
+      const { fileId, displayUrl, width, height } = logo;
+      return { id: fileId, fileId, type: 'IMAGE', displayUrl, thumbnailUrl: null,
+        previewUrl: null, blurHash: null, dominantColor: null, width, height,
+        aspectRatio: width && height && width > 0 && height > 0 ? width / height : null,
+        status: 'READY', orderIndex: 0 };
+    }
+    const file = owner?.userProfile?.profileImageFile ?? null;
     if (!file) return null;
     const asset = await this.buildFeedMediaAsset({
       id: file?.id,
@@ -3313,6 +3306,17 @@ export class CollectionsService {
           )
         : new Map<string, string>();
 
+    const brandLogoReferences = feedRows.flatMap(({ collection }) => {
+      const owner = collection.owner;
+      const brand = owner?.brand;
+      return brand?.id && typeof brand.logo === 'string' && brand.logo.length
+        ? [{ brandId: brand.id, ownerId: owner.id, logo: brand.logo }]
+        : [];
+    });
+    const brandLogos = brandLogoReferences.length && typeof this.uploadService.getBatchPublicBrandLogoAssets === 'function'
+      ? await this.uploadService.getBatchPublicBrandLogoAssets(brandLogoReferences)
+      : new Map<string, PublicBrandLogoAsset>();
+
     let isThreadedMap: Record<string, boolean> = {};
     if (requesterId) {
       const mediaIds = feedRows.map((row) => row.media.id);
@@ -3400,6 +3404,7 @@ export class CollectionsService {
           const avatar = await this.buildFeedBrandAvatar(
             collection.owner,
             avatarUrls,
+            brandLogos,
           );
           const logoFileId =
             avatar?.fileId ??
@@ -3470,7 +3475,7 @@ export class CollectionsService {
             brandId: owner.id,
             brandName: owner.brandFullName ?? owner.username ?? 'Brand',
             username: owner.username ?? '',
-            brandLogo: avatar?.displayUrl ?? owner.profileImage ?? null,
+            brandLogo: avatar?.displayUrl ?? (this.isCollectionBrandOwner(collection.owner) ? null : owner.profileImage ?? null),
             brandLogoFileId: logoFileId ?? null,
             isThreaded: requesterId ? !!isThreadedMap[media.id] : false,
             isPatched: requesterId ? !!isPatchedBrandMap[owner.id] : false,
