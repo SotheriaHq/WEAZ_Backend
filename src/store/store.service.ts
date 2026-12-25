@@ -103,7 +103,7 @@ import type {
 import { AddToWishlistDto } from './dto/wishlist.dto';
 import { CheckoutDto } from './dto/checkout.dto';
 import { validateProductCommercialInput } from './product-commercial-input';
-import { requireCartQuantity } from '../bagging/cart-quantity';
+import { MAX_CART_QUANTITY, requireCartQuantity } from '../bagging/cart-quantity';
 import {
   BulkArchiveProductsDto,
   BulkDeleteProductsDto,
@@ -6398,6 +6398,20 @@ export class StoreService {
             )
           : null;
 
+      const stockLimit =
+        variants.length > 0 && !selectedVariant
+          ? 0
+          : product.trackInventory && !product.allowBackorders
+            ? Number(selectedVariant
+                ? selectedVariant.stock
+                : item.selectedSize && product.sizeStock
+                  ? (product.sizeStock as Record<string, number>)[item.selectedSize] ?? 0
+                  : product.totalStock)
+            : MAX_CART_QUANTITY;
+      const maxQuantity = Number.isSafeInteger(stockLimit)
+        ? Math.max(0, Math.min(MAX_CART_QUANTITY, stockLimit))
+        : 0;
+
       const basePrice = selectedVariant?.price
         ? Number(selectedVariant.price)
         : Number(product.price);
@@ -6412,6 +6426,7 @@ export class StoreService {
         id: item.id,
         productId: item.productId,
         quantity: item.quantity,
+        maxQuantity,
         selectedSize: item.selectedSize,
         selectedColor: item.selectedColor,
         sizingMode: item.sizingMode,

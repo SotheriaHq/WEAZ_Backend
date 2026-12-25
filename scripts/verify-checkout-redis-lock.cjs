@@ -16,6 +16,7 @@ const { Client } = require('pg');
 const { Prisma, PrismaClient } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
 const { PaymentService } = require('../src/payment/payment.service');
+const { StoreService } = require('../src/store/store.service');
 const { FxRateService } = require('../src/payment/fx-rate.service');
 const { paymentUnifiedInitLockKey } = require('../src/common/runtime/payment-runtime.keys');
 
@@ -191,6 +192,49 @@ async function main() {
     const reserved = async (buyerId) =>
       (await a.inventoryReservation.aggregate({ where: { status: 'RESERVED', checkoutSession: { buyerId } }, _sum: { quantity: true } }))._sum.quantity ?? 0;
 
+
+    {
+      const productId = await product(53);
+      const buyer = await user();
+      const other = await user();
+      const cartId = randomUUID();
+      const selected = randomUUID();
+      await a.product.update({ where: { id: productId }, data: { sizes: ['M','L'], colors: ['Black','Blue'] } });
+      await a.productVariant.createMany({ data: [
+        { id: selected, productId, size: 'M', color: 'Black', stock: 3 },
+        { id: randomUUID(), productId, size: 'L', color: 'Blue', stock: 50 },
+      ] });
+      await a.cartItem.create({ data: { id: cartId, userId: buyer, productId, selectedSize: 'M', selectedColor: 'Black', quantity: 3 } });
+      const store = new StoreService(a, {}, {}, {});
+      let view = await store.getCart(buyer);
+      assert.equal(view.items.length, 1);
+      assert.equal(view.items[0].maxQuantity, 3);
+      assert.equal(view.items[0].quantity, 3);
+      await b.$transaction(async tx => {
+        await tx.productVariant.update({ where: { id: selected }, data: { stock: 1 } });
+        await tx.product.update({ where: { id: productId }, data: { totalStock: 51 } });
+      });
+      view = await store.getCart(buyer);
+      assert.equal(view.items.length, 1);
+      assert.equal(view.items[0].maxQuantity, 1);
+      assert.equal(view.items[0].quantity, 3);
+      assert.equal((await store.getCart(other)).items.length, 0);
+      const denied = await settle(store.updateCartItem(buyer, cartId, { quantity: 2 }));
+      assert.equal(denied.ok, false);
+      assert.equal(denied.status, 400);
+      assert.equal((await a.cartItem.findUniqueOrThrow({ where: { id: cartId } })).quantity, 3);
+      view = await store.updateCartItem(buyer, cartId, { quantity: 1 });
+      assert.equal(view.items[0].quantity, 1);
+      assert.equal(view.items[0].maxQuantity, 1);
+      await b.product.update({ where: { id: productId }, data: { allowBackorders: true } });
+      assert.equal((await store.getCart(buyer)).items[0].maxQuantity, 99);
+      await b.product.update({ where: { id: productId }, data: { allowBackorders: false, trackInventory: false } });
+      assert.equal((await store.getCart(buyer)).items[0].maxQuantity, 99);
+      assert.equal((await a.cartItem.findUniqueOrThrow({ where: { id: cartId } })).quantity, 1);
+      assert.equal(await reserved(buyer), 0);
+      assert.equal(await sessions(buyer), 0);
+      evidence.cases.push({ id: 'CART-EXACT-VARIANT-PROJECTION', result: 'committed SKU shrink from 3 to 1 retains buyer quantity until explicit update; sibling stock ignored; owner isolation; backorder and untracked limits retain policy; no reservation or checkout' });
+    }
     {
       const productId = await product(5);
       const buyer = await shopper(productId, 2);
