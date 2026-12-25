@@ -9,7 +9,7 @@ export async function resolveCurrentPrincipal(prisma: PrismaService, claims: Aut
   }
   const now = new Date();
   const actor = await prisma.user.findUnique({
-    where: { id: claims.sub },
+    where: { id: claims.sub, scopedPilotOperatorLease: { is: null } },
     select: {
       id: true, role: true, username: true, type: true, status: true,
       mustResetPassword: true, authVersion: true,
