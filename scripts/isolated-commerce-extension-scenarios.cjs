@@ -80,7 +80,7 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
   const setup=await strong.beginTotp(claimant.actor,'correct fixture password',enrollmentApproval.enrollmentProof);
   const factor=await strong.confirmTotp(claimant.actor,setup.factorId,new TOTP({secret:Secret.fromBase32(setup.secret),period:30,digits:6}).generate());
   const claimRoute='/admin/dispute-queue/:id/claim';
-  const claimOp={actor:claimant.actor,policy:{scope:'ADMIN',sensitivity:'SENSITIVE_READ',action:'admin.access'},method:'POST',route:claimRoute,path:'/admin/dispute-queue/'+dispute.id+'/claim',body:{},requiredAdminPermissions:['disputes.claim'],requestId:randomUUID()};
+  const claimOp={actor:claimant.actor,policy:{scope:'ADMIN',sensitivity:'CRITICAL_CHANGE',action:'admin.critical-change'},method:'POST',route:claimRoute,path:'/admin/dispute-queue/'+dispute.id+'/claim',body:{},requiredAdminPermissions:['disputes.claim'],requestId:randomUUID()};
   claimOp.operationDigest=access.digest(claimOp);
   const claimRisk={actorId:claimant.actor.id,sessionId:claimant.actor.sid,authVersion:claimant.actor.authVersion,sequence:1,observedAt:Date.now(),state:'NORMAL',score:0,reasons:[]};
   try{await access.authorize(claimOp,claimRisk);}catch(error){assert.equal(error.getStatus(),428);claimOp.proof=(await strong.verify(claimant.actor,error.getResponse().challengeId,{recoveryCode:factor.recoveryCodes[0]})).actionProof;await access.authorize(claimOp,claimRisk);}

@@ -2,6 +2,8 @@ import { paystackMerchant } from 'src/common/utils/paystack-secret';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
+import { revalidatePrivateIssuerAdmission } from './isolated-commerce-private-scope';
+import { readPrivateApiScope } from './isolated-commerce-api-readiness';
 import { lockCurrentSecurityActor } from 'src/auth/access/security-actor';
 
 const reject=()=>new ConflictException('ISOLATED_COMMERCE_STAGE_OR_APPROVAL_MISMATCH');
@@ -12,6 +14,8 @@ export async function lockIsolatedCommerceStage(tx:Prisma.TransactionClient,id:s
   const run=await tx.isolatedCommercePilot.findUnique({where:{id}});
   const now=await utc(tx);
   if(!run||run.environment!=='sit'||run.revokedAt||run.expiresAt<=now||run.stage!==stage) throw reject();
+  const live=getLiveSecurityContext();
+  if(live?.operation.privateCommerce===true)await revalidatePrivateIssuerAdmission(tx,run,readPrivateApiScope(),live.operation.actor.id);
   return {run,now};
 }
 

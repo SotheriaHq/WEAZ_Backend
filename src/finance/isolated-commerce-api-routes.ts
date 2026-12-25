@@ -1,5 +1,6 @@
+import { PRIVATE_ISOLATED_COMMERCE_ROUTE } from 'src/auth/access/private-isolated-commerce-context';
 import { readPrivateApiScope } from './isolated-commerce-api-readiness';
-import { Body, Controller, Get, Module, Param, ParseUUIDPipe, Post, Query, Req, UseGuards, UseInterceptors, ValidationPipe, ForbiddenException } from '@nestjs/common';
+import { Body, Controller, Get, Module, Param, ParseUUIDPipe, Post, Query, Req, UseGuards, UseInterceptors, ValidationPipe, ForbiddenException, SetMetadata } from '@nestjs/common';
 import { Role, UserType } from '@prisma/client';
 import { IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import type { Request } from 'express';
@@ -26,9 +27,9 @@ import { issueIsolatedTestRefundPermit, previewTestRefundPermit } from './sit-te
 
 const dtoPipe=new ValidationPipe({transform:true,whitelist:true,forbidNonWhitelisted:true});
 type ActorRequest=Request&{user:{id:string}};
-export abstract class IndependentlyIssuedPilotScope {
-  abstract requireCurrentPilot(actorId:string,route:string):Promise<string>;
-}
+import { IndependentlyIssuedPilotScope } from './isolated-commerce-private-scope-contract';
+export { IndependentlyIssuedPilotScope } from './isolated-commerce-private-scope-contract';
+import { PrivateIsolatedScopeModule } from './isolated-commerce-private-scope';
 class CheckoutApprovalDto {
   @IsString() @Matches(/^[a-f0-9]{64}$/) quoteDigest!:string;
   @IsString() @MaxLength(160) idempotencyKey!:string;
@@ -42,7 +43,7 @@ class ExactResolutionDto {
 export async function requireDedicatedRoute(scope:IndependentlyIssuedPilotScope,actorId:string,route:string) {
   const live=getLiveSecurityContext();
   if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
-    !live||live.transaction||live.operation.actor.id!==actorId||live.operation.route!==route)
+    !live||live.transaction||live.operation.privateCommerce!==true||live.operation.actor.id!==actorId||live.operation.route!==route)
     throw new ForbiddenException('Dedicated authenticated scoped route required');
   const manifest=readPrivateApiScope();
   const id=await scope.requireCurrentPilot(actorId,route);
@@ -52,6 +53,7 @@ export async function requireDedicatedRoute(scope:IndependentlyIssuedPilotScope,
 
 @Controller('custom-orders')
 @UseGuards(JwtAuthGuard,AuthIntentGuard,new UserTypeGuard(UserType.REGULAR))
+@SetMetadata(PRIVATE_ISOLATED_COMMERCE_ROUTE,true)
 @UseInterceptors(AdaptiveAccessInterceptor)
 export class PrivateIsolatedBuyerRoutes {
   constructor(private readonly scope:IndependentlyIssuedPilotScope,private readonly orders:CustomOrdersService){}
@@ -73,6 +75,7 @@ export class PrivateIsolatedBuyerRoutes {
 }
 @Controller('payment')
 @UseGuards(JwtAuthGuard,AuthIntentGuard,new UserTypeGuard(UserType.REGULAR))
+@SetMetadata(PRIVATE_ISOLATED_COMMERCE_ROUTE,true)
 @UseInterceptors(AdaptiveAccessInterceptor)
 export class PrivateIsolatedPaymentRoutes {
   constructor(private readonly scope:IndependentlyIssuedPilotScope,private readonly payment:PaymentService){}
@@ -96,6 +99,7 @@ export class PrivateIsolatedPaymentRoutes {
 }
 @Controller('brands/:brandId/custom-orders')
 @UseGuards(JwtAuthGuard,AuthIntentGuard,new UserTypeGuard(UserType.BRAND))
+@SetMetadata(PRIVATE_ISOLATED_COMMERCE_ROUTE,true)
 @UseInterceptors(AdaptiveAccessInterceptor)
 export class PrivateIsolatedSellerRoutes {
   constructor(private readonly scope:IndependentlyIssuedPilotScope,private readonly orders:CustomOrdersService){}
@@ -113,6 +117,7 @@ export class PrivateIsolatedSellerRoutes {
 @Controller('admin')
 @UseGuards(JwtAuthGuard,AuthIntentGuard,RolesGuard,AdminPermissionGuard)
 @Roles(Role.Admin,Role.SuperAdmin)
+@SetMetadata(PRIVATE_ISOLATED_COMMERCE_ROUTE,true)
 @UseInterceptors(AdaptiveAccessInterceptor)
 export class PrivateIsolatedAdminRoutes {
   constructor(private readonly scope:IndependentlyIssuedPilotScope,private readonly prisma:PrismaService,private readonly disputes:CustomOrderDisputeService){}
@@ -157,5 +162,5 @@ export class PrivateIsolatedAdminRoutes {
   }
 }
 
-@Module({controllers:[PrivateIsolatedBuyerRoutes,PrivateIsolatedPaymentRoutes,PrivateIsolatedSellerRoutes,PrivateIsolatedAdminRoutes]})
+@Module({imports:[PrivateIsolatedScopeModule],controllers:[PrivateIsolatedBuyerRoutes,PrivateIsolatedPaymentRoutes,PrivateIsolatedSellerRoutes,PrivateIsolatedAdminRoutes]})
 export class PrivateIsolatedCommerceRoutesModule {}

@@ -7641,6 +7641,7 @@ model IsolatedCommercePilot {
   permitId             String? @unique @db.Uuid
   refundId             String? @unique @db.Uuid
   approval             IsolatedCommerceCheckoutApproval?
+  issuerAdmission      IsolatedCommerceIssuerAdmission?
 }
 
 model IsolatedCommerceCheckoutApproval {
@@ -7656,4 +7657,21 @@ model IsolatedCommerceCheckoutApproval {
   expiresAt       DateTime @db.Timestamp(3)
   consumedAt      DateTime? @db.Timestamp(3)
   consumedRequestId String?
+}
+
+
+model IsolatedCommerceIssuerAdmission {
+  pilotId String @id @db.Uuid
+  pilot IsolatedCommercePilot @relation(fields:[pilotId], references:[id], onDelete:Restrict)
+  issuerId String @db.Uuid
+  issuerAuthVersion Int
+  issuerSessionId String @db.Uuid
+  issuerFactorDigest String
+  claimantId String @db.Uuid
+  claimantAuthVersion Int
+  claimantSessionId String @db.Uuid
+  claimantFactorDigest String
+  challengeId String @unique @db.Uuid
+  createdAt DateTime @db.Timestamp(3)
+  expiresAt DateTime @db.Timestamp(3)
 }
