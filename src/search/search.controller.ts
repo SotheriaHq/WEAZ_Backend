@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Controller,
   Get,
+  Header,
   Query,
   Req,
   UseGuards,
@@ -57,6 +58,8 @@ export class SearchController {
   }
 
   @Get()
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Vary', 'Authorization, Cookie')
   @ApiOperation({ summary: 'Search across public ARU entities' })
   @UseGuards(OptionalJwtAuthGuard)
   @Throttle({ default: { limit: 120, ttl: 60000 } })
@@ -76,8 +79,10 @@ export class SearchController {
   }
 
   @Get('suggest')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Vary', 'Authorization, Cookie')
   @ApiOperation({
-    summary: 'Return public search suggestions and recent/trending queries',
+    summary: 'Return public search suggestions and the authenticated viewer’s recent queries',
   })
   @UseGuards(OptionalJwtAuthGuard)
   @Throttle({ default: { limit: 300, ttl: 60000 } })
