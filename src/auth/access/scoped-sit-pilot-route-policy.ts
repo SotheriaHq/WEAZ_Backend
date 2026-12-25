@@ -1,6 +1,6 @@
 type State = { phase: 'pending' | 'active'; expiresAt: number; revokedAt: number | null;
   mailboxVerified: boolean; enrolledFactor: boolean; mustResetPassword: boolean; operatorAuthVersion: number | null;
-  currentAuthVersion: number; issuerCurrent: boolean };
+  currentAuthVersion: number; issuerCurrent: boolean; factorAuthorityCurrent: boolean; operatorSessionId: string | null; currentSessionId: string; };
 const setup = new Set([
   'GET /auth/profile', 'GET /auth/security/mfa', 'POST /auth/verify-email/resend', 'POST /auth/verify-email-code',
   'POST /auth/security/mfa/enrollment/request', 'POST /auth/security/mfa/enrollment/confirm',
@@ -25,5 +25,6 @@ export function scopedPilotRouteAllowed(state: State, method: string, route: str
     return setup.has(key);
   }
   return state.phase === 'active' && state.mailboxVerified && state.enrolledFactor &&
-    state.operatorAuthVersion === state.currentAuthVersion && active.has(key);
+    state.operatorAuthVersion === state.currentAuthVersion && state.factorAuthorityCurrent &&
+    state.operatorSessionId === state.currentSessionId && active.has(key);
 }

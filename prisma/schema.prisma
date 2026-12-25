@@ -7620,7 +7620,10 @@ model ScopedSitPilotOperatorLease {
   destinationId String
   merchantId String
   issuerAuthVersion Int
+  issuerFactorDigest String
   operatorAuthVersion Int?
+  operatorFactorDigest String?
+  operatorSessionId String? @db.Uuid
   issuedAt DateTime
   expiresAt DateTime
   activatedAt DateTime?

@@ -11,7 +11,7 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
     id: randomUUID(), operatorId: subject.actor.id, issuerId: issuer.actor.id,
     shopperId: shopper.actor.id, sellerId: seller.brandId, sellerOwnerId: seller.actor.id,
     variantId: randomUUID(), destinationId: 'ng-la', merchantId: 'synthetic-disposable-fixture',
-    issuerAuthVersion: issuer.actor.authVersion, issuedAt: now,
+    issuerAuthVersion: issuer.actor.authVersion, issuerFactorDigest: 'a'.repeat(64), issuedAt: now,
     expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
   };
   const leases = prisma.scopedSitPilotOperatorLease;
@@ -34,7 +34,7 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
   await assert.rejects(() => leases.update({ where: { id: base.id }, data: { shopperId: randomUUID() } }));
   const activation = await Promise.all(Array.from({ length: 4 }, () => leases.updateMany({
     where: { id: base.id, activatedAt: null, revokedAt: null },
-    data: { activatedAt: new Date(), operatorAuthVersion: 2 },
+    data: { activatedAt: new Date(), operatorAuthVersion: 2, operatorFactorDigest: 'b'.repeat(64), operatorSessionId: subject.actor.sid },
   })));
   assert.equal(activation.reduce((count, result) => count + result.count, 0), 1);
   const permit = await prisma.standardDeliveryPilotPermit.create({ data: {

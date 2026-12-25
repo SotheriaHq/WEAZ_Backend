@@ -3,6 +3,7 @@ import { AdminAuditAction, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { getLiveSecurityContext } from './security-request-context';
 import { lockSecurityAccount } from './lock-security-account';
+import { scopedFactorAuthorityDigest } from './scoped-sit-pilot-factor-authority';
 import { canUseScopedLease, type Lease } from './scoped-sit-pilot-operator-policy';
 import { previewStandardDeliveryPilot } from 'src/payment/standard-delivery-pilot';
 
@@ -27,19 +28,20 @@ async function scopedAction(tx: Prisma.TransactionClient, kind: 'issue' | 'revok
   const lease = await tx.scopedSitPilotOperatorLease.findUnique({ where: { id: initial.id } });
   const [{ now }] = await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
   if (!lease || lease.operatorId !== operation.actor.id || lease.issuerId !== initial.issuerId ||
-      !lease.activatedAt || lease.operatorAuthVersion === null || lease.revokedAt ||
+      !lease.activatedAt || lease.operatorAuthVersion === null || lease.operatorSessionId !== operation.actor.sid || !lease.operatorFactorDigest || lease.revokedAt ||
       lease.expiresAt <= now || lease.destinationId !== 'ng-la') throw denied();
   const readAuthority = async (id: string) => {
     const account = await tx.user.findUnique({ where: { id }, select: { id: true, status: true, role: true, authVersion: true,
       mustResetPassword: true, isEmailVerified: true, scopedPilotOperatorLease: { select: { id: true } },
       securityFactors: { where: { verifiedAt: { not: null }, revokedAt: null,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }, take: 1, select: { id: true } } } });
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }, take: 11, select: { id: true, kind: true, verifiedAt: true } } } });
     if (!account) throw denied();
     return { id: account.id, status: account.status, role: account.role, authVersion: account.authVersion, mustResetPassword: account.mustResetPassword,
-      mailboxVerified: account.isEmailVerified, enrolledFactor: account.securityFactors.length === 1, scopedPrincipal: Boolean(account.scopedPilotOperatorLease) };
+      mailboxVerified: account.isEmailVerified, enrolledFactor: Boolean(scopedFactorAuthorityDigest(account.securityFactors)), factorDigest: scopedFactorAuthorityDigest(account.securityFactors), scopedPrincipal: Boolean(account.scopedPilotOperatorLease) };
   };
   const operator = await readAuthority(lease.operatorId);
   const issuer = await readAuthority(lease.issuerId);
+  if (operator.factorDigest !== lease.operatorFactorDigest || issuer.factorDigest !== lease.issuerFactorDigest) throw denied();
   const session = await tx.refreshToken.findFirst({ where: { id: operation.actor.sid, userId: operator.id,
     issuedAuthVersion: operator.authVersion, sessionVersion: 1, parentSessionId: null, riskState: 'NORMAL', expiresAt: { gt: now } }, select: { id: true } });
   const [proofId] = (operation.proof ?? '').split('.');

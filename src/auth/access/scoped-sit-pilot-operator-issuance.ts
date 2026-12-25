@@ -29,7 +29,7 @@ function parseIssuance(value: unknown): Issuance {
 }
 
 export async function reserveScopedPilotOperator(tx: Prisma.TransactionClient) {
-  const { authority, proof, now } = await readIndependentScopedIssuer(tx);
+  const { authority, proof, now, factorDigest } = await readIndependentScopedIssuer(tx);
   const ctx = getLiveSecurityContext();
   if (!ctx || ctx.transaction !== tx || ('/' + ctx.operation.route).replace(/\/+/g, '/').replace(/\/$/, '') !== '/admin/users/scoped-sit-pilot-operator') throw unavailable();
   const dto = parseIssuance(ctx.operation.body);
@@ -51,13 +51,13 @@ export async function reserveScopedPilotOperator(tx: Prisma.TransactionClient) {
     newSubjectReservedAndEmailAvailable: !existing && !pendingEmail,
     action: { sessionId: ctx.operation.actor.sid, operationDigest: ctx.operation.operationDigest }, proof })) throw unavailable();
   await tx.user.create({ data: {
-    id: operatorId, username: 'scoped-pilot-' + operatorId, email: dto.email, role: Role.SuperAdmin,
+    id: operatorId, username: 'scoped-pilot-' + randomUUID().replaceAll('-', '').slice(0, 20), email: dto.email, role: Role.SuperAdmin,
     type: UserType.REGULAR, status: UserStatus.ACTIVE, isEmailVerified: false, mustResetPassword: true,
     passwordCredentialStatus: PasswordCredentialStatus.NOT_SET, password: null,
     userProfile: { create: { firstName: dto.firstName.trim(), lastName: dto.lastName.trim() } },
   } });
   await tx.scopedSitPilotOperatorLease.create({ data: { id: leaseId, operatorId, issuerId: authority.id,
-    ...scope, sellerOwnerId: eligible.sellerOwnerId, issuerAuthVersion: authority.authVersion,
+    ...scope, sellerOwnerId: eligible.sellerOwnerId, issuerAuthVersion: authority.authVersion, issuerFactorDigest: factorDigest,
     issuedAt: new Date(now), expiresAt } });
   await tx.adminAuditLog.create({ data: { id: randomUUID(), actorUserId: authority.id,
     action: AdminAuditAction.ADMIN_USER_CREATE, targetType: 'ScopedSitPilotOperatorLease', targetId: leaseId,
