@@ -516,6 +516,7 @@ export class TokenService {
         }, data: { usedAt: new Date() } });
         if (claim.count !== 1) throw new UnauthorizedException('Studio handoff was already used');
       }
+      if(privateAuthorization&&privateAuthorization.expiresAt<=Date.now())throw new UnauthorizedException('Private pilot password proof expired');
       const binding=privateAuthorization?await authorizePrivateSessionMint(tx,privateAuthorization.scope,userId,user.authVersion):undefined;
       const normalTtl=this.getRefreshTtlForUser(user);
       const remaining=binding?binding.expiresAt.getTime()-Date.now():normalTtl;
