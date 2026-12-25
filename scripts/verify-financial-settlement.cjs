@@ -15,6 +15,7 @@ const { SettlementPolicyService } = require('../src/finance/settlement-policy.se
 const { CommissionService } = require('../src/finance/commission.service');
 const { StandardOrderEscrowService } = require('../src/finance/standard-order-escrow.service');
 const { AdminDisputesService } = require('../src/admin/disputes/admin-disputes.service');
+const { AdminFinanceService } = require('../src/admin/finance/admin-finance.service');
 const { StoreService } = require('../src/store/store.service');
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 const { ReconciliationService } = require('../src/finance/reconciliation.service');
@@ -721,6 +722,39 @@ async function main() {
     assert.equal(historicalSnapshot.finalReleaseTrigger, 'BUYER_CONFIRMATION');
     assert.equal(historicalSnapshot.settlementDelayHours, 48);
     evidence.cases.push('explicit receipt wins auto-confirm race without overwritten due time; automatic 7d+48h and legacy snapshots unchanged');
+
+
+    const finance = Object.assign(Object.create(AdminFinanceService.prototype), {
+      prisma, standardOrderEscrowService: escrow,
+    });
+    const priorHold = await readHold(immediateOrder);
+    await assert.rejects(finance.releaseEscrowHold(priorHold.id, ownerId, fixtureAdminRequest, { holdType: 'STANDARD_ORDER' }));
+    assert.equal(await prisma.adminAuditLog.count({ where: { targetId: priorHold.id, action: 'ADMIN_FINANCE_RECONCILIATION_RESOLVE' } }), 0, 'buyer release cannot be attributed to an Admin later');
+    const pending = async () => {
+      const row = await newOrder();
+      await prisma.brand.update({ where: { id: row.brandId }, data: { verificationStatus: 'PENDING' } });
+      await buyerService.confirmOrderDelivery(buyerId, row.id);
+      await prisma.brand.update({ where: { id: row.brandId }, data: { verificationStatus: 'APPROVED' } });
+      assert.equal(await postings(row), 0);
+      return row;
+    };
+    const adminDue = await pending();
+    const holdId = (await readHold(adminDue)).id;
+    const outcomes = await Promise.allSettled([
+      finance.releaseEscrowHold(holdId, ownerId, fixtureAdminRequest, { holdType: 'STANDARD_ORDER', note: 'synthetic A' }),
+      finance.releaseEscrowHold(holdId, buyerId, fixtureAdminRequest, { holdType: 'STANDARD_ORDER', note: 'synthetic B' }),
+    ]);
+    assert.equal(outcomes.filter(outcome => outcome.status === 'fulfilled').length, 1);
+    const audit = await prisma.adminAuditLog.findMany({ where: { targetId: holdId, action: 'ADMIN_FINANCE_RECONCILIATION_RESOLVE' } });
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].actorUserId, outcomes[0].status === 'fulfilled' ? ownerId : buyerId);
+    assert.equal(audit[0].newState.releasedAt, (await readHold(adminDue)).secondReleasedAt.toISOString());
+    assert.equal(await postings(adminDue), 1);
+    const rollback = await pending();
+    await assert.rejects(finance.releaseEscrowHold((await readHold(rollback)).id, 'invalid-synthetic-uuid', fixtureAdminRequest, { holdType: 'STANDARD_ORDER' }));
+    assert.equal(await postings(rollback), 0);
+    assert.equal((await readHold(rollback)).secondReleasedAt, null);
+    evidence.cases.push('prior buyer release is not an Admin release, duplicate prospective retry audits exactly one winner, and audit insert failure rolls back journal and hold together');
 
     evidence.passed = true;
   } finally {
