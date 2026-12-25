@@ -7,12 +7,14 @@ import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { toExactMinorUnits } from 'src/common/utils/money.util';
 import { lockIsolatedCommerceStage } from './isolated-commerce-stage-authority';
 
-type Action='PRICE'|'BAG'|'CAPTURE'|'DISPUTE'|'CLAIM'|'PERMIT'|'HANDOFF';
+type Action='PRICE'|'BAG'|'CAPTURE'|'ACCEPT'|'EXTENSION'|'DISPUTE'|'CLAIM'|'PERMIT'|'HANDOFF';
 const transitions={
  PRICE:['EMPTY','PREVIEWED','/custom-orders/price-preview','buyer'],
  BAG:['PREVIEWED','BAGGED','/custom-orders','buyer'],
  CAPTURE:['INITIALIZED','CAPTURED','/payment/verify','buyer'],
- DISPUTE:['CAPTURED','DISPUTE_OPEN','/custom-orders/:id/report-issue','buyer'],
+ ACCEPT:['CAPTURED','BRAND_ACCEPTED','/brands/:brandId/custom-orders/:id/accept','sellerOwner'],
+ EXTENSION:['BRAND_ACCEPTED','EXTENSION_REQUESTED','/brands/:brandId/custom-orders/:id/extension-requests','sellerOwner'],
+ DISPUTE:['EXTENSION_REQUESTED','DISPUTE_OPEN','/custom-orders/:id/extension-requests/:requestId/respond','buyer'],
  CLAIM:['DISPUTE_OPEN','CLAIMED','/admin/dispute-queue/:id/claim','claimant'],
  PERMIT:['CLAIMED','PERMIT_ISSUED','/admin/custom-order-queue/orders/:id/test-fee-refund-permit','approver'],
  HANDOFF:['PERMIT_ISSUED','HANDOFF','/admin/dispute-queue/:id/test-fee-refund-resolution','claimant'],
@@ -27,10 +29,10 @@ export async function bindObservedIsolatedStage(tx:Prisma.TransactionClient,pilo
  if(paystackMerchant()!==run.merchantId)throw reject();
  const actor=live.operation.actor, current=await lockCurrentSecurityActor(tx,actor);
  if(current.session.riskState!=='NORMAL'||actor.id!==run[`${actorKind}Id`]||actor.authVersion!==run[`${actorKind}AuthVersion`]||
-   (actorKind==='buyer'?actor.role!=='User':actorKind==='approver'?actor.role!=='SuperAdmin':!['Admin','SuperAdmin'].includes(actor.role)))throw reject();
+   ((actorKind==='buyer'||actorKind==='sellerOwner')?actor.role!=='User':actorKind==='approver'?actor.role!=='SuperAdmin':!['Admin','SuperAdmin'].includes(actor.role)))throw reject();
  if((action==='PERMIT'||action==='HANDOFF')&&(!live.operation.proof||live.operation.policy.sensitivity!=='CRITICAL_CHANGE'||live.operation.policy.scope!=='ADMIN'))throw reject();
  const path=live.operation.path;
- if(action==='DISPUTE'&&path!==('/custom-orders/'+run.orderId+'/report-issue')||action==='CLAIM'&&path!==('/admin/dispute-queue/'+run.disputeId+'/claim')||action==='PERMIT'&&path!==('/admin/custom-order-queue/orders/'+run.orderId+'/test-fee-refund-permit')||action==='HANDOFF'&&path!==('/admin/dispute-queue/'+run.disputeId+'/test-fee-refund-resolution'))throw reject();
+ if(action==='DISPUTE'&&path!==('/custom-orders/'+run.orderId+'/extension-requests/'+run.extensionRequestId+'/respond')||action==='CLAIM'&&path!==('/admin/dispute-queue/'+run.disputeId+'/claim')||action==='PERMIT'&&path!==('/admin/custom-order-queue/orders/'+run.orderId+'/test-fee-refund-permit')||action==='HANDOFF'&&path!==('/admin/dispute-queue/'+run.disputeId+'/test-fee-refund-resolution'))throw reject();
  const data:Prisma.IsolatedCommercePilotUpdateInput={stage:next,version:{increment:1}};
  if(action==='PRICE'){
    const intent=await tx.customOrderCheckoutIntent.findUnique({where:{id:resourceId}});
@@ -72,6 +74,20 @@ export async function bindObservedIsolatedStage(tx:Prisma.TransactionClient,pilo
      captures[0].paystackMerchantId!==run.merchantId||captures[0].reference!==run.reference||
      captures[0].providerTransactionId!==attempt.providerTransactionId||captures[0].currency!=='NGN'||captures[0].amountMinor!==BigInt(evidence.totalDebitedMinor))throw reject();
    data.orderId=order.id;data.grossMinor=BigInt(evidence.totalDebitedMinor);data.feeMinor=BigInt(evidence.processingFeeMinor);
+ } else if(action==='ACCEPT'||action==='EXTENSION'){
+   if(!run.orderId)throw reject();
+   const order=await tx.customOrder.findUnique({where:{id:run.orderId},include:{brand:true}});
+   if(!order||order.brand.ownerId!==run.sellerOwnerId||order.buyerId!==run.buyerId||order.lane!=='ACTIVE'||
+     order.paymentStatus!=='PAID'||order.status!=='ACCEPTED'||!order.acceptedAt)throw reject();
+   if(action==='ACCEPT'){if(resourceId!==order.id)throw reject();}
+   else {
+     const extension=await tx.customOrderExtensionRequest.findUnique({where:{id:resourceId}});
+     if(!extension||extension.customOrderId!==order.id||extension.requestedByBrandId!==order.brandId||
+       extension.targetType!==run.extensionTargetType||extension.requestedExtraDays!==run.extensionDays||extension.sequence!==1||
+       extension.buyerResponseStatus!=='OPEN'||!extension.respondByAt||extension.respondByAt<=now||
+       await tx.customOrderExtensionRequest.count({where:{customOrderId:order.id}})!==1)throw reject();
+     data.extensionRequestId=extension.id;
+   }
  } else if(action==='DISPUTE'||action==='CLAIM'){
    if(!run.orderId)throw reject();
    const dispute=await tx.customOrderDispute.findUnique({where:{id:resourceId},include:{customOrder:true}});
@@ -79,6 +95,8 @@ export async function bindObservedIsolatedStage(tx:Prisma.TransactionClient,pilo
      dispute.customOrder.lane!=='ACTIVE'||dispute.customOrder.status!=='DISPUTED'||
      !['OPEN','ADMIN_REVIEW','BRAND_RESPONDED'].includes(dispute.status)||dispute.proposedResolution||dispute.resolution||dispute.handoverToAdminId)throw reject();
    if(action==='DISPUTE'){
+     const extension=run.extensionRequestId ? await tx.customOrderExtensionRequest.findUnique({where:{id:run.extensionRequestId}}) : null;
+     if(!extension||extension.customOrderId!==run.orderId||extension.buyerResponseStatus!=='REJECTED'||!extension.resolvedAt||dispute.reasonType!=='UNREASONABLE_DELAY'||dispute.customOrder.adminInterventionReason!=='EXTENSION_REJECTED')throw reject();
      if(dispute.claimedByAdminId||await tx.customOrderDispute.count({where:{customOrderId:run.orderId}})!==1)throw reject();
      data.disputeId=dispute.id;
    } else if(dispute.id!==run.disputeId||dispute.claimedByAdminId!==run.claimantId||!dispute.claimedAt)throw reject();

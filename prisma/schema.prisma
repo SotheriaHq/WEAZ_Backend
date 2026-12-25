@@ -7611,6 +7611,9 @@ model IsolatedCommercePilot {
   buyerId              String   @db.Uuid
   buyerAuthVersion     Int
   sellerOwnerId        String   @db.Uuid
+  sellerOwnerAuthVersion Int
+  extensionTargetType String
+  extensionDays Int
   claimantId           String   @db.Uuid
   claimantAuthVersion  Int
   approverId           String   @db.Uuid
@@ -7633,6 +7636,7 @@ model IsolatedCommercePilot {
   unifiedSessionId     String? @unique @db.Uuid
   reference            String? @unique
   orderId              String? @unique @db.Uuid
+  extensionRequestId   String? @unique @db.Uuid
   disputeId            String? @unique @db.Uuid
   permitId             String? @unique @db.Uuid
   refundId             String? @unique @db.Uuid

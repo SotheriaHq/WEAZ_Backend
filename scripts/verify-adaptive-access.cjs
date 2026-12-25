@@ -84,6 +84,7 @@ async function main() {
       const actor = { id, sid: tokens.refreshToken.split('.')[0], authVersion: user.authVersion, role: user.role };
       return { user, actor, tokens, brandId };
     };
+    await require('./isolated-commerce-extension-scenarios.cjs')({prisma,makeUser,access,record});
     const a = await makeUser();
     await require('./adaptive-password-rotation-scenarios.cjs')({ prisma, makeUser, access, config, tokenService, record });
     await require('./adaptive-command-response-scenarios.cjs')({ prisma, makeUser, access, config, record });

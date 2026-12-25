@@ -4,7 +4,7 @@ const {bindObservedIsolatedStage}=require('../src/finance/isolated-commerce-stag
 const {admitIsolatedCheckoutInitialization,issueIsolatedCheckoutApproval}=require('../src/finance/isolated-commerce-stage-authority');
 module.exports=async({prisma,record})=>{
  const id=randomUUID(), buyerId=randomUUID(), sellerOwnerId=randomUUID(), claimantId=randomUUID(), approverId=randomUUID();
- const root={id,environment:'sit',merchantId:'fixture-test-only',buyerId,buyerAuthVersion:1,sellerOwnerId,claimantId,claimantAuthVersion:1,approverId,approverAuthVersion:1,configurationId:randomUUID(),configurationVersionId:randomUUID(),expiresAt:new Date(Date.now()+600000),stage:'EMPTY',callbackUrl:'https://example.invalid/payment'};
+ const root={id,environment:'sit',merchantId:'fixture-test-only',buyerId,buyerAuthVersion:1,sellerOwnerId,sellerOwnerAuthVersion:1,extensionTargetType:'PRODUCTION',extensionDays:2,claimantId,claimantAuthVersion:1,approverId,approverAuthVersion:1,configurationId:randomUUID(),configurationVersionId:randomUUID(),expiresAt:new Date(Date.now()+600000),stage:'EMPTY',callbackUrl:'https://example.invalid/payment'};
  await assert.rejects(()=>prisma.isolatedCommercePilot.create({data:{...root,claimantId:buyerId}}));
  await assert.rejects(()=>prisma.isolatedCommercePilot.create({data:{...root,stage:'QUOTED'}}));
  await prisma.isolatedCommercePilot.create({data:root});
