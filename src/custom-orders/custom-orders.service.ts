@@ -2864,7 +2864,7 @@ export class CustomOrdersService {
           },
         });
 
-        rejectedDisputeId=rejectedDispute.id;
+        if(isolatedPilotId)rejectedDisputeId=rejectedDispute.id;
         await tx.customOrder.update({
           where: { id: customOrderId },
           data: {
