@@ -10,6 +10,7 @@ import { readPrivateApiScope } from './isolated-commerce-api-readiness';
 import { IndependentlyIssuedPilotScope } from './isolated-commerce-private-scope-contract';
 
 type Manifest = ReturnType<typeof readPrivateApiScope>;
+type AuthorityScope = Pick<Manifest,'pilotId'|'buyerId'|'merchantId'|'approverId'>;
 const reject=()=>new ForbiddenException('Independent private commerce admission required');
 const issueRoute='/admin/isolated-commerce/:id/issuer-admission';
 const stageScope: Record<string,{role:'buyer'|'sellerOwner'|'claimant'|'approver';stage:string;method:'GET'|'POST'}>={
@@ -45,8 +46,10 @@ async function readAdmin(tx:Prisma.TransactionClient,id:string,version:number,ro
  if(sessions.length!==1||sessions[0].expiresAt<=now)throw reject();
  return {sessionId:sessions[0].id,factorDigest:await factorDigest(tx,id,now),role:actor.role};
 }
-function assertManifest(run:IsolatedCommercePilot,manifest:Manifest,now:Date){
- if(!isPrivate()||run.id!==manifest.pilotId||run.environment!=='sit'||run.merchantId!==manifest.merchantId||
+function assertManifest(run:IsolatedCommercePilot,manifest:AuthorityScope,now:Date,runtime:'api'|'worker'='api'){
+ const correctRuntime=runtime==='api'?isPrivate():process.env.APP_ENV==='sit'&&process.env.ARU_ISOLATED_REFUND_RUNTIME==='exact-refund-worker-v1'&&
+   !process.env.ARU_ISOLATED_COMMERCE_RUNTIME&&run.stage==='HANDOFF';
+ if(!correctRuntime||run.id!==manifest.pilotId||run.environment!=='sit'||run.merchantId!==manifest.merchantId||
   run.buyerId!==manifest.buyerId||run.approverId!==manifest.approverId||run.revokedAt||run.expiresAt<=now||
   new Set([run.buyerId,run.sellerOwnerId,run.claimantId,run.approverId]).size!==4)throw reject();
 }
@@ -98,9 +101,9 @@ export async function issuePrivateCommerceAdmission(tx:Prisma.TransactionClient,
      buyerId:run.buyerId,sellerOwnerId:run.sellerOwnerId,merchantId:run.merchantId,expiresAt:run.expiresAt.toISOString()}}});
  return {pilotId:admission.pilotId,expiresAt:admission.expiresAt};
 }
-export async function revalidatePrivateIssuerAdmission(tx:Prisma.TransactionClient,run:IsolatedCommercePilot,manifest:Manifest,actorId:string){
+export async function revalidatePrivateIssuerAdmission(tx:Prisma.TransactionClient,run:IsolatedCommercePilot,manifest:AuthorityScope,actorId:string,runtime:'api'|'worker'='api'){
  const now=await dbNow(tx);
- assertManifest(run,manifest,now);
+ assertManifest(run,manifest,now,runtime);
  const admission=await tx.isolatedCommerceIssuerAdmission.findUnique({where:{pilotId:run.id}});
  if(!admission)throw reject();
  const a=admission;

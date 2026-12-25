@@ -3,10 +3,10 @@ const {randomUUID}=require('node:crypto');
 const {TOTP,Secret}=require('otpauth');
 const {withSecurityTransaction}=require('../src/auth/access/transactional-enforcement');
 const {createSecurityLease,securityRequestContext}=require('../src/auth/access/security-request-context');
-const {issuePrivateCommerceAdmission,requireCurrentIssuedPilot}=require('../src/finance/isolated-commerce-private-scope');
+const {issuePrivateCommerceAdmission,requireCurrentIssuedPilot,revalidatePrivateIssuerAdmission}=require('../src/finance/isolated-commerce-private-scope');
 const {classifyAdaptiveAction}=require('../src/auth/access/adaptive-action-policy');
 module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
- const oldEnv=process.env.APP_ENV,oldRuntime=process.env.ARU_ISOLATED_COMMERCE_RUNTIME;
+ const oldEnv=process.env.APP_ENV,oldRuntime=process.env.ARU_ISOLATED_COMMERCE_RUNTIME,oldWorker=process.env.ARU_ISOLATED_REFUND_RUNTIME;
  try {
   process.env.APP_ENV='sit';process.env.ARU_ISOLATED_COMMERCE_RUNTIME='exact-commerce-api-v1';
   const buyer=await makeUser(),seller=await makeUser(),claimant=await makeUser('SuperAdmin'),owner=await makeUser('SuperAdmin');
@@ -63,13 +63,31 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
   await assert.rejects(()=>run(seller,wrongOp,()=>prisma.$transaction(tx=>requireCurrentIssuedPilot(tx,manifest,seller.actor.id,buyerRoute))));
   const wrongStage=operation(buyer,'/payment/initialize-unified','/payment/initialize-unified',{});
   await assert.rejects(()=>run(buyer,wrongStage,()=>prisma.$transaction(tx=>requireCurrentIssuedPilot(tx,manifest,buyer.actor.id,wrongStage.route))));
-  await prisma.securityFactor.update({where:{id:claimantMfa.factorId},data:{revokedAt:new Date()}});
-  await assert.rejects(buyerRead);
   assert.equal(await prisma.paymentAttempt.count({where:{buyerId:buyer.actor.id}}),0);
   assert.equal((await prisma.isolatedCommercePilot.findUniqueOrThrow({where:{id:row.id}})).stage,'EMPTY');
-  record('Private custom commerce issuer admission actual independent mailbox-factor enrolled owner and claimant, exact consumed proof, persisted session binding and actor/stage denial, revoked factor denial, no payment or provider action');
+  const move=(stage,data={})=>prisma.isolatedCommercePilot.update({where:{id:row.id},data:{stage,version:{increment:1},...data}});
+  const quote='fixture-issuer-'+row.id;
+  await move('PREVIEWED',{intentId:randomUUID()});await move('BAGGED',{customSessionId:randomUUID()});
+  await move('QUOTED',{quoteDigest:quote,quoteExpiresAt:new Date(Date.now()+180000),idempotencyKey:quote,netMinor:10000n});
+  await prisma.isolatedCommerceCheckoutApproval.create({data:{pilotId:row.id,approverId:owner.actor.id,authVersion:owner.actor.authVersion,
+    sessionId:owner.actor.sid,quoteDigest:quote,idempotencyKey:quote,netMinor:10000n,callbackUrl:row.callbackUrl,expiresAt:new Date(Date.now()+120000)}});
+  await prisma.$transaction(async tx=>{await tx.isolatedCommerceCheckoutApproval.update({where:{pilotId:row.id},data:{consumedAt:new Date(),consumedRequestId:randomUUID()}});
+    await tx.isolatedCommercePilot.update({where:{id:row.id},data:{stage:'INITIALIZING',version:{increment:1}}});});
+  await move('INITIALIZED',{reference:'fixture-'+row.id,unifiedSessionId:randomUUID()});
+  await move('CAPTURED',{orderId:randomUUID(),grossMinor:10200n,feeMinor:200n});await move('BRAND_ACCEPTED');
+  await move('EXTENSION_REQUESTED',{extensionRequestId:randomUUID()});await move('DISPUTE_OPEN',{disputeId:randomUUID()});
+  await move('CLAIMED');await move('PERMIT_ISSUED',{permitId:randomUUID()});const handoff=await move('HANDOFF',{refundId:randomUUID()});
+  delete process.env.ARU_ISOLATED_COMMERCE_RUNTIME;process.env.ARU_ISOLATED_REFUND_RUNTIME='exact-refund-worker-v1';
+  const workerCheck=()=>prisma.$transaction(tx=>revalidatePrivateIssuerAdmission(tx,handoff,manifest,claimant.actor.id,'worker'));
+  assert.equal((await workerCheck()).issuer.sessionId,owner.actor.sid);
+  await assert.rejects(()=>prisma.$transaction(tx=>revalidatePrivateIssuerAdmission(tx,handoff,{...manifest,merchantId:'wrong'},claimant.actor.id,'worker')));
+  await prisma.securityFactor.update({where:{id:claimantMfa.factorId},data:{revokedAt:new Date()}});
+  await assert.rejects(workerCheck);
+  assert.equal(await prisma.paymentAttempt.count({where:{buyerId:buyer.actor.id}}),0);
+  record('Private custom commerce issuer admission actual independent mailbox-factor enrolled owner and claimant, exact consumed proof, persisted session binding and actor/stage denial, synthetic HANDOFF worker revalidates the genuine issuer/claimant admission and rejects factor revocation, no payment or provider action');
  }finally{
   if(oldEnv===undefined)delete process.env.APP_ENV;else process.env.APP_ENV=oldEnv;
   if(oldRuntime===undefined)delete process.env.ARU_ISOLATED_COMMERCE_RUNTIME;else process.env.ARU_ISOLATED_COMMERCE_RUNTIME=oldRuntime;
+  if(oldWorker===undefined)delete process.env.ARU_ISOLATED_REFUND_RUNTIME;else process.env.ARU_ISOLATED_REFUND_RUNTIME=oldWorker;
  }
 };
