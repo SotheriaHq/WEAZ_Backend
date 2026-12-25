@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Header,
   Patch,
   Post,
   Param,
@@ -79,6 +80,7 @@ export class BrandReviewsController {
 
   @UseGuards(OptionalJwtAuthGuard)
   @Get(':brandId/reviews')
+  @Header('Cache-Control', 'private, no-store')
   async getBrandReviews(
     @Param('brandId') brandId: string,
     @Query(new ValidationPipe({ transform: true })) query: ReviewQueryDto,
