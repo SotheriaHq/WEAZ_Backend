@@ -7642,6 +7642,7 @@ model IsolatedCommercePilot {
   refundId             String? @unique @db.Uuid
   approval             IsolatedCommerceCheckoutApproval?
   issuerAdmission      IsolatedCommerceIssuerAdmission?
+  restrictedCredentials IsolatedCommerceRestrictedCredential[]
 }
 
 model IsolatedCommerceCheckoutApproval {
@@ -7674,4 +7675,25 @@ model IsolatedCommerceIssuerAdmission {
   challengeId String @unique @db.Uuid
   createdAt DateTime @db.Timestamp(3)
   expiresAt DateTime @db.Timestamp(3)
+}
+
+
+model IsolatedCommerceRestrictedCredential {
+  pilotId String @db.Uuid
+  pilot IsolatedCommercePilot @relation(fields:[pilotId], references:[id], onDelete:Restrict)
+  stage String
+  merchantId String
+  integrationId String
+  credentialSha256 String
+  scopes Json
+  expiresAt DateTime @db.Timestamp(3)
+  approvedUntil DateTime @db.Timestamp(3)
+  approvedById String @db.Uuid
+  approvedByAuthVersion Int
+  approvedSessionId String @db.Uuid
+  proofChallengeId String @unique @db.Uuid
+  scopeDigest String
+  createdAt DateTime @db.Timestamp(3)
+
+  @@id([pilotId,stage])
 }

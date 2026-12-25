@@ -1,3 +1,5 @@
+import { readPrivateApiScope } from './isolated-commerce-api-readiness';
+import { readIsolatedRefundScope } from './isolated-refund-profile';
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import type { PrismaService } from 'src/prisma/prisma.service';
 import { bindObservedIsolatedStage } from 'src/finance/isolated-commerce-stage-observations';
@@ -27,7 +29,17 @@ function activeMerchant(buyerId:string|null|undefined, diagnostic=false) {
   if(process.env.PAYSTACK_EXECUTION_SUSPENDED!=='false')return deny('EXECUTION_SUSPENDED');
   if(!paystackExecutionEnabled('REFUND'))return deny('REFUND_DISABLED');
   if(!sandboxActorAllowed(buyerId))return deny('SHOPPER_NOT_ADMITTED');
-  try {return paystackMerchant();}catch{return deny('MERCHANT_UNAVAILABLE');}
+  try {
+    if(getLiveSecurityContext()?.operation.privateCommerce===true){
+      const manifest=readPrivateApiScope();if(manifest.buyerId!==buyerId)return deny('SHOPPER_NOT_ADMITTED');
+      return manifest.merchantId;
+    }
+    if(process.env.ARU_ISOLATED_REFUND_RUNTIME==='exact-refund-worker-v1'){
+      const scope=readIsolatedRefundScope();if(scope.buyerId!==buyerId)return deny('SHOPPER_NOT_ADMITTED');
+      return scope.merchantId;
+    }
+    return paystackMerchant();
+  }catch{return deny('MERCHANT_UNAVAILABLE');}
 }
 function verifiedGross(capture:OriginCapture,buyerId:string|null|undefined, diagnostic=false) {
   const merchant=activeMerchant(buyerId,diagnostic);

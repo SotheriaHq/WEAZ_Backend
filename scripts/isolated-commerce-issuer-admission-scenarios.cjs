@@ -1,12 +1,14 @@
 const assert=require('node:assert/strict');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
+const {approveRestrictedCredentialBinding,readRestrictedRefundAuthority,restrictedCredentialScopeDigest}=require('../src/finance/isolated-restricted-credential-authority');
 const {TOTP,Secret}=require('otpauth');
 const {withSecurityTransaction}=require('../src/auth/access/transactional-enforcement');
 const {createSecurityLease,securityRequestContext}=require('../src/auth/access/security-request-context');
 const {issuePrivateCommerceAdmission,requireCurrentIssuedPilot,revalidatePrivateIssuerAdmission}=require('../src/finance/isolated-commerce-private-scope');
 const {classifyAdaptiveAction}=require('../src/auth/access/adaptive-action-policy');
 module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
- const oldEnv=process.env.APP_ENV,oldRuntime=process.env.ARU_ISOLATED_COMMERCE_RUNTIME,oldWorker=process.env.ARU_ISOLATED_REFUND_RUNTIME;
+ const names=['APP_ENV','ARU_ISOLATED_COMMERCE_RUNTIME','ARU_ISOLATED_REFUND_RUNTIME','ARU_ISOLATED_REFUND_STAGE','PAYSTACK_DEPLOYMENT','PAYSTACK_MERCHANT_ID','PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','ARU_RESTRICTED_TEST_CHECKOUT_KEY','ARU_RESTRICTED_TEST_REFUND_KEY'];
+ const saved=Object.fromEntries(names.map(key=>[key,process.env[key]]));
  try {
   process.env.APP_ENV='sit';process.env.ARU_ISOLATED_COMMERCE_RUNTIME='exact-commerce-api-v1';
   const buyer=await makeUser(),seller=await makeUser(),claimant=await makeUser('SuperAdmin'),owner=await makeUser('SuperAdmin');
@@ -77,17 +79,50 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
   await move('CAPTURED',{orderId:randomUUID(),grossMinor:10200n,feeMinor:200n});await move('BRAND_ACCEPTED');
   await move('EXTENSION_REQUESTED',{extensionRequestId:randomUUID()});await move('DISPUTE_OPEN',{disputeId:randomUUID()});
   await move('CLAIMED');await move('PERMIT_ISSUED',{permitId:randomUUID()});const handoff=await move('HANDOFF',{refundId:randomUUID()});
+  const key=['rk','test','z'.repeat(40)].join('_');
+  const stage='REFUND_SUBMIT',credentialBody={approved:true,pilotId:row.id,stage,merchantId:row.merchantId,integrationId:'42',
+    credentialSha256:createHash('sha256').update(key).digest('hex'),scopes:['transactions:read','disputes_refunds:write'],
+    scopeDigest:restrictedCredentialScopeDigest(handoff,stage),
+    expiresAt:new Date(Date.now()+300000).toISOString(),approvedUntil:new Date(Date.now()+180000).toISOString()};
+  const credentialRoute='/admin/isolated-commerce/:id/provider-credential-approval';
+  const credentialOp=operation(owner,credentialRoute,'/admin/isolated-commerce/'+row.id+'/provider-credential-approval',credentialBody,['disputes.refund'],['SuperAdmin']);
+  assert.equal(credentialOp.policy.sensitivity,'CRITICAL_CHANGE');
+  let credentialChallenge;
+  try{await access.authorize(credentialOp,risk(owner));assert.fail('Exact restricted credential approval required');}
+  catch(error){assert.equal(error.getStatus(),428);credentialChallenge=error.getResponse().challengeId;}
+  credentialOp.proof=(await strong.verify(owner.actor,credentialChallenge,{recoveryCode:ownerMfa.recoveryCodes[1]})).actionProof;
+  await access.authorize(credentialOp,risk(owner));
+  const approved=await run(owner,credentialOp,()=>withSecurityTransaction(prisma,tx=>approveRestrictedCredentialBinding(tx,manifest)));
+  assert.equal(approved.stage,stage);
+  assert.equal(Object.keys(approved).sort().join(','),'approvedUntil,pilotId,stage');
+  await assert.rejects(()=>run(owner,credentialOp,()=>withSecurityTransaction(prisma,tx=>approveRestrictedCredentialBinding(tx,manifest))));
+  await prisma.paymentAttempt.create({data:{buyerId:buyer.actor.id,provider:'PAYSTACK',providerMode:'test',paymentMethod:'PAYSTACK',status:'PAID',
+    reference:handoff.reference,providerTransactionId:'1000',amount:100,currency:'NGN',settlementAmount:100,settlementCurrency:'NGN',
+    subjectType:'UNIFIED_CHECKOUT',paystackMerchantId:row.merchantId,paystackEnvironment:'test'}});
+  for(const name of ['PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','ARU_RESTRICTED_TEST_CHECKOUT_KEY'])delete process.env[name];
+  process.env.PAYSTACK_DEPLOYMENT='sit';process.env.PAYSTACK_MERCHANT_ID=row.merchantId;
   delete process.env.ARU_ISOLATED_COMMERCE_RUNTIME;process.env.ARU_ISOLATED_REFUND_RUNTIME='exact-refund-worker-v1';
+  process.env.ARU_ISOLATED_REFUND_STAGE='SUBMIT';process.env.ARU_RESTRICTED_TEST_REFUND_KEY=key;
+  const workerScope={pilotId:row.id,stage:'SUBMIT',merchantId:row.merchantId,buyerId:buyer.actor.id,orderId:handoff.orderId,refundId:handoff.refundId,
+    permitId:handoff.permitId,reference:handoff.reference,netMinor:10000n,grossMinor:10200n,providerRefundId:null};
+  const credentialRead=()=>prisma.$transaction(tx=>readRestrictedRefundAuthority(tx,workerScope));
+  const bound=await credentialRead();
+  assert.equal(bound.expected.transactionId,'1000');assert.equal(bound.expected.netMinor,10000n);
+  assert.equal(bound.binding.credentialSha256,credentialBody.credentialSha256);
+  await assert.rejects(()=>prisma.$transaction(tx=>readRestrictedRefundAuthority(tx,workerScope,'post')));
+  await assert.rejects(()=>prisma.isolatedCommerceRestrictedCredential.update({where:{pilotId_stage:{pilotId:row.id,stage}},data:{credentialSha256:'a'.repeat(64)}}));
+  process.env.ARU_RESTRICTED_TEST_REFUND_KEY=['rk','test','a'.repeat(40)].join('_');
+  await assert.rejects(credentialRead);
+  process.env.ARU_RESTRICTED_TEST_REFUND_KEY=key;
   const workerCheck=()=>prisma.$transaction(tx=>revalidatePrivateIssuerAdmission(tx,handoff,manifest,claimant.actor.id,'worker'));
   assert.equal((await workerCheck()).issuer.sessionId,owner.actor.sid);
   await assert.rejects(()=>prisma.$transaction(tx=>revalidatePrivateIssuerAdmission(tx,handoff,{...manifest,merchantId:'wrong'},claimant.actor.id,'worker')));
   await prisma.securityFactor.update({where:{id:claimantMfa.factorId},data:{revokedAt:new Date()}});
   await assert.rejects(workerCheck);
-  assert.equal(await prisma.paymentAttempt.count({where:{buyerId:buyer.actor.id}}),0);
-  record('Private custom commerce issuer admission actual independent mailbox-factor enrolled owner and claimant, exact consumed proof, persisted session binding and actor/stage denial, synthetic HANDOFF worker revalidates the genuine issuer/claimant admission and rejects factor revocation, no payment or provider action');
+  await assert.rejects(credentialRead);
+  assert.equal(await prisma.paymentAttempt.count({where:{buyerId:buyer.actor.id}}),1);
+  record('Private custom commerce issuer admission actual independent mailbox-factor enrolled owner and claimant, exact consumed proof, persisted session binding and actor/stage denial, synthetic HANDOFF worker revalidates genuine issuer/claimant admission and actual credential approval, immutable fingerprint and wrong-key/factor revocation denial; no provider action');
  }finally{
-  if(oldEnv===undefined)delete process.env.APP_ENV;else process.env.APP_ENV=oldEnv;
-  if(oldRuntime===undefined)delete process.env.ARU_ISOLATED_COMMERCE_RUNTIME;else process.env.ARU_ISOLATED_COMMERCE_RUNTIME=oldRuntime;
-  if(oldWorker===undefined)delete process.env.ARU_ISOLATED_REFUND_RUNTIME;else process.env.ARU_ISOLATED_REFUND_RUNTIME=oldWorker;
+  for(const [key,value] of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
  }
 };

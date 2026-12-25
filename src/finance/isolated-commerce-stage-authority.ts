@@ -26,7 +26,7 @@ export async function admitIsolatedCheckoutInitialization(tx:Prisma.TransactionC
   if(!live||live.transaction!==tx||live.operation.method!=='POST'||live.operation.route!=='/payment/initialize-unified')
     throw new ForbiddenException('Live isolated checkout transaction required');
   const {run,now}=await lockIsolatedCommerceStage(tx,id,'QUOTED');
-  if(process.env.PAYSTACK_DEPLOYMENT!=='sit'||paystackMerchant()!==run.merchantId)throw reject();
+  if(process.env.PAYSTACK_DEPLOYMENT!=='sit'||(live.operation.privateCommerce===true?readPrivateApiScope().merchantId:paystackMerchant())!==run.merchantId)throw reject();
   const actor=live.operation.actor;
   const currentBuyer=await lockCurrentSecurityActor(tx,actor);
   if(currentBuyer.session.riskState!=='NORMAL')throw reject();
