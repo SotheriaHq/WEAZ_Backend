@@ -63,23 +63,37 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: subject.actor.id } })).role, 'User');
   const { TOTP, Secret } = require('otpauth');
   const { readIndependentScopedIssuer } = require('../src/auth/access/scoped-sit-pilot-issuer-authority');
+  const { reserveScopedPilotOperator } = require('../src/auth/access/scoped-sit-pilot-operator-issuance');
+  const { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } = require('../src/payment/paystack-customer-fee');
   const { securityRequestContext, createSecurityLease } = require('../src/auth/access/security-request-context');
   const { withSecurityTransaction } = require('../src/auth/access/transactional-enforcement');
   const { ADMIN_PERMISSIONS } = require('../src/admin/constants/permissions');
   const route = '/admin/users/scoped-sit-pilot-operator';
-  const saved = { APP_ENV: process.env.APP_ENV, SCOPED_SIT_PILOT_ISSUANCE_ENABLED: process.env.SCOPED_SIT_PILOT_ISSUANCE_ENABLED,
-    SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID: process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID };
+  const fixtureEnvironment = { APP_ENV: 'sit', SCOPED_SIT_PILOT_ISSUANCE_ENABLED: 'true',
+    SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID: issuer.actor.id, PAYSTACK_DEPLOYMENT: 'sit',
+    PAYSTACK_SANDBOX_ACTOR_IDS: base.shopperId, PAYSTACK_MERCHANT_ID: 'scoped-operator-disposable-test',
+    PAYSTACK_SECRET_KEY: 'sk_test_' + 'f'.repeat(40), PAYSTACK_CUSTOMER_FEE_MERCHANT_ID: 'scoped-operator-disposable-test',
+    PAYSTACK_CUSTOMER_FEE_POLICY: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,
+  };
+  const saved = Object.fromEntries(Object.keys(fixtureEnvironment).map(key => [key, process.env[key]]));
   try {
-    process.env.APP_ENV = 'sit';
-    process.env.SCOPED_SIT_PILOT_ISSUANCE_ENABLED = 'true';
-    process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID = issuer.actor.id;
+    Object.assign(process.env, fixtureEnvironment);
+    await prisma.user.update({ where: { id: base.shopperId }, data: { type: 'REGULAR' } });
+    await prisma.brand.update({ where: { id: base.sellerId }, data: { verificationStatus: 'APPROVED', isStoreOpen: true } });
+    const productId = randomUUID();
+    await prisma.product.create({ data: { id: productId, brandId: base.sellerId, name: 'Scoped fixture outfit',
+      price: 95000, sizes: ['M'], colors: ['Indigo'], publicationStatus: 'PUBLISHED', isActive: true,
+      totalStock: 5, trackInventory: true, allowBackorders: false, firstPublishedAt: now, standardCheckoutEnabled: true } });
+    await prisma.productVariant.create({ data: { id: base.variantId, productId, size: 'M', color: 'Indigo', stock: 5, price: 95000 } });
     const enrollmentEmail = await strong.requestEnrollmentEmail(issuer.actor, 'correct fixture password');
     const mailboxProof = await strong.confirmEnrollmentEmail(issuer.actor, enrollmentEmail.challengeId, readSentCode());
     const enrollment = await strong.beginTotp(issuer.actor, 'correct fixture password', mailboxProof.enrollmentProof);
     const totp = new TOTP({ issuer: 'ARU', secret: Secret.fromBase32(enrollment.secret), algorithm: 'SHA1', digits: 6, period: 30 });
     const enabled = await strong.confirmTotp(issuer.actor, enrollment.factorId, totp.generate());
     const raw = { actor: issuer.actor, policy: { sensitivity: 'CRITICAL_CHANGE', scope: 'ADMIN', action: 'admin.critical-change' },
-      method: 'POST', route, path: route, body: { scope: { shopperId: base.shopperId, sellerId: base.sellerId, variantId: base.variantId, destinationId: base.destinationId } },
+      method: 'POST', route, path: route, body: { email: randomUUID() + '@example.invalid', firstName: 'Scoped', lastName: 'Fixture',
+        shopperId: base.shopperId, sellerId: base.sellerId, variantId: base.variantId, destinationId: base.destinationId,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(), approved: true, reason: 'Synthetic disposable fixture only' },
       requiredAdminPermissions: [ADMIN_PERMISSIONS.USERS_ROLE_ASSIGN_ADMIN], requiredRoles: ['SuperAdmin'] };
     const op = { ...raw, operationDigest: access.digest(raw), requestId: randomUUID() };
     const risk = { actorId: issuer.actor.id, sessionId: issuer.actor.sid, authVersion: issuer.actor.authVersion,
@@ -91,16 +105,27 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
     op.proof = (await strong.verify(issuer.actor, challengeId, { recoveryCode: enabled.recoveryCodes[0] })).actionProof;
     await access.authorize(op, { ...risk, observedAt: Date.now() });
     const run = value => securityRequestContext.run({ operation: value, request: createSecurityLease() },
-      () => withSecurityTransaction(prisma, tx => readIndependentScopedIssuer(tx)));
+      () => withSecurityTransaction(prisma, async tx => ({ verifiedIssuer: await readIndependentScopedIssuer(tx), pending: await reserveScopedPilotOperator(tx) })));
     process.env.SCOPED_SIT_PILOT_ISSUANCE_ENABLED = 'false';
     await assert.rejects(() => run(op));
     process.env.SCOPED_SIT_PILOT_ISSUANCE_ENABLED = 'true';
     process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID = subject.actor.id;
     await assert.rejects(() => run(op));
     process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID = issuer.actor.id;
-    const verifiedIssuer = await run(op);
+    const { verifiedIssuer, pending } = await run(op);
     assert.equal(verifiedIssuer.authority.id, issuer.actor.id);
     assert.equal(verifiedIssuer.proof.operationDigest, op.operationDigest);
+    assert.equal(pending.state, 'PENDING');
+    assert.equal(Object.keys(pending).sort().join(','), 'expiresAt,leaseId,nextAction,state');
+    const createdLease = await leases.findUniqueOrThrow({ where: { id: pending.leaseId } });
+    const created = await prisma.user.findUniqueOrThrow({ where: { id: createdLease.operatorId } });
+    assert.equal(created.password, null);
+    assert.equal(created.isEmailVerified, false);
+    assert.equal(created.mustResetPassword, true);
+    assert.equal(created.passwordCredentialStatus, 'NOT_SET');
+    assert.equal(created.role, 'SuperAdmin');
+    assert.equal(await prisma.adminAuditLog.count({ where: { targetId: pending.leaseId, targetType: 'ScopedSitPilotOperatorLease' } }), 1);
+    assert.equal(await prisma.refreshToken.count({ where: { userId: created.id } }), 0);
     await assert.rejects(() => run({ ...op, requestId: randomUUID() }));
     record('scoped issuer authority requires actual mailbox-factor enrollment, exact non-exempt proof consumed inside transaction, independently configured same principal, enabled SIT and no replay');
   } finally {
