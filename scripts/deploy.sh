@@ -17,14 +17,35 @@ if [ "${DEPLOY_LOCK_HELD:-}" != "1" ]; then
   exit "$lock_status"
 fi
 
+trap 'rm -f "${SELF_COPY:-}" 2>/dev/null || true' EXIT
+
 APP_DIR="${APP_DIR:-$HOME/WEAZ_Backend}"
-DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
+DEPLOY_BRANCH="${DEPLOY_BRANCH:-}"
+DEPLOY_SHA="${DEPLOY_SHA:-}"
 LIVENESS_URL="${LIVENESS_URL:-https://api.weaz.me/healthz}"
 READINESS_URL="${READINESS_URL:-https://api.weaz.me/ready}"
 LAST_GOOD_SHA_FILE="${LAST_GOOD_SHA_FILE:-$APP_DIR/.deploy-last-good-sha}"
 RELEASE_TAG_FILE="${RELEASE_TAG_FILE:-$APP_DIR/.deploy-release-tag}"
 SCHEMA_REPAIR_FILE="${SCHEMA_REPAIR_FILE:-$APP_DIR/.deploy-schema-repair-required}"
 ECOSYSTEM_FILE="$APP_DIR/ecosystem.config.js"
+
+# Reject unpinned and stale work before any checkout, runtime drain, release
+# marker, or schema-repair trap. A manual call must supply the same exact SHA.
+if [[ "$DEPLOY_BRANCH" != SIT && "$DEPLOY_BRANCH" != main ]]; then
+  echo '!!! DEPLOY_BRANCH must be SIT or main' >&2
+  exit 1
+fi
+if ! [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  echo '!!! DEPLOY_SHA must be a full validated commit SHA' >&2
+  exit 1
+fi
+cd "$APP_DIR"
+git fetch --all --prune
+remote_sha="$(git rev-parse --verify "refs/remotes/origin/$DEPLOY_BRANCH^{commit}")"
+if [ "$remote_sha" != "$DEPLOY_SHA" ]; then
+  echo '!!! Remote branch no longer matches the validated SHA; deployment refused' >&2
+  exit 1
+fi
 
 RESTART_ATTEMPTED=0
 RUNTIME_DRAINED=0
@@ -119,12 +140,15 @@ cd "$APP_DIR"
 
 echo "==> Rollback target (last verified release): ${PREVIOUS_GOOD_SHA:-none recorded yet}"
 
-echo "==> [2/11] Fetching latest code"
-git fetch --all --prune
+echo "==> [2/11] Selecting exact validated commit"
 git checkout "$DEPLOY_BRANCH"
-git reset --hard "origin/$DEPLOY_BRANCH"
+git reset --hard "$DEPLOY_SHA"
 
 deployed_sha="$(git rev-parse HEAD)"
+if [ "$deployed_sha" != "$DEPLOY_SHA" ]; then
+  echo '!!! Checked-out SHA differs from the validated SHA' >&2
+  exit 1
+fi
 release_tag="v$(date -u +%Y.%m.%d-%H%M%S)-${deployed_sha:0:7}"
 echo "$release_tag" > "$RELEASE_TAG_FILE"
 export SENTRY_RELEASE="$release_tag"
