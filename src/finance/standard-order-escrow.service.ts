@@ -44,6 +44,8 @@ const RELEASABLE: EscrowHoldStatus[] = [
 
 @Injectable()
 export class StandardOrderEscrowService {
+  private finalReleaseCursor: { eligibleAt: Date; id: string } | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly systemConfigService: SystemConfigService,
@@ -330,17 +332,28 @@ export class StandardOrderEscrowService {
   }
 
   async releaseEligibleFinalPortions() {
+    // Rotate a bounded keyset across runs. Permanently blocked old holds
+    // must not monopolize every sweep; do not change due dates to skip them.
+    const cursor = this.finalReleaseCursor;
     const candidates = await this.prisma.escrowHold.findMany({
       where: {
         status: { in: RELEASABLE },
         refundedAt: null,
         secondReleasedAt: null,
         secondReleaseEligibleAt: { lte: new Date() },
+        ...(cursor ? { OR: [
+          { secondReleaseEligibleAt: { gt: cursor.eligibleAt } },
+          { secondReleaseEligibleAt: cursor.eligibleAt, id: { gt: cursor.id } },
+        ] } : {}),
       },
-      select: { id: true, orderId: true },
+      select: { id: true, orderId: true, secondReleaseEligibleAt: true },
       take: 200,
-      orderBy: { secondReleaseEligibleAt: 'asc' },
+      orderBy: [{ secondReleaseEligibleAt: 'asc' }, { id: 'asc' }],
     });
+    const last = candidates.at(-1);
+    this.finalReleaseCursor = candidates.length === 200 && last?.secondReleaseEligibleAt
+      ? { eligibleAt: last.secondReleaseEligibleAt, id: last.id }
+      : null;
 
     let released = 0;
     for (const candidate of candidates) {
@@ -361,13 +374,10 @@ export class StandardOrderEscrowService {
   ) {
     await this.lockFinalReleaseContext(tx, orderId);
     const existing = await this.lockHoldByOrderId(tx, orderId);
-    if (
-      !existing ||
-      existing.secondReleasedAt ||
-      !RELEASABLE.includes(existing.status)
-    ) {
-      return existing;
-    }
+    // An already-completed release is a no-op, never evidence that this
+    // caller caused a new financial transition (or its audit event).
+    if (existing?.secondReleasedAt) return null;
+    if (!existing || !RELEASABLE.includes(existing.status)) return existing;
 
     if (!(await this.canReleaseWithoutDispute(tx, existing, false))) return existing;
     await tx.escrowHold.update({
