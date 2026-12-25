@@ -1,6 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import type { Prisma, IsolatedCommercePilot } from '@prisma/client';
-import type { readPrivateApiScope } from './isolated-commerce-api-readiness';
+import type { readPrivateApiScope } from '../../finance/isolated-commerce-api-readiness';
 import { ADMIN_PERMISSIONS as P } from 'src/admin/constants/permissions';
 type Manifest=ReturnType<typeof readPrivateApiScope>;
 export type PrivateSessionScope=Pick<Manifest,'pilotId'|'buyerId'|'merchantId'|'approverId'>;
