@@ -83,6 +83,7 @@ import {
   BRAND_ORDER_VERIFICATION_MESSAGE,
   BRAND_ORDER_VERIFICATION_NUDGE_MESSAGE,
   isBrandStoreVerified,
+  getBrandVerificationTruth,
 } from '../brand-verification/verification-truth.util';
 import {
   isValidIanaTimeZone,
@@ -4844,6 +4845,7 @@ export class StoreService {
             ownerId: true,
             verificationStatus: true,
             ...PRODUCT_ELIGIBILITY_BRAND_FIELDS,
+            owner: { select: { ...PRODUCT_ELIGIBILITY_BRAND_FIELDS.owner.select, deactivatedAt: true } },
           },
         },
         wishlistItems: userId
@@ -7028,6 +7030,7 @@ export class StoreService {
                 ([key]) =>
                   key !== 'owner' &&
                   key !== 'verificationStatus' &&
+                  key !== 'isVerified' &&
                   key !== 'policy' &&
                   !PRIVATE_BRAND_IDENTITY_FIELDS.has(key),
               ),
@@ -7037,6 +7040,20 @@ export class StoreService {
                   acceptsOrders: isBrandStoreVerified(
                     product.brand.verificationStatus,
                   ),
+                  // Only an explicitly selected current authority can establish
+                  // a public seal. Order availability and verification differ.
+                  ...(product.brand.owner &&
+                    (product.brand.owner.deactivatedAt === null || product.brand.owner.deactivatedAt instanceof Date)
+                    ? {
+                        isVerified: getBrandVerificationTruth({
+                          verificationStatus: product.brand.verificationStatus,
+                          isStoreOpen: product.brand.isStoreOpen,
+                          ownerStatus: product.brand.owner.status,
+                          ownerSuspendedReason: product.brand.owner.adminSuspendedReason,
+                          ownerDeactivatedAt: product.brand.owner.deactivatedAt,
+                        }).verificationBadgeVisible,
+                      }
+                    : {}),
                 }
               : {}),
           }
