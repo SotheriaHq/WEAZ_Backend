@@ -249,7 +249,7 @@ export function proposedIsolatedCommerceAdmission(pilot: Pilot, request: Request
       b.netMinor === pilot.netMinor && b.grossMinor === pilot.grossMinor && exactProof(request);
     case 'RESOLVE': return exactClaim(pilot,r) && permitted(request,'disputes.resolve') &&
       permitted(request,'disputes.refund') && nonempty(pilot.permitId) && r.permitId === pilot.permitId &&
-      r.exactPermitUnconsumed === true && b.resolution === 'FULL_REFUND' &&
+      r.exactPermitUnconsumed === true && b.resolution === 'CANCEL_AND_REFUND' &&
       b.partialAmountOrExtension === false && exactProof(request);
   }
 }

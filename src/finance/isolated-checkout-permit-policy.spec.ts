@@ -64,7 +64,7 @@ const resolve = (r: Partial<Request> = {}): Request => ({
   method:'POST',route:'/admin/dispute-queue/:id/test-fee-refund-resolution',actor:actor(claimant),
   requestId:'request',operationDigest:'digest',proof:proof(claimant),
   resources:{...capturedResources,permitId:'permit',exactPermitUnconsumed:true},
-  body:{resolution:'FULL_REFUND',partialAmountOrExtension:false},...r,
+  body:{resolution:'CANCEL_AND_REFUND',partialAmountOrExtension:false},...r,
 });
 describe('proposal-only exact isolated ingress contract (no runtime wiring)', () => {
   it('lists exact canonical routes only, no arbitrary admin, mock, transfer or recovery access', () => {
