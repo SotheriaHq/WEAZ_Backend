@@ -252,6 +252,8 @@ async function main() {
     // Actual SEO routes against the same disposable PostgreSQL rows.
     // The fixture deliberately models only selected read columns and uses real
     // Prisma for products; unrelated sitemap collections/brands are empty.
+    const priorWebAppUrl = process.env.WEB_APP_URL;
+    process.env.WEB_APP_URL = 'https://aru.example';
     require('tsconfig-paths/register');
     const { resolveCanonicalRedirect } = require('../src/seo/seo-canonical-redirect');
     const { SeoService } = require('../src/seo/seo.service');
@@ -312,6 +314,8 @@ async function main() {
         else process.env[key] = value;
       }
     }
+    if (priorWebAppUrl === undefined) delete process.env.WEB_APP_URL;
+    else process.env.WEB_APP_URL = priorWebAppUrl;
     console.log('PASS SEO public UUID/slug/metadata/sitemap share current canonical eligibility with unusable aliases kept as UUIDs');
 
     const previouslyEligible = wanted[0];
