@@ -80,6 +80,7 @@ module.exports = async ({ prisma, makeUser, record }) => {
       const item=items.find(item=>item.lineId===expected.lineId), fact=factByLine.get(expected.lineId);
       assert(item && fact, 'Actual custom quote and disclosure must share one exact line ID');
       assert.equal(item.brandId,expected.brandId); assert.equal(fact.brandId,expected.brandId);
+      assert.equal(item.brandName,fact.brandName);
       assert.equal(item.lineTotalMinor,expected.totalMinor); assert.equal(fact.lineTotalMinor,expected.totalMinor);
       assert.equal(Math.round(item.lineTotal*100),expected.totalMinor);
       assert.equal(item.queueJumpFeeMinor,0); assert.equal(fact.jumpFeeMinor,0);
