@@ -10,7 +10,7 @@
 const MAX_LEASE_MS = 2 * 60 * 60 * 1000;
 const MAX_PROOF_AGE_MS = 5 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DIGEST = /^[0-9a-f]{64}$/i;
+const DIGEST = /^[0-9a-f]{12}:[0-9a-f]{64}$/i;
 
 export type Scope = Readonly<{
   shopperId: string;

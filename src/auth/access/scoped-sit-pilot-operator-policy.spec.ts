@@ -15,7 +15,7 @@ const context = { environment: 'sit', merchantMode: 'test', now };
 const scope: Scope = { shopperId: uid(1), sellerId: uid(2), variantId: uid(3), destinationId: 'ng-la', merchantId: 'test-fixture-only' };
 const issuer: Authority = { id: uid(4), role: 'SuperAdmin', status: 'ACTIVE', authVersion: 1, mustResetPassword: false, mailboxVerified: true, enrolledFactor: true, scopedPrincipal: false };
 const operator: Authority = { ...issuer, id: uid(5), authVersion: 3, scopedPrincipal: true };
-const action = { sessionId: uid(6), operationDigest: 'a'.repeat(64) };
+const action = { sessionId: uid(6), operationDigest: '0'.repeat(12) + ':' + 'a'.repeat(64) };
 const proof = (actor: Authority): ExactProof => ({ actorId: actor.id, sessionId: action.sessionId, authVersion: actor.authVersion, operationDigest: action.operationDigest, verifiedAt: now - 2000, expiresAt: now + 10_000, challengeConsumedForThisRequest: true });
 const lease: Lease = { phase: 'active', id: uid(7), operatorId: operator.id, issuerId: issuer.id, operatorAuthVersion: operator.authVersion, activatedAt: now - 500, issuerAuthVersion: issuer.authVersion, issuedAt: now - 1000, expiresAt: now + 3600_000, revokedAt: null, scope, boundPermitId: null };
 const issue = { context, issuer, subjectId: operator.id, scope, sellerOwnerId: uid(8), expiresAt: now + 3600_000, newSubjectReservedAndEmailAvailable: true, action, proof: proof(issuer) };
@@ -57,7 +57,7 @@ describe('scoped SIT pilot operator policy kernel, synthetic inputs only', () =>
     const p = proof(operator);
     for (const altered of [
       { ...p, actorId: issuer.id }, { ...p, sessionId: uid(11) }, { ...p, authVersion: 1 },
-      { ...p, operationDigest: 'b'.repeat(64) }, { ...p, verifiedAt: now + 1 },
+      { ...p, operationDigest: '0'.repeat(12) + ':' + 'b'.repeat(64) }, { ...p, verifiedAt: now + 1 },
       { ...p, verifiedAt: now - 300_000 }, { ...p, expiresAt: now },
       { ...p, challengeConsumedForThisRequest: false },
     ]) expect(canUseScopedLease({ ...use, proof: altered })).toBe(false);
