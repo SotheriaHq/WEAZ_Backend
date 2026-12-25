@@ -163,12 +163,14 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
     assert.equal(await prisma.refreshToken.count({ where: { userId: created.id } }), 0);
     assert.equal(await prisma.adminAuditLog.count({ where: { targetId: pending.leaseId, targetType: 'ScopedSitPilotOperatorLease' } }), 2);
     record('scoped issuer authority requires actual mailbox-factor enrollment, exact non-exempt proof consumed inside transaction, independently configured same principal, enabled SIT and no replay');
-    const {readShopperPilot, readSellerPilot} = require('../src/payment/standard-delivery-pilot');
+    const {readShopperPilot, readSellerPilot, previewStandardDeliveryPilot} = require('../src/payment/standard-delivery-pilot');
     const {AdminFinanceService}=require('../src/admin/finance/admin-finance.service');
     const issuerFinance=Object.assign(Object.create(AdminFinanceService.prototype), {prisma});
     const standardRoute='/admin/finance/standard-delivery-pilot';
     const standardScope={shopperId:base.shopperId,sellerId:base.sellerId,variantId:base.variantId,destinationId:'ng-la',
       approved:true,reason:'Independent existing verified fixture only'};
+    await assert.rejects(()=>prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,base.shopperId,standardScope)));
+    await assert.rejects(()=>prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,base.sellerOwnerId,standardScope)));
     const standardRaw={...raw,route:standardRoute,path:standardRoute,body:standardScope,
       requiredAdminPermissions:[ADMIN_PERMISSIONS.PAYOUTS_PROCESS],requiredRoles:['SuperAdmin']};
     const standardOp={...standardRaw,operationDigest:access.digest(standardRaw),requestId:randomUUID()};
