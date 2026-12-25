@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { HEADERS_METADATA } from '@nestjs/common/constants';
 import { CollectionStatus, TagStatus } from '@prisma/client';
 import { SearchController } from './search.controller';
 import { RECENT_SEARCH_TTL_SECONDS, SearchService } from './search.service';
@@ -15,6 +16,26 @@ const OWNER_IN_GOOD_STANDING = {
 
 
 describe('SearchController', () => {
+  it('marks both search endpoints private and no-store for every viewer', () => {
+    for (const handler of [SearchController.prototype.search, SearchController.prototype.suggest]) {
+      const headers = Reflect.getMetadata(HEADERS_METADATA, handler);
+      expect(headers).toEqual(expect.arrayContaining([
+        { name: 'Cache-Control', value: 'private, no-store' },
+        { name: 'Vary', value: 'Authorization, Cookie' },
+      ]));
+    }
+  });
+
+  it('only derives the recent search owner from the authenticated viewer', async () => {
+    const suggest = jest.fn().mockResolvedValue({});
+    const controller = new SearchController({ suggest } as unknown as SearchService);
+    await controller.suggest({ q: '', userId: 'other' } as any, { user: { id: 'viewer-a' } });
+    await controller.suggest({ q: '', userId: 'other' } as any, {});
+    expect(suggest.mock.calls).toEqual([
+      ['', 'viewer-a', undefined],
+      ['', undefined, undefined],
+    ]);
+  });
   it('does not request or expose internal search index diagnostics publicly', async () => {
     const health = jest.fn().mockResolvedValue({
       postgres: { ready: true },
@@ -752,6 +773,33 @@ describe('SearchService', () => {
 });
 
 describe('SearchService recent searches', () => {
+  it('never exposes historical raw global trending data or persists a guest query', async () => {
+    const privateQuery = 'synthetic-private-contact@example.test';
+    const redis = {
+      hGetAll: jest.fn().mockResolvedValue({ [privateQuery]: '1' }),
+      lRange: jest.fn(async (key: string) =>
+        key === 'search:recent:viewer-a' ? [privateQuery] : [],
+      ),
+      multi: jest.fn(),
+    };
+    const service = new SearchService({} as any, {} as any);
+    (service as any).redis = redis;
+    const controller = new SearchController(service);
+    const own = await controller.suggest({ q: '' } as any, { user: { id: 'viewer-a' } });
+    const other = await controller.suggest({ q: '' } as any, { user: { id: 'viewer-b' } });
+    const guest = await controller.suggest({ q: '' } as any, {});
+    expect(own.recent.map((item) => item.query)).toEqual([privateQuery]);
+    expect(other.recent).toEqual([]);
+    expect(guest.recent).toEqual([]);
+    expect([own.trending, other.trending, guest.trending]).toEqual([[], [], []]);
+    expect(redis.hGetAll).not.toHaveBeenCalled();
+    expect(redis.lRange.mock.calls.map(([key]) => key)).toEqual([
+      'search:recent:viewer-a', 'search:recent:viewer-b',
+    ]);
+    await (service as any).recordSearch(undefined, privateQuery);
+    expect(redis.multi).not.toHaveBeenCalled();
+  });
+
   it("keeps a user's server-side recent searches for 30 days", async () => {
     const pipeline = {
       lRem: jest.fn(),
@@ -766,6 +814,9 @@ describe('SearchService recent searches', () => {
 
     await (service as any).recordSearch('user-1', 'Ankara dress');
 
+    expect(pipeline.lPush).toHaveBeenCalledWith('search:recent:user-1', 'ankara dress');
+    expect(pipeline.hIncrBy).not.toHaveBeenCalled();
+    expect(pipeline.expire).toHaveBeenCalledTimes(1);
     expect(RECENT_SEARCH_TTL_SECONDS).toBe(30 * 24 * 60 * 60);
     expect(pipeline.expire).toHaveBeenCalledWith(
       'search:recent:user-1',

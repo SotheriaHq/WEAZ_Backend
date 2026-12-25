@@ -176,7 +176,6 @@ interface SearchPageResult {
 
 const RECENT_LIMIT = 10;
 export const RECENT_SEARCH_TTL_SECONDS = 60 * 60 * 24 * 30;
-const TRENDING_LIMIT = 6;
 const PROFILE_SUGGEST_LIMIT = 3;
 const PRODUCT_SUGGEST_LIMIT = 3;
 const BRAND_SUGGEST_LIMIT = 2;
@@ -273,7 +272,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       })
       .catch((error: any) => {
         this.logger.warn(
-          `Search Redis unavailable, continuing without recent/trending persistence: ${error?.message || error}`,
+          `Search Redis unavailable, continuing without viewer-scoped recent search persistence: ${error?.message || error}`,
         );
         this.redis = null;
         try {
@@ -1255,57 +1254,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       }));
   }
 
-  private async getTrendingSearches() {
-    if (!this.redis) {
-      return [] as Array<{ query: string; score: number; href: string }>;
-    }
-
-    const bucketKeys = this.getTrendingBucketKeys();
-    const buckets = await Promise.all(
-      bucketKeys.map((key) =>
-        this.withRedisBudget(
-          `HGETALL ${key}`,
-          () => this.redis!.hGetAll(key),
-          {} as Record<string, string>,
-        ),
-      ),
-    );
-
-    const counts = new Map<string, number>();
-    for (const bucket of buckets) {
-      for (const [query, rawScore] of Object.entries(bucket)) {
-        counts.set(query, (counts.get(query) || 0) + Number(rawScore || 0));
-      }
-    }
-
-    return Array.from(counts.entries())
-      .sort(
-        (left, right) => right[1] - left[1] || left[0].localeCompare(right[0]),
-      )
-      .slice(0, TRENDING_LIMIT)
-      .map(([query, score]) => ({
-        query,
-        score,
-        href: `/search?q=${encodeURIComponent(query)}`,
-      }));
-  }
-
-  private getTrendingBucketKeys() {
-    const keys: string[] = [];
-    const now = new Date();
-
-    for (let offset = 0; offset < 24; offset += 1) {
-      const bucket = new Date(now.getTime() - offset * 60 * 60 * 1000);
-      const year = bucket.getUTCFullYear();
-      const month = String(bucket.getUTCMonth() + 1).padStart(2, '0');
-      const day = String(bucket.getUTCDate()).padStart(2, '0');
-      const hour = String(bucket.getUTCHours()).padStart(2, '0');
-      keys.push(`search:trending:bucket:${year}${month}${day}${hour}`);
-    }
-
-    return keys;
-  }
-
   private async getCachedSearchResult(key: string) {
     const cached = await this.withRedisBudget(
       `GET ${key}`,
@@ -1337,23 +1285,18 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
 
   private async recordSearch(userId: string | undefined, query: string) {
     const normalizedQuery = this.normalizeQuery(query);
-    if (!normalizedQuery) {
+    if (!userId || !normalizedQuery) {
       return;
     }
 
-    const bucketKey = this.getTrendingBucketKeys()[0];
     await this.withRedisBudget(
-      'MULTI search activity',
+      'MULTI viewer recent search activity',
       async () => {
         const pipeline = this.redis!.multi();
-        if (userId) {
-          pipeline.lRem(`search:recent:${userId}`, 0, normalizedQuery);
-          pipeline.lPush(`search:recent:${userId}`, normalizedQuery);
-          pipeline.lTrim(`search:recent:${userId}`, 0, RECENT_LIMIT - 1);
-          pipeline.expire(`search:recent:${userId}`, RECENT_SEARCH_TTL_SECONDS);
-        }
-        pipeline.hIncrBy(bucketKey, normalizedQuery, 1);
-        pipeline.expire(bucketKey, 60 * 60 * 27);
+        pipeline.lRem(`search:recent:${userId}`, 0, normalizedQuery);
+        pipeline.lPush(`search:recent:${userId}`, normalizedQuery);
+        pipeline.lTrim(`search:recent:${userId}`, 0, RECENT_LIMIT - 1);
+        pipeline.expire(`search:recent:${userId}`, RECENT_SEARCH_TTL_SECONDS);
         await pipeline.exec();
         return true;
       },
@@ -3341,7 +3284,6 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       userId,
       normalizedQuery || undefined,
     );
-    const trending = normalizedQuery ? [] : await this.getTrendingSearches();
     const brandOwnerId = await this.resolveBrandOwnerId(brandId);
 
     if (!normalizedQuery) {
@@ -3349,7 +3291,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         query: queryInput || '',
         normalizedQuery,
         recent,
-        trending,
+        trending: [],
         profiles: { items: [], total: 0 },
         products: { items: [], total: 0 },
         brands: { items: [], total: 0 },
