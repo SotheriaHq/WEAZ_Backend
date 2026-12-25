@@ -177,7 +177,7 @@ import {
 } from 'src/common/utils/paystack-secret';
 import { BrandAccessService } from 'src/brands/brand-access.service';
 import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
-import { ownerInGoodStandingWhere, OWNER_STANDING_SELECT } from 'src/brands/permissions/owner-standing';
+import { ownerInGoodStanding, ownerInGoodStandingWhere, OWNER_STANDING_SELECT } from 'src/brands/permissions/owner-standing';
 import {
   BRAND_PERMISSIONS,
   BrandPermissionCode,
@@ -6331,14 +6331,21 @@ export class StoreService {
         return false;
       }
 
-      // The cart may retain a selected SKU after stock is depleted. Enforce
-      // the normal public catalog checks except inventory availability; stock
-      // is projected separately so the buyer explicitly adjusts or removes it.
+      // Preserve the owned cart selection when stock dries up. Keep existing
+      // storefront publication/access checks and reject withdrawn/revoked owners,
+      // but do not turn catalog merchandising (e.g. missing image) into deletion
+      // of an existing cart line. Inventory is projected separately.
       const isProductVisible =
+        !product.deletedAt &&
+        !product.archivedAt &&
+        product.isActive &&
+        product.publicationStatus === CollectionStatus.PUBLISHED &&
+        (!product.publishAt || product.publishAt <= new Date()) &&
+        Boolean(product.brand?.isStoreOpen) &&
         product.brand?.ownerId !== userId &&
         !product.brand?.owner?.deactivatedAt &&
-        isEligibleProduct({ ...product, totalStock: Math.max(1, Number(product.totalStock) || 0) }) &&
-        Boolean(usableProductImage(product));
+        ownerInGoodStanding(product.brand?.owner) &&
+        this.hasPublicStoreAccess(product);
 
       if (!isProductVisible) {
         unavailableItemIds.push(item.id);
