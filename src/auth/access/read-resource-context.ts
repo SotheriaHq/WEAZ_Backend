@@ -7,7 +7,7 @@ export type FileReadSource = { type: 'DESIGN' | 'COLLECTION' | 'PRODUCT'; id: st
 export type AuthorizedDisplayFile = { fileId: string; source: FileReadSource };
 export type FileReadResource = { type: 'FILE'; id: string; viewer?: string; role?: string;
   publicOnly: boolean; key: string; assetVersion: number; variantKey?: string; expectedFileType?: string;
-  source?: FileReadSource; privateCollectionsEnabled: boolean };
+  source?: FileReadSource; brandLogoId?: string; privateCollectionsEnabled: boolean };
 export type ReadResource = { type: ContentTarget | 'STORE_COLLECTION'; id: string; viewer?: string;
   allowDeletedByOwner?: boolean } | FileReadResource;
 export type ReadResourceScope = { open: boolean; resources: Map<string, ReadResource>;
@@ -21,7 +21,7 @@ export function rememberReadResource(resource: ReadResource): void {
   const key = resource.type === 'FILE'
     ? JSON.stringify([resource.type, resource.id, resource.viewer, resource.role, resource.publicOnly,
       resource.key, resource.assetVersion, resource.variantKey, resource.expectedFileType, resource.privateCollectionsEnabled,
-      resource.source?.type, resource.source?.id, resource.source?.viewer, resource.source?.allowDeletedByOwner === true])
+      resource.source?.type, resource.source?.id, resource.source?.viewer, resource.source?.allowDeletedByOwner === true, resource.brandLogoId])
     : JSON.stringify([resource.type, resource.id, resource.viewer, resource.allowDeletedByOwner === true]);
   if (!scope.resources.has(key) && scope.resources.size >= 1024)
     throw new ServiceUnavailableException('Too many access constraints in one response. Request a smaller page.');
