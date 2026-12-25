@@ -15,7 +15,7 @@ BEGIN
    OR(p."approverId"=NEW."actorId" AND p."approverAuthVersion"=NEW."actorAuthVersion"))
    AND NOT EXISTS(SELECT 1 FROM "IsolatedCommerceIssuerAdmission" a WHERE a."pilotId"=p.id))
  THEN RAISE EXCEPTION 'isolated commerce session scope mismatch';END IF;
- IF NOT EXISTS(SELECT 1 FROM "RefreshToken" s WHERE s.id=NEW."sessionId" AND s."userId"=NEW."actorId"
+ IF NOT EXISTS(SELECT 1 FROM "RefreshToken" s WHERE s."_id"=NEW."sessionId" AND s."userId"=NEW."actorId"
   AND s."issuedAuthVersion"=NEW."actorAuthVersion" AND s."sessionVersion"=1 AND s."parentSessionId" IS NULL
   AND s."riskState"='NORMAL' AND s."expiresAt">=NEW."expiresAt")
  THEN RAISE EXCEPTION 'isolated commerce session authority missing';END IF;
