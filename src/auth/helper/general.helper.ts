@@ -472,7 +472,7 @@ export class TokenService {
 
   private async lockAccount(tx: Prisma.TransactionClient, userId: string) {
     await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id" = ${userId}::uuid FOR UPDATE`;
-    const user = await tx.user.findUnique({ where: { id: userId }, select: authTokenClaimsSelect });
+    const user = await tx.user.findUnique({ where: { id: userId, scopedPilotOperatorLease: { is: null } }, select: authTokenClaimsSelect });
     if (!user || user.status !== 'ACTIVE') throw new UnauthorizedException('User account is not active');
     return user;
   }

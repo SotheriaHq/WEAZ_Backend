@@ -9,6 +9,8 @@ datasource db {
 }
 
 model User {
+  scopedPilotOperatorLease ScopedSitPilotOperatorLease? @relation("ScopedPilotOperator")
+  issuedScopedPilotOperatorLeases ScopedSitPilotOperatorLease[] @relation("ScopedPilotIssuer")
   identityCandidates BrandIdentityApplicant[] @relation("IdentityCandidate")
   identityNominations BrandIdentityApplicant[] @relation("IdentityNominator")
   identityCustomers IdentityCustomer[]
@@ -7560,6 +7562,7 @@ model PaystackTestRefundPermit {
 }
 
 model StandardDeliveryPilotPermit {
+  scopedOperatorLease ScopedSitPilotOperatorLease?
   id                String   @id @db.Uuid
   shopperId         String   @db.Uuid
   sellerId          String   @db.Uuid
@@ -7567,6 +7570,8 @@ model StandardDeliveryPilotPermit {
   variantId         String   @db.Uuid
   issuedById        String   @db.Uuid
   issuedByAuthVersion Int
+  issuedBySessionId String? @db.Uuid
+  issuedByFactorDigest String?
   merchant          String
   destinationCatalog Json
   issuedAt          DateTime
@@ -7602,4 +7607,30 @@ model StandardDeliveryRecoveryDecision {
   grossMinor            BigInt
 
   @@index([buyerId, acceptedAt])
+}
+
+model ScopedSitPilotOperatorLease {
+  id String @id @db.Uuid
+  operatorId String @unique @db.Uuid
+  operator User @relation("ScopedPilotOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  issuerId String @db.Uuid
+  issuer User @relation("ScopedPilotIssuer", fields: [issuerId], references: [id], onDelete: Restrict)
+  shopperId String @db.Uuid
+  sellerId String @db.Uuid
+  sellerOwnerId String @db.Uuid
+  variantId String @db.Uuid
+  destinationId String
+  merchantId String
+  issuerAuthVersion Int
+  issuerFactorDigest String
+  operatorAuthVersion Int?
+  operatorFactorDigest String?
+  operatorSessionId String? @db.Uuid
+  issuedAt DateTime
+  expiresAt DateTime
+  activatedAt DateTime?
+  revokedAt DateTime?
+  boundPermitId String? @unique @db.Uuid
+  boundPermit StandardDeliveryPilotPermit? @relation(fields: [boundPermitId], references: [id], onDelete: Restrict)
+  @@index([issuerId, expiresAt])
 }
