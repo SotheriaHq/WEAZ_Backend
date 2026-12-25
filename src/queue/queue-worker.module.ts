@@ -81,4 +81,8 @@ import { SearchLexiconRebuilder } from '../search/lexicon/search-lexicon.rebuild
     ReviewReminderProcessor,
   ],
 })
-export class QueueWorkerModule {}
+export class QueueWorkerModule {
+  constructor() {
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME) throw new Error('ISOLATED_COMMERCE_SHARED_RUNTIME_DENIED');
+  }
+}
