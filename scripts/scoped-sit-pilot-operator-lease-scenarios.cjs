@@ -44,6 +44,7 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
     expiresAt: new Date(now.getTime() + 10 * 60 * 1000),
   }});
   await assert.rejects(() => leases.update({ where: { id: base.id }, data: { boundPermitId: permit.id } }));
+  await prisma.standardDeliveryPilotPermit.update({ where: { id: permit.id }, data: { revokedAt: new Date() } });
   const exactPermit = await prisma.standardDeliveryPilotPermit.create({ data: {
     id: randomUUID(), issuedById: subject.actor.id, issuedByAuthVersion: 2, shopperId: base.shopperId,
     sellerId: base.sellerId, sellerOwnerId: base.sellerOwnerId, variantId: base.variantId,
@@ -57,6 +58,7 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
   assert.equal(binding.reduce((count, result) => count + result.count, 0), 1);
   await assert.rejects(() => leases.update({ where: { id: base.id }, data: { boundPermitId: null } }));
   await leases.update({ where: { id: base.id }, data: { revokedAt: new Date() } });
+  await prisma.standardDeliveryPilotPermit.update({ where: { id: exactPermit.id }, data: { revokedAt: new Date() } });
   await assert.rejects(() => leases.update({ where: { id: base.id }, data: { revokedAt: null } }));
   await assert.rejects(() => leases.delete({ where: { id: base.id } }));
   assert.equal((await leases.findUniqueOrThrow({ where: { id: base.id } })).operatorAuthVersion, 2);
