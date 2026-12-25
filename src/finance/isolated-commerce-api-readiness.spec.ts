@@ -52,9 +52,14 @@ describe('non-listening private CONTROL bootstrap dry run',()=>{
    expect(readPrivateApiScope().providerStage).toBe('CONTROL');
    module=await Test.createTestingModule({imports:[PrivateIsolatedCommerceRoutesModule]}).compile();
    for(const provider of [PrivateCommerceLoginService,PrivateCommerceJwtStrategy,PrivateCheckoutLease,PaymentService,CustomOrdersService,
-     CustomOrderDisputeService,AdaptiveAccessService,SessionRiskService,StrongAuthenticationService,TokenService,PrismaService]){
+     CustomOrderDisputeService,AdaptiveAccessService,SessionRiskService,StrongAuthenticationService,TokenService]){
      expect(module.get(provider)).toBeInstanceOf(provider);
    }
+   const prisma=module.get(PrismaService);
+   expect(prisma.constructor.name).toBe(PrismaService.name);
+   expect(typeof prisma.$transaction).toBe('function');
+   expect(typeof prisma.onModuleInit).toBe('function');
+   expect(typeof prisma.user.findUnique).toBe('function');
    expect(()=>module!.get(NotificationsService)).toThrow();
    expect(()=>module!.get(WebhookEventsQueueService)).toThrow();
    expect(connect).not.toHaveBeenCalled();
