@@ -864,6 +864,64 @@ describe('Product update collection admission', () => {
     const { admit } = build(4);
     await expect(admit(false)).resolves.toBeUndefined();
   });
+
+  describe('cart line quantity authority', () => {
+    function fixture(current: any = {
+      selectedSize: 'M',
+      selectedColor: 'Black',
+      product: { trackInventory: true, allowBackorders: false, totalStock: 52,
+        variants: [{ size: 'M', color: 'Black', stock: 2 }, { size: 'L', color: 'Blue', stock: 50 }] },
+    }) {
+      const tx = {
+        $executeRaw: jest.fn().mockResolvedValue(1),
+        cartItem: {
+          findFirst: jest.fn().mockResolvedValue(current),
+          update: jest.fn().mockResolvedValue({ id: 'line' }),
+        },
+      };
+      const db = { $transaction: jest.fn(async (operation: any) => operation(tx)) };
+      const cartService = new StoreService(db as any, {} as any, {} as any, {} as any);
+      const getCart = jest.spyOn(cartService, 'getCart').mockResolvedValue({} as any);
+      return { tx, db, cartService, getCart };
+    }
+
+    it('updates only the buyer-owned exact SKU at its available quantity under the cart transaction', async () => {
+      const { cartService, tx, getCart } = fixture();
+      await cartService.updateCartItem('buyer', 'line', { quantity: 2 });
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(tx.cartItem.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'line', userId: 'buyer' } }));
+      expect(tx.cartItem.update).toHaveBeenCalledWith({ where: { id: 'line' }, data: { quantity: 2 } });
+      expect(getCart).toHaveBeenCalledWith('buyer');
+    });
+
+    it('never treats sibling SKU stock as stock for the chosen variant', async () => {
+      const { cartService, tx, getCart } = fixture();
+      await expect(cartService.updateCartItem('buyer', 'line', { quantity: 3 })).rejects.toThrow('Only 2 items available');
+      expect(tx.cartItem.update).not.toHaveBeenCalled();
+      expect(getCart).not.toHaveBeenCalled();
+    });
+
+    it.each([0, -1, 1.5, 100])('rejects invalid cart quantity %s before opening a transaction', async (quantity) => {
+      const { cartService, db } = fixture();
+      await expect(cartService.updateCartItem('buyer', 'line', { quantity })).rejects.toThrow('whole number between 1 and 99');
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rejects a removed variant or a missing owner-scoped item without a write', async () => {
+      const removed = fixture({
+        selectedSize: 'M',
+        selectedColor: 'Black',
+        product: { trackInventory: true, allowBackorders: false, totalStock: 50,
+          variants: [{ size: 'L', color: 'Blue', stock: 50 }] },
+      });
+      await expect(removed.cartService.updateCartItem('buyer', 'line', { quantity: 1 })).rejects.toThrow('Selected variant is not available');
+      expect(removed.tx.cartItem.update).not.toHaveBeenCalled();
+      const absent = fixture(null);
+      await expect(absent.cartService.updateCartItem('buyer', 'other-line', { quantity: 1 })).rejects.toThrow('Cart item not found');
+      expect(absent.tx.cartItem.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'other-line', userId: 'buyer' } }));
+      expect(absent.tx.cartItem.update).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('brand setup opening and destination rule admission', () => {
