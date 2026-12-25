@@ -73,6 +73,7 @@ assertOrdinaryRuntimeAllowed();
       isGlobal: true,
       envFilePath: '.env',
       validate: (config) => {
+        assertOrdinaryRuntimeAllowed(config);
         validateProductionSecurityEnv(config);
         return config;
       },
