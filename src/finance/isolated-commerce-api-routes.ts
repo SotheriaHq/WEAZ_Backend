@@ -1,3 +1,4 @@
+import { readPrivateApiScope } from './isolated-commerce-api-readiness';
 import { Body, Controller, Get, Module, Param, ParseUUIDPipe, Post, Query, Req, UseGuards, UseInterceptors, ValidationPipe, ForbiddenException } from '@nestjs/common';
 import { Role, UserType } from '@prisma/client';
 import { IsString, IsUUID, Matches, MaxLength } from 'class-validator';
@@ -43,8 +44,9 @@ export async function requireDedicatedRoute(scope:IndependentlyIssuedPilotScope,
   if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
     !live||live.transaction||live.operation.actor.id!==actorId||live.operation.route!==route)
     throw new ForbiddenException('Dedicated authenticated scoped route required');
+  const manifest=readPrivateApiScope();
   const id=await scope.requireCurrentPilot(actorId,route);
-  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))throw new ForbiddenException('Independently issued pilot required');
+  if(id!==manifest.pilotId||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))throw new ForbiddenException('Independently issued pilot required');
   return id;
 }
 
