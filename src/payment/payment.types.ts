@@ -311,6 +311,10 @@ export interface UnifiedCheckoutQuoteLine {
   quantity: number;
   unitPrice: number;
   lineTotal: number;
+  // Present for custom items with an authoritative disclosure draft.
+  lineTotalMinor?: number;
+  queueJumpFeeMinor?: number;
+  prioritySelected?: boolean;
 }
 
 export interface UnifiedCheckoutQuote {

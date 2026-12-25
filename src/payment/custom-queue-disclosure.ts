@@ -34,6 +34,9 @@ export const CUSTOM_QUEUE_DISCLOSURE_TERMS = {
   cancellationVatWithheld: true, garmentDeductionPercent: 10, jumpDeductionPercent: 10,
   deliveryRefundedInFull: true, paidPriorityPercent: 20, maxConsecutivePriorityPromotions: 2,
   capturedBeforeActive: true, laneAndDatesNotGuaranteed: true,
+  // Display-only terms for the existing shopper-choice fee boundary; no fee/refund execution here.
+  paidJumpOptional: true, shopperCancellationProcessingFeeRefunded: false,
+  companyCausedPaymentRecoverySeparatePolicy: true,
 } as const;
 
 export function queueDisclosureRequote(): ConflictException {

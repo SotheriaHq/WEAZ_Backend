@@ -350,6 +350,7 @@ type UnifiedCheckoutStandardLineDraft = {
 type UnifiedCheckoutCustomLineDraft = {
   sessionId: string;
   checkoutIntentId: string;
+  brandId: string;
   disclosure?: CustomQueueDisclosureLine;
   sourceTitle: string;
   sourceType: string;
@@ -10307,6 +10308,9 @@ export class PaymentService implements OnModuleInit {
       where: {
         buyerId: userId,
         customOrderId: null,
+        // Both sides must belong to the authenticated buyer, including legacy
+        // or inconsistent session rows. Never enrich another buyer's intent.
+        checkoutIntent: { buyerId: userId },
       },
       include: {
         checkoutIntent: {
@@ -10461,6 +10465,7 @@ export class PaymentService implements OnModuleInit {
       lines.push({
         sessionId: session.id,
         checkoutIntentId: session.checkoutIntent.id,
+        brandId: configuration.brandId,
         disclosure,
         sourceTitle,
         sourceType: configuration.sourceType,
@@ -12748,8 +12753,13 @@ export class PaymentService implements OnModuleInit {
           lineType: 'CUSTOM_ORDER' as const,
           lineId: line.sessionId,
           productId: null,
-          brandId: null,
+          brandId: line.brandId,
           brandName: line.sourceBrandName,
+          ...(line.disclosure ? {
+            lineTotalMinor: line.disclosure.lineTotalMinor,
+            queueJumpFeeMinor: line.disclosure.jumpFeeMinor,
+            prioritySelected: line.disclosure.prioritySelected,
+          } : {}),
           name: line.sourceTitle,
           thumbnail: line.sourcePrimaryMediaUrl,
           selectedSize: null,

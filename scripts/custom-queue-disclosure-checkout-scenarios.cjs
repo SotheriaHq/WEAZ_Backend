@@ -66,6 +66,29 @@ module.exports = async ({ prisma, makeUser, record }) => {
   const quote=()=>controller.quoteUnified({shippingState:'Lagos'},request('quote'));
   const acceptance=(offer)=>({quoteId:offer.quoteId,version:offer.version,digest:offer.digest,accepted:true});
   const assertRequote=async(p)=>assert.rejects(p,e=>e.getResponse?.()?.code==='CUSTOM_QUEUE_DISCLOSURE_REQUOTE_REQUIRED');
+  const assertCanonicalQuote=(result, expectedLines)=>{
+    assert.equal(result.customQueueDisclosure.status,'AVAILABLE');
+    assert.equal(result.customQueueDisclosure.terms.paidJumpOptional,true);
+    assert.equal(result.customQueueDisclosure.terms.shopperCancellationProcessingFeeRefunded,false);
+    assert.equal(result.customQueueDisclosure.terms.companyCausedPaymentRecoverySeparatePolicy,true);
+    const items=result.items.filter(item=>item.lineType==='CUSTOM_ORDER');
+    const facts=result.customQueueDisclosure.lines;
+    assert.equal(items.length,expectedLines.length);
+    assert.equal(facts.length,expectedLines.length);
+    const factByLine=new Map(facts.map(fact=>[fact.lineId,fact]));
+    for(const expected of expectedLines){
+      const item=items.find(item=>item.lineId===expected.lineId), fact=factByLine.get(expected.lineId);
+      assert(item && fact, 'Actual custom quote and disclosure must share one exact line ID');
+      assert.equal(item.brandId,expected.brandId); assert.equal(fact.brandId,expected.brandId);
+      assert.equal(item.lineTotalMinor,expected.totalMinor); assert.equal(fact.lineTotalMinor,expected.totalMinor);
+      assert.equal(Math.round(item.lineTotal*100),expected.totalMinor);
+      assert.equal(item.queueJumpFeeMinor,0); assert.equal(fact.jumpFeeMinor,0);
+      assert.equal(item.prioritySelected,false); assert.equal(fact.prioritySelected,false);
+      assert.equal(fact.currency,result.currency);
+      assert.equal(fact.advisory,expected.advisory);
+      assert(!('intentDigest' in fact));
+    }
+  };
   try {
     const first=await quote();
     assert.equal(first.customQueueDisclosure.status,'AVAILABLE');
@@ -73,7 +96,50 @@ module.exports = async ({ prisma, makeUser, record }) => {
     assert.equal(first.payable,true);
     assert.equal(first.customQueueDisclosure.lines[0].advisory,'CAPACITY_AVAILABLE_NOW');
     assert.equal(first.customQueueDisclosure.lines[0].lineId,session.id);
-    assert(!('intentDigest' in first.customQueueDisclosure.lines[0]));
+    assertCanonicalQuote(first,[{lineId:session.id,brandId:owner.brandId,totalMinor:100000,advisory:'CAPACITY_AVAILABLE_NOW'}]);
+    // Exercise the actual PaymentController/Service quote on two sellers and a
+    // separately owned plus a mismatched session. All writes are disposable PG.
+    const secondOwner=await makeUser();
+    await prisma.brand.update({where:{id:secondOwner.brandId},data:{verificationStatus:'APPROVED',activeOrderCapOverride:0}});
+    const secondBasis=await prisma.customFabricRuleBasis.create({data:{label:'Second synthetic queue',brandId:secondOwner.brandId}});
+    const secondConfig=await prisma.customOrderConfiguration.create({data:{brandId:secondOwner.brandId,sourceType:'DESIGN',
+      sourceId:randomUUID(),title:'Second synthetic queue',fabricRuleBasisId:secondBasis.id,baseProductionCharge:1500,
+      fabricCostPerYard:0,productionLeadDays:5,deliveryMinDays:1,deliveryMaxDays:2,deliveryScope:'NG',
+      revisionPolicy:'Fixture',returnPolicy:'Fixture',defectPolicy:'Fixture',fabricSourcingMode:'BRAND_SOURCED'}});
+    const secondVersion=await prisma.customOrderConfigurationVersion.create({data:{configurationId:secondConfig.id,version:1,
+      snapshotJson:{},createdById:secondOwner.actor.id}});
+    const createTestSession=async(intentBuyer,sessionBuyer,amount)=>{
+      const extraIntent=await prisma.customOrderCheckoutIntent.create({data:{buyerId:intentBuyer,configurationId:secondConfig.id,
+        configurationVersionId:secondVersion.id,previewHash:randomUUID(),currency:'NGN',
+        requestSnapshotJson:{queueJumpSelected:false,rushSelected:false},
+        buyerPriceSummaryJson:{grandTotal:amount,queueJumpFee:0,subtotal:amount,shippingFee:0,vatAmount:0},
+        expiresAt:new Date(Date.now()+15*60*1000)}});
+      const extraSession=await prisma.customOrderCheckoutSession.create({data:{buyerId:sessionBuyer,checkoutIntentId:extraIntent.id,resumeToken:randomUUID()}});
+      return {intent:extraIntent,session:extraSession};
+    };
+    const second=await createTestSession(buyerId,buyerId,1500);
+    const foreign=await createTestSession(unrelated,unrelated,2300);
+    const mismatched=await createTestSession(unrelated,buyerId,3100);
+    const twoSellers=await quote();
+    assertCanonicalQuote(twoSellers,[
+      {lineId:session.id,brandId:owner.brandId,totalMinor:100000,advisory:'CAPACITY_AVAILABLE_NOW'},
+      {lineId:second.session.id,brandId:secondOwner.brandId,totalMinor:150000,advisory:'WAIT_EXPECTED'},
+    ]);
+    assert.equal(twoSellers.customSubtotal,2500);
+    let sessionReads=0,configurationReads=0;
+    const counted={
+      customOrderCheckoutSession:{findMany:(args)=>{sessionReads++;return prisma.customOrderCheckoutSession.findMany(args);}},
+      customOrderConfiguration:{findMany:(args)=>{configurationReads++;return prisma.customOrderConfiguration.findMany(args);}},
+    };
+    const scoped=await target.loadUnifiedCustomLineDrafts(buyerId,counted);
+    assert.equal(scoped.lines.length,2);
+    assert.equal(sessionReads,1); assert.equal(configurationReads,1);
+    const foreignQuote=await controller.quoteUnified({shippingState:'Lagos'},{...request('foreign-quote'),user:{id:unrelated}});
+    assertCanonicalQuote(foreignQuote,[{lineId:foreign.session.id,brandId:secondOwner.brandId,totalMinor:230000,advisory:'WAIT_EXPECTED'}]);
+    assert.equal(providerCalls,0);
+    await prisma.customOrderCheckoutSession.deleteMany({where:{id:{in:[second.session.id,foreign.session.id,mismatched.session.id]}}});
+    await prisma.customOrderCheckoutIntent.deleteMany({where:{id:{in:[second.intent.id,foreign.intent.id,mismatched.intent.id]}}});
+    record('actual quote preserves exact canonical per-seller brand/amount/priority and capacity, fences mismatched and foreign intents, and loads sessions/configurations in two batched reads');
     assert.equal(await target.preflightCustomQueueDisclosure(dto('old-client-compat'),buyerId,
       (await target.loadUnifiedCustomLineDrafts(buyerId)).lines,'NGN',1000),null);
     const initialOffer = await target.buildCurrentCustomQueueDisclosure(prisma,buyerId,
