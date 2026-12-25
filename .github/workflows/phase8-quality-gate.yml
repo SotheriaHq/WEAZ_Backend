@@ -229,6 +229,9 @@ jobs:
           ADMIN_SIGNUP_TREND_TEST_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
         run: node scripts/test-admin-signup-trend-postgres.cjs
 
+      - name: Isolated exact refund worker guard and scheduler fences (mock only)
+        run: npm test -- src/finance/isolated-refund-profile.spec.ts src/common/scheduling/schedule-registration.contract.spec.ts src/custom-orders/queue/custom-order-queue-refunds.service.spec.ts --runInBand
+
       - name: Database-gated financial integration suites (real PostgreSQL)
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
