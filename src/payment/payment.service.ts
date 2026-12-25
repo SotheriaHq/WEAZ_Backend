@@ -3855,6 +3855,7 @@ export class PaymentService implements OnModuleInit {
            (attempt.status!=='PAID'&&this.isTerminalStatus(attempt.status as PaymentAttemptStatus)))throw new ConflictException('Isolated verification scope mismatch');
       });
     }
+    const finalizeForVerify=(reference:string)=>isolatedPilotId ? this.finalizeUnifiedCheckoutAttempt(reference,userId,isolatedPilotId) : this.finalizeUnifiedCheckoutAttempt(reference,userId);
     const attempt = await this.prisma.paymentAttempt.findUnique({
       where: { reference: dto.reference },
     });
@@ -3877,11 +3878,7 @@ export class PaymentService implements OnModuleInit {
 
     if (attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT) {
       if (attempt.status === 'PAID') {
-        const finalized = await this.finalizeUnifiedCheckoutAttempt(
-          attempt.reference,
-          userId,
-          isolatedPilotId,
-        );
+        const finalized = await finalizeForVerify(attempt.reference);
         return this.buildUnifiedVerifyResult(
           attempt,
           true,
@@ -3895,7 +3892,7 @@ export class PaymentService implements OnModuleInit {
           'verify-explicit',
         );
         const finalized = checkedAttempt.status === 'PAID'
-          ? await this.finalizeUnifiedCheckoutAttempt(checkedAttempt.reference, userId, isolatedPilotId)
+          ? await finalizeForVerify(checkedAttempt.reference)
           : undefined;
         return this.buildUnifiedVerifyResult(checkedAttempt, checkedAttempt.status === 'PAID', finalized ?? undefined);
       }
@@ -3904,22 +3901,11 @@ export class PaymentService implements OnModuleInit {
         attempt,
         dto,
       );
-      const updatedAttempt = await this.applyAttemptStatus(
-        attempt.reference,
-        userId,
-        resolvedVerification.nextStatus,
-        'verify',
-        resolvedVerification,
-        isolatedPilotId,
-      );
+      const updatedAttempt = isolatedPilotId ? await this.applyAttemptStatus(attempt.reference,userId,resolvedVerification.nextStatus,'verify',resolvedVerification,isolatedPilotId) : await this.applyAttemptStatus(attempt.reference,userId,resolvedVerification.nextStatus,'verify',resolvedVerification);
 
       const finalized =
         updatedAttempt.status === 'PAID'
-          ? await this.finalizeUnifiedCheckoutAttempt(
-              updatedAttempt.reference,
-              userId,
-              isolatedPilotId,
-            )
+          ? await finalizeForVerify(updatedAttempt.reference)
           : undefined;
       return this.buildUnifiedVerifyResult(
         updatedAttempt,
