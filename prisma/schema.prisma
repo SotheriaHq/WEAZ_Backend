@@ -7603,3 +7603,49 @@ model StandardDeliveryRecoveryDecision {
 
   @@index([buyerId, acceptedAt])
 }
+
+model IsolatedCommercePilot {
+  id                   String   @id @db.Uuid
+  environment          String
+  merchantId           String
+  buyerId              String   @db.Uuid
+  buyerAuthVersion     Int
+  sellerOwnerId        String   @db.Uuid
+  claimantId           String   @db.Uuid
+  claimantAuthVersion  Int
+  approverId           String   @db.Uuid
+  approverAuthVersion  Int
+  configurationId      String   @db.Uuid
+  expiresAt            DateTime @db.Timestamp(3)
+  revokedAt            DateTime? @db.Timestamp(3)
+  stage                String
+  version              Int @default(0)
+  intentId             String? @unique @db.Uuid
+  customSessionId      String? @unique @db.Uuid
+  quoteDigest          String?
+  idempotencyKey       String? @unique
+  netMinor             BigInt?
+  callbackUrl          String
+  unifiedSessionId     String? @unique @db.Uuid
+  reference            String? @unique
+  orderId              String? @unique @db.Uuid
+  disputeId            String? @unique @db.Uuid
+  permitId             String? @unique @db.Uuid
+  refundId             String? @unique @db.Uuid
+  approval             IsolatedCommerceCheckoutApproval?
+}
+
+model IsolatedCommerceCheckoutApproval {
+  pilotId         String @id @db.Uuid
+  pilot           IsolatedCommercePilot @relation(fields:[pilotId], references:[id], onDelete:Restrict)
+  approverId      String @db.Uuid
+  authVersion     Int
+  sessionId       String @db.Uuid
+  quoteDigest     String
+  idempotencyKey  String
+  netMinor        BigInt
+  callbackUrl     String
+  expiresAt       DateTime @db.Timestamp(3)
+  consumedAt      DateTime? @db.Timestamp(3)
+  consumedRequestId String?
+}

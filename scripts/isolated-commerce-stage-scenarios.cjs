@@ -1,0 +1,34 @@
+const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+module.exports=async({prisma,record})=>{
+ const id=randomUUID(), buyerId=randomUUID(), sellerOwnerId=randomUUID(), claimantId=randomUUID(), approverId=randomUUID();
+ const root={id,environment:'sit',merchantId:'fixture-test-only',buyerId,buyerAuthVersion:1,sellerOwnerId,claimantId,claimantAuthVersion:1,approverId,approverAuthVersion:1,configurationId:randomUUID(),expiresAt:new Date(Date.now()+600000),stage:'EMPTY',callbackUrl:'https://example.invalid/payment'};
+ await assert.rejects(()=>prisma.isolatedCommercePilot.create({data:{...root,claimantId:buyerId}}));
+ await assert.rejects(()=>prisma.isolatedCommercePilot.create({data:{...root,stage:'QUOTED'}}));
+ await prisma.isolatedCommercePilot.create({data:root});
+ const move=(stage,data={})=>prisma.isolatedCommercePilot.update({where:{id},data:{...data,stage,version:{increment:1}}});
+ await assert.rejects(()=>move('QUOTED'));
+ const intent=randomUUID(),session=randomUUID();
+ await move('PREVIEWED',{intentId:intent});
+ await assert.rejects(()=>move('BAGGED',{intentId:randomUUID(),customSessionId:session}));
+ await move('BAGGED',{customSessionId:session});
+ await move('QUOTED',{quoteDigest:'fixture-quote',idempotencyKey:'fixture-'+id,netMinor:10000n});
+ await assert.rejects(()=>move('INITIALIZING'));
+ const approval={pilotId:id,approverId,authVersion:1,sessionId:randomUUID(),quoteDigest:'fixture-quote',idempotencyKey:'fixture-'+id,netMinor:10000n,callbackUrl:root.callbackUrl,expiresAt:new Date(Date.now()+300000)};
+ await assert.rejects(()=>prisma.isolatedCommerceCheckoutApproval.create({data:{...approval,netMinor:20000n}}));
+ await prisma.isolatedCommerceCheckoutApproval.create({data:approval});
+ const consume=()=>prisma.$transaction(async tx=>{
+  await tx.$queryRaw`SELECT id FROM "IsolatedCommercePilot" WHERE id=${id}::uuid FOR UPDATE`;
+  await tx.isolatedCommerceCheckoutApproval.update({where:{pilotId:id},data:{consumedAt:new Date(),consumedRequestId:randomUUID()}});
+  await tx.isolatedCommercePilot.update({where:{id},data:{stage:'INITIALIZING',version:{increment:1}}});
+ });
+ const concurrent=await Promise.allSettled([consume(),consume()]);
+ assert.equal(concurrent.filter(x=>x.status==='fulfilled').length,1);
+ assert.equal((await prisma.isolatedCommercePilot.findUniqueOrThrow({where:{id}})).stage,'INITIALIZING');
+ await assert.rejects(()=>move('INITIALIZED',{unifiedSessionId:randomUUID()}));
+ await move('INITIALIZED',{unifiedSessionId:randomUUID(),reference:'fixture-'+id});
+ await prisma.isolatedCommercePilot.update({where:{id},data:{revokedAt:new Date()}});
+ await assert.rejects(()=>move('CAPTURED',{orderId:randomUUID()}));
+ await assert.rejects(()=>prisma.isolatedCommercePilot.delete({where:{id}}));
+ record('Disposable isolated commerce stage locks enforce distinct fixtures, no stage skip, immutable bindings, one checkout approval consumption and irreversible revocation; no provider or real account actions');
+};

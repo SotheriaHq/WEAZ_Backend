@@ -54,6 +54,7 @@ async function main() {
     prisma = new PrismaService(); await prisma.onModuleInit();
     await prisma.$executeRawUnsafe('CREATE TABLE "SecurityApprovalEffect" ("id" UUID PRIMARY KEY, "amount" INTEGER NOT NULL)');
     record('all migrations apply to a fresh disposable database');
+    await require('./isolated-commerce-stage-scenarios.cjs')({prisma,record});
     await require('./scheduled-subscription-price-migration-scenarios.cjs')({ record });
     await require('./session-authority-migration-scenarios.cjs')({ record });
     const config = new ConfigService({ JWT_ACCESS_SECRET: randomBytes(32).toString('hex'), REFRESH_TOKEN_HASH_SECRET: randomBytes(32).toString('hex'),
