@@ -1,6 +1,7 @@
 const assert=require('node:assert/strict');
 const {randomUUID,randomBytes}=require('node:crypto');
 const {TOTP,Secret}=require('otpauth');
+const {issueIsolatedTestRefundPermit}=require('../src/finance/sit-test-fee-refund-permit');
 const {CustomOrderDisputeService}=require('../src/custom-orders/custom-order-dispute.service');
 const {CustomOrdersService}=require('../src/custom-orders/custom-orders.service');
 const {CustomOrderAccessService}=require('../src/custom-orders/custom-order-access.service');
@@ -8,7 +9,7 @@ const {BrandPermissionService}=require('../src/brands/permissions/brand-permissi
 const {createSecurityLease,securityRequestContext}=require('../src/auth/access/security-request-context');
 
 module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
- const names=['APP_ENV','ARU_ISOLATED_COMMERCE_RUNTIME','PAYSTACK_DEPLOYMENT','PAYSTACK_MERCHANT_ID','PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID'];
+ const names=['APP_ENV','ARU_ISOLATED_COMMERCE_RUNTIME','PAYSTACK_DEPLOYMENT','PAYSTACK_MERCHANT_ID','PAYSTACK_SECRET_KEY','PAYSTACK_SECRET','PAYSTACK_SECRET_API','PAYSTACK_TEST_SECRET_API','PAYSTACK_HISTORICAL_SECRET_KEY','PAYSTACK_HISTORICAL_MERCHANT_ID','PAYSTACK_EXECUTION_SUSPENDED','PAYSTACK_REFUND_ENABLED','PAYSTACK_SANDBOX_ACTOR_IDS'];
  const previous=Object.fromEntries(names.map(name=>[name,process.env[name]]));
  try{
   process.env.APP_ENV='sit';process.env.ARU_ISOLATED_COMMERCE_RUNTIME='exact-commerce-api-v1';
@@ -24,6 +25,9 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
   const version=await prisma.customOrderConfigurationVersion.create({data:{configurationId:config.id,version:1,snapshotJson:{},createdById:seller.actor.id}});
   const id=randomUUID(), reference='fixture-extension-'+id, now=new Date();
   const order=await prisma.customOrder.create({data:{brandId:seller.brandId,buyerId:buyer.actor.id,sourceType:'DESIGN',sourceId:source.id,sourceTitleSnapshot:'Synthetic extension fixture',configurationId:config.id,configurationVersionId:version.id,status:'PENDING_BRAND_ACCEPTANCE',lane:'ACTIVE',activatedAt:now,paymentStatus:'PAID',baseProductionChargeSnapshot:100,fabricCostPerYardSnapshot:0,computedYards:0,internalPriceBreakdownJson:{},buyerPriceSummaryJson:{grandTotal:100,currency:'NGN'},measurementSnapshotJson:{},measurementConfirmedAt:now,productionLeadDaysSnapshot:2,deliveryMinDaysSnapshot:1,deliveryMaxDaysSnapshot:2,paymentReference:reference}});
+  const transactionId=String(Date.now())+String(Math.floor(Math.random()*1000));
+  const attempt=await prisma.paymentAttempt.create({data:{buyerId:buyer.actor.id,customOrderId:order.id,provider:'PAYSTACK',providerMode:'test',paymentMethod:'PAYSTACK',status:'PAID',reference,providerTransactionId:transactionId,amount:100,currency:'NGN',subjectType:'CUSTOM_ORDER',paystackMerchantId:process.env.PAYSTACK_MERCHANT_ID,paystackEnvironment:'test',requestSnapshot:{customerFeePolicy:'PAYSTACK_NG_LOCAL_AUTO_PASS_V1',customerFeeAcceptedAt:now.toISOString()},responseSnapshot:{providerCustomerFeeBreakdown:{outcome:'PROVEN',orderNetMinor:10000,feeMinor:200,grossMinor:10200},providerVerificationAmount:102,providerVerificationFeesMinor:200,providerVerificationCurrency:'NGN',providerVerificationTransactionId:transactionId}}});
+  await prisma.paymentCaptureEvidence.create({data:{paymentAttemptId:attempt.id,provider:'PAYSTACK',environment:'test',paystackMerchantId:process.env.PAYSTACK_MERCHANT_ID,providerTransactionId:transactionId,reference,currency:'NGN',amountMinor:10200n,disposition:'APPLIED',discoverySource:'synthetic-fixture'}});
   const callback='https://example.invalid/payment',quote='fixture-'+id;
   await prisma.isolatedCommercePilot.create({data:{id,environment:'sit',merchantId:process.env.PAYSTACK_MERCHANT_ID,buyerId:buyer.actor.id,buyerAuthVersion:buyer.actor.authVersion,sellerOwnerId:seller.actor.id,sellerOwnerAuthVersion:seller.actor.authVersion,extensionTargetType:'PRODUCTION',extensionDays:2,claimantId:claimant.actor.id,claimantAuthVersion:claimant.actor.authVersion,approverId:approver.actor.id,approverAuthVersion:approver.actor.authVersion,configurationId:config.id,configurationVersionId:version.id,stage:'EMPTY',expiresAt:new Date(Date.now()+600000),callbackUrl:callback}});
   const move=(stage,data={})=>prisma.isolatedCommercePilot.update({where:{id},data:{...data,stage,version:{increment:1}}});
@@ -78,6 +82,25 @@ module.exports=async({prisma,makeUser,access,strong,getEmailCode,record})=>{
   try{await securityRequestContext.run({operation:claimOp,request:claimLease,riskObservation:claimRisk},()=>new CustomOrderDisputeService(prisma,{initiateRefund:fail},{enqueueNotification:fail}).claim(dispute.id,claimant.actor.id,id));}finally{claimLease.close();}
   state=await prisma.isolatedCommercePilot.findUniqueOrThrow({where:{id}});assert.equal(state.stage,'CLAIMED');
   assert.equal((await prisma.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}})).claimedByAdminId,claimant.actor.id);
-  record('Canonical seller acceptance and extension, buyer rejection, DISPUTED status and real independently authenticated claimant commit with durable exact stages from a synthetic paid baseline on disposable PostgreSQL; no provider/refund invoked');
+  await prisma.adminPermissionGrant.create({data:{id:randomUUID(),userId:claimant.actor.id,permissionCode:'disputes.refund',grantedById:approver.actor.id}});
+  process.env.PAYSTACK_EXECUTION_SUSPENDED='false';process.env.PAYSTACK_REFUND_ENABLED='true';process.env.PAYSTACK_SANDBOX_ACTOR_IDS=buyer.actor.id;
+  const ownerEnrollment=await strong.requestEnrollmentEmail(approver.actor,'correct fixture password');
+  const ownerApproval=await strong.confirmEnrollmentEmail(approver.actor,ownerEnrollment.challengeId,getEmailCode());
+  const ownerSetup=await strong.beginTotp(approver.actor,'correct fixture password',ownerApproval.enrollmentProof);
+  const ownerFactor=await strong.confirmTotp(approver.actor,ownerSetup.factorId,new TOTP({secret:Secret.fromBase32(ownerSetup.secret),period:30,digits:6}).generate());
+  const permitRequest={reference,disputeId:dispute.id,netMinor:'10000',grossMinor:'10200',reason:'Synthetic mock-capture permit fixture only'};
+  const permitOp={actor:approver.actor,policy:{scope:'ADMIN',sensitivity:'CRITICAL_CHANGE',action:'admin.critical-change'},method:'POST',route:'/admin/custom-order-queue/orders/:id/test-fee-refund-permit',path:'/admin/custom-order-queue/orders/'+order.id+'/test-fee-refund-permit',body:permitRequest,requiredAdminPermissions:['disputes.refund'],requiredRoles:['SuperAdmin'],requestId:randomUUID()};
+  permitOp.operationDigest=access.digest(permitOp);
+  const ownerRisk={actorId:approver.actor.id,sessionId:approver.actor.sid,authVersion:approver.actor.authVersion,sequence:1,observedAt:Date.now(),state:'NORMAL',score:0,reasons:[]};
+  let ownerChallenge;try{await access.authorize(permitOp,ownerRisk);assert.fail('Permit must require real action proof');}catch(error){assert.equal(error.getStatus(),428);ownerChallenge=error.getResponse().challengeId;}
+  permitOp.proof=(await strong.verify(approver.actor,ownerChallenge,{recoveryCode:ownerFactor.recoveryCodes[0]})).actionProof;
+  await access.authorize(permitOp,ownerRisk);
+  const permitLease=createSecurityLease();let permit;
+  try{permit=await securityRequestContext.run({operation:permitOp,request:permitLease,riskObservation:ownerRisk},()=>issueIsolatedTestRefundPermit(prisma,id,order.id,approver.actor.id,permitRequest));}finally{permitLease.close();}
+  state=await prisma.isolatedCommercePilot.findUniqueOrThrow({where:{id}});assert.equal(state.stage,'PERMIT_ISSUED');assert.equal(state.permitId,permit.id);
+  assert((await prisma.securityStepUpChallenge.findUniqueOrThrow({where:{id:ownerChallenge}})).usedAt);
+  assert.equal((await prisma.paystackTestRefundPermit.findUniqueOrThrow({where:{id:permit.id}})).consumedAt,null);
+  assert.equal(await prisma.customOrderQueueRefund.count({where:{customOrderId:order.id}}),0);
+  record('Canonical seller acceptance and extension, buyer rejection, DISPUTED status and real independently authenticated claimant and strict owner permit commit (mock capture evidence) with durable exact stages from a synthetic paid baseline on disposable PostgreSQL; no provider/refund invoked');
  }finally{for(const [name,value]of Object.entries(previous)){if(value===undefined)delete process.env[name];else process.env[name]=value;}}
 };
