@@ -95,6 +95,9 @@ async function installMarketEligibilityFlags(query) {
     }
     for (const statement of statements(fs.readFileSync(HOLDS_MIGRATION, 'utf8'))) {
       if (/^(BEGIN|COMMIT|SET LOCAL)\b/i.test(statement)) continue;
+      // Full current-schema fixtures already model this migration table. Only
+      // install its trigger functions there; minimal fixtures still create it.
+      if (/^CREATE TABLE market_product_flag_holds\b/i.test(statement) && tables.has('market_product_flag_holds')) continue;
       await query(statement);
     }
     if (base && userColumns.has('status')) {

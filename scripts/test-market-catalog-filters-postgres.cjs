@@ -630,6 +630,27 @@ async function main() {
     assert.match(preflight.stdout + preflight.stderr, /MARKET_UTF8_REQUIRED/);
     checks++;
     checks += await require('./lib/market-facet-assertions.cjs').runMarketFacetAssertions({ db, prisma, now });
+    // Real local PG: saturate the isolated Market read pool. The sibling
+    // request must not await a free connection indefinitely.
+    const { createMarketReadPool, MARKET_READ_CONNECTIONS, MARKET_READ_POOL_ACQUIRE_MS } = require('../src/market/catalog/market-read-prisma.service');
+    assert.equal(MARKET_READ_POOL_ACQUIRE_MS, 250);
+    const pool = createMarketReadPool(testUrl.toString(), () => {});
+    const borrowers = [];
+    try {
+      for (let i=0;i<MARKET_READ_CONNECTIONS;i++) borrowers.push(await pool.connect());
+      const start = performance.now();
+      await assert.rejects(pool.connect(), /timeout|timed out/i);
+      const elapsed = performance.now() - start;
+      assert(elapsed >= MARKET_READ_POOL_ACQUIRE_MS * .8 && elapsed < MARKET_READ_POOL_ACQUIRE_MS + 1000, 'bounded actual pool acquisition: '+elapsed);
+      for (const conn of borrowers.splice(0)) conn.release();
+      await assert.rejects(pool.query('SELECT pg_sleep(1)'), err=>err.code==='57014');
+      assert.equal((await pool.query('SELECT 1 AS n')).rows[0].n, 1);
+      console.log('PASS actual disposable PG Market pool acquisition bounded in '+Math.round(elapsed)+'ms; server statement timeout and recovery preserved');
+      checks++;
+    } finally {
+      for (const conn of borrowers.splice(0)) conn.release();
+      await pool.end();
+    }
     console.log(
       'PASS ' +
         checks +

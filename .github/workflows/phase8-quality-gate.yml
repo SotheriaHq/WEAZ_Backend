@@ -164,6 +164,7 @@ jobs:
         run: |
           npm run test:market-catalog
           npm run test:market-catalog-postgres
+          node scripts/test-market-pipeline-postgres.cjs
 
       - name: Market Intelligence worker gating, privacy cleanup and ingestion regressions
         env:
@@ -171,7 +172,7 @@ jobs:
         run: npm run test:market-intelligence
 
       - name: Market rail fallback composition regressions
-        run: npm test -- src/market/pipeline/market-pipeline.composer.spec.ts --runInBand
+        run: npm test -- src/market/pipeline/market-pipeline.composer.spec.ts src/market/pipeline/market-pipeline.service.spec.ts src/market/pipeline/market-published-specs.spec.ts --runInBand
 
       - name: Market signal contribution and discovery attribution regressions
         env:
