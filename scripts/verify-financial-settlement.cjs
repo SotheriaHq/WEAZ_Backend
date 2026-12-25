@@ -14,6 +14,7 @@ const { SettlementCalculatorService } = require('../src/finance/settlement-calcu
 const { SettlementPolicyService } = require('../src/finance/settlement-policy.service');
 const { CommissionService } = require('../src/finance/commission.service');
 const { StandardOrderEscrowService } = require('../src/finance/standard-order-escrow.service');
+const { StoreService } = require('../src/store/store.service');
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 const { ReconciliationService } = require('../src/finance/reconciliation.service');
 const { RefundProviderClient } = require('../src/finance/refund-provider.client');
@@ -598,14 +599,37 @@ async function main() {
       return { ...row, attemptId: attempt.id };
     };
     const confirm = async (tx, row) => {
+      await escrow.lockProspectiveReceiptContext(tx, row.id);
       await tx.order.update({ where: { id: row.id }, data: { buyerConfirmedDeliveryAt: new Date() } });
       await escrow.markBuyerDeliveryConfirmed(tx, row.id);
     };
     const readHold = (row) => prisma.escrowHold.findUniqueOrThrow({ where: { orderId: row.id } });
     const postings = (row) => prisma.ledgerTransaction.count({ where: { idempotencyKey: 'ledger:order:' + row.id + ':final_release' } });
+    const buyerService = Object.assign(Object.create(StoreService.prototype), {
+      prisma, standardOrderEscrowService: escrow,
+      getMyOrder: async (_buyer, id) => prisma.escrowHold.findUniqueOrThrow({ where: { orderId: id } }),
+    });
+    const immediateOrder = await newOrder();
+    const manualBeforeReceipt = await prisma.$transaction(tx => escrow.releaseFinalPortionNow(tx, immediateOrder.id));
+    assert.equal(manualBeforeReceipt.status, 'HELD');
+    assert.equal(await postings(immediateOrder), 0);
+    assert.equal((await readHold(immediateOrder)).secondReleaseEligibleAt, null);
+    await assert.rejects(buyerService.confirmOrderDelivery(randomUUID(), immediateOrder.id));
+    assert.equal(await postings(immediateOrder), 0);
+    const receiptResults = await Promise.allSettled([
+      buyerService.confirmOrderDelivery(buyerId, immediateOrder.id),
+      buyerService.confirmOrderDelivery(buyerId, immediateOrder.id),
+    ]);
+    assert.equal(receiptResults.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(receiptResults.find(result => result.status === 'fulfilled').value.status, 'RELEASED');
+    assert.equal(await postings(immediateOrder), 1, 'wallet release posted before confirmation returns');
+    await escrow.releaseEligibleFinalPortions();
+    assert.equal(await postings(immediateOrder), 1);
+    const wrongCapture = await newOrder();
+    await prisma.paymentAttempt.update({ where: { id: wrongCapture.attemptId }, data: { orderIds: [randomUUID()] } });
+    await buyerService.confirmOrderDelivery(buyerId, wrongCapture.id);
+    assert.equal(await postings(wrongCapture), 0, 'unrelated capture cannot release');
     const blockedOrder = await newOrder();
-    await prisma.$transaction(tx => confirm(tx, blockedOrder));
-    assert((await readHold(blockedOrder)).secondReleaseEligibleAt <= new Date());
     const lockEntered = deferred(), allowCommit = deferred();
     const complaint = prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'order-dispute-' + blockedOrder.id}, 0))`;
@@ -618,10 +642,11 @@ async function main() {
       return row;
     }, { timeout: 30000 });
     await lockEntered.promise;
-    const worker = escrow.releaseEligibleFinalPortions();
+    const worker = buyerService.confirmOrderDelivery(buyerId, blockedOrder.id);
     try { await waitForBlocked(); } finally { allowCommit.resolve(); }
     const complaintRow = await complaint;
     await worker;
+    assert((await readHold(blockedOrder)).secondReleaseEligibleAt <= new Date());
     assert.equal((await readHold(blockedOrder)).status, 'HELD');
     assert.equal(await postings(blockedOrder), 0);
     await prisma.dispute.update({ where: { id: complaintRow.id }, data: { status: 'RESOLVED', resolvedAt: new Date() } });
@@ -636,7 +661,7 @@ async function main() {
     await Promise.all([escrow.releaseEligibleFinalPortions(), escrow.releaseEligibleFinalPortions()]);
     assert.equal((await readHold(blockedOrder)).status, 'RELEASED');
     assert.equal(await postings(blockedOrder), 1, 'concurrent workers book final release once');
-    evidence.cases.push('prospective explicit receipt immediately schedules eligibility; concurrent complaint, brand restriction and provider dispute block it; after clearance two workers release once');
+    evidence.cases.push('prospective authenticated receipt posts wallet allocation atomically and only once; unrelated capture, concurrent complaint, brand restriction and provider dispute block it; after clearance two workers release once');
 
     const autoRace = await newOrder(8);
     const explicitEntered = deferred(), finishExplicit = deferred();
@@ -650,6 +675,8 @@ async function main() {
     try { await waitForBlocked(); } finally { finishExplicit.resolve(); }
     await Promise.all([explicit, auto]);
     const won = await readHold(autoRace);
+    assert.equal(won.status, 'RELEASED');
+    assert.equal(await postings(autoRace), 1);
     assert.equal(won.secondReleaseCondition, 'BUYER_DELIVERY_CONFIRMED');
     assert(won.secondReleaseEligibleAt <= new Date(), 'stale auto-confirm scan cannot postpone explicit receipt');
     const autoOnly = await newOrder(8);

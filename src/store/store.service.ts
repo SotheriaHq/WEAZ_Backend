@@ -7800,6 +7800,7 @@ export class StoreService {
 
     const previousStatus = order.status;
     await withSecurityTransaction(this.prisma, async (tx) => {
+      await this.standardOrderEscrowService?.lockProspectiveReceiptContext(tx, orderId);
       const moved = await tx.order.updateMany({
         where: {
           id: orderId,

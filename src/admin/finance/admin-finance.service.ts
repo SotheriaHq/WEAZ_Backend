@@ -1945,7 +1945,7 @@ export class AdminFinanceService {
             hold.orderId!,
             EscrowReleaseCondition.MANUAL_ADMIN,
           );
-        if (!released) {
+        if (!released || released.status !== 'RELEASED' || !released.secondReleasedAt) {
           throw new BadRequestException('Escrow hold could not be released');
         }
         return released;
@@ -1959,7 +1959,7 @@ export class AdminFinanceService {
           targetId: id,
           newState: {
             holdType: params.holdType,
-            releasedAt: now.toISOString(),
+            releasedAt: updated.secondReleasedAt!.toISOString(),
             note: params.note ?? null,
           },
         },
