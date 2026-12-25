@@ -76,7 +76,7 @@ describe('BrandsService', () => {
         { provide: UploadService, useValue: {} },
         { provide: NotificationsService, useValue: { create: jest.fn() } },
         { provide: SystemTagsService, useValue: { syncTags: jest.fn() } },
-        { provide: TagIndexService, useValue: { syncEntityTags: jest.fn() } },
+        { provide: TagIndexService, useValue: { syncEntityTags: jest.fn(), registerPendingCreatorTags: jest.fn() } },
         {
           provide: ProfilePhotoViewService,
           useValue: mockProfilePhotoViewService,
@@ -281,7 +281,7 @@ describe('BrandsService', () => {
         brandCity: 'Ikeja',
         brandTags: ['ankara'],
         businessType: 'Atelier',
-        socialInstagram: 'https://instagram.com/canonical',
+        socialInstagram: '@canonical',
       });
 
       expect(mockPrisma.brand.upsert).toHaveBeenCalledWith(
@@ -293,12 +293,20 @@ describe('BrandsService', () => {
             country: 'Nigeria',
             tags: ['ankara'],
             businessType: 'Atelier',
+            socialInstagram: 'https://instagram.com/canonical',
           }),
         }),
       );
       expect(mockPrisma.user.update).not.toHaveBeenCalled();
       expect(response.brandFullName).toBe('Canonical Name');
       expect(response.brandTags).toEqual(['ankara']);
+    });
+
+    it('rejects a foreign-platform link before the brand write', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({ id:'owner-1', type:UserType.BRAND, brand:{ socialInstagram:null } });
+      await expect(service.updateBrandProfile('owner-1', { socialInstagram:'https://x.com/maker' })).rejects.toMatchObject({ response: { code:'INVALID_SOCIAL_PROFILE_FORMAT', platform:'instagram' } });
+      expect(mockPrisma.brand.upsert).not.toHaveBeenCalled();
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
     });
   });
 
