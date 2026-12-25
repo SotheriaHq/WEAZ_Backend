@@ -164,6 +164,6 @@ export class PrivateIsolatedStepUpRoutes {
     return new EmailService(config,prisma);
   }},
   StrongAuthenticationService],
- exports:[PrivateIsolatedScopeModule,PassportModule,JwtAuthGuard,AuthIntentGuard,RolesGuard,AdminPermissionGuard,AdaptiveAccessInterceptor],
+ exports:[PrivateIsolatedScopeModule,PassportModule,JwtAuthGuard,AuthIntentGuard,RolesGuard,AdminPermissionGuard,AdaptiveAccessInterceptor,SessionRiskService,AdaptiveAccessService],
 })
 export class PrivateIsolatedSecurityModule {}
