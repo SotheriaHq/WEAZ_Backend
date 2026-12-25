@@ -43,6 +43,7 @@ assertOrdinaryRuntimeAllowed();
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: '.env',
+      validate: (config) => { assertOrdinaryRuntimeAllowed(config); return config; },
     }),
     ClockModule,
     PrismaModule,
