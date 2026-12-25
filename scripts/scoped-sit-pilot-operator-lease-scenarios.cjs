@@ -21,6 +21,9 @@ module.exports = async ({ prisma, makeUser, record, tokenService, request, respo
   await assert.rejects(() => leases.create({ data: { ...base, destinationId: 'unknown' } }));
   assert.equal(await leases.count({ where: { operatorId: subject.actor.id } }), 0);
   await leases.create({ data: base });
+  const { readScopedPilotSessionAdmission } = require('../src/auth/access/scoped-sit-pilot-session-admission');
+  assert.equal((await readScopedPilotSessionAdmission(prisma, subject.actor.id, subject.actor.sid, subject.actor.authVersion, 'GET', '/auth/profile', new Date())).allowed, false);
+  assert.equal(await readScopedPilotSessionAdmission(prisma, issuer.actor.id, issuer.actor.sid, issuer.actor.authVersion, 'GET', '/auth/profile', new Date()), null);
   const { resolveCurrentPrincipal } = require('../src/auth/access/current-principal');
   const { lockCurrentSecurityActor } = require('../src/auth/access/security-actor');
   await assert.rejects(() => resolveCurrentPrincipal(prisma, { sub: subject.actor.id, sid: subject.actor.sid,
