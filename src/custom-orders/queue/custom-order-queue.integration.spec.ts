@@ -1,4 +1,7 @@
 import { AdminBrandsService } from 'src/admin/brands/admin-brands.service';
+import { QueryDisputeQueueDto } from 'src/custom-order-admin/dto/custom-order-dispute-admin.dto';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -961,5 +964,60 @@ integration('paid queue PostgreSQL transaction integration', () => {
       global.fetch = originalFixtureFetch;
     }
   }, 120000);
+
+  it('filters active dispute work before pagination without changing legacy queue or global counts', async () => {
+    const order = await paidOrder();
+    const marker = 'OPQueueFixture-' + randomUUID();
+    await prisma.customOrder.update({ where: { id: order.id }, data: { sourceTitleSnapshot: marker } });
+    const actor = randomUUID(), otherActor = randomUUID();
+    const disputes = new CustomOrderDisputeService(prisma as any, new CustomOrderRefundService(queue),
+      { enqueueNotification: async () => undefined } as any);
+    const now = Date.now();
+    const data = [
+      ...Array.from({length: 21}, (_, index) => ({
+        id: randomUUID(), customOrderId: order.id, openedById: buyerId,
+        reasonType: 'OTHER' as const, status: index % 2 ? 'RESOLVED' as const : 'CLOSED' as const,
+        openedAt: new Date(now - 10 * 86400000), claimDueAt: new Date(now - 9 * 86400000),
+      })),
+      { id: randomUUID(), customOrderId: order.id, openedById: buyerId, reasonType: 'OTHER' as const,
+        status: 'OPEN' as const, openedAt: new Date(now - 20000), claimDueAt: new Date(now - 10000) },
+      { id: randomUUID(), customOrderId: order.id, openedById: buyerId, reasonType: 'OTHER' as const,
+        status: 'ADMIN_REVIEW' as const, claimedByAdminId: actor, openedAt: new Date(now - 10000), claimDueAt: new Date(now + 10000) },
+      { id: randomUUID(), customOrderId: order.id, openedById: buyerId, reasonType: 'OTHER' as const,
+        status: 'AWAITING_PARTY_CONSENT' as const, claimedByAdminId: otherActor, openedAt: new Date(now), claimDueAt: new Date(now + 20000) },
+    ];
+    await prisma.customOrderDispute.createMany({ data });
+    try {
+      const parse = (activeOnly: string) => plainToInstance(QueryDisputeQueueDto, {activeOnly});
+      expect(validateSync(parse('true'))).toHaveLength(0);
+      expect(parse('true').activeOnly).toBe(true);
+      expect(parse('false').activeOnly).toBe(false);
+      expect(validateSync(parse('yes')).some(error => error.property === 'activeOnly')).toBe(true);
+      const legacy = (await disputes.listQueue({search: marker, limit: 20}, actor)).data;
+      const explicitFalse = (await disputes.listQueue({search: marker, limit: 20, activeOnly: false}, actor)).data;
+      expect(legacy.items).toHaveLength(20);
+      expect(legacy.items.every(item => ['RESOLVED','CLOSED'].includes(item.status))).toBe(true);
+      expect(legacy.total).toBe(24);
+      expect(explicitFalse.total).toBe(legacy.total);
+      expect(explicitFalse.items.every(item => ['RESOLVED','CLOSED'].includes(item.status))).toBe(true);
+      const active = (await disputes.listQueue({search: marker, limit: 2, activeOnly: true}, actor)).data;
+      expect(active.total).toBe(3);
+      expect(active.items.map(item => item.id)).toEqual([data[21].id, data[22].id]);
+      expect(active.counts).toEqual(legacy.counts);
+      const pageTwo = (await disputes.listQueue({search: marker, page: 2, limit: 2, activeOnly: true}, actor)).data;
+      expect(pageTwo.items.map(item => item.id)).toEqual([data[23].id]);
+      const mine = (await disputes.listQueue({search: marker, ownership: 'mine', activeOnly: true}, actor)).data;
+      expect(mine.items.map(item => item.id)).toEqual([data[22].id]);
+      const overdue = (await disputes.listQueue({search: marker, ownership: 'overdue', activeOnly: true}, actor)).data;
+      expect(overdue.items.map(item => item.id)).toEqual([data[21].id]);
+      const terminal = (await disputes.listQueue({search: marker, status: 'RESOLVED', activeOnly: true}, actor)).data;
+      expect(terminal.total).toBe(0);
+      expect(terminal.items).toHaveLength(0);
+      expect(await prisma.customOrderDispute.count({where:{customOrderId:order.id}})).toBe(24);
+    } finally {
+      await prisma.customOrderDispute.deleteMany({where:{customOrderId:order.id}});
+      await prisma.customOrder.delete({where:{id:order.id}});
+    }
+  }, 30000);
 
 });

@@ -66,6 +66,7 @@ export interface DisputeQueueQuery {
   page?: number;
   limit?: number;
   status?: CustomOrderDisputeStatus;
+  activeOnly?: boolean;
   ownership?: 'unclaimed' | 'mine' | 'others' | 'overdue';
   reasonType?: string;
   search?: string;
@@ -173,7 +174,9 @@ export class CustomOrderDisputeService {
     const now = new Date();
 
     const where: Prisma.CustomOrderDisputeWhereInput = {
-      ...(query.status ? { status: query.status } : {}),
+      ...(query.activeOnly === true
+        ? { status: { in: [...ACTIVE_DISPUTE_STATUSES].filter(status => !query.status || query.status === status) } }
+        : query.status ? { status: query.status } : {}),
       ...(query.reasonType ? { reasonType: query.reasonType as never } : {}),
     };
 
@@ -212,7 +215,9 @@ export class CustomOrderDisputeService {
         this.prisma.customOrderDispute.findMany({
           where,
           include: this.disputeInclude,
-          orderBy: [{ claimDueAt: 'asc' }, { openedAt: 'asc' }],
+          orderBy: query.activeOnly === true
+            ? [{ claimDueAt: 'asc' }, { openedAt: 'asc' }, { id: 'asc' }]
+            : [{ claimDueAt: 'asc' }, { openedAt: 'asc' }],
           skip: (page - 1) * take,
           take,
         }),
