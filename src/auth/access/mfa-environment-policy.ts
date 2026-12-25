@@ -19,7 +19,7 @@ export function requiredRecoveryApprovals(currentRole: string): 0 | 2 {
 /** Exact sandbox financial admission always requires the per-action proof. */
 export function requiresStrictTestRefundPermitMfa(method:string,route:string):boolean {
   const path=('/'+route).replace(/\/+/g,'/').replace(/\/$/,'');
-  return method.toUpperCase()==='POST' && path==='/admin/custom-order-queue/orders/:id/test-fee-refund-permit';
+  return method.toUpperCase()==='POST' && (path==='/admin/custom-order-queue/orders/:id/test-fee-refund-permit' || path==='/admin/dispute-queue/:id/test-fee-refund-resolution');
 }
 
 export function requiresStrictStandardDeliveryPilotMfa(method: string, route: string): boolean {

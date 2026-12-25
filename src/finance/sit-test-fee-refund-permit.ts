@@ -228,3 +228,30 @@ export async function authorizeConsumedPermitPost(tx:Tx,row:QueueRefundContext,a
     providerEventKey:'sit-exact-refund-permit:'+permit.id+':post',processedAt:new Date(),payload:{permitId:permit.id,refundId:row.id,reference:permit.reference,netMinor:permit.netMinor.toString()}}],skipDuplicates:true});
   if(authorized.count!==1)throw reject();
 }
+
+export async function admitExactTestRefundResolution(tx:Tx, disputeId:string, permitId:string, actorId:string) {
+  const context=getLiveSecurityContext();
+  if(!context || context.transaction!==tx || context.operation.method!=='POST' ||
+    context.operation.route!=='/admin/dispute-queue/:id/test-fee-refund-resolution' ||
+    context.operation.actor.id!==actorId || !context.operation.proof ||
+    context.operation.path!==('/admin/dispute-queue/'+disputeId+'/test-fee-refund-resolution') ||
+    object(context.operation.body).permitId!==permitId || Object.keys(object(context.operation.body)).length!==1 ||
+    context.operation.policy.sensitivity!=='CRITICAL_CHANGE'||context.operation.policy.scope!=='ADMIN' ||
+    !['disputes.resolve','disputes.refund'].every(code=>context.operation.requiredAdminPermissions.includes(code))) throw unavailable();
+  const initial=await tx.paystackTestRefundPermit.findUnique({where:{id:permitId}});
+  if(!initial || initial.disputeId!==disputeId || initial.claimedAdminId!==actorId) throw reject();
+  await tx.$queryRaw`SELECT id FROM "PaymentAttempt" WHERE id=${initial.paymentAttemptId}::uuid FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "CustomOrder" WHERE id=${initial.customOrderId}::uuid FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "CustomOrderDispute" WHERE id=${disputeId}::uuid FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "PaystackTestRefundPermit" WHERE id=${permitId}::uuid FOR UPDATE`;
+  const permit=await tx.paystackTestRefundPermit.findUniqueOrThrow({where:{id:permitId}});
+  const [clock]=await tx.$queryRaw<Array<{now:Date}>>`SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now`;
+  if(permit.revokedAt || permit.consumedAt || permit.expiresAt<=clock.now || permit.issuedAt>clock.now) throw reject();
+  const e=await eligible(tx,permit.customOrderId,disputeId,permit.approvedById,permit.reference);
+  if(e.attempt.id!==permit.paymentAttemptId || e.order.buyerId!==permit.buyerId ||
+     e.dispute.claimedByAdminId!==actorId || e.dispute.claimedAt?.getTime()!==permit.claimedAt.getTime() ||
+     e.claimant.authVersion!==permit.claimedAdminAuthVersion || e.approver.authVersion!==permit.approvedByAuthVersion ||
+     e.merchantId!==permit.merchantId || e.transactionId!==permit.transactionId || e.netMinor!==permit.netMinor ||
+     e.grossMinor!==permit.grossMinor || e.feeMinor!==permit.feeMinor) throw reject();
+  return {orderId:permit.customOrderId,paymentAttemptId:permit.paymentAttemptId,netMinor:permit.netMinor};
+}
