@@ -18,6 +18,7 @@ import {
   Notification,
   PatchStatus,
   Role,
+  UserStatus,
   Prisma,
 } from '@prisma/client';
 import {
@@ -1903,6 +1904,7 @@ export class NotificationsService {
   }): Promise<number> {
     const recipients = await tx.user.findMany({
       where: {
+        status: UserStatus.ACTIVE,
         role: { in: [Role.SuperAdmin, Role.Admin] },
         OR: [{ role: Role.SuperAdmin }, { adminPermissionGrants: { some: { permissionCode: ADMIN_PERMISSIONS.PAYOUTS_READ } } }],
       },

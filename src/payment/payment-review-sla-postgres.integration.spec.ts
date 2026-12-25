@@ -1,7 +1,9 @@
 import { randomUUID } from 'crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { PrismaClient } from '@prisma/client';
+import { NotificationType, PrismaClient, Role, UserStatus } from '@prisma/client';
+import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
+import { NotificationsService } from 'src/notifications/notifications.service';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { withUtcDatabaseUrl } from 'src/prisma/database-connection';
 import { paymentReviewSlaCandidatesQuery, type PaymentReviewSlaCandidate } from './payment-review-sla-query';
@@ -30,6 +32,10 @@ integration('payment review SLA on isolated local PostgreSQL', () => {
     const setup = new Client({ connectionString: dbUrl.toString() });
     await setup.connect();
     await setup.query(`
+      CREATE TYPE "Role" AS ENUM ('SuperAdmin','Admin','User');
+      CREATE TYPE "UserStatus" AS ENUM ('ACTIVE','SUSPENDED','DEACTIVATED');
+      CREATE TABLE "User" ("_id" UUID PRIMARY KEY,"role" "Role" NOT NULL,"status" "UserStatus" NOT NULL);
+      CREATE TABLE "AdminPermissionGrant" ("_id" UUID PRIMARY KEY,"userId" UUID NOT NULL REFERENCES "User"("_id"),"permissionCode" TEXT NOT NULL,UNIQUE("userId","permissionCode"));
       CREATE TABLE "PaymentAttempt" ("id" UUID PRIMARY KEY,"reference" TEXT NOT NULL,"buyerId" UUID,"provider" TEXT,"providerMode" TEXT,"status" TEXT,"confirmedAt" TIMESTAMP(3),"subjectType" TEXT,"customOrderId" UUID,"checkoutSessionId" UUID,"checkoutIntentId" UUID,"orderIds" TEXT[] NOT NULL DEFAULT '{}',"responseSnapshot" JSONB,"currency" TEXT);
       CREATE TABLE "CheckoutSession" ("id" UUID PRIMARY KEY,"status" TEXT);
       CREATE TABLE "Order" ("paymentReference" TEXT,"buyerId" UUID,"paymentStatus" TEXT);
@@ -97,5 +103,47 @@ integration('payment review SLA on isolated local PostgreSQL', () => {
     expect(await prisma.$queryRaw(paymentReviewSlaCandidatesQuery(now,60,extra))).toEqual([]);
     await prisma.$executeRaw`UPDATE "LateCaptureRecovery" SET "status"='REFUNDED' WHERE "paymentAttemptId"=${late}::uuid`;
     expect(await prisma.$queryRaw(paymentReviewSlaCandidatesQuery(now,60,late))).toEqual([]);
+  });
+
+  it('stages Finance escalation only for active authorized administrators, excluding inactive accounts before the recipient limit', async () => {
+    const makeRecipient = async (role: Role, status: UserStatus, financePermission: boolean) => {
+      const id = randomUUID();
+      await prisma.$executeRaw`INSERT INTO "User" ("_id","role","status") VALUES (${id}::uuid,${role}::"Role",${status}::"UserStatus")`;
+      if (financePermission) {
+        await prisma.$executeRaw`INSERT INTO "AdminPermissionGrant" ("_id","userId","permissionCode")
+          VALUES (${randomUUID()}::uuid,${id}::uuid,${ADMIN_PERMISSIONS.PAYOUTS_READ})`;
+      }
+      return id;
+    };
+
+    // An excess of inactive but otherwise eligible recipients must not use up
+    // the batch cap or count as a successful notification to a live operator.
+    for (let i = 0; i < 26; i++) {
+      await makeRecipient(Role.Admin, i % 2 === 0 ? UserStatus.SUSPENDED : UserStatus.DEACTIVATED, true);
+    }
+    await makeRecipient(Role.SuperAdmin, UserStatus.DEACTIVATED, false);
+    await makeRecipient(Role.Admin, UserStatus.ACTIVE, false);
+    await makeRecipient(Role.User, UserStatus.ACTIVE, true);
+    const activeAdmin = await makeRecipient(Role.Admin, UserStatus.ACTIVE, true);
+    const activeSuperAdmin = await makeRecipient(Role.SuperAdmin, UserStatus.ACTIVE, false);
+
+    // Execute the actual Prisma recipient query. Stub only outbox staging: this
+    // fixture must not dispatch email, push or notification to any real service.
+    const service = Object.create(NotificationsService.prototype) as NotificationsService;
+    const stage = jest.fn(async (_tx: unknown, events: Array<{ recipientId: string }>) => events.length);
+    (service as any).stageSystemDecisionEvents = stage;
+    const alert = { id: randomUUID(), title: 'Fixture', message: 'Synthetic escalation', severity: 'CRITICAL', event: 'fixture' };
+    const result = await prisma.$transaction(tx => service.stageFinancePaymentReviewEscalation(tx, alert));
+    expect(result).toBe(2);
+    expect(stage).toHaveBeenCalledTimes(1);
+    const events = stage.mock.calls[0][1];
+    expect(events.map(event => event.recipientId).sort()).toEqual([activeAdmin, activeSuperAdmin].sort());
+    for (const event of events) {
+      expect(event).toMatchObject({ type: NotificationType.ADMIN_ACTION, opts: { suppressEmail: true, suppressPush: true } });
+    }
+    await prisma.$executeRaw`UPDATE "User" SET "status"='DEACTIVATED'::"UserStatus"`;
+    const none = await prisma.$transaction(tx => service.stageFinancePaymentReviewEscalation(tx, alert));
+    expect(none).toBe(0);
+    expect(stage.mock.calls[1][1]).toEqual([]);
   });
 });
