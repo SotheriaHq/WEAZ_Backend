@@ -15,6 +15,7 @@ const { SettlementPolicyService } = require('../src/finance/settlement-policy.se
 const { CommissionService } = require('../src/finance/commission.service');
 const { StandardOrderEscrowService } = require('../src/finance/standard-order-escrow.service');
 const { AdminDisputesService } = require('../src/admin/disputes/admin-disputes.service');
+const { AdminFinanceService } = require('../src/admin/finance/admin-finance.service');
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 const { ReconciliationService } = require('../src/finance/reconciliation.service');
 const { RefundProviderClient } = require('../src/finance/refund-provider.client');
@@ -630,6 +631,58 @@ async function main() {
     assert.equal((await currentHold(contested)).secondReleaseEligibleAt.getTime(), contested.due.getTime());
     assert.deepEqual(await prisma.settlementSnapshot.findFirst({ where: { orderId: contested.row.id } }), contested.snapshot);
     evidence.cases.push('historical due order remains held during concurrent general-order dispute, manual release blocked without rewriting due date, undisputed confirmed and later-cleared orders post once, forged due without receipt cannot release, snapshot unchanged');
+
+
+    const finance = Object.assign(Object.create(AdminFinanceService.prototype), {
+      prisma, standardOrderEscrowService: escrow,
+    });
+    const adminRace = await legacyDue();
+    const adminId = adminRace.initialHold.id;
+    const contenders = await Promise.allSettled([
+      finance.releaseEscrowHold(adminId, ownerId, fixtureAdminRequest, { holdType: 'STANDARD_ORDER', note: 'synthetic A' }),
+      finance.releaseEscrowHold(adminId, buyerId, fixtureAdminRequest, { holdType: 'STANDARD_ORDER', note: 'synthetic B' }),
+    ]);
+    assert.equal(contenders.filter(entry => entry.status === 'fulfilled').length, 1);
+    const audit = await prisma.adminAuditLog.findMany({ where: { targetId: adminId, action: 'ADMIN_FINANCE_RECONCILIATION_RESOLVE' } });
+    assert.equal(audit.length, 1, 'only the actual winning Admin transition is audited');
+    const winning = contenders[0].status === 'fulfilled' ? 0 : 1;
+    assert.equal(audit[0].actorUserId, winning === 0 ? ownerId : buyerId);
+    assert.equal(audit[0].newState.releasedAt, (await currentHold(adminRace)).secondReleasedAt.toISOString());
+    assert.equal(await finalPosting(adminRace), 1);
+    const rollbackCase = await legacyDue();
+    await assert.rejects(finance.releaseEscrowHold(rollbackCase.initialHold.id, 'invalid-synthetic-uuid', fixtureAdminRequest, { holdType: 'STANDARD_ORDER' }));
+    assert.equal(await finalPosting(rollbackCase), 0, 'audit insert failure rolls back wallet posting');
+    assert.equal((await currentHold(rollbackCase)).secondReleasedAt, null);
+
+    // A batch of old permanently blocked rows cannot starve a later clean
+    // receipt. Seed synthetic blocked holds in bulk; none may be released.
+    const oldDue = new Date(Date.now() - 10 * 86400000);
+    const olderRows = Array.from({ length: 201 }, () => ({
+      ...order(), status: 'DELIVERED', deliveredAt: oldDue,
+      buyerConfirmedDeliveryAt: oldDue,
+    }));
+    await prisma.order.createMany({ data: olderRows });
+    await prisma.escrowHold.createMany({ data: olderRows.map(row => ({
+      orderId: row.id, brandId: row.brandId, buyerId: row.buyerId,
+      totalAmount: 100, commissionRate: 10, commissionAmount: 10, netBrandAmount: 90,
+      currency: 'NGN', status: 'HELD', firstReleaseAmount: 0,
+      firstReleaseCommissionAmount: 0, firstReleaseNetAmount: 0,
+      secondReleaseAmount: 100, secondReleaseCommissionAmount: 10, secondReleaseNetAmount: 90,
+      secondReleaseEligibleAt: oldDue, secondReleaseCondition: 'BUYER_DELIVERY_CONFIRMED',
+    })) });
+    await prisma.dispute.createMany({ data: olderRows.map(row => ({
+      id: randomUUID(), type: 'ORDER', targetType: 'ORDER', targetId: row.id,
+      reporterId: buyerId, description: 'Synthetic blocked due row', status: 'OPEN',
+    })) });
+    const later = await legacyDue();
+    const rotatingSweep = new StandardOrderEscrowService(prisma, config, ledger, calculator, snapshots, brandBalance);
+    await rotatingSweep.releaseEligibleFinalPortions();
+    assert.equal(await finalPosting(later), 0, 'first bounded batch is occupied by older blocked rows');
+    await rotatingSweep.releaseEligibleFinalPortions();
+    assert.equal(await finalPosting(later), 1, 'next keyset reaches the later clean receipt');
+    const remaining = await prisma.escrowHold.count({ where: { orderId: { in: olderRows.map(row => row.id) }, secondReleasedAt: null, secondReleaseEligibleAt: oldDue } });
+    assert.equal(remaining, 201, 'no blocked row or due date was changed');
+    evidence.cases.push('concurrent duplicate Admin release has exactly one audit+wallet posting; audit failure rolls both back; rotating bounded sweeps reach a clean due hold behind 201 permanently blocked rows without rewriting due times');
 
     evidence.passed = true;
   } finally {
