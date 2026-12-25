@@ -148,5 +148,5 @@ export class ExistingIndependentPrivatePilotScope extends IndependentlyIssuedPil
   return this.prisma.$transaction(tx=>requireCurrentIssuedPilot(tx,manifest,actorId,route));
  }
 }
-@Module({providers:[PrismaService,{provide:IndependentlyIssuedPilotScope,useClass:ExistingIndependentPrivatePilotScope}],exports:[IndependentlyIssuedPilotScope]})
+@Module({providers:[{provide:PrismaService,useFactory:()=>{readPrivateApiScope();return new PrismaService();}},{provide:IndependentlyIssuedPilotScope,useClass:ExistingIndependentPrivatePilotScope}],exports:[PrismaService,IndependentlyIssuedPilotScope]})
 export class PrivateIsolatedScopeModule {}

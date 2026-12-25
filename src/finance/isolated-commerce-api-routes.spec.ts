@@ -5,12 +5,22 @@ import { JwtAuthGuard } from 'src/auth/guard/jwt-auth.guard';
 import { AuthIntentGuard } from 'src/auth/guard/auth-intent.guard';
 import { AdaptiveAccessInterceptor } from 'src/auth/access/adaptive-access.interceptor';
 import { PrivateIsolatedCommerceRoutesModule, requireDedicatedRoute, IndependentlyIssuedPilotScope } from './isolated-commerce-api-routes';
+import { PrivateIsolatedSecurityModule, PrivateIsolatedIssuerRoutes, PrivateIsolatedStepUpRoutes } from './isolated-commerce-private-security-routes';
 import { PrivateIsolatedScopeModule, ExistingIndependentPrivatePilotScope } from './isolated-commerce-private-scope';
 import { PRIVATE_ISOLATED_COMMERCE_ROUTE, requiresPrivateCommerceContext } from 'src/auth/access/private-isolated-commerce-context';
 describe('unregistered exact private commerce route layer',()=>{
   it('declares only exact pilot routes and real authentication/context guards; imports no broad application graph',()=>{
     const module=PrivateIsolatedCommerceRoutesModule;
-    expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS,module)??[]).toEqual([PrivateIsolatedScopeModule]);
+    expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS,module)??[]).toEqual([PrivateIsolatedSecurityModule]);
+    expect(Reflect.getMetadata(MODULE_METADATA.CONTROLLERS,PrivateIsolatedSecurityModule)).toEqual([PrivateIsolatedIssuerRoutes,PrivateIsolatedStepUpRoutes]);
+    expect((Reflect.getMetadata(MODULE_METADATA.IMPORTS,PrivateIsolatedSecurityModule)??[])[0]).toBe(PrivateIsolatedScopeModule);
+    const securityRoutes=[PrivateIsolatedIssuerRoutes,PrivateIsolatedStepUpRoutes].flatMap(cls=>{
+      expect(Reflect.getMetadata(GUARDS_METADATA,cls)).toEqual(expect.arrayContaining([JwtAuthGuard,AuthIntentGuard]));
+      return Object.getOwnPropertyNames(cls.prototype).filter(key=>Reflect.hasMetadata(METHOD_METADATA,cls.prototype[key])).map(key=>
+        RequestMethod[Reflect.getMetadata(METHOD_METADATA,cls.prototype[key])]+ ' /'+Reflect.getMetadata(PATH_METADATA,cls)+'/'+Reflect.getMetadata(PATH_METADATA,cls.prototype[key]));
+    });
+    expect(securityRoutes.sort()).toEqual(['POST /admin/isolated-commerce/:id/issuer-admission',
+      'GET /auth/security/mfa/challenges/:id/passkey-options','POST /auth/security/mfa/challenges/:id/verify'].sort());
     expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS,PrivateIsolatedScopeModule)??[]).toEqual([]);
     expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS,PrivateIsolatedScopeModule)).toEqual(expect.arrayContaining([{provide:IndependentlyIssuedPilotScope,useClass:ExistingIndependentPrivatePilotScope}]));
     expect(requiresPrivateCommerceContext(true,'sit','exact-commerce-api-v1')).toBe(true);
