@@ -79,6 +79,7 @@ import {
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
+import { brandSocialProfileUpdate } from '../common/utils/brand-social-profile-input';
 import {
   BRAND_ORDER_VERIFICATION_MESSAGE,
   BRAND_ORDER_VERIFICATION_NUDGE_MESSAGE,
@@ -9616,7 +9617,7 @@ export class StoreService {
   private async resolveStoreProfileMutationBrand(actorUserId: string) {
     let brand = await this.prisma.brand.findUnique({
       where: { ownerId: actorUserId },
-      select: { id: true, ownerId: true, tags: true, isStoreOpen: true },
+      select: { id: true, ownerId: true, tags: true, isStoreOpen: true, socialInstagram: true, socialTwitter: true, socialTiktok: true, socialWebsite: true },
     });
 
     if (brand) {
@@ -9638,7 +9639,7 @@ export class StoreService {
 
     brand = await this.prisma.brand.findUnique({
       where: { id: accessibleBrandIds[0] },
-      select: { id: true, ownerId: true, tags: true, isStoreOpen: true },
+      select: { id: true, ownerId: true, tags: true, isStoreOpen: true, socialInstagram: true, socialTwitter: true, socialTiktok: true, socialWebsite: true },
     });
 
     if (!brand) {
@@ -10052,6 +10053,13 @@ export class StoreService {
     const brand = await this.resolveStoreProfileMutationBrand(ownerId);
     const ownerUserId = brand.ownerId;
     await this.assertEmailVerifiedForStoreSetup(ownerId, 'continue');
+    // Validate all new links before tag registration or any write.
+    const social = {
+      socialInstagram: brandSocialProfileUpdate('instagram', dto.socialInstagram, brand.socialInstagram),
+      socialTwitter: brandSocialProfileUpdate('twitter', dto.socialTwitter, brand.socialTwitter),
+      socialTiktok: brandSocialProfileUpdate('tiktok', dto.socialTiktok, brand.socialTiktok),
+      socialWebsite: brandSocialProfileUpdate('website', dto.socialWebsite, brand.socialWebsite),
+    };
 
     const previousStoreTags = Array.isArray(brand.tags) ? brand.tags : [];
     const previousIndexedTags = this.getIndexedBrandTags(
@@ -10077,16 +10085,11 @@ export class StoreService {
       updateData.contactEmail = dto.contactEmail;
     if (dto.contactEmailPublic !== undefined)
       updateData.contactEmailPublic = Boolean(dto.contactEmailPublic);
-    if (dto.socialInstagram !== undefined)
-      updateData.socialInstagram = dto.socialInstagram;
+    for (const [key,value] of Object.entries(social)) {
+      if (value !== undefined) updateData[key] = value;
+    }
     if (dto.socialFacebook !== undefined)
       updateData.socialFacebook = dto.socialFacebook;
-    if (dto.socialTwitter !== undefined)
-      updateData.socialTwitter = dto.socialTwitter;
-    if (dto.socialTiktok !== undefined)
-      updateData.socialTiktok = dto.socialTiktok;
-    if (dto.socialWebsite !== undefined)
-      updateData.socialWebsite = dto.socialWebsite;
 
     if (Object.keys(updateData).length === 0) {
       return this.getStoreStatus(ownerUserId);

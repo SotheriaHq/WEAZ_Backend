@@ -1,3 +1,4 @@
+import { brandSocialProfileUpdate } from '../common/utils/brand-social-profile-input';
 import {
   Injectable,
   NotFoundException,
@@ -769,6 +770,11 @@ export class BrandsService {
   ): Promise<AuthUserResponseDto> {
     const brand = await this.getBrandOrThrow(brandId);
     const ownerId = brand.id;
+    const social = {
+      socialInstagram: brandSocialProfileUpdate('instagram', dto.socialInstagram, brand.brand?.socialInstagram),
+      socialTwitter: brandSocialProfileUpdate('twitter', dto.socialTwitter, brand.brand?.socialTwitter),
+      socialWebsite: brandSocialProfileUpdate('website', dto.socialWebsite, brand.brand?.socialWebsite),
+    };
 
     const trimOrNull = (value: string | undefined): string | null => {
       if (typeof value !== 'string') {
@@ -810,17 +816,17 @@ export class BrandsService {
       ...(dto.brandState !== undefined && { state: brandState }),
       ...(dto.brandCity !== undefined && { city: brandCity }),
       ...(sanitizedTags !== undefined && { tags: sanitizedTags }),
-      ...(dto.socialInstagram !== undefined && {
-        socialInstagram: trimOrNull(dto.socialInstagram),
+      ...(social.socialInstagram !== undefined && {
+        socialInstagram: social.socialInstagram,
       }),
       ...(dto.socialFacebook !== undefined && {
         socialFacebook: trimOrNull(dto.socialFacebook),
       }),
-      ...(dto.socialTwitter !== undefined && {
-        socialTwitter: trimOrNull(dto.socialTwitter),
+      ...(social.socialTwitter !== undefined && {
+        socialTwitter: social.socialTwitter,
       }),
-      ...(dto.socialWebsite !== undefined && {
-        socialWebsite: trimOrNull(dto.socialWebsite),
+      ...(social.socialWebsite !== undefined && {
+        socialWebsite: social.socialWebsite,
       }),
       ...(dto.businessType !== undefined && {
         businessType: trimOrNull(dto.businessType),
@@ -851,20 +857,20 @@ export class BrandsService {
           ? trimOrNull(dto.businessType)
           : brand.brand?.businessType,
       socialInstagram:
-        dto.socialInstagram !== undefined
-          ? trimOrNull(dto.socialInstagram)
+        social.socialInstagram !== undefined
+          ? social.socialInstagram
           : brand.brand?.socialInstagram,
       socialFacebook:
         dto.socialFacebook !== undefined
           ? trimOrNull(dto.socialFacebook)
           : brand.brand?.socialFacebook,
       socialTwitter:
-        dto.socialTwitter !== undefined
-          ? trimOrNull(dto.socialTwitter)
+        social.socialTwitter !== undefined
+          ? social.socialTwitter
           : brand.brand?.socialTwitter,
       socialWebsite:
-        dto.socialWebsite !== undefined
-          ? trimOrNull(dto.socialWebsite)
+        social.socialWebsite !== undefined
+          ? social.socialWebsite
           : brand.brand?.socialWebsite,
       companyLocation: streetAddressWasProvided
         ? brandStreetAddress

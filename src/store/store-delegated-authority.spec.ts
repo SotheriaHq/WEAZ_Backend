@@ -8,6 +8,10 @@ describe('store endpoints reached through a brand membership', () => {
     ownerId: 'owner-1',
     tags: [],
     isStoreOpen: true,
+    socialInstagram: null as string | null,
+    socialTwitter: null as string | null,
+    socialTiktok: null as string | null,
+    socialWebsite: null as string | null,
   };
   const ACCOUNT = {
     id: 'acct-1',
@@ -119,6 +123,30 @@ describe('store endpoints reached through a brand membership', () => {
     expect(prisma.brand.update).toHaveBeenCalledWith({
       where: { id: BRAND.id },
       data: { tagline: 'New tagline' },
+    });
+  });
+
+  it('rejects a new post link before any profile or tag mutation', async () => {
+    const { service, prisma } = setup({ permitted: true });
+    service.tagIndex = { registerPendingCreatorTags: jest.fn() };
+    await expect(service.updateStoreProfile(BRAND.ownerId, {
+      socialInstagram: 'https://instagram.com/p/post', tags: ['untrusted'],
+    })).rejects.toMatchObject({ response: { code:'INVALID_SOCIAL_PROFILE_FORMAT', platform:'instagram' } });
+    expect(prisma.brand.update).not.toHaveBeenCalled();
+    expect(service.tagIndex.registerPendingCreatorTags).not.toHaveBeenCalled();
+  });
+
+  it('normalizes changed profile links, preserving a previously accepted unchanged link', async () => {
+    const { service, prisma } = setup({ permitted: true });
+    prisma.brand.findUnique.mockResolvedValue({ ...BRAND, name:'Brand', socialInstagram:'https://instagram.com/p/legacy' });
+    await service.updateStoreProfile(BRAND.ownerId, {
+      socialInstagram:'https://instagram.com/p/legacy',
+      socialTwitter:'https://twitter.com/Maker?tracking=1',
+      socialTiktok:'@maker.ng',
+    });
+    expect(prisma.brand.update).toHaveBeenCalledWith({
+      where: { id: BRAND.id },
+      data: { socialTwitter:'https://x.com/Maker', socialTiktok:'https://tiktok.com/@maker.ng' },
     });
   });
 
