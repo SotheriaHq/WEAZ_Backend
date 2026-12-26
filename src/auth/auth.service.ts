@@ -2969,6 +2969,15 @@ export class AuthService {
     try {
       const applied = await withSecurityTransaction(this.prisma, async (tx) => {
         await lockSecurityAccount(tx, user.id);
+        // The request already proved a password at this authority revision.
+        // Do not remove the old provider unless the local method still exists.
+        const current = await tx.user.findUnique({
+          where: { id: user.id },
+          select: { password: true, passwordCredentialStatus: true, authVersion: true, status: true },
+        });
+        if (!current || current.status !== UserStatus.ACTIVE || current.authVersion !== boundAuthVersion || !this.hasLocalPassword(current)) {
+          throw invalidLink();
+        }
         const confirmedAt = new Date();
         const changed = await tx.user.updateMany({
           where: {
@@ -2994,6 +3003,17 @@ export class AuthService {
         if (changed.count === 1) {
           // A confirmed address change ends every previous session and makes
           // credentials delivered to the previous address unusable.
+          await tx.authIdentity.deleteMany({
+            where: {
+              userId: user.id,
+              provider: AuthProvider.GOOGLE,
+              OR: [
+                { email: null },
+                { email: { not: nextEmail, mode: 'insensitive' } },
+                { emailVerified: false },
+              ],
+            },
+          });
           await tx.refreshToken.deleteMany({ where: { userId: user.id } });
           await tx.studioHandoffCode.deleteMany({ where: { userId: user.id } });
           await tx.emailLoginCode.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: confirmedAt } });
