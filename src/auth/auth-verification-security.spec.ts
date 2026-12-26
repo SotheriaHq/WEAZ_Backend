@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { Role, UserStatus } from '@prisma/client';
+import { NotificationType, Role, UserStatus } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { AuthService } from './auth.service';
@@ -72,12 +72,13 @@ describe('Email verification boundary', () => {
     expect(prisma.user.updateMany.mock.calls[0][0].where).toMatchObject({ role });
   });
 
-  it('returns only a coarse browser hint after an administrator has proved ownership', async () => {
-    prisma.user.findUnique.mockResolvedValue({ ...account, role: Role.Admin });
+  it.each([Role.Admin, Role.SuperAdmin])('returns coarse browser hint and authorized notification target for %s', async (role) => {
+    prisma.user.findUnique.mockResolvedValue({ ...account, role });
     await expect(service.verifyEmailByToken(token)).resolves.toEqual({
       message: 'Email verified successfully', browserContinuation: '/admin',
     });
-    expect(prisma.user.updateMany.mock.calls[0][0].where).toMatchObject({ role: Role.Admin });
+    expect(prisma.user.updateMany.mock.calls[0][0].where).toMatchObject({ role });
+    expect(notify).toHaveBeenCalledWith(account.id, NotificationType.SIGNUP, { payload: { action: 'EMAIL_VERIFIED', targetUrl: '/admin' } });
     prisma.user.findUnique.mockResolvedValue(null);
     await expect(service.verifyEmailByToken(token)).rejects.toThrow('Invalid or expired verification link');
   });
@@ -101,6 +102,8 @@ describe('Email verification boundary', () => {
       data: { isEmailVerified: true, emailVerificationCode: null, emailVerificationFallbackCode: null, emailVerificationProofAuthVersion: null },
     });
     expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(account.id, NotificationType.SIGNUP, { payload: { action:'EMAIL_VERIFIED', targetUrl:'/settings?tab=account-security' } });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('requires a matching normalized email for code confirmation and consumes the proof', async () => {
@@ -110,6 +113,7 @@ describe('Email verification boundary', () => {
       where: expect.objectContaining({ email: account.email, emailVerificationCode: issued.stored }),
       data: { isEmailVerified: true, emailVerificationCode: null, emailVerificationFallbackCode: null, emailVerificationProofAuthVersion: null },
     }));
+    expect(notify).toHaveBeenCalledWith(account.id, NotificationType.SIGNUP, { payload: { action:'EMAIL_VERIFIED', targetUrl:'/settings?tab=account-security' } });
   });
 
   it('answers unknown proof, unrelated email and suspended account uniformly', async () => {
