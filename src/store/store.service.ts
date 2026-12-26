@@ -1,3 +1,4 @@
+import { publishedProductUpdateNeedsReview } from './product-review-scope.policy';
 import { readSellerPilot } from 'src/payment/standard-delivery-pilot';
 import { sellerRulesFitSettingsContract, standardDeliverySettingsContract } from './standard-delivery-settings';
 import { parseSellerDeliveryRules } from './standard-delivery-terms';
@@ -3006,15 +3007,33 @@ export class StoreService {
 
     const finalIsActive =
       dto.isActive !== undefined ? dto.isActive : product.isActive;
-    const wantsPublish = dto.isActive === true;
+    const requestsPublish = dto.isActive === true;
     const structuredUpdateMedia = Array.isArray((dto as any).media)
       ? await this.contentIntegrity?.validateProductMediaInputs({
           actorUserId: brandOwnerId,
           ownerUserId: product.brand.ownerId,
           entries: (dto as any).media,
-          requireComplete: finalIsActive || wantsPublish,
+          requireComplete: finalIsActive || requestsPublish,
         })
       : null;
+    // A save on a live product sends isActive: true. Keep it live when the
+    // save changes only stock, price or inventory settings; anything shoppers
+    // read as content still goes back through review.
+    const keepsLiveWithoutReview =
+      requestsPublish &&
+      wasPublished &&
+      !publishedProductUpdateNeedsReview({
+        product: product as any,
+        dto: dto as any,
+        nextMediaUrls: structuredUpdateMedia
+          ? structuredUpdateMedia.map((media: any) => media.url)
+          : null,
+        currentFilterValueIds:
+          dto.filterValueIds !== undefined
+            ? await this.getProductEntityFilterValueIds(productId)
+            : null,
+      });
+    const wantsPublish = requestsPublish && !keepsLiveWithoutReview;
     if (finalIsActive && dto.images !== undefined && !structuredUpdateMedia) {
       this.contentIntegrity?.emitIntegrityAlert(
         'product_update_publish_raw_url_media_attempt',
