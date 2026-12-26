@@ -83,10 +83,18 @@ export class SeoService {
         case 'market':
           return this.buildMeta({
             canonicalPath: '/market',
-            title: `Discover Designs on ${getDefaultSiteTitle()}`,
+            title: `Market | ${getDefaultSiteTitle()}`,
             description:
-              'Browse runway designs, trending fashion, and independent brands on ARU.',
+              'Shop fashion products and collections from independent brands on ARU.',
             robots: defaultRobots,
+            ogType: 'website',
+          });
+        case 'size_charts':
+          return this.buildMeta({
+            canonicalPath: '/size-charts',
+            title: `Size Charts | ${getDefaultSiteTitle()}`,
+            description: 'Explore clothing measurements and size guides on ARU.',
+            robots: 'noindex,nofollow',
             ogType: 'website',
           });
         case 'market_section':

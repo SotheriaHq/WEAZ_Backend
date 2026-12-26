@@ -1,5 +1,6 @@
 export type SeoRouteKind =
   | 'home'
+  | 'size_charts'
   | 'market'
   | 'market_section'
   | 'legal'
@@ -38,7 +39,11 @@ export function parseSeoPath(pathname: string): ParsedSeoPath {
     return { kind: 'home' };
   }
 
-  if (pathname === '/market' || pathname === '/market') {
+  if (pathname === '/size-charts') {
+    return { kind: 'size_charts' };
+  }
+
+  if (pathname === '/market') {
     return { kind: 'market' };
   }
 

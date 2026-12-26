@@ -3,6 +3,23 @@ import { UserType } from '@prisma/client';
 import { SeoService } from './seo.service';
 
 describe('SeoService', () => {
+  it('describes Market commerce and public Size Charts without widening indexing', async () => {
+    const service = new SeoService({} as any, {} as any, {} as any);
+    const market = await service.resolvePageMeta('/market');
+    expect(market.title).toBe('Market | ARU');
+    expect(market.og.title).toBe(market.title);
+    expect(market.description).toContain('products and collections');
+    expect(market.canonicalUrl).toMatch(/\/market$/);
+    const sizes = await service.resolvePageMeta('/size-charts?ignored=private');
+    expect(sizes.title).toBe('Size Charts | ARU');
+    expect(sizes.og.title).toBe(sizes.title);
+    expect(sizes.canonicalUrl).toMatch(/\/size-charts$/);
+    expect(sizes.robots).toBe('noindex,nofollow');
+    expect(sizes.httpStatus).toBe(200);
+    const unknown = await service.resolvePageMeta('/size-charts/unknown');
+    expect(unknown.httpStatus).toBe(404);
+    expect(unknown.robots).toBe('noindex,nofollow');
+  });
   const current = process.env;
 
   beforeEach(() => {
