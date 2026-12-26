@@ -748,17 +748,17 @@ describe('StoreService', () => {
     ).rejects.toThrow('active brand membership');
   });
 
-  it('restricts public storefront products to public published products', async () => {
+  it.each(['brand-1', 'owner-1'])('restricts public storefront products to the canonical public published products for %s', async (requestedId) => {
     const productFindMany = jest.fn().mockResolvedValue([]);
     const productCount = jest.fn().mockResolvedValue(0);
     const storefrontService = new StoreService(
       {
         brand: {
-          findUnique: jest.fn().mockResolvedValue({
-            id: 'brand-1',
-            ownerId: 'owner-1',
-            isStoreOpen: true,
-          }),
+          findUnique: jest.fn().mockImplementation(async ({ where }) =>
+            where.id === 'brand-1' || where.ownerId === 'owner-1'
+              ? { id: 'brand-1', ownerId: 'owner-1', isStoreOpen: true }
+              : null,
+          ),
         },
         product: {
           findMany: productFindMany,
@@ -770,7 +770,11 @@ describe('StoreService', () => {
       {} as any,
     );
 
-    await storefrontService.getBrandProducts('brand-1');
+    const result = await storefrontService.getBrandProducts(requestedId);
+    expect(result.catalogScope).toEqual({ brandId: 'brand-1', ownerId: 'owner-1' });
+    expect(result.items).toEqual([]);
+    await expect(storefrontService.getBrandProducts('unrelated-brand')).rejects.toThrow('Store not found');
+    expect(productFindMany).toHaveBeenCalledTimes(1);
 
     const publicWhere = productFindMany.mock.calls[0][0].where;
     expect(publicWhere.brandId).toBe('brand-1');
