@@ -2,6 +2,7 @@ import { CustomOrderStatus } from '@prisma/client';
 
 import {
   resolveOrderSchedule,
+  serializeOrderSchedule,
   SCHEDULE_POLICY,
 } from './custom-order-schedule.policy';
 import { resolveDelayEligibility } from './custom-order-dispute.policy';
@@ -183,4 +184,30 @@ describe('schedule feeding the delay-dispute gate', () => {
     expect(eligibility.eligible).toBe(false);
     expect(eligibility.reason).toBe('ALREADY_DISPUTED');
   });
+});
+
+describe('delivery promise countdown', () => {
+  const options = {
+    now: NOW,
+    promisedProductionAt: new Date(NOW.getTime() + 3 * DAY),
+    promisedDeliveryAt: new Date(NOW.getTime() + 7 * DAY),
+  };
+  it('keeps the timeline on production but the delivery card on the later promise', () => {
+    const schedule = serializeOrderSchedule(resolveOrderSchedule(baseOrder(options)), NOW);
+    expect(schedule.daysRemaining).toBe(3);
+    expect(schedule.deliveryCountdown).toEqual({ state: 'ON_TRACK', daysRemaining: 7, daysOverdue: 0 });
+  });
+  it('uses delivery expiry and never applies the production overdue result to delivery', () => {
+    const schedule = resolveOrderSchedule(baseOrder({ ...options, promisedProductionAt: new Date(NOW.getTime() - DAY) }));
+    expect(schedule.state).toBe('OVERDUE');
+    expect(serializeOrderSchedule(schedule, NOW).deliveryCountdown.state).toBe('ON_TRACK');
+    expect(serializeOrderSchedule(schedule, new Date(NOW.getTime() + 8 * DAY)).deliveryCountdown)
+      .toEqual({ state: 'OVERDUE', daysRemaining: -1, daysOverdue: 1 });
+  });
+  it.each([CustomOrderStatus.PENDING_BRAND_ACCEPTANCE, CustomOrderStatus.CLOSED, CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION])(
+    'does not count down after or before an active commitment (%s)', (status) => {
+      expect(serializeOrderSchedule(resolveOrderSchedule(baseOrder({ ...options, status })), NOW)
+        .deliveryCountdown.daysRemaining).toBeNull();
+    },
+  );
 });
