@@ -306,7 +306,7 @@ export class StoreService {
   );
   private readonly minPublishProductMediaCount = 4;
   private readonly maxProductMediaCount = 6;
-  private readonly minPublishVariantCount = 5;
+  private readonly minPublishVariantCount = 1;
 
   private normalizeFilterValueIds(raw?: string[] | null): string[] {
     if (!Array.isArray(raw)) return [];
@@ -710,13 +710,24 @@ export class StoreService {
     }
 
     const variants = Array.isArray(input.variants)
-      ? input.variants.filter(Boolean)
+      ? input.variants.filter((variant): variant is NonNullable<typeof variant> => Boolean(variant))
       : [];
     if (variants.length < this.minPublishVariantCount) {
-      throw new BadRequestException(
-        `At least ${this.minPublishVariantCount} size variants are required to publish`,
-      );
+      throw new BadRequestException('At least one size variant is required to publish');
     }
+
+    // A saved draft did not necessarily run strict size/tuple checks. Apply the
+    // existing commercial and normalized variant rules before publishing it.
+    const variantRows = variants.map(variant => ({
+      size: variant.size ?? undefined,
+      color: variant.color ?? undefined,
+      sku: variant.sku ?? undefined,
+      price: variant.price == null ? undefined : Number(variant.price),
+      stock: variant.stock ?? 0,
+      colorHex: variant.colorHex ?? undefined,
+    }));
+    validateProductCommercialInput({ variants: variantRows });
+    this.computeVariantDerived(variantRows, { strictValidation: true });
 
     if (input.trackInventory !== false) {
       const totalStock = Number(input.totalStock ?? 0);
