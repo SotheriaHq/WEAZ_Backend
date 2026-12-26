@@ -210,7 +210,7 @@ function renderSignupWelcomeEmail(args: {
     title: `Welcome to ${companyName}`,
     bodyHtml: `<p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">Hi <strong>${safeUsername}</strong>, make fashion your own. Discover African designers, connect with the community and find inspiration for your next look.</p>
       <p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">Complete your profile to make the most of ${escapeHtml(companyName)}.</p>
-      <p style="margin:24px 0 16px">${renderEmailButton(ctaUrl, 'Explore ' + companyName, { padding: '14px 28px' })}</p>
+      <p style="margin:24px 0 16px">${renderEmailButton(ctaUrl, 'Open ' + companyName, { padding: '14px 28px' })}</p>
       <p style="margin:0;color:${EMAIL_COLORS.textSecondary};font-size:13px;line-height:1.6">Account created on ${safeDate} at ${safeTime} from ${safeDevice} in ${safeLocation}.</p>`,
     footerContextText: `You signed up for a ${companyName} account and enabled email notifications.`,
   });
@@ -222,7 +222,7 @@ function renderSignupWelcomeEmail(args: {
     '',
     `Complete your profile to make the most of ${companyName}.`,
     '',
-    `Explore ${companyName}: ${ctaUrl}`,
+    `Open ${companyName}: ${ctaUrl}`,
     '',
     `Account created on ${dateLabel} at ${timeLabel} from ${device} in ${location}.`,
   ].join('\n');
@@ -387,13 +387,35 @@ function renderNotificationDetailsTable(
 function getNotificationHeaderSubtitle(notificationType?: NotificationType): string {
   const type = String(notificationType ?? '');
   if (type === 'LOGIN' || type === 'LOGOUT' || type === 'LOGOUT_ALL') return 'Account security';
-  if (type.startsWith('MESSAGE_') || ['THREAD', 'COMMENT', 'FOLLOW', 'TAG_MENTION'].includes(type)) return 'Your community';
+  if (type.startsWith('MESSAGE_') || ['THREAD', 'COMMENT', 'FOLLOW', 'TAG_MENTION', 'PATCH', 'FOLLOWED_BRAND_LAUNCH', 'REVIEW_REPLY_RECEIVED'].includes(type)) return 'Your community';
   if (type.startsWith('CUSTOM_ORDER_')) return 'Made to order';
   if (type.startsWith('ORDER_') || type.startsWith('BAG_')) return 'Shopping';
   if (type.startsWith('PAYMENT_') || type.startsWith('PAYOUT_')) return 'Payments';
   if (type.startsWith('VERIFICATION_')) return 'Brand verification';
   if (type.startsWith('CONTENT_') || ['PRODUCT_UPLOAD', 'COLLECTION_UPLOAD'].includes(type)) return 'Your content';
   return 'Account update';
+}
+
+// Mail-specific labels. Keep the original notification message and routing, so
+// app and push copy are unaffected.
+function getNotificationEmailHeading(type: NotificationType | undefined, fallback: string): string {
+  switch (String(type ?? '')) {
+    case 'LOGIN': return 'New sign-in';
+    case 'LOGOUT': return 'Signed out';
+    case 'LOGOUT_ALL': return 'All devices signed out';
+    case 'BAG_ITEM_ADDED': return 'Added to your bag';
+    case 'BAG_CHECKOUT_REMINDER': return 'Still in your bag';
+    case 'COMMENT': return 'New comment';
+    case 'FOLLOW': return 'New follower';
+    case 'THREAD': return 'New thread';
+    case 'TAG_MENTION': return 'You were mentioned';
+    case 'PATCH': return 'Patch update';
+    case 'MESSAGE_RECEIVED': return 'New message';
+    case 'MESSAGE_UNREAD_REMINDER': return 'Unread messages';
+    case 'FOLLOWED_BRAND_LAUNCH': return 'New from a brand you follow';
+    case 'REVIEW_REPLY_RECEIVED': return 'Reply to your review';
+    default: return fallback;
+  }
 }
 
 function getNotificationSubjectPrefix(
@@ -473,8 +495,7 @@ function getNotificationCtaLabel(
   }
   if (type.startsWith('ORDER_')) return isAdminLink ? 'Review order' : 'View order';
   if (type.startsWith('MESSAGE_') || type === 'THREAD') return 'Open conversation';
-  if (type === 'COMMENT' || type === 'TAG_MENTION') return 'View update';
-  if (type === 'FOLLOW') return 'View update';
+  if (['COMMENT', 'TAG_MENTION', 'FOLLOW', 'PATCH', 'FOLLOWED_BRAND_LAUNCH', 'REVIEW_REPLY_RECEIVED'].includes(type)) return 'View update';
   if (type.startsWith('VERIFICATION_')) return 'Open verification';
   if (type.startsWith('PAYOUT_')) return 'View payout';
   return `Open in ${companyName}`;
@@ -635,9 +656,10 @@ export function renderNotificationEmail(input: {
       );
   const detailTable = renderNotificationDetailsTable(detailRows);
   const subjectPrefix = getNotificationSubjectPrefix(args.notificationType);
+  const emailHeading = getNotificationEmailHeading(args.notificationType, args.heading);
   const displayHeading = subjectPrefix
-    ? `${subjectPrefix} ${args.heading}`
-    : args.heading;
+    ? `${subjectPrefix} ${emailHeading}`
+    : emailHeading;
 
   const html = renderEmailShell({
     appName: companyName,
@@ -649,7 +671,7 @@ export function renderNotificationEmail(input: {
     footerContextText: `You are receiving this email because your ${companyName} account has email notifications enabled.`,
   });
 
-  const textParts = [args.heading, '', args.message];
+  const textParts = [emailHeading, '', args.message];
   if (detailRows.length > 0) {
     textParts.push('', 'Details:');
     for (const detail of detailRows) {
@@ -664,7 +686,7 @@ export function renderNotificationEmail(input: {
   }
 
   return {
-    subject: `${subjectPrefix ? `${subjectPrefix} ` : ''}${companyName}: ${args.heading}`,
+    subject: `${subjectPrefix ? `${subjectPrefix} ` : ''}${companyName}: ${emailHeading}`,
     html,
     text: textParts.join('\n'),
   };

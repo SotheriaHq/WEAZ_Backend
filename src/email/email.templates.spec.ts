@@ -163,6 +163,16 @@ describe('concise customer email copy', () => {
     expect(renderNotificationEmail(args).html).not.toContain('Button not working?');
   });
 
+  it('replaces internal event labels with reader-friendly email-only headings', () => {
+    const args = { appName: 'ARU', heading: 'Login', message: 'New sign-in from your device' };
+    const login = renderNotificationEmail({ ...args, notificationType: NotificationType.LOGIN });
+    const comment = renderNotificationEmail({ ...args, heading: 'Comment', message: 'New comment received', notificationType: NotificationType.COMMENT });
+    expect(login.subject).toBe('ARU: New sign-in');
+    expect(login.text).toContain(args.message);
+    expect(comment.subject).toBe('ARU: New comment');
+    expect(comment.text).toContain('New comment received');
+  });
+
   it('does not call approved content live before publication', () => {
     const args = { appName: 'ARU', heading: 'Review', message: 'Review updated', payload: { title: 'Aso' } };
     const approved = renderNotificationEmail({ ...args, notificationType: NotificationType.CONTENT_REVIEW_APPROVED });
