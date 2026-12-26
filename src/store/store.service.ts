@@ -5724,6 +5724,7 @@ export class StoreService {
     });
 
     return {
+      catalogScope: { brandId: brand.id, ownerId: brand.ownerId },
       items: itemsWithMedia,
       total,
       page: safePage,
