@@ -6,6 +6,8 @@ const { StrongAuthenticationService } = require('../src/auth/access/strong-authe
 const { SessionRiskService } = require('../src/auth/access/session-risk.service');
 const { createSecurityLease, securityRequestContext } = require('../src/auth/access/security-request-context');
 const { withSecurityTransaction } = require('../src/auth/access/transactional-enforcement');
+const { CustomOrderDisputeService } = require('../src/custom-orders/custom-order-dispute.service');
+const { classifyAdaptiveAction } = require('../src/auth/access/adaptive-action-policy');
 const { EmailService } = require('../src/email/email.service');
 
 module.exports = async function verifyTestEnvironmentPolicy({ prisma, makeUser, access, config, record }) {
@@ -81,6 +83,32 @@ module.exports = async function verifyTestEnvironmentPolicy({ prisma, makeUser, 
       await strong.confirmTotp(subject.actor, setup.factorId, new TOTP({ secret: Secret.fromBase32(setup.secret), period: 30, digits: 6 }).generate());
       return setup.factorId;
     }
+    const claimant=await makeUser('SuperAdmin');
+    const enrollmentRequest=await strong.requestEnrollmentEmail(claimant.actor,password);
+    const enrollmentApproval=await strong.confirmEnrollmentEmail(claimant.actor,enrollmentRequest.challengeId,emailCode);
+    const claimantSetup=await strong.beginTotp(claimant.actor,password,enrollmentApproval.enrollmentProof);
+    const claimantFactor=await strong.confirmTotp(claimant.actor,claimantSetup.factorId,new TOTP({secret:Secret.fromBase32(claimantSetup.secret),period:30,digits:6}).generate());
+    const disputeId=randomUUID(), permitId=randomUUID();
+    const route='/admin/dispute-queue/:id/test-fee-refund-resolution';
+    const strict={...operation(claimant,'CRITICAL_CHANGE'),method:'POST',route,path:'/admin/dispute-queue/'+disputeId+'/test-fee-refund-resolution',body:{permitId},requiredAdminPermissions:['disputes.resolve','disputes.refund'],policy:classifyAdaptiveAction('POST',route)};
+    strict.operationDigest=access.digest(strict);
+    assert.equal(strict.policy.sensitivity,'CRITICAL_CHANGE');
+    const claimantRisk=await risk(claimant);
+    let challengeId;
+    try { await access.authorize(strict,claimantRisk); assert.fail('Exact refund requires MFA even for SIT SuperAdmin'); }
+    catch(error){assert.equal(error.getStatus(),428);challengeId=error.getResponse().challengeId;}
+    strict.proof=(await strong.verify(claimant.actor,challengeId,{recoveryCode:claimantFactor.recoveryCodes[0]})).actionProof;
+    await access.authorize(strict,claimantRisk);
+    const draftService=new CustomOrderDisputeService(prisma,{initiateRefund:()=>assert.fail('No eligible permit: refund path must remain untouched')},{});
+    await assert.rejects(()=>draftService.resolveExactTestRefund(disputeId,claimant.actor.id,permitId),/Exact verified action required/);
+    const strictLease=createSecurityLease();
+    try {
+      await assert.rejects(securityRequestContext.run({operation:strict,request:strictLease,riskObservation:claimantRisk},
+        ()=>draftService.resolveExactTestRefund(disputeId,claimant.actor.id,permitId)),
+        error=>error.getStatus?.()===409);
+    } finally {strictLease.close();}
+    assert.equal((await prisma.securityStepUpChallenge.findUniqueOrThrow({where:{id:challengeId}})).usedAt,null);
+    record('Isolated resolution draft enforces real action MFA, exact request context, and restores proof after missing-permit rollback; no refund path invoked');
     const previousFactor = await enable(root);
     process.env.APP_ENV = 'production';
     const pending = (await recovery.request(root.actor, password, 'Lost the test authenticator')).request;
