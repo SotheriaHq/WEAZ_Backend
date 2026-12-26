@@ -135,7 +135,7 @@ export class NotificationsController {
 
   @Patch('email-settings')
   async updateEmailSettings(@Req() req: any, @Body() body: any) {
-    return this.service.updateEmailSettings(req.user.id, body);
+    return this.service.updateEmailSettings(req.user.id, body, { sid:req.user.sid, authVersion:req.user.authVersion });
   }
 
   @Post('email-settings/reset-defaults')
