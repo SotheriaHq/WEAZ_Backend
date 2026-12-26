@@ -17,6 +17,7 @@ import {
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { SecurityActor } from 'src/auth/access/security-actor';
 import { StoreService } from './store.service';
 import { CreateProductDto, UpdateProductDto } from './dto/create-product.dto';
 import { AddToCartDto, UpdateCartItemDto } from './dto/cart.dto';
@@ -669,6 +670,55 @@ export class StoreController {
     @Req() req: any,
   ) {
     return this.storeService.updateWorkingHours(req.user.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, EmailVerifiedGuard)
+  @Get('store/brands/:brandId/policies')
+  async getScopedStorePolicies(
+    @Param('brandId', ParseUUIDPipe) brandId: string,
+    @Req() req: Request & { user: SecurityActor },
+  ) {
+    return this.storeService.getScopedStorePolicies(req.user, brandId);
+  }
+
+  @UseGuards(JwtAuthGuard, EmailVerifiedGuard)
+  @Patch('store/brands/:brandId/policies')
+  async updateScopedStorePolicies(
+    @Param('brandId', ParseUUIDPipe) brandId: string,
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) dto: UpdateStorePoliciesDto,
+    @Req() req: Request & { user: SecurityActor },
+  ) {
+    return this.storeService.updateScopedStorePolicies(req.user, brandId, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, EmailVerifiedGuard)
+  @Get('store/brands/:brandId/policies/standard-delivery-options')
+  async getScopedStandardDeliverySettings(
+    @Param('brandId', ParseUUIDPipe) brandId: string,
+    @Req() req: Request & { user: SecurityActor },
+  ) {
+    return this.storeService.getScopedStandardDeliverySettings(req.user, brandId);
+  }
+
+  @UseGuards(JwtAuthGuard, EmailVerifiedGuard)
+  @Get('store/brands/:brandId/policies/custom-order-lead-time-impact')
+  async getScopedCustomOrderLeadTimeImpact(
+    @Param('brandId', ParseUUIDPipe) brandId: string,
+    @Query('leadTime') leadTime: string,
+    @Req() req: Request & { user: SecurityActor },
+  ) {
+    return this.storeService.getScopedCustomOrderLeadTimeImpact(req.user, brandId, leadTime ?? '');
+  }
+
+  @UseGuards(JwtAuthGuard, EmailVerifiedGuard)
+  @Patch('store/brands/:brandId/policies/standard-delivery-options')
+  async updateScopedStandardDeliverySettings(
+    @Param('brandId', ParseUUIDPipe) brandId: string,
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) dto: UpdateStandardDeliveryRulesDto,
+    @Req() req: Request & { user: SecurityActor },
+  ) {
+    await this.storeService.updateScopedStorePolicies(req.user, brandId, dto);
+    return this.storeService.getScopedStandardDeliverySettings(req.user, brandId);
   }
 
   @UseGuards(JwtAuthGuard, new UserTypeGuard(UserType.BRAND))

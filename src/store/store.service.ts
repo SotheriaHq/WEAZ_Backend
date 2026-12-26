@@ -1,3 +1,5 @@
+import { assertScopedStorePolicyAccess } from './scoped-store-policy-access';
+import type { SecurityActor } from 'src/auth/access/security-actor';
 import { readSellerPilot } from 'src/payment/standard-delivery-pilot';
 import { sellerRulesFitSettingsContract, standardDeliverySettingsContract } from './standard-delivery-settings';
 import { parseSellerDeliveryRules } from './standard-delivery-terms';
@@ -10144,7 +10146,18 @@ export class StoreService {
       throw new NotFoundException('Brand not found');
     }
 
-    const policy = await this.prisma.storePolicy.findUnique({
+    return this.readStorePolicies(brand, this.prisma);
+  }
+
+  async getScopedStorePolicies(actor: SecurityActor, brandId: string) {
+    return withSecurityTransaction(this.prisma, async tx => {
+      const brand = await assertScopedStorePolicyAccess(tx, actor, brandId);
+      return this.readStorePolicies(brand, tx);
+    });
+  }
+
+  private async readStorePolicies(brand: { id: string; responseTimeSla: string | null }, db: Prisma.TransactionClient | PrismaService) {
+    const policy = await db.storePolicy.findUnique({
       where: { brandId: brand.id },
     });
 
@@ -10230,17 +10243,34 @@ export class StoreService {
     if (!brand) {
       throw new NotFoundException('Brand not found');
     }
+    return this.readCustomOrderLeadTimeImpact(brand.id, cap, this.prisma);
+  }
+
+  async getScopedCustomOrderLeadTimeImpact(actor: SecurityActor, brandId: string, leadTime: string) {
+    const requested = String(leadTime ?? '').trim();
+    const cap = resolveCustomOrderLeadTimeCap({ customOrderSettings: { leadTime: requested } });
+    if (!cap || cap.leadTime !== requested) {
+      throw new BadRequestException('Choose a custom-order lead time of 1-2, 2-4 or 4-7 days.');
+    }
+    return withSecurityTransaction(this.prisma, async tx => {
+      const brand = await assertScopedStorePolicyAccess(tx, actor, brandId);
+      return this.readCustomOrderLeadTimeImpact(brand.id, cap, tx);
+    });
+  }
+
+  private async readCustomOrderLeadTimeImpact(brandId: string, cap: NonNullable<ReturnType<typeof resolveCustomOrderLeadTimeCap>>,
+    db: Prisma.TransactionClient | PrismaService) {
     const where = {
-      brandId: brand.id,
+      brandId,
       productionLeadDays: { gt: cap.maxDays },
     };
     const [bySource, affected] = await Promise.all([
-      this.prisma.customOrderConfiguration.groupBy({
+      db.customOrderConfiguration.groupBy({
         by: ['sourceType'],
         where,
         _count: { _all: true },
       }),
-      this.prisma.customOrderConfiguration.findMany({
+      db.customOrderConfiguration.findMany({
         where,
         select: {
           id: true,
@@ -10279,15 +10309,35 @@ export class StoreService {
     return { enabled: Boolean(pilot), destinationCatalog: pilot ? JSON.stringify(pilot.destinationCatalog) : undefined };
   }
 
-  async updateStorePolicies(ownerId: string, dto: UpdateStorePoliciesDto) {
-    await this.assertEmailVerifiedForStoreSetup(ownerId, 'continue');
-
-    let brand = await this.prisma.brand.findUnique({
-      where: { ownerId },
-      select: { id: true, responseTimeSla: true },
+  async getScopedStandardDeliverySettings(actor: SecurityActor, brandId: string) {
+    return withSecurityTransaction(this.prisma, async tx => {
+      const brand = await assertScopedStorePolicyAccess(tx, actor, brandId);
+      const policy = await tx.storePolicy.findUnique({ where: { brandId: brand.id } });
+      return standardDeliverySettingsContract(policy, await this.standardDeliverySettingsConfig(tx, brand.id, actor.id));
     });
+  }
 
-    if (!brand) {
+  async updateScopedStorePolicies(actor: SecurityActor, brandId: string, dto: UpdateStorePoliciesDto) {
+    if (dto.sizeChart !== undefined) {
+      throw new BadRequestException('Size chart media is not available through delegated store policy settings.');
+    }
+    return this.updateStorePolicies(actor.id, dto, { actor, brandId });
+  }
+
+  async updateStorePolicies(ownerId: string, dto: UpdateStorePoliciesDto, scoped?: { actor: SecurityActor; brandId: string }) {
+    await this.assertEmailVerifiedForStoreSetup(ownerId, 'continue');
+    if (scoped && (scoped.actor.id !== ownerId || dto.sizeChart !== undefined)) {
+      throw new ForbiddenException('Current verified store policy permission is required');
+    }
+
+    let brand = scoped
+      ? await withSecurityTransaction(this.prisma, tx => assertScopedStorePolicyAccess(tx, scoped.actor, scoped.brandId))
+      : await this.prisma.brand.findUnique({
+        where: { ownerId },
+        select: { id: true, responseTimeSla: true },
+      });
+
+    if (!brand && !scoped) {
       const resolved = await this.resolveBrandByIdOrOwner(ownerId);
       if (resolved) {
         await this.assertDelegatedBrandPermission(
@@ -10392,10 +10442,11 @@ export class StoreService {
     }
 
     if (Object.keys(updateData).length === 0) {
-      return this.getStorePolicies(ownerId);
+      return scoped ? this.getScopedStorePolicies(scoped.actor, scoped.brandId) : this.getStorePolicies(ownerId);
     }
 
     await withSecurityTransaction(this.prisma, async (tx) => {
+      if (scoped) await assertScopedStorePolicyAccess(tx, scoped.actor, brand.id);
       if (deliveryRules !== undefined) {
         await tx.$queryRaw`SELECT "_id" FROM "StorePolicy" WHERE "brandId" = ${brand.id}::uuid FOR UPDATE`;
         const persisted = await tx.storePolicy.findUnique({ where: { brandId: brand.id } });
@@ -10424,7 +10475,7 @@ export class StoreService {
       }
     });
 
-    return this.getStorePolicies(ownerId);
+    return scoped ? this.getScopedStorePolicies(scoped.actor, scoped.brandId) : this.getStorePolicies(ownerId);
   }
 
   private async syncMeasurementsToProfile(
