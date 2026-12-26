@@ -64,24 +64,39 @@ describe('operation-local bulk product taxonomy', () => {
       price: 1000,
       images: ['front', 'left', 'right', 'back'],
       thumbnail: 'front',
-      variants: Array.from({ length: 5 }, (_, index) => ({
-        size: `S${index}`,
-        stock: 1,
-      })),
-      totalStock: 5,
+      variants: [{ size: 'M', stock: 1 }],
+      totalStock: 1,
       trackInventory: true,
     };
     await expect(
       service.assertProductPublishReady({}, input, snapshot()),
     ).resolves.toBeUndefined();
+    for (const sizeLabels of [['M', 'L'], ['XXS', 'XS', 'S', 'M', 'L']]) {
+      await expect(service.assertProductPublishReady({}, {
+        ...input, variants: sizeLabels.map(size => ({ size, stock: 1 })), totalStock: sizeLabels.length,
+      }, snapshot())).resolves.toBeUndefined();
+    }
     const invalid: Array<[Partial<typeof input>, string]> = [
       [{ images: ['front'] }, 'Upload at least'],
-      [{ variants: [] }, 'size variants are required'],
+      [{ variants: [] }, 'At least one size variant'],
+      [{ variants: [{ size: '', stock: 1 }] }, 'supported size'],
+      [{ variants: [{ size: 'unsupported', stock: 1 }] }, 'supported size'],
+      [{ variants: [{ size: 'M', stock: 1 }, { size: 'm', stock: 1 }] }, 'Duplicate variant'],
+      [{ variants: [{ size: 'M', stock: -1 }] }, 'Stock must be a nonnegative whole number'],
+      [{ variants: [{ size: 'M', stock: 0.5 }] }, 'Stock must be a nonnegative whole number'],
       [{ price: 0 }, 'Price must be greater'],
       [{ tags: [] }, 'Add at least one hashtag'],
       [{ totalStock: 0 }, 'must have stock'],
       [{ thumbnail: 'other' }, 'one of the uploaded'],
     ];
+    await expect(service.assertProductPublishReady({}, {
+      ...input, variants: [{ size: 'M', stock: 1, price: -1 }],
+    }, snapshot())).rejects.toThrow('Amount exceeds');
+    // Optional price and SKU inherit the existing product price and tuple model;
+    // a zero-stock custom-order product is not force-unpublished by this rule.
+    await expect(service.assertProductPublishReady({}, {
+      ...input, variants: [{ size: 'M', stock: 0 }], totalStock: 0, customOrderEnabled: true,
+    }, snapshot())).resolves.toBeUndefined();
     for (const [patch, message] of invalid)
       await expect(
         service.assertProductPublishReady(
