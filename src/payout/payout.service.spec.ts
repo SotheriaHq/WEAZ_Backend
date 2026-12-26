@@ -146,6 +146,7 @@ describe('PayoutService', () => {
       reservedPayoutBalance: 200,
       paidOutBalance: 300,
       frozenForDispute: 0,
+      ledgerBalance: 450,
     });
     expect(client.order.findMany).not.toHaveBeenCalled();
   });
@@ -173,6 +174,7 @@ describe('PayoutService', () => {
       reservedPayoutBalance: 0,
       paidOutBalance: 0,
       frozenForDispute: 55440,
+      ledgerBalance: 80440,
     });
     const sql = client.$queryRaw.mock.calls[0][0];
     const text = String(sql.strings?.join('?') ?? sql.sql ?? sql);

@@ -467,6 +467,7 @@ export class PayoutService {
       reservedPayoutBalance,
       paidOutBalance,
       frozenForDispute,
+      ledgerBalance,
     } = await this.calculateBalanceSnapshot(brandId);
 
     const [
@@ -526,7 +527,9 @@ export class PayoutService {
       queuedCustomHeldAmount: Number(queuedCaptures._sum.amount ?? 0),
       queuedCustomOrderCount: queuedCaptures._count,
       pendingRefundAmount: Number(pendingRefunds._sum.amount ?? 0),
-      negativeBalance: availableBalance < 0,
+      // Money frozen for a dispute is still the brand's: only a negative
+      // ledger position is a real debt.
+      negativeBalance: ledgerBalance < 0,
       outstandingDebt: debt.outstanding,
       inDebt: debt.inDebt,
       debtCount: debt.count,
@@ -1139,6 +1142,7 @@ export class PayoutService {
       reservedPayoutBalance: position.reserved.toNumber(),
       paidOutBalance: position.paidOut.toNumber(),
       frozenForDispute: position.frozenForDispute.toNumber(),
+      ledgerBalance: position.ledgerPosition.toNumber(),
     };
   }
 
