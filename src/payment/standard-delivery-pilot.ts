@@ -3,6 +3,7 @@ import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { AdminAuditAction, Prisma, UserType } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { paystackMerchant, sandboxActorAllowed } from 'src/common/utils/paystack-secret';
+import { scopedFactorAuthorityDigest } from 'src/auth/access/scoped-sit-pilot-factor-authority';
 import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
 import { requiresStrictStandardDeliveryPilotMfa } from 'src/auth/access/mfa-environment-policy';
 
@@ -46,11 +47,44 @@ async function issuerCurrent(db: DB, permit: { issuedById: string; issuedByAuthV
     issuer.authVersion === permit.issuedByAuthVersion && !issuer.mustResetPassword;
 }
 
+async function currentPermitIssuer(db: DB, permit: { id: string; issuedById: string; issuedByAuthVersion: number;
+  shopperId: string; sellerId: string; sellerOwnerId: string; variantId: string; merchant: string; expiresAt: Date }, now: Date) {
+  if (!(await issuerCurrent(db, permit))) return false;
+  const actor = await db.user.findUnique({ where: { id: permit.issuedById }, select: {
+    isEmailVerified: true, securityFactors: { where: { verifiedAt: { not: null }, revokedAt: null,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }, take: 11, select: { id: true, kind: true, verifiedAt: true } },
+    scopedPilotOperatorLease: { select: { id: true, issuerId: true, issuerAuthVersion: true, issuerFactorDigest: true, operatorAuthVersion: true, operatorFactorDigest: true, operatorSessionId: true,
+      activatedAt: true, revokedAt: true, expiresAt: true, boundPermitId: true, shopperId: true, sellerId: true,
+      sellerOwnerId: true, variantId: true, merchantId: true } },
+  } });
+  if (!actor) return false;
+  const lease = actor.scopedPilotOperatorLease;
+  if (!lease) return true;
+  if (process.env.SCOPED_SIT_PILOT_OPERATOR_RUNTIME_ENABLED !== 'true' || process.env.APP_ENV !== 'sit' ||
+      !actor.isEmailVerified || !lease.operatorFactorDigest || scopedFactorAuthorityDigest(actor.securityFactors) !== lease.operatorFactorDigest ||
+      !lease.operatorSessionId || !lease.activatedAt || lease.revokedAt ||
+      lease.expiresAt <= now || permit.expiresAt > lease.expiresAt || lease.boundPermitId !== permit.id ||
+      lease.operatorAuthVersion !== permit.issuedByAuthVersion || lease.shopperId !== permit.shopperId ||
+      lease.sellerId !== permit.sellerId || lease.sellerOwnerId !== permit.sellerOwnerId || lease.variantId !== permit.variantId ||
+      lease.merchantId !== permit.merchant || lease.issuerId !== process.env.SCOPED_SIT_PILOT_INDEPENDENT_ISSUER_ID) return false;
+  const targetSession = await db.user.findUnique({ where: { id: permit.issuedById }, select: {
+    refreshTokens: { where: { id: lease.operatorSessionId, issuedAuthVersion: permit.issuedByAuthVersion,
+      sessionVersion: 1, parentSessionId: null, riskState: 'NORMAL', expiresAt: { gt: now } }, select: { id: true } } } });
+  if (targetSession?.refreshTokens.length !== 1) return false;
+  const independent = await db.user.findUnique({ where: { id: lease.issuerId }, select: { id: true, role: true, status: true,
+    authVersion: true, mustResetPassword: true, isEmailVerified: true, scopedPilotOperatorLease: { select: { id: true } },
+    securityFactors: { where: { verifiedAt: { not: null }, revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+      take: 11, select: { id: true, kind: true, verifiedAt: true } } } });
+  return Boolean(independent && independent.role === 'SuperAdmin' && independent.status === 'ACTIVE' &&
+    independent.authVersion === lease.issuerAuthVersion && !independent.mustResetPassword && independent.isEmailVerified &&
+    !independent.scopedPilotOperatorLease && scopedFactorAuthorityDigest(independent.securityFactors) === lease.issuerFactorDigest);
+}
+
 export async function readShopperPilot(db: DB, shopperId: string, now = new Date()) {
   const merchant = activeMerchant();
   if (!merchant || !sandboxActorAllowed(shopperId) || !db.standardDeliveryPilotPermit?.findFirst) return null;
   const pilot = await db.standardDeliveryPilotPermit.findFirst({ where: { shopperId, merchant, revokedAt: null, expiresAt: { gt: now } } });
-  return pilot && await issuerCurrent(db, pilot) ? pilot : null;
+  return pilot && await currentPermitIssuer(db, pilot, now) ? pilot : null;
 }
 
 export async function readSellerPilot(db: DB, sellerId: string, ownerId: string, now = new Date()) {
@@ -58,7 +92,7 @@ export async function readSellerPilot(db: DB, sellerId: string, ownerId: string,
   if (!merchant || !db.standardDeliveryPilotPermit?.findFirst) return null;
   const pilot = await db.standardDeliveryPilotPermit.findFirst({ where: { sellerId, sellerOwnerId: ownerId,
     merchant, revokedAt: null, expiresAt: { gt: now } } });
-  return pilot && sandboxActorAllowed(pilot.shopperId) && await issuerCurrent(db, pilot) ? pilot : null;
+  return pilot && sandboxActorAllowed(pilot.shopperId) && await currentPermitIssuer(db, pilot, now) ? pilot : null;
 }
 
 export async function bindShopperPilot(tx: Tx, scope: { shopperId: string; sellerId: string;
