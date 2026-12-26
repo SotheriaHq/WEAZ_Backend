@@ -6,7 +6,7 @@ export type SecurityActor = { id: string; sid: string; authVersion: number; role
 
 export async function lockCurrentSecurityActor(tx: Prisma.TransactionClient, actor: SecurityActor) {
   await lockSecurityAccount(tx, actor.id);
-  const user = await tx.user.findUnique({ where: { id: actor.id }, select: {
+  const user = await tx.user.findUnique({ where: { id: actor.id, scopedPilotOperatorLease: { is: null } }, select: {
     id: true, status: true, authVersion: true, role: true, password: true,
     mustResetPassword: true, username: true, email: true,
   } });
