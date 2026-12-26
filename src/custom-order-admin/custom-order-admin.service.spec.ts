@@ -238,6 +238,7 @@ describe('CustomOrderAdminService', () => {
     prisma.brand.findMany.mockResolvedValue([
       { id: 'brand_1', name: 'ARU Atelier' },
     ]);
+    prisma.customOrder.count.mockResolvedValueOnce(2);
 
     const result = await service.getRiskDashboard({ days: 30, limit: 5 });
 
@@ -250,6 +251,7 @@ describe('CustomOrderAdminService', () => {
       refundsInitiated: 1,
       adminEscalations: 1,
       currentStaleOrders: 1,
+      currentOpenDisputes: 2,
       currentAcceptanceSlaRisk: 1,
       currentAcceptanceTimeouts: 1,
       rushOrdersWithExceptions: 1,
@@ -611,6 +613,70 @@ describe('CustomOrderAdminService', () => {
     expect(result.data.lifecycle.expectedConclusionAt).toEqual(
       new Date('2026-09-30T00:00:00.000Z'),
     );
+  });
+
+  it('reads a unified checkout capture by the order payment reference', async () => {
+    prisma.customOrder.findUnique.mockResolvedValue({
+      id: 'co_3',
+      brandId: 'brand_1',
+      buyerId: 'buyer_2',
+      status: CustomOrderStatus.COMPLETED,
+      paymentStatus: PaymentStatus.PAID,
+      paymentReference: 'TH-UC-1',
+      currency: 'NGN',
+      internalPriceBreakdownJson: {},
+      buyerPriceSummaryJson: { grandTotal: 1000 },
+      measurementSnapshotJson: {},
+      contactInfoJson: {},
+      buyer: null,
+      createdAt: new Date('2026-09-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-09-30T00:00:00.000Z'),
+      progressEvents: [],
+      extensionRequests: [],
+      timelineEvents: [],
+      issues: [],
+      disputes: [],
+      ledgerAllocations: [],
+    });
+    prisma.paymentAttempt.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: 'attempt_1',
+          reference: 'TH-UC-1',
+          status: 'PAID',
+          provider: 'PAYSTACK',
+          amount: 1020,
+          currency: 'NGN',
+          confirmedAt: new Date('2026-09-01T00:01:00.000Z'),
+          lastVerifiedAt: null,
+          failureMessage: null,
+          createdAt: new Date('2026-09-01T00:00:00.000Z'),
+        },
+      ]);
+
+    const result = await service.getOrder('co_3');
+
+    expect(prisma.paymentAttempt.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { reference: 'TH-UC-1' } }),
+    );
+    expect(result.data.payment).toMatchObject({
+      provider: 'PAYSTACK',
+      amount: 1020,
+      confirmedAt: new Date('2026-09-01T00:01:00.000Z'),
+      attemptCount: 1,
+    });
+  });
+
+  it('finds an order by the order number shown to admins', () => {
+    const where = (service as any).buildAdminListSearchWhere('#CO-E21AF696');
+    expect(where).toEqual({
+      id: {
+        gte: 'e21af696-0000-0000-0000-000000000000',
+        lte: 'e21af696-ffff-ffff-ffff-ffffffffffff',
+      },
+    });
+    expect((service as any).buildAdminListSearchWhere('e21af696')).toEqual(where);
   });
 
   it('lists ledger allocations with payout linkage for reconciliation', async () => {
