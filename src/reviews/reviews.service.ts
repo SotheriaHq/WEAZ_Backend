@@ -1181,21 +1181,17 @@ export class ReviewsService {
     userId: string,
     query: { orderId?: string; customOrderId?: string },
   ) {
-    if (query.orderId) {
-      return this.lifecycleEligibility.getEligibilityForOrder(
-        userId,
-        query.orderId,
-      );
+    if (Boolean(query.orderId) === Boolean(query.customOrderId)) {
+      throw new BadRequestException('Exactly one orderId or customOrderId is required');
     }
 
-    if (query.customOrderId) {
-      return this.lifecycleEligibility.getEligibilityForCustomOrder(
-        userId,
-        query.customOrderId,
-      );
-    }
-
-    throw new BadRequestException('orderId or customOrderId is required');
+    const [eligibility, captureEnabled] = await Promise.all([
+      query.orderId
+        ? this.lifecycleEligibility.getEligibilityForOrder(userId, query.orderId)
+        : this.lifecycleEligibility.getEligibilityForCustomOrder(userId, query.customOrderId),
+      this.featureFlags.isEnabled(REVIEW_FEATURE_FLAGS.CAPTURE),
+    ]);
+    return { ...eligibility, captureEnabled };
   }
 
   async submitLifecycleReview(userId: string, dto: CreateReviewDto) {
