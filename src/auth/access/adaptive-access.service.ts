@@ -17,6 +17,7 @@ export type AdaptiveOperation = {
   requiredAdminPermissions: string[]; proof?: string; operationDigest: string; requestId: string;
   requiredRoles?: string[];
   readOnlyResponse?: boolean;
+  privateCommerce?: true;
 };
 
 @Injectable()
@@ -26,6 +27,7 @@ export class AdaptiveAccessService {
     return operationDigest(this.config, { actorId: operation.actor.id, sessionId: operation.actor.sid,
       authVersion: operation.actor.authVersion, method: operation.method, path: operation.path,
       readOnlyResponse: operation.readOnlyResponse === true,
+      ...(operation.privateCommerce===true?{privateCommerce:true}:{}),
       route: operation.route, body: operation.body ?? null, serverState: operation.serverState ?? null,
       policy: { action: operation.policy.action, sensitivity: operation.policy.sensitivity,
         scope: operation.policy.scope, brandId: operation.policy.brandId ?? null },

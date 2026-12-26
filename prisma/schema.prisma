@@ -7603,3 +7603,124 @@ model StandardDeliveryRecoveryDecision {
 
   @@index([buyerId, acceptedAt])
 }
+
+model IsolatedCommercePilot {
+  id                   String   @id @db.Uuid
+  environment          String
+  merchantId           String
+  buyerId              String   @db.Uuid
+  buyerAuthVersion     Int
+  sellerOwnerId        String   @db.Uuid
+  sellerOwnerAuthVersion Int
+  extensionTargetType String
+  extensionDays Int
+  claimantId           String   @db.Uuid
+  claimantAuthVersion  Int
+  approverId           String   @db.Uuid
+  approverAuthVersion  Int
+  configurationId      String   @db.Uuid
+  configurationVersionId String @db.Uuid
+  expiresAt            DateTime @db.Timestamp(3)
+  revokedAt            DateTime? @db.Timestamp(3)
+  stage                String
+  version              Int @default(0)
+  intentId             String? @unique @db.Uuid
+  customSessionId      String? @unique @db.Uuid
+  quoteDigest          String?
+  quoteExpiresAt       DateTime? @db.Timestamp(3)
+  idempotencyKey       String? @unique
+  netMinor             BigInt?
+  grossMinor           BigInt?
+  feeMinor             BigInt?
+  callbackUrl          String
+  unifiedSessionId     String? @unique @db.Uuid
+  reference            String? @unique
+  orderId              String? @unique @db.Uuid
+  extensionRequestId   String? @unique @db.Uuid
+  disputeId            String? @unique @db.Uuid
+  permitId             String? @unique @db.Uuid
+  refundId             String? @unique @db.Uuid
+  approval             IsolatedCommerceCheckoutApproval?
+  issuerAdmission      IsolatedCommerceIssuerAdmission?
+  restrictedCredentials IsolatedCommerceRestrictedCredential[]
+  localEvents IsolatedCommerceLocalEvent[]
+  privateSessions IsolatedCommerceSessionBinding[]
+}
+
+model IsolatedCommerceCheckoutApproval {
+  pilotId         String @id @db.Uuid
+  pilot           IsolatedCommercePilot @relation(fields:[pilotId], references:[id], onDelete:Restrict)
+  approverId      String @db.Uuid
+  authVersion     Int
+  sessionId       String @db.Uuid
+  quoteDigest     String
+  idempotencyKey  String
+  netMinor        BigInt
+  callbackUrl     String
+  expiresAt       DateTime @db.Timestamp(3)
+  consumedAt      DateTime? @db.Timestamp(3)
+  consumedRequestId String?
+}
+
+
+model IsolatedCommerceIssuerAdmission {
+  pilotId String @id @db.Uuid
+  pilot IsolatedCommercePilot @relation(fields:[pilotId], references:[id], onDelete:Restrict)
+  issuerId String @db.Uuid
+  issuerAuthVersion Int
+  issuerSessionId String @db.Uuid
+  issuerFactorDigest String
+  claimantId String @db.Uuid
+  claimantAuthVersion Int
+  claimantSessionId String @db.Uuid
+  claimantFactorDigest String
+  challengeId String @unique @db.Uuid
+  createdAt DateTime @db.Timestamp(3)
+  expiresAt DateTime @db.Timestamp(3)
+}
+
+
+model IsolatedCommerceRestrictedCredential {
+  pilotId String @db.Uuid
+  pilot IsolatedCommercePilot @relation(fields:[pilotId], references:[id], onDelete:Restrict)
+  stage String
+  merchantId String
+  integrationId String
+  credentialSha256 String
+  scopes Json
+  expiresAt DateTime @db.Timestamp(3)
+  approvedUntil DateTime @db.Timestamp(3)
+  approvedById String @db.Uuid
+  approvedByAuthVersion Int
+  approvedSessionId String @db.Uuid
+  proofChallengeId String @unique @db.Uuid
+  scopeDigest String
+  createdAt DateTime @db.Timestamp(3)
+
+  @@id([pilotId,stage])
+}
+
+
+model IsolatedCommerceLocalEvent {
+  id String @id @default(uuid()) @db.Uuid
+  pilotId String @db.Uuid
+  pilot IsolatedCommercePilot @relation(fields:[pilotId],references:[id],onDelete:Restrict)
+  recipientId String @db.Uuid
+  kind String
+  targetId String
+  createdAt DateTime @default(now()) @db.Timestamp(3)
+  @@unique([pilotId,recipientId,kind,targetId])
+  @@index([pilotId,recipientId,createdAt])
+}
+
+
+model IsolatedCommerceSessionBinding {
+  pilotId String @db.Uuid
+  pilot IsolatedCommercePilot @relation(fields:[pilotId],references:[id],onDelete:Restrict)
+  actorId String @db.Uuid
+  actorAuthVersion Int
+  sessionId String @unique @db.Uuid
+  issuedAt DateTime @db.Timestamp(3)
+  expiresAt DateTime @db.Timestamp(3)
+  @@id([pilotId,actorId])
+}

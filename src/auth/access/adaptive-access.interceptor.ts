@@ -1,3 +1,4 @@
+import { PRIVATE_ISOLATED_COMMERCE_ROUTE, requiresPrivateCommerceContext } from './private-isolated-commerce-context';
 import {
   CallHandler,
   ExecutionContext,
@@ -80,6 +81,10 @@ export class AdaptiveAccessInterceptor implements NestInterceptor {
       }));
     }
     const route = String(request.route?.path ?? '');
+    const privateMarked = this.reflector.getAllAndOverride<boolean>(PRIVATE_ISOLATED_COMMERCE_ROUTE,
+      [context.getHandler(), context.getClass()]) === true;
+    const privateContext = requiresPrivateCommerceContext(privateMarked,process.env.APP_ENV,process.env.ARU_ISOLATED_COMMERCE_RUNTIME);
+    if (privateMarked && !privateContext) throw new ForbiddenException('Private commerce runtime required');
     const readResponse = (stream: () => Observable<unknown>, policy = classifyAdaptiveAction(request.method, route, request.params,
       { enrolledMfa: false, actorRole: principal.role, adminPermissions: requiredAdminPermissions, requiredRoles })) => {
       const operation = getLiveSecurityContext()?.operation ?? { actor: { id: principal.id, sid: principal.sid, authVersion: principal.authVersion, role: principal.role },
@@ -158,7 +163,7 @@ export class AdaptiveAccessInterceptor implements NestInterceptor {
       },
     });
     const payoutSetupCommand = policy.action === 'brand.payout-account.setup';
-    if (policy.sensitivity === 'ACCOUNT' && state.state === 'NORMAL' && !payoutSetupCommand)
+    if (policy.sensitivity === 'ACCOUNT' && state.state === 'NORMAL' && !payoutSetupCommand && !privateContext)
       return readResponse(() => next.handle(), policy).pipe(observeDenials);
     const candidate = {
       actor: {
@@ -170,6 +175,7 @@ export class AdaptiveAccessInterceptor implements NestInterceptor {
       policy,
       method: request.method,
       readOnlyResponse,
+      ...(privateContext?{privateCommerce:true as const}:{}),
       path: request.originalUrl,
       route,
       body: request.body ?? null,

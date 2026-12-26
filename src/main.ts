@@ -169,6 +169,7 @@ const disablePoweredByHeader = (
 };
 
 async function bootstrap() {
+  if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME) throw new Error('ISOLATED_COMMERCE_SHARED_RUNTIME_DENIED');
   let logger: BootstrapLogger = bootstrapConsoleLogger();
 
   try {
