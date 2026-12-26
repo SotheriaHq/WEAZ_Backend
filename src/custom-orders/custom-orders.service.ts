@@ -84,7 +84,11 @@ import {
   resolveOrderSchedule,
   serializeOrderSchedule,
 } from './custom-order-schedule.policy';
-import { ACTIVE_DISPUTE_STATUSES, resolveClaimDueAt } from './custom-order-dispute-resolution.policy';
+import {
+  ACTIVE_DISPUTE_STATUSES,
+  resolveBrandRespondByAt,
+  resolveClaimDueAt,
+} from './custom-order-dispute-resolution.policy';
 import {
   AcceptCustomOrderDto,
   BrandRespondToCustomOrderExtensionCounterDto,
@@ -2258,7 +2262,8 @@ export class CustomOrdersService {
             openedById: userId,
             reasonType: dto.issueType,
             buyerStatement: dto.description.trim(),
-            claimDueAt: resolveClaimDueAt(new Date()),
+            brandRespondByAt: resolveBrandRespondByAt(now),
+            claimDueAt: resolveClaimDueAt(now),
           },
         });
       }
@@ -2442,7 +2447,7 @@ export class CustomOrdersService {
           openedById: userId,
           reasonType: dto.issueType,
           buyerStatement: statement,
-          brandRespondByAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+          brandRespondByAt: resolveBrandRespondByAt(now),
           claimDueAt: resolveClaimDueAt(now),
         },
       });
@@ -2791,6 +2796,7 @@ export class CustomOrdersService {
             reasonType: CustomOrderIssueType.UNREASONABLE_DELAY,
             buyerStatement:
               buyerNote ?? 'Buyer rejected brand extension request',
+            brandRespondByAt: resolveBrandRespondByAt(resolvedAt),
             claimDueAt: resolveClaimDueAt(resolvedAt),
           },
         });
