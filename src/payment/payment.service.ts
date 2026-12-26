@@ -1,3 +1,4 @@
+import { enforceCheckoutPaystackAdmission } from './checkout-paystack-admission';
 import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
 import { adoptRecordedLateCaptureLiability, validateRecordedLateCaptureLiability } from './late-capture-liability-adoption';
 import { classifyStandardRecovery, preserveAcceptedStandardRecovery, type StandardRecoveryTermsV2 } from './standard-capture-recovery-v2';
@@ -974,9 +975,9 @@ export class PaymentService implements OnModuleInit {
         );
         const requestedGateway = String(dto.paymentMethod);
         if (requestedGateway === 'PAYSTACK') {
-          requirePaystackExecution('INITIALIZE');
-          if (gatewayPaymentData.useSavedCard) requirePaystackExecution('SAVED_CHARGE');
-          assertSandboxActor(userId);
+          enforceCheckoutPaystackAdmission(userId, Boolean(gatewayPaymentData.useSavedCard), reason => {
+            this.logger.warn(`Checkout admission denied: reason=${reason}`);
+          });
         }
 
         const created = await this.prisma.$transaction(async (tx) => {
