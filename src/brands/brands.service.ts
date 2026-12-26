@@ -35,6 +35,7 @@ import { AuthUserResponseDto } from '../auth/dto/auth-response.dto';
 import { SystemTagsService } from '../tags/system-tags.service';
 import { TagIndexService } from '../tags/tag-index.service';
 import { sanitizeTags } from 'src/common/utils/tag-validator';
+import { toBrandStandardOrder } from 'src/common/buyer-contact-mask';
 import { TAG_ENTITY_TYPE } from 'src/tags/tag-entity-type';
 import {
   canonicalBrandProfileSelect,
@@ -1697,7 +1698,7 @@ export class BrandsService {
         logoUrl: brand.logo,
         isLive: brand.isStoreOpen ?? false,
       },
-      recentOrders,
+      recentOrders: recentOrders.map(toBrandStandardOrder),
       recentActivity,
       actionRequired,
       range,

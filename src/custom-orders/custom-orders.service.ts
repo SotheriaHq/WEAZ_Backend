@@ -121,6 +121,13 @@ import {
   toPartyDisputes,
   toPartyExceptionDecision,
 } from './custom-order-party-view';
+import {
+  buyerContactVisibility,
+  isCustomOrderDispatched,
+  maskContactRecord,
+  maskEmail,
+  maskPhone,
+} from '../common/buyer-contact-mask';
 
 const BUYER_ACCEPTANCE_WINDOW_HOURS = 72;
 const EXCEPTION_REVIEW_MONTHLY_QUOTA = 2;
@@ -1495,7 +1502,7 @@ export class CustomOrdersService {
   }
 
   async listBuyerOrders(userId: string, query: QueryCustomOrdersDto) {
-    return this.listOrders({ buyerId: userId }, query);
+    return this.listOrders({ buyerId: userId }, query, 'BUYER');
   }
 
   async getBuyerOrder(userId: string, customOrderId: string) {
@@ -3271,7 +3278,7 @@ export class CustomOrdersService {
         ownerUserId,
         brandId,
       );
-    return this.listOrders({ brandId: resolvedBrandId }, query);
+    return this.listOrders({ brandId: resolvedBrandId }, query, 'BRAND');
   }
 
   async getBrandOrder(
@@ -4315,6 +4322,7 @@ export class CustomOrdersService {
   private async listOrders(
     where: Prisma.CustomOrderWhereInput,
     query: QueryCustomOrdersDto,
+    audience: CustomOrderDetailAudience,
   ) {
     const page = query.page ?? 1;
     const take = query.limit ?? 20;
@@ -4418,7 +4426,7 @@ export class CustomOrdersService {
       message: 'Custom orders retrieved',
       data: {
         items: visibleItems.map((item) => ({
-          ...this.mapListItem(item),
+          ...this.mapListItem(item, audience),
           queue: queuePresentations[item.id],
         })),
         page,
@@ -6297,7 +6305,10 @@ export class CustomOrdersService {
 
   private mapListItem(
     order: Prisma.CustomOrderGetPayload<Prisma.CustomOrderDefaultArgs>,
+    audience: CustomOrderDetailAudience,
   ) {
+    const maskBuyerContact =
+      audience === 'BRAND' && !isCustomOrderDispatched(order);
     const summary = order.buyerPriceSummaryJson as Record<string, unknown>;
     const measurementSnapshot =
       order.measurementSnapshotJson &&
@@ -6334,9 +6345,22 @@ export class CustomOrdersService {
           typeof contactInfo.customerName === 'string'
             ? contactInfo.customerName
             : null,
-        email: typeof contactInfo.email === 'string' ? contactInfo.email : null,
-        phone: typeof contactInfo.phone === 'string' ? contactInfo.phone : null,
+        email:
+          typeof contactInfo.email === 'string'
+            ? maskBuyerContact
+              ? maskEmail(contactInfo.email)
+              : contactInfo.email
+            : null,
+        phone:
+          typeof contactInfo.phone === 'string'
+            ? maskBuyerContact
+              ? maskPhone(contactInfo.phone)
+              : contactInfo.phone
+            : null,
       },
+      ...(audience === 'BRAND'
+        ? buyerContactVisibility(!maskBuyerContact)
+        : {}),
       delivery: {
         city:
           typeof shippingAddress.city === 'string'
@@ -6409,6 +6433,10 @@ export class CustomOrdersService {
         : order.sourcePrimaryMediaUrlSnapshot
           ? [order.sourcePrimaryMediaUrlSnapshot]
           : [];
+    // The brand sees the shopper's email and phone once the order is
+    // dispatched. Before that the same fields carry masked values.
+    const maskBuyerContact =
+      audience === 'BRAND' && !isCustomOrderDispatched(order);
     return {
       id: order.id,
       status: order.status,
@@ -6464,8 +6492,15 @@ export class CustomOrdersService {
       exceptionDecision: toPartyExceptionDecision(breakdown.exceptionDecision),
       measurementSnapshot: order.measurementSnapshotJson,
       measurementConfirmedAt: order.measurementConfirmedAt,
-      shippingAddress: order.shippingAddressJson,
-      contactInfo: order.contactInfoJson,
+      shippingAddress: maskBuyerContact
+        ? maskContactRecord(order.shippingAddressJson)
+        : order.shippingAddressJson,
+      contactInfo: maskBuyerContact
+        ? maskContactRecord(order.contactInfoJson)
+        : order.contactInfoJson,
+      ...(audience === 'BRAND'
+        ? buyerContactVisibility(!maskBuyerContact)
+        : {}),
       currentProgressStage: order.currentProgressStage,
       acceptedAt: order.acceptedAt,
       buyerAcceptedAt: order.buyerAcceptedAt,

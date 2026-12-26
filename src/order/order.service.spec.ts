@@ -33,7 +33,6 @@ describe('OrderService', () => {
       },
       $transaction: jest.fn(),
 
-
       $queryRaw: jest.fn().mockResolvedValue([{ id: 'brand_1' }]),
     };
 
@@ -198,7 +197,12 @@ describe('OrderService', () => {
       }),
     );
     expect(notifications.create).toHaveBeenCalled();
-    expect(result).toEqual({ id: 'order_1', status: OrderStatus.SHIPPED });
+    expect(result).toEqual({
+      id: 'order_1',
+      status: OrderStatus.SHIPPED,
+      contactMasked: false,
+      contactMaskedUntil: null,
+    });
   });
 
   it('refuses a shipment whose staff permission was revoked before commit (CYCLE-I-I08-01)', async () => {
@@ -317,4 +321,192 @@ describe('OrderService', () => {
       expect(escrowService.releaseShipmentPortion).not.toHaveBeenCalled();
     },
   );
+
+  describe('shopper contact before dispatch', () => {
+    const contactInfo = {
+      email: 'dami.ade@gmail.com',
+      phone: '+2348012345678',
+    };
+    const shippingAddress = {
+      firstName: 'Dami',
+      lastName: 'Ade',
+      street: '12 Allen Avenue',
+      city: 'Lagos',
+      state: 'Lagos',
+      country: 'Nigeria',
+      phone: '+2348012345678',
+    };
+    const maskedEmail = 'd\u2022\u2022\u2022@gmail.com';
+    const maskedPhone = '\u2022\u2022\u2022\u2022 5678';
+    const buildOrder = (overrides: Record<string, unknown> = {}) => ({
+      id: 'order_1',
+      brandId: 'brand_1',
+      buyerId: 'buyer_1',
+      customerName: 'Dami Ade',
+      contactInfo,
+      shippingAddress,
+      status: OrderStatus.PROCESSING,
+      paymentStatus: PaymentStatus.PAID,
+      paymentReference: null,
+      totalAmount: 1000,
+      deliveredAt: null,
+      orderItems: [],
+      createdAt: new Date('2026-03-12T07:00:00.000Z'),
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      prisma.brand.findFirst.mockResolvedValue({ id: 'brand_1' });
+      prisma.order.findMany = jest.fn();
+      prisma.order.count = jest.fn().mockResolvedValue(2);
+      prisma.order.aggregate = jest
+        .fn()
+        .mockResolvedValue({ _count: { id: 2 }, _sum: { totalAmount: 2000 } });
+      prisma.order.groupBy = jest.fn().mockResolvedValue([]);
+      prisma.order.findUnique = jest.fn();
+      jest
+        .spyOn(service as any, 'buildStandardOrderFinanceSnapshot')
+        .mockResolvedValue({ breakdown: null, receipt: null });
+    });
+
+    it.each([
+      OrderStatus.PENDING,
+      OrderStatus.PROCESSING,
+      OrderStatus.CANCELLED,
+    ])(
+      'masks email and phone on the brand order detail while %s',
+      async (status) => {
+        prisma.order.findFirst.mockResolvedValue(buildOrder({ status }));
+
+        const detail: any = await service.findOne('brand_1', 'order_1');
+
+        expect(detail.customerEmail).toBe(maskedEmail);
+        expect(detail.customerPhone).toBe(maskedPhone);
+        expect(detail.contactInfo).toEqual({
+          email: maskedEmail,
+          phone: maskedPhone,
+        });
+        expect(detail.shippingAddress).toEqual({
+          ...shippingAddress,
+          phone: maskedPhone,
+        });
+        expect(detail.formattedShippingAddress).toBe(
+          '12 Allen Avenue, Lagos, Lagos, Nigeria',
+        );
+        expect(detail.customerName).toBe('Dami Ade');
+        expect(detail.contactMasked).toBe(true);
+        expect(detail.contactMaskedUntil).toBe('DISPATCH');
+        expect(JSON.stringify(detail)).not.toMatch(/dami\.ade|2348012345678/);
+      },
+    );
+
+    it.each([OrderStatus.SHIPPED, OrderStatus.DELIVERED, OrderStatus.RETURNED])(
+      'shows the brand the full contact once the order is %s',
+      async (status) => {
+        prisma.order.findFirst.mockResolvedValue(buildOrder({ status }));
+
+        const detail: any = await service.findOne('brand_1', 'order_1');
+
+        expect(detail.customerEmail).toBe('dami.ade@gmail.com');
+        expect(detail.customerPhone).toBe('+2348012345678');
+        expect(detail.contactInfo).toEqual(contactInfo);
+        expect(detail.shippingAddress).toEqual(shippingAddress);
+        expect(detail.contactMasked).toBe(false);
+        expect(detail.contactMaskedUntil).toBeNull();
+      },
+    );
+
+    it('leaves the admin order detail unmasked before dispatch', async () => {
+      prisma.order.findUnique.mockResolvedValue(buildOrder());
+
+      const detail: any = await service.findOneForAdmin('order_1');
+
+      expect(detail.customerEmail).toBe('dami.ade@gmail.com');
+      expect(detail.customerPhone).toBe('+2348012345678');
+      expect(detail.shippingAddress.phone).toBe('+2348012345678');
+      expect(detail).not.toHaveProperty('contactMasked');
+    });
+
+    it('masks list rows before dispatch and matches email searches only on dispatched orders', async () => {
+      prisma.order.findMany.mockResolvedValue([
+        buildOrder({ id: 'order_1', status: OrderStatus.PROCESSING }),
+        buildOrder({ id: 'order_2', status: OrderStatus.SHIPPED }),
+      ]);
+
+      const result: any = await service.findAll(
+        'brand_1',
+        1,
+        20,
+        undefined,
+        'dami',
+      );
+      const [early, shipped] = result.items;
+
+      expect(early.customerEmail).toBe(maskedEmail);
+      expect(early.customerPhone).toBe(maskedPhone);
+      expect(early.contactInfo).toEqual({
+        email: maskedEmail,
+        phone: maskedPhone,
+      });
+      expect(early.shippingAddress.phone).toBe(maskedPhone);
+      expect(early.contactMasked).toBe(true);
+      expect(shipped.customerEmail).toBe('dami.ade@gmail.com');
+      expect(shipped.shippingAddress.phone).toBe('+2348012345678');
+      expect(shipped.contactMasked).toBe(false);
+
+      const where = prisma.order.findMany.mock.calls[0][0].where;
+      const emailClause = where.OR.find((clause: any) => clause.contactInfo);
+      expect(emailClause.status).toEqual({
+        in: [OrderStatus.SHIPPED, OrderStatus.DELIVERED, OrderStatus.RETURNED],
+      });
+    });
+
+    it('masks the order the brand gets back from a status change before dispatch', async () => {
+      prisma.order.findFirst.mockResolvedValue(
+        buildOrder({
+          status: OrderStatus.PENDING,
+          brand: { name: 'Brand', ownerId: 'owner_1' },
+        }),
+      );
+      prisma.order.findUniqueOrThrow.mockResolvedValue(
+        buildOrder({ status: OrderStatus.PROCESSING }),
+      );
+
+      const updated: any = await service.updateStatus(
+        'brand_1',
+        'order_1',
+        OrderStatus.PROCESSING,
+        'owner_1',
+      );
+
+      expect(updated.contactInfo).toEqual({
+        email: maskedEmail,
+        phone: maskedPhone,
+      });
+      expect(updated.shippingAddress.phone).toBe(maskedPhone);
+      expect(updated.contactMasked).toBe(true);
+    });
+
+    it('gives the brand the full contact on the shipping status change', async () => {
+      prisma.order.findFirst.mockResolvedValue(
+        buildOrder({
+          status: OrderStatus.PROCESSING,
+          brand: { name: 'Brand', ownerId: 'owner_1' },
+        }),
+      );
+      prisma.order.findUniqueOrThrow.mockResolvedValue(
+        buildOrder({ status: OrderStatus.SHIPPED }),
+      );
+
+      const updated: any = await service.updateStatus(
+        'brand_1',
+        'order_1',
+        OrderStatus.SHIPPED,
+        'owner_1',
+      );
+
+      expect(updated.contactInfo).toEqual(contactInfo);
+      expect(updated.contactMasked).toBe(false);
+    });
+  });
 });
