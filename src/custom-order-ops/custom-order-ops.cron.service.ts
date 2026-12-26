@@ -974,7 +974,6 @@ export class CustomOrderOpsCronService {
   @Cron(CronExpression.EVERY_6_HOURS)
   async queueEligibleCustomOrderPayouts(): Promise<void> {
     try {
-      const now = new Date();
       const allocations =
         await this.prisma.customOrderLedgerAllocation.findMany({
           where: {
@@ -1015,52 +1014,16 @@ export class CustomOrderOpsCronService {
         return;
       }
 
-      const admins = await this.getActiveAdminIds();
-      if (admins.length === 0) {
-        return;
-      }
-
-      const orderIds = Array.from(
-        new Set(allocations.map((allocation) => allocation.customOrderId)),
+      // PAYOUT_ELIGIBLE money already counts in the brand's available
+      // balance, and the brand requests its payout from there. No admin
+      // release step exists, so this run only reports the count and no
+      // longer alerts admins or escalates the order.
+      const orderIds = new Set(
+        allocations.map((allocation) => allocation.customOrderId),
       );
-
-      await mapPool(orderIds, CRON_NOTIFY_CONCURRENCY, async (customOrderId) => {
-        await this.sideEffects.enqueueNotification({
-          customOrderId,
-          recipientIds: admins,
-          notificationType:
-            NotificationType.CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED,
-          target: this.adminCustomOrderTarget(customOrderId),
-          payload: {
-            customOrderId,
-            reason: 'PAYOUT_RELEASE_ELIGIBLE',
-            requiresManualRelease: true,
-            generatedAt: now.toISOString(),
-          },
-          dedupeMs: 4 * 60 * 60 * 1000,
-          dedupeMatch: { reason: 'PAYOUT_RELEASE_ELIGIBLE' },
-        });
-
-        await this.prisma.customOrderTimelineEvent.create({
-          data: {
-            customOrderId,
-            actorType: CustomOrderActorType.SYSTEM,
-            eventType: 'ADMIN_ESCALATED',
-            payloadJson: {
-              reason: 'PAYOUT_RELEASE_ELIGIBLE',
-              requiresManualRelease: true,
-            } as Prisma.InputJsonValue,
-          },
-        });
-      });
-
-      await this.markAdminAttentionMany(orderIds, 'PAYOUT_RELEASE_ELIGIBLE');
-
-      if (orderIds.length > 0) {
-        this.logger.log(
-          `Queued ${orderIds.length} custom-order manual payout release alert(s) for admin action`,
-        );
-      }
+      this.logger.log(
+        `${orderIds.size} custom order(s) have payout-eligible funds in the brand's available balance`,
+      );
     } catch (error) {
       this.logger.warn(
         `Custom-order payout queue cron failed: ${this.formatError(error)}`,

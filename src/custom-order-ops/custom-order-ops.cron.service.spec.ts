@@ -561,7 +561,7 @@ describe('CustomOrderOpsCronService', () => {
     });
   });
 
-  it('alerts admins for manual payout release when payout-eligible allocations exist', async () => {
+  it('does not alert admins for payout-eligible funds that already sit in the brand balance', async () => {
     prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
       {
         id: 'alloc_1',
@@ -613,23 +613,8 @@ describe('CustomOrderOpsCronService', () => {
       },
       take: 500,
     });
-    expect(sideEffects.enqueueNotification).toHaveBeenCalledTimes(2);
-    expect(sideEffects.enqueueNotification).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        customOrderId: 'co_1',
-        recipientIds: ['admin_1'],
-        notificationType: NotificationType.CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED,
-      }),
-    );
-    expect(sideEffects.enqueueNotification).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        customOrderId: 'co_2',
-        recipientIds: ['admin_1'],
-        notificationType: NotificationType.CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED,
-      }),
-    );
-    expect(prisma.customOrderTimelineEvent.create).toHaveBeenCalledTimes(2);
+    expect(sideEffects.enqueueNotification).not.toHaveBeenCalled();
+    expect(prisma.customOrderTimelineEvent.create).not.toHaveBeenCalled();
+    expect(prisma.customOrder.updateMany).not.toHaveBeenCalled();
   });
 });
