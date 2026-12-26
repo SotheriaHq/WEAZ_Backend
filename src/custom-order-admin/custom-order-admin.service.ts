@@ -1,3 +1,4 @@
+import { ACTIVE_DISPUTE_STATUSES } from '../custom-orders/custom-order-dispute-resolution.policy';
 import {
   BadRequestException,
   ConflictException,
@@ -392,6 +393,19 @@ export class CustomOrderAdminService {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     if (uuidRe.test(q)) {
       return { id: q };
+    }
+
+    // The order number shown everywhere (#CO-E21AF696) is the first eight
+    // characters of the order id.
+    const orderNumber = q.match(/^#?(?:co-)?([0-9a-f]{8})$/i);
+    if (orderNumber) {
+      const prefix = orderNumber[1].toLowerCase();
+      return {
+        id: {
+          gte: `${prefix}-0000-0000-0000-000000000000`,
+          lte: `${prefix}-ffff-ffff-ffff-ffffffffffff`,
+        },
+      };
     }
 
     return {
@@ -929,6 +943,7 @@ export class CustomOrderAdminService {
       staleEvents,
       acceptanceSlaRiskOrders,
       acceptanceTimeoutOrders,
+      openDisputeOrders,
     ] = await Promise.all([
       this.prisma.customOrder.findMany({
         where: {
@@ -1000,6 +1015,14 @@ export class CustomOrderAdminService {
         },
         select: { brandId: true },
       }),
+      this.prisma.customOrder.count({
+        where: {
+          ...orderWhere,
+          disputes: {
+            some: { status: { in: [...ACTIVE_DISPUTE_STATUSES] } },
+          },
+        },
+      }),
     ]);
 
     const overview = {
@@ -1019,6 +1042,7 @@ export class CustomOrderAdminService {
         (event) => event.eventType === 'ADMIN_ESCALATED',
       ).length,
       currentStaleOrders: staleEvents.length,
+      currentOpenDisputes: openDisputeOrders,
       currentAcceptanceSlaRisk: acceptanceSlaRiskOrders.length,
       currentAcceptanceTimeouts: acceptanceTimeoutOrders.length,
       rushOrdersWithExceptions: 0,
@@ -1419,7 +1443,7 @@ export class CustomOrderAdminService {
   }
 
   async getOrder(id: string) {
-    const [order, paymentAttempts] = await Promise.all([
+    const [order, paymentAttempts]: [any, any[]] = await Promise.all([
       this.prisma.customOrder.findUnique({
         where: { id },
         include: this.detailInclude,
@@ -1444,6 +1468,29 @@ export class CustomOrderAdminService {
     ]);
     if (!order) {
       throw new NotFoundException('Custom order not found');
+    }
+
+    // Unified checkout captures are recorded against the checkout, not the
+    // order, so fall back to the order's own payment reference.
+    if (paymentAttempts.length === 0 && order.paymentReference) {
+      const byReference = await this.prisma.paymentAttempt.findMany({
+        where: { reference: order.paymentReference },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+        select: {
+          id: true,
+          reference: true,
+          status: true,
+          provider: true,
+          amount: true,
+          currency: true,
+          confirmedAt: true,
+          lastVerifiedAt: true,
+          failureMessage: true,
+          createdAt: true,
+        },
+      });
+      paymentAttempts.push(...byReference);
     }
 
     const hydrated = await this.customOrdersService.hydrateAdminOrderSnapshot(order);
