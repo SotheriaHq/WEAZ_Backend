@@ -1,4 +1,8 @@
-import { BrandVerificationStatus, PayoutStatus } from '@prisma/client';
+import {
+  BrandVerificationStatus,
+  CustomOrderDisputeStatus,
+  PayoutStatus,
+} from '@prisma/client';
 import { AdminDashboardService } from './admin-dashboard.service';
 
 describe('AdminDashboardService', () => {
@@ -16,6 +20,9 @@ describe('AdminDashboardService', () => {
         count: jest.fn().mockResolvedValue(0),
       },
       dispute: {
+        count: jest.fn().mockResolvedValue(0),
+      },
+      customOrderDispute: {
         count: jest.fn().mockResolvedValue(0),
       },
       order: {
@@ -139,5 +146,30 @@ describe('AdminDashboardService', () => {
     expect(prisma.dispute.count).toHaveBeenCalledWith({
       where: { status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] } },
     });
+  });
+
+  it('counts active custom-order disputes, including consent-pending, in open disputes', async () => {
+    const { prisma, service } = createService();
+    prisma.dispute.count.mockResolvedValue(1);
+    prisma.customOrderDispute.count.mockResolvedValue(2);
+
+    await expect(service.getLiveBadges()).resolves.toMatchObject({ openDisputes: 3 });
+    await expect(service.getStats()).resolves.toMatchObject({ openDisputes: 3 });
+
+    expect(prisma.customOrderDispute.count).toHaveBeenCalledWith({
+      where: {
+        status: {
+          in: expect.arrayContaining([
+            CustomOrderDisputeStatus.OPEN,
+            CustomOrderDisputeStatus.BRAND_RESPONDED,
+            CustomOrderDisputeStatus.ADMIN_REVIEW,
+            CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT,
+          ]),
+        },
+      },
+    });
+    const [{ where }] = prisma.customOrderDispute.count.mock.calls[0];
+    expect(where.status.in).not.toContain(CustomOrderDisputeStatus.RESOLVED);
+    expect(where.status.in).not.toContain(CustomOrderDisputeStatus.CLOSED);
   });
 });
