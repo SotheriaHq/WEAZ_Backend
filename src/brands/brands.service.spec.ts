@@ -302,6 +302,48 @@ describe('BrandsService', () => {
       expect(response.brandTags).toEqual(['ankara']);
     });
 
+    it.each([
+      { input: { brandCountry: 'American Samoa' }, expected: { country: 'American Samoa', state: null, city: null } },
+      { input: { brandState: null }, expected: { state: null, city: null } },
+      { input: { brandCity: null }, expected: { city: null } },
+    ])('writes dependent location patch atomically: $input', async ({ input, expected }) => {
+      const stored = { country: 'Nigeria', state: 'Lagos State', city: 'Eti-Osa' };
+      const owner = {
+        id: 'owner-1', username: 'brand-owner', type: UserType.BRAND, role: 'User',
+        status: 'ACTIVE', createdAt: new Date('2026-05-05'), updatedAt: new Date('2026-05-05'),
+        brand: { id: 'brand-1', name: 'Brand', ...stored, tags: [] },
+        userProfile: null,
+      };
+      mockPrisma.user.findUnique.mockReset();
+      mockPrisma.user.findUnique.mockResolvedValueOnce(owner).mockResolvedValueOnce({
+        ...owner, brand: { ...owner.brand, ...expected },
+      });
+      mockPrisma.brand.upsert.mockResolvedValue({});
+      const result = await service.updateBrandProfile('owner-1', input);
+      expect(mockPrisma.brand.upsert).toHaveBeenCalledWith(expect.objectContaining({
+        update: expected, create: expect.objectContaining({ ...stored, ...expected }),
+      }));
+      expect(result.brandCountry).toBe(expected.country ?? stored.country);
+      expect(result.brandState).toBe('state' in expected ? expected.state : stored.state);
+      expect(result.brandCity).toBe('city' in expected ? expected.city : stored.city);
+    });
+
+    it('does not modify a historical inconsistent tuple on an unrelated edit', async () => {
+      const owner = {
+        id: 'owner-1', username: 'brand-owner', type: UserType.BRAND, role: 'User',
+        status: 'ACTIVE', createdAt: new Date('2026-05-05'), updatedAt: new Date('2026-05-05'),
+        brand: { id: 'brand-1', name: 'Brand', country: 'American Samoa', state: 'Lagos State', city: 'Eti-Osa', tags: [] },
+        userProfile: null,
+      };
+      mockPrisma.user.findUnique.mockReset();
+      mockPrisma.user.findUnique.mockResolvedValue(owner);
+      mockPrisma.brand.upsert.mockResolvedValue({});
+      await service.updateBrandProfile('owner-1', { brandDescription: 'Updated description' });
+      expect(mockPrisma.brand.upsert).toHaveBeenCalledWith(expect.objectContaining({
+        update: { description: 'Updated description' },
+      }));
+    });
+
     it('rejects a foreign-platform link before the brand write', async () => {
       mockPrisma.user.findUnique.mockResolvedValue({ id:'owner-1', type:UserType.BRAND, brand:{ socialInstagram:null } });
       await expect(service.updateBrandProfile('owner-1', { socialInstagram:'https://x.com/maker' })).rejects.toMatchObject({ response: { code:'INVALID_SOCIAL_PROFILE_FORMAT', platform:'instagram' } });

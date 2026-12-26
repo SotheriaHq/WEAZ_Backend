@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
+import { resolveBrandLocationPatch } from './brand-location-patch';
 import { PrismaService } from '../prisma/prisma.service';
 import { UploadService } from '../upload/upload.service';
 import {
@@ -797,9 +798,7 @@ export class BrandsService {
       );
     }
 
-    const brandCountry = trimOrNull(dto.brandCountry);
-    const brandState = trimOrNull(dto.brandState);
-    const brandCity = trimOrNull(dto.brandCity);
+    const locationPatch = resolveBrandLocationPatch(brand.brand, dto);
 
     const brandStreetAddress = trimOrNull(dto.brandStreetAddress);
     const streetAddressWasProvided = dto.brandStreetAddress !== undefined;
@@ -812,9 +811,7 @@ export class BrandsService {
       ...(dto.brandDescription !== undefined && {
         description: trimOrNull(dto.brandDescription),
       }),
-      ...(dto.brandCountry !== undefined && { country: brandCountry }),
-      ...(dto.brandState !== undefined && { state: brandState }),
-      ...(dto.brandCity !== undefined && { city: brandCity }),
+      ...locationPatch,
       ...(sanitizedTags !== undefined && { tags: sanitizedTags }),
       ...(social.socialInstagram !== undefined && {
         socialInstagram: social.socialInstagram,
@@ -846,10 +843,9 @@ export class BrandsService {
         dto.brandDescription !== undefined
           ? trimOrNull(dto.brandDescription)
           : brand.brand?.description,
-      country:
-        dto.brandCountry !== undefined ? brandCountry : brand.brand?.country,
-      state: dto.brandState !== undefined ? brandState : brand.brand?.state,
-      city: dto.brandCity !== undefined ? brandCity : brand.brand?.city,
+      country: locationPatch.country !== undefined ? locationPatch.country : brand.brand?.country,
+      state: locationPatch.state !== undefined ? locationPatch.state : brand.brand?.state,
+      city: locationPatch.city !== undefined ? locationPatch.city : brand.brand?.city,
       tags:
         sanitizedTags !== undefined ? sanitizedTags : (brand.brand?.tags ?? []),
       businessType:
@@ -920,16 +916,16 @@ export class BrandsService {
               ? trimOrNull(dto.brandDescription)
               : previousAuditState.brandDescription,
           brandCountry:
-            dto.brandCountry !== undefined
-              ? brandCountry
+            locationPatch.country !== undefined
+              ? locationPatch.country
               : previousAuditState.brandCountry,
           brandState:
-            dto.brandState !== undefined
-              ? brandState
+            locationPatch.state !== undefined
+              ? locationPatch.state
               : previousAuditState.brandState,
           brandCity:
-            dto.brandCity !== undefined
-              ? brandCity
+            locationPatch.city !== undefined
+              ? locationPatch.city
               : previousAuditState.brandCity,
           brandTags:
             sanitizedTags !== undefined
