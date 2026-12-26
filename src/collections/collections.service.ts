@@ -3253,6 +3253,31 @@ export class CollectionsService {
     return new Set(tags.map(({ normalizedName }) => normalizedName));
   }
 
+  private async approvedPinnedDesignTags(tokens: readonly string[]): Promise<Set<string>> {
+    const unique = [...new Set(tokens)];
+    if (!unique.length || !this.prisma.tag?.findMany) return new Set();
+    // The approved canonical name can be compound (e.g. adire-global).
+    // Use one moderated candidate read and an exact normalized token boundary;
+    // do not let a substring or raw pending/banned/alias tag broaden the feed.
+    const tags = await this.prisma.tag.findMany({
+      where: {
+        status: 'APPROVED',
+        isBanned: false,
+        aliasOfTagId: null,
+        OR: [
+          { normalizedName: { in: unique } },
+          ...unique.map(token => ({ normalizedName: { contains: token, mode: 'insensitive' as const } })),
+        ],
+      },
+      select: { normalizedName: true },
+    });
+    return new Set(tags.flatMap(({ normalizedName }) => {
+      const nameTokens = this.searchCore.tokenize(this.searchCore.normalizeQuery(normalizedName));
+      return unique.includes(normalizedName) || unique.every(token => nameTokens.includes(token))
+        ? [normalizedName] : [];
+    }));
+  }
+
   private async buildMarketFeedItems(
     data: any[],
     requesterId?: string,
@@ -3636,7 +3661,7 @@ export class CollectionsService {
 
     const matchedLimit = Math.max(anchorIncluded ? take - 1 : take, 1);
 
-    const approvedTags = await this.approvedDesignTags(matchTokens);
+    const approvedTags = await this.approvedPinnedDesignTags(matchTokens);
     const matchWhere = this.buildDesignMatchWhere(normalizedQuery, matchTokens, approvedTags);
     const keysetWhere: Prisma.CollectionWhereInput | null = keyset
       ? {
@@ -3728,8 +3753,8 @@ export class CollectionsService {
     ];
 
     if (tokens.length > 0) {
-      const tagTokens = tokens.filter((token) => approvedTags.has(token));
-      if (tagTokens.length) or.push({ tags: { hasSome: tagTokens } });
+      const canonicalTagNames = [...approvedTags];
+      if (canonicalTagNames.length) or.push({ tags: { hasSome: canonicalTagNames } });
       for (const token of tokens) {
         or.push({ title: { contains: token, mode: 'insensitive' } });
         or.push({ description: { contains: token, mode: 'insensitive' } });
