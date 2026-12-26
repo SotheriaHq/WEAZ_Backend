@@ -75,6 +75,8 @@ jobs:
 
       - name: Brand content, social links, bag price, reserved names and staff reviews (Cycles F and G)
         run: npm test -- src/seo/seo.config.spec.ts src/seo/seo-canonical-redirect.spec.ts src/seo/seo.service.spec.ts src/seo/cycles-f-g-brand-content.security.spec.ts src/common/decorators/od-fg-1-reserved-names.security.spec.ts src/reviews/od-fg-2-staff-review.security.spec.ts --runInBand
+      - name: Brand dependent location patch consistency
+        run: npm test -- src/brands/brand-location-patch.spec.ts src/brands/brands.service.spec.ts src/brands/dto/update-brand-profile.dto.spec.ts --runInBand
       - name: Studio overview authoritative read-only metrics and priority candidates
         run: npm test -- src/brands/brands-dashboard-overview.service.spec.ts --runInBand
       - name: Origin policy, realtime handshake, email subject and signup limits (Cycle H)
