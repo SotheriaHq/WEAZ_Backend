@@ -14,7 +14,10 @@ module.exports = async function verifyPushClaims({ prisma }) {
   const create = async (count = 1) => {
     const recipientId = randomUUID();
     await prisma.user.create({ data: { id: recipientId, username: recipientId, email: `${recipientId}@example.invalid` } });
-    const tokens = await Promise.all(Array.from({ length: count }, () => prisma.pushDeviceToken.create({ data: { userId: recipientId, token: `ExponentPushToken[${randomUUID()}]`, provider: 'EXPO' } })));
+    const tokens = await Promise.all(Array.from({ length: count }, async () => {
+      const session = await prisma.refreshToken.create({ data: {userId:recipientId, tokenHash:randomUUID(),sessionVersion:1,issuedAuthVersion:0,expiresAt:new Date(Date.now()+3600000)} });
+      return prisma.pushDeviceToken.create({ data: { userId: recipientId, sessionId:session.id, token: `ExponentPushToken[${randomUUID()}]`, provider: 'EXPO' } });
+    }));
     tokens.sort((a, b) => a.id.localeCompare(b.id));
     const row = await prisma.pushOutbox.create({ data: { recipientId, type: 'THREAD', title: 'Push fixture', body: 'Fixture body', dataJson: { fixture: true } } });
     return { row, tokens };
@@ -35,6 +38,23 @@ module.exports = async function verifyPushClaims({ prisma }) {
   assert.equal(current.status, 'SENT'); assert.equal(current.attempts, 1); assert.equal(current.lockOwner, null);
   cases.push('32 actual competing push delivery commands produce one send and one accepted receipt under one claim');
 
+  const legacy = await create();
+  await prisma.pushDeviceToken.update({where:{id:legacy.tokens[0].id},data:{sessionId:null}});
+  let unauthorizedSends=0;
+  const guarded = build(async messages => { unauthorizedSends+=messages.length; return []; });
+  await guarded.dispatchOutboxRow(legacy.row, 0);
+  const revoked = await create();
+  await prisma.refreshToken.delete({where:{id:revoked.tokens[0].sessionId}});
+  await guarded.dispatchOutboxRow(revoked.row,0);
+  const raced = await create();
+  guarded.isExpoPushToken = async () => {
+    await prisma.refreshToken.delete({where:{id:raced.tokens[0].sessionId}});
+    return true;
+  };
+  await guarded.dispatchOutboxRow(raced.row,0);
+  assert.equal(unauthorizedSends,0);
+  assert.equal(await prisma.pushDeliveryReceipt.count({where:{pushOutboxId:{in:[legacy.row.id,revoked.row.id,raced.row.id]}}}),0);
+  cases.push('unbound registrations, remotely revoked sessions, and revocations between queue token read and provider admission all prevent transport');
   for (const outcome of ['success', 'failure']) {
     const { row } = await create(), oldEntered = deferred(), oldResult = deferred(), newEntered = deferred(), newResult = deferred();
     const oldWorker = build(async () => { oldEntered.resolve(); return oldResult.promise; });
@@ -89,7 +109,7 @@ module.exports = async function verifyPushClaims({ prisma }) {
   const registeringWorker = build(async () => { entered.resolve(); return provider.promise; });
   const inFlight = registeringWorker.dispatchOutboxRow(registration.row, 0); void inFlight.catch(() => {}); await entered.promise;
   const registrationTime = registration.tokens[0].lastSeenAt;
-  await new PushDeviceTokensService(prisma).register(registration.row.recipientId, { token: registration.tokens[0].token });
+  await new PushDeviceTokensService(prisma).register(registration.row.recipientId, { token: registration.tokens[0].token }, {sid:registration.tokens[0].sessionId,authVersion:0});
   await prisma.pushDeviceToken.update({ where: { id: registration.tokens[0].id }, data: { lastSeenAt: registrationTime } });
   provider.resolve([{ status: 'error', details: { error: 'DeviceNotRegistered' }, message: 'Old registration' }]);
   assert.equal(await inFlight, 'SENT');
@@ -142,7 +162,7 @@ module.exports = async function verifyPushClaims({ prisma }) {
   const polledReceipt = await prisma.pushDeliveryReceipt.findFirstOrThrow({ where: { pushOutboxId: polled.row.id } });
   await prisma.pushDeliveryReceipt.update({ where: { id: polledReceipt.id }, data: { createdAt: new Date(Date.now() - 120000) } });
   const refreshedAt = polled.tokens[0].lastSeenAt;
-  await new PushDeviceTokensService(prisma).register(polled.row.recipientId, { token: polled.tokens[0].token });
+  await new PushDeviceTokensService(prisma).register(polled.row.recipientId, { token: polled.tokens[0].token }, {sid:polled.tokens[0].sessionId,authVersion:0});
   await prisma.pushDeviceToken.update({ where: { id: polled.tokens[0].id }, data: { lastSeenAt: refreshedAt } });
   assert.notEqual((await prisma.pushDeviceToken.findUniqueOrThrow({ where: { id: polled.tokens[0].id } })).registrationVersion, polled.tokens[0].registrationVersion);
   const poller = build(async () => []);

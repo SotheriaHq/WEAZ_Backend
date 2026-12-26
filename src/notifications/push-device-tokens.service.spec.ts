@@ -5,11 +5,13 @@ import { PrismaService } from 'src/prisma/prisma.service';
 import { PushDeviceTokensService } from './push-device-tokens.service';
 import { RegisterPushTokenDto } from './push-token.dto';
 
+const principal = {sid:'99999999-9999-4999-8999-999999999999',authVersion:1};
 const now = new Date('2026-05-14T10:00:00.000Z');
 
 const makeTokenRecord = (overrides: Record<string, unknown> = {}) => ({
   id: '11111111-1111-4111-8111-111111111111',
   userId: 'user-1',
+  sessionId: principal.sid,
   token: 'ExponentPushToken[abcdef1234567890]',
   provider: PushProvider.EXPO,
   platform: PushPlatform.ANDROID,
@@ -30,7 +32,11 @@ const makeTokenRecord = (overrides: Record<string, unknown> = {}) => ({
 
 describe('PushDeviceTokensService', () => {
   let service: PushDeviceTokensService;
+  const register = (id: string, dto: RegisterPushTokenDto) => service.register(id, dto, principal);
   let prisma: {
+    user: {findFirst: jest.Mock};
+    $queryRaw: jest.Mock;
+    $transaction: jest.Mock;
     pushDeviceToken: {
       upsert: jest.Mock;
       updateMany: jest.Mock;
@@ -41,6 +47,9 @@ describe('PushDeviceTokensService', () => {
   beforeEach(() => {
     jest.useRealTimers();
     prisma = {
+      user: {findFirst: jest.fn().mockResolvedValue({id:'user-1'})},
+      $queryRaw: jest.fn(),
+      $transaction: jest.fn(work => work(prisma)),
       pushDeviceToken: {
         upsert: jest.fn(),
         updateMany: jest.fn(),
@@ -53,7 +62,7 @@ describe('PushDeviceTokensService', () => {
   it('register creates a new token through unique-token upsert', async () => {
     prisma.pushDeviceToken.upsert.mockResolvedValue(makeTokenRecord());
 
-    const result = await service.register('user-1', {
+    const result = await register('user-1', {
       token: ' ExponentPushToken[abcdef1234567890] ',
       provider: PushProvider.EXPO,
       platform: PushPlatform.ANDROID,
@@ -68,6 +77,7 @@ describe('PushDeviceTokensService', () => {
         where: { token: 'ExponentPushToken[abcdef1234567890]' },
         create: expect.objectContaining({
           userId: 'user-1',
+          sessionId: principal.sid,
           token: 'ExponentPushToken[abcdef1234567890]',
           provider: PushProvider.EXPO,
           platform: PushPlatform.ANDROID,
@@ -87,10 +97,27 @@ describe('PushDeviceTokensService', () => {
     expect(result).not.toHaveProperty('token');
   });
 
+  it('does not allow a revoked session to re-register a token', async () => {
+    prisma.user.findFirst.mockResolvedValue(null);
+    await expect(register('user-1', {token:'fixture-only'})).rejects.toThrow('Session is no longer valid');
+    expect(prisma.pushDeviceToken.upsert).not.toHaveBeenCalled();
+    expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where:expect.objectContaining({id:'user-1',authVersion:principal.authVersion,
+        refreshTokens:{some:expect.objectContaining({id:principal.sid,issuedAuthVersion:principal.authVersion})}}),
+    }));
+  });
+
+  it('reports a legacy unbound registration as inactive', async () => {
+    prisma.pushDeviceToken.findMany.mockResolvedValue([makeTokenRecord({sessionId:null})]);
+    const result=await service.listMine('user-1');
+    expect(result.items[0].isActive).toBe(false);
+    expect(result.items[0]).not.toHaveProperty('sessionId');
+  });
+
   it('register same token for same user updates existing row instead of duplicating', async () => {
     prisma.pushDeviceToken.upsert.mockResolvedValue(makeTokenRecord());
 
-    await service.register('user-1', {
+    await register('user-1', {
       token: 'ExponentPushToken[abcdef1234567890]',
       deviceName: 'New Pixel',
     });
@@ -101,6 +128,7 @@ describe('PushDeviceTokensService', () => {
         where: { token: 'ExponentPushToken[abcdef1234567890]' },
         update: expect.objectContaining({
           userId: 'user-1',
+          sessionId: principal.sid,
           provider: PushProvider.EXPO,
           platform: PushPlatform.UNKNOWN,
           deviceName: 'New Pixel',
@@ -115,10 +143,10 @@ describe('PushDeviceTokensService', () => {
     prisma.pushDeviceToken.upsert.mockResolvedValue(makeTokenRecord());
     jest.useFakeTimers().setSystemTime(now);
     try {
-      await service.register('user-1', {
+      await register('user-1', {
         token: 'ExponentPushToken[abcdef1234567890]',
       });
-      await service.register('user-1', {
+      await register('user-1', {
         token: 'ExponentPushToken[abcdef1234567890]',
       });
       const [first, second] = prisma.pushDeviceToken.upsert.mock.calls.map(
@@ -142,7 +170,7 @@ describe('PushDeviceTokensService', () => {
       makeTokenRecord({ userId: 'user-2' }),
     );
 
-    await service.register('user-2', {
+    await register('user-2', {
       token: 'ExponentPushToken[abcdef1234567890]',
       platform: PushPlatform.IOS,
     });
