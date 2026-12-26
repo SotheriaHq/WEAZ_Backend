@@ -49,6 +49,8 @@ export const ADMIN_PERMISSIONS = {
   PAYOUTS_PROCESS: 'payouts.process',
   PAYMENTS_SIMULATE: 'payments.simulate',
   PAYMENTS_RUNTIME_READ: 'payments.runtime_read',
+  /** Release a custom order's released money frozen by an open dispute. */
+  FINANCE_DISPUTE_FUNDS_RELEASE: 'finance.dispute_funds.release',
 
   DISPUTES_READ: 'disputes.read',
   DISPUTES_CLAIM: 'disputes.claim',
@@ -109,6 +111,7 @@ export const DEFAULT_ADMIN_PERMISSIONS: AdminPermissionCode[] =
     (code) =>
       !SUPERADMIN_ONLY_PERMISSIONS.includes(code) &&
       code !== ADMIN_PERMISSIONS.USERS_MFA_RECOVER &&
+      code !== ADMIN_PERMISSIONS.FINANCE_DISPUTE_FUNDS_RELEASE &&
       code !== ADMIN_PERMISSIONS.SPONSORSHIP_READ &&
       code !== ADMIN_PERMISSIONS.SPONSORSHIP_MANAGE,
   );

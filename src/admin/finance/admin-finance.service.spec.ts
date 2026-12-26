@@ -26,6 +26,7 @@ describe('AdminFinanceService settlement policy management', () => {
 
   beforeEach(() => {
     prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([{ amount: 0 }]),
       adminAuditLog: {
         create: jest.fn().mockResolvedValue(undefined),
       },
@@ -412,6 +413,7 @@ describe('AdminFinanceService settlement policy management', () => {
       .mockResolvedValueOnce({ _sum: { amount: 250 } })
       .mockResolvedValueOnce({ _sum: { amount: 120 } })
       .mockResolvedValueOnce({ _sum: { amount: 80 } });
+    prisma.$queryRaw.mockResolvedValue([{ amount: '55440.00' }]);
 
     const overview = await service.getOverview();
 
@@ -425,7 +427,9 @@ describe('AdminFinanceService settlement policy management', () => {
         totalHeldFunds: 1100,
         upfrontReleasedFunds: 900,
         finalReleasePendingFunds: 1100,
-        frozenFunds: 500,
+        frozenFunds: 55940,
+        standardFrozenFunds: 500,
+        disputeFrozenFunds: 55440,
         availableBrandWalletFunds: 800,
         payoutPendingFunds: 120,
         paidOutFunds: 80,

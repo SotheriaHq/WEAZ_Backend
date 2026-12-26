@@ -120,6 +120,62 @@ describe('AdminPayoutsService', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it('refuses approval when the payout now needs money frozen by an open dispute', async () => {
+    prisma.payout.findUnique.mockResolvedValue({
+      id: 'p_frozen',
+      brandId: 'brand_1',
+      amount: 80440,
+      currency: 'NGN',
+      status: PayoutStatus.PENDING_APPROVAL,
+      assignedAdminId: 'admin_1',
+      statusReason: null,
+      providerTransferInitiatedAt: null,
+    });
+    const update = jest.fn();
+    const queryRaw = jest.fn(async (sql: any) => {
+      const text = String(sql?.strings?.join('?') ?? sql?.sql ?? '');
+      if (text.includes('"frozenForDispute"')) {
+        // Requested before the dispute: 80,440 reserved against 80,440
+        // released, of which 55,440 is now frozen.
+        return [
+          {
+            released: '80440.00',
+            frozenForDispute: '55440.00',
+            reserved: '80440.00',
+            paidOut: '0.00',
+            manualNetDebit: '0.00',
+          },
+        ];
+      }
+      return [];
+    });
+    prisma.$transaction.mockImplementation(async (callback: any) =>
+      callback({
+        $queryRaw: queryRaw,
+        payout: { findUnique: prisma.payout.findUnique, update },
+        payoutEvent: { create: jest.fn(), findFirst: jest.fn() },
+        adminAuditLog: { create: jest.fn() },
+      }),
+    );
+
+    await expect(
+      service.updateStatus(
+        'p_frozen',
+        { status: PayoutStatus.APPROVED },
+        'admin_1',
+        Role.Admin,
+        req,
+      ),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'PAYOUT_FUNDS_FROZEN_FOR_DISPUTE',
+        frozenForDispute: '55440.00',
+        shortfall: '55440.00',
+      }),
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('updates payout status when owned by actor', async () => {
     prisma.payout.findUnique.mockResolvedValue({
       id: 'p_1',

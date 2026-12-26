@@ -456,6 +456,14 @@ export class AdminPayoutsService {
       if (params.status === PayoutStatus.PAID) {
         this.assertManualPaidTransitionIsProviderConfirmed(payout);
       }
+      if (
+        params.status === PayoutStatus.APPROVED &&
+        !payout.providerTransferInitiatedAt
+      ) {
+        // Approval re-checks the frozen-aware balance: a payout requested
+        // before a dispute opened must not carry the frozen money out.
+        await assertPayoutPosition(tx, payout.brandId, payout.currency);
+      }
 
       const now = new Date();
       const data: Record<string, unknown> = {

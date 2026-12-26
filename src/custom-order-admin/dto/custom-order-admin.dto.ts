@@ -359,6 +359,14 @@ export class CancelPaidCustomOrderDto {
   note?: string;
 }
 
+export class ReleaseDisputeFrozenFundsDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(10)
+  @MaxLength(1000)
+  reason: string;
+}
+
 export class UpdateCustomOrderRetentionHoldDto {
   @IsBoolean()
   clear: boolean;
