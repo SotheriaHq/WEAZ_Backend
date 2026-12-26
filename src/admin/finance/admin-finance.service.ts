@@ -223,7 +223,8 @@ export class AdminFinanceService {
       recentRuns,
       recentDocuments,
       pendingPayouts,
-      activeEscrowHolds,
+      activeStandardEscrowHolds,
+      activeCustomEscrowOrders,
       settlementState,
       queueCaptures,
       queueRefunds,
@@ -283,6 +284,15 @@ export class AdminFinanceService {
           },
         },
       }),
+      // Custom orders keep escrow as HELD ledger allocations, not EscrowHold
+      // rows; count each order with held funds once.
+      this.prisma.customOrder.count({
+        where: {
+          ledgerAllocations: {
+            some: { status: CustomOrderLedgerAllocationStatus.HELD },
+          },
+        },
+      }),
       this.getSettlementStateSummary(),
       this.prisma.customOrderLedgerAllocation.aggregate({ where: { allocationType: 'PLACEMENT_CAPTURE', status: 'HELD', customOrder: { lane: { in: ['PENDING', 'UP_NEXT'] } } }, _sum: { amount: true }, _count: true }),
       this.prisma.customOrderQueueRefund.aggregate({ where: { status: { not: 'SETTLED' } }, _sum: { amount: true } }),
@@ -312,7 +322,9 @@ export class AdminFinanceService {
       activeCommissionRules: activeRules,
       unresolvedReconciliationItems: unresolvedItems,
       pendingPayouts,
-      activeEscrowHolds,
+      activeEscrowHolds: activeStandardEscrowHolds + activeCustomEscrowOrders,
+      activeStandardEscrowHolds,
+      activeCustomEscrowOrders,
       settlementState,
       queuedCustomHeldAmount: Number(queueCaptures._sum.amount ?? 0),
       queuedCustomOrderCount: queueCaptures._count,

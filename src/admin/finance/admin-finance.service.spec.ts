@@ -46,6 +46,9 @@ describe('AdminFinanceService settlement policy management', () => {
       customOrderQueueRefund: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 25 } }),
       },
+      customOrder: {
+        count: jest.fn().mockResolvedValue(0),
+      },
       ledgerEntry: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -343,6 +346,26 @@ describe('AdminFinanceService settlement policy management', () => {
         previousState: existing,
         newState: updated,
       }),
+    });
+  });
+
+  it('counts custom orders with held allocations as open escrow', async () => {
+    prisma.escrowHold.count.mockResolvedValue(1);
+    prisma.customOrder.count.mockResolvedValue(2);
+
+    const overview = await service.getOverview();
+
+    expect(overview).toMatchObject({
+      activeEscrowHolds: 3,
+      activeStandardEscrowHolds: 1,
+      activeCustomEscrowOrders: 2,
+    });
+    expect(prisma.customOrder.count).toHaveBeenCalledWith({
+      where: {
+        ledgerAllocations: {
+          some: { status: CustomOrderLedgerAllocationStatus.HELD },
+        },
+      },
     });
   });
 
