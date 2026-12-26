@@ -92,3 +92,83 @@ describe('email template branding polish', () => {
     }
   });
 });
+
+describe('concise customer email copy', () => {
+  const link = 'https://wiez.test/reset-or-verify?token=synthetic-only';
+
+  it('keeps reset and verification links, expiry, and single-use instructions', () => {
+    const reset = passwordResetEmail(link, 'ARU');
+    const verify = emailVerificationEmail(link, 'ARU');
+    for (const email of [reset, verify]) {
+      expect(email.html).toContain(link);
+      expect(email.text).toContain(link);
+      expect(email.html).toContain('15 minutes');
+      expect(email.text).toContain('15 minutes');
+      expect(email.html).toMatch(/single-use/);
+      expect(email.text).toMatch(/single-use/);
+      expect(email.html).toContain('Soteria Genesis Limited');
+    }
+    expect(reset.html).toContain("If you didn't request this");
+    expect(reset.text).toContain('Your current password stays unchanged');
+    expect(verify.html).toContain('tap Resend');
+    expect(verify.text).toContain('tap Resend');
+  });
+
+  it('welcomes shoppers without assuming they own a fashion brand', () => {
+    const email = renderNotificationEmail({
+      appName: 'ARU',
+      heading: 'Welcome',
+      message: 'Account created',
+      notificationType: NotificationType.SIGNUP,
+      targetUrl: 'https://wiez.test/profile',
+      payload: {
+        displayName: '<Amara>',
+        createdAtIso: '2026-01-01T12:00:00.000Z',
+        device: 'Example device',
+        location: 'Example location',
+      },
+    });
+    expect(email.html).toContain('&lt;Amara&gt;');
+    expect(email.html).not.toContain('as a brand');
+    expect(email.text).not.toContain('as a brand');
+    expect(email.html).toContain('Example device');
+    expect(email.html).toContain('Example location');
+    expect(email.html).toContain('https://wiez.test/profile');
+    expect(email.text).toContain('https://wiez.test/profile');
+  });
+
+  it('keeps verified follow-up distinct from registration and preserves account security advice', () => {
+    const email = renderNotificationEmail({
+      appName: 'ARU', heading: 'Verified', message: 'Email confirmed',
+      notificationType: NotificationType.SIGNUP,
+      payload: { action: 'EMAIL_VERIFIED' },
+      targetUrl: 'https://wiez.test/profile',
+    });
+    expect(email.html).toContain('Your email is verified');
+    expect(email.html).not.toContain('without interruption');
+    expect(email.html).toContain('reset your password');
+    expect(email.text).toContain('review your account security settings immediately');
+  });
+
+  it('labels community messages by purpose, keeps the exact destination and respects missing URLs', () => {
+    const args = {
+      appName: 'ARU', heading: 'New comment', message: 'Someone commented.',
+      notificationType: NotificationType.COMMENT,
+    };
+    const email = renderNotificationEmail({ ...args, targetUrl: 'https://wiez.test/design/example' });
+    expect(email.html).toContain('Your community');
+    expect(email.html).toContain('View update');
+    expect(email.html).toContain('https://wiez.test/design/example');
+    expect(email.text).toContain('View update: https://wiez.test/design/example');
+    expect(renderNotificationEmail(args).html).not.toContain('Button not working?');
+  });
+
+  it('does not call approved content live before publication', () => {
+    const args = { appName: 'ARU', heading: 'Review', message: 'Review updated', payload: { title: 'Aso' } };
+    const approved = renderNotificationEmail({ ...args, notificationType: NotificationType.CONTENT_REVIEW_APPROVED });
+    const published = renderNotificationEmail({ ...args, notificationType: NotificationType.CONTENT_PUBLISHED });
+    expect(approved.subject).toContain('"Aso" approved');
+    expect(approved.subject).not.toMatch(/live|published/);
+    expect(published.subject).toContain('"Aso" published');
+  });
+});
