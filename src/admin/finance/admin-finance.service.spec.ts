@@ -169,6 +169,23 @@ describe('AdminFinanceService settlement policy management', () => {
       expect(JSON.stringify(detail)).not.toMatch(/hidden-card|secret-code|secret.example|hidden-account|rawCard/);
       expect(detail.events[0].payload).toEqual({status:'success',amountMinor:9908630});
     });
+    it('projects actual queued placement and separate completed gross/net tranches without double-counting original capture', async () => {
+      fixture();
+      const eligibleAt = new Date('2026-12-22T14:00:00Z');
+      prisma.settlementSnapshot.findMany.mockResolvedValue([]);
+      prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
+        {customOrderId:'co1', allocationType:'PLACEMENT_CAPTURE',status:'REVERSED',amount:139000,commissionAmount:0,netBrandAmount:0},
+        {customOrderId:'co1', allocationType:'BRAND_ACCEPTANCE_PORTION',status:'PAYOUT_ELIGIBLE',amount:83400,commissionAmount:10008,netBrandAmount:73392},
+        {customOrderId:'co1', allocationType:'FINAL_COMPLETION_PORTION',status:'PAYOUT_ELIGIBLE',amount:55600,commissionAmount:6672,netBrandAmount:48928,eligibleAt},
+        {customOrderId:'co2', allocationType:'PLACEMENT_CAPTURE',status:'HELD',amount:32500,commissionAmount:0,netBrandAmount:0},
+      ]);
+      const detail = await service.getPaymentAttempt(paid.reference);
+      expect(detail.settlementDetails).toEqual(expect.arrayContaining([
+        expect.objectContaining({customOrderId:'co1',grossAmount:139000,commissionAmount:16680,brandNetAmount:122320,upfrontReleasedAmount:83400,upfrontReleasedNetAmount:73392,finalReleasedAmount:55600,finalReleasedNetAmount:48928,finalHeldAmount:0,finalHeldNetAmount:0,placementHeldAmount:0,finalEligibleAt:eligibleAt,releaseStatus:'PAYOUT_ELIGIBLE'}),
+        expect.objectContaining({customOrderId:'co2',grossAmount:32500,placementHeldAmount:32500,finalReleasedAmount:null,finalReleasedNetAmount:null,finalEligibleAt:null,releaseStatus:'PLACEMENT_HELD'}),
+      ]));
+    });
+
     it('does not infer fee proof or committed links for a pending checkout; direct orders still work', async () => {
       fixture({...paid, status:'PROCESSING', checkoutSession:{...paid.checkoutSession,status:'PAYMENT_PROCESSING'}, orderIds:['std']});
       const list = await service.listPaymentAttempts();
