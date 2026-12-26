@@ -606,8 +606,12 @@ export class CustomOrderDisputeService {
       return this.applyResolution(disputeId, adminId, dto, now);
     }
 
-    await this.prisma.customOrderDispute.update({
-      where: { id: disputeId },
+    const proposed = await this.prisma.customOrderDispute.updateMany({
+      where: {
+        id: disputeId,
+        claimedByAdminId: adminId,
+        status: { in: [...ACTIVE_DISPUTE_STATUSES] },
+      },
       data: {
         status: CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT,
         proposedResolution: dto.resolution,
@@ -625,6 +629,9 @@ export class CustomOrderDisputeService {
         brandDeclinedAt: null,
       },
     });
+    if (proposed.count === 0) {
+      throw new BadRequestException('CUSTOM_ORDER_DISPUTE_NOT_ACTIVE');
+    }
 
     const brandOwner = await this.brandOwnerId(dispute.customOrder.brandId);
     const recipients: string[] = [];
@@ -692,7 +699,7 @@ export class CustomOrderDisputeService {
     }
 
     const now = new Date();
-    const patch: Prisma.CustomOrderDisputeUpdateInput =
+    const patch: Prisma.CustomOrderDisputeUpdateManyMutationInput =
       party === 'BUYER'
         ? accept
           ? { buyerConsentAt: now }
@@ -701,9 +708,20 @@ export class CustomOrderDisputeService {
           ? { brandConsentAt: now }
           : { brandDeclinedAt: now };
 
-    const updated = await this.prisma.customOrderDispute.update({
-      where: { id: disputeId },
+    const openProposal = {
+      id: disputeId,
+      status: CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT,
+      proposedAt: dispute.proposedAt,
+    };
+    const recorded = await this.prisma.customOrderDispute.updateMany({
+      where: openProposal,
       data: patch,
+    });
+    if (recorded.count === 0) {
+      throw new BadRequestException('CUSTOM_ORDER_DISPUTE_NO_OPEN_PROPOSAL');
+    }
+    const updated = await this.prisma.customOrderDispute.findUniqueOrThrow({
+      where: { id: disputeId },
     });
 
     const verdict = evaluateConsent({
@@ -727,12 +745,13 @@ export class CustomOrderDisputeService {
             : undefined,
         },
         now,
+        dispute.proposedAt,
       );
     }
 
     if (verdict === 'DECLINED') {
-      await this.prisma.customOrderDispute.update({
-        where: { id: disputeId },
+      await this.prisma.customOrderDispute.updateMany({
+        where: openProposal,
         data: { status: CustomOrderDisputeStatus.ADMIN_REVIEW },
       });
     }
@@ -750,15 +769,35 @@ export class CustomOrderDisputeService {
       refundAmount?: number;
     },
     now: Date,
+    consentedProposalAt?: Date | null,
   ) {
     let resolvedOrderId = '';
 
     await this.prisma.$transaction(async (tx) => {
       const dispute = await tx.customOrderDispute.findUnique({
         where: { id: disputeId },
-        select: { id: true, customOrderId: true },
+        select: {
+          id: true,
+          customOrderId: true,
+          customOrder: { select: { brandId: true } },
+        },
       });
       if (!dispute) throw new NotFoundException('Dispute not found');
+      await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id" = ${dispute.customOrder.brandId}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id" = ${dispute.customOrderId}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "CustomOrderDispute" WHERE "id" = ${disputeId}::uuid FOR UPDATE`;
+      const locked = await tx.customOrderDispute.findUniqueOrThrow({
+        where: { id: disputeId },
+        select: { status: true, proposedAt: true },
+      });
+      const stillApplies =
+        consentedProposalAt === undefined
+          ? ACTIVE_DISPUTE_STATUSES.has(locked.status)
+          : locked.status === CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT &&
+            locked.proposedAt?.getTime() === consentedProposalAt?.getTime();
+      if (!stillApplies) {
+        throw new BadRequestException('CUSTOM_ORDER_DISPUTE_NOT_ACTIVE');
+      }
       resolvedOrderId = dispute.customOrderId;
 
       switch (dto.resolution) {
