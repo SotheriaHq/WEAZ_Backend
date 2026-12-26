@@ -1,3 +1,4 @@
+import { ACTIVE_DISPUTE_STATUSES } from 'src/custom-orders/custom-order-dispute-resolution.policy';
 import { standardDeliveryPilotCapability, issueStandardDeliveryPilot, previewStandardDeliveryPilot, revokeStandardDeliveryPilot, type PilotScope, type PilotIssue } from 'src/payment/standard-delivery-pilot';
 import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { adminPaymentCheckoutLinkSelect, confirmedPaymentFigures, linkedAdminPaymentOrders, safeAdminPaymentSnapshot } from './admin-payment-presentation';
@@ -1996,7 +1997,7 @@ export class AdminFinanceService {
               disputes: {
                 where: {
                   status: {
-                    in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                    in: [...ACTIVE_DISPUTE_STATUSES],
                   },
                 },
                 select: { id: true },
