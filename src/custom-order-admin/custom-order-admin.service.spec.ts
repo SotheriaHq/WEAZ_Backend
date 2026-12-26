@@ -217,7 +217,8 @@ describe('CustomOrderAdminService', () => {
         },
       ])
       .mockResolvedValueOnce([{ brandId: 'brand_1' }])
-      .mockResolvedValueOnce([{ brandId: 'brand_1' }]);
+      .mockResolvedValueOnce([{ brandId: 'brand_1' }])
+      .mockResolvedValueOnce([{ brandId: 'brand_1' }, { brandId: 'brand_1' }]);
     prisma.customOrderAnalyticsEvent.findMany.mockResolvedValue([
       {
         eventType: 'BRAND_REJECTED',
@@ -238,7 +239,6 @@ describe('CustomOrderAdminService', () => {
     prisma.brand.findMany.mockResolvedValue([
       { id: 'brand_1', name: 'ARU Atelier' },
     ]);
-    prisma.customOrder.count.mockResolvedValueOnce(2);
 
     const result = await service.getRiskDashboard({ days: 30, limit: 5 });
 
@@ -268,6 +268,7 @@ describe('CustomOrderAdminService', () => {
         staleOrders: 1,
         acceptanceSlaRisk: 1,
         acceptanceTimeouts: 1,
+        currentOpenDisputes: 2,
         rushOrdersWithExceptions: 1,
       }),
     ]);
