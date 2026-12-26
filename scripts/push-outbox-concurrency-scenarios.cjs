@@ -15,7 +15,7 @@ module.exports = async function verifyPushClaims({ prisma }) {
     const recipientId = randomUUID();
     await prisma.user.create({ data: { id: recipientId, username: recipientId, email: `${recipientId}@example.invalid` } });
     const tokens = await Promise.all(Array.from({ length: count }, async () => {
-      const session = await prisma.refreshToken.create({ data: {userId:recipientId, tokenHash:randomUUID(),sessionVersion:1,issuedAuthVersion:0,expiresAt:new Date(Date.now()+3600000)} });
+      const session = await prisma.refreshToken.create({ data: {id:randomUUID(),userId:recipientId, tokenHash:randomUUID(),sessionVersion:1,issuedAuthVersion:0,expiresAt:new Date(Date.now()+3600000)} });
       return prisma.pushDeviceToken.create({ data: { userId: recipientId, sessionId:session.id, token: `ExponentPushToken[${randomUUID()}]`, provider: 'EXPO' } });
     }));
     tokens.sort((a, b) => a.id.localeCompare(b.id));

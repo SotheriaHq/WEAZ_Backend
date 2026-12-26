@@ -12,6 +12,7 @@ const makeTokenRecord = (overrides: Record<string, unknown> = {}) => ({
   id: '11111111-1111-4111-8111-111111111111',
   userId: 'user-1',
   sessionId: principal.sid,
+  registrationVersion:'88888888-8888-4888-8888-888888888888',
   token: 'ExponentPushToken[abcdef1234567890]',
   provider: PushProvider.EXPO,
   platform: PushPlatform.ANDROID,
@@ -48,7 +49,7 @@ describe('PushDeviceTokensService', () => {
     jest.useRealTimers();
     prisma = {
       user: {findFirst: jest.fn().mockResolvedValue({id:'user-1'})},
-      $queryRaw: jest.fn(),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn(work => work(prisma)),
       pushDeviceToken: {
         upsert: jest.fn(),
@@ -112,6 +113,14 @@ describe('PushDeviceTokensService', () => {
     const result=await service.listMine('user-1');
     expect(result.items[0].isActive).toBe(false);
     expect(result.items[0]).not.toHaveProperty('sessionId');
+  });
+
+  it('lists only registrations with still-current session and version as active', async () => {
+    const record=makeTokenRecord();
+    prisma.pushDeviceToken.findMany.mockResolvedValue([record]);
+    expect((await service.listMine('user-1')).items[0].isActive).toBe(false);
+    prisma.$queryRaw.mockResolvedValue([{id:record.id,registrationVersion:record.registrationVersion}]);
+    expect((await service.listMine('user-1')).items[0].isActive).toBe(true);
   });
 
   it('register same token for same user updates existing row instead of duplicating', async () => {

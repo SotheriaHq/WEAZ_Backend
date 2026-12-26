@@ -8,6 +8,7 @@ import {
 import { PrismaService } from 'src/prisma/prisma.service';
 import { randomUUID } from 'crypto';
 import { lockSecurityAccount } from 'src/auth/access/lock-security-account';
+import { revalidatePushTokens } from './push-outbox-claim-query';
 import {
   DeactivateCurrentPushTokenDto,
   RegisterPushTokenDto,
@@ -135,6 +136,8 @@ export class PushDeviceTokensService {
       select: {
         id: true,
         sessionId: true,
+        registrationVersion: true,
+        userId: true,
         token: true,
         provider: true,
         platform: true,
@@ -147,8 +150,10 @@ export class PushDeviceTokensService {
       },
     });
 
+    const live = await revalidatePushTokens(this.prisma, userId, tokens.filter(token => token.isActive && !!token.sessionId));
+    const active = new Set(live.map(token => token.id));
     return {
-      items: tokens.map((token) => this.toSafeResponse({ ...token, isActive: token.isActive && !!token.sessionId })),
+      items: tokens.map((token) => this.toSafeResponse({ ...token, isActive: active.has(token.id) })),
     };
   }
 

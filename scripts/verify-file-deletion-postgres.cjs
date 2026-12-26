@@ -717,7 +717,7 @@ async function main() {
     });
     const pushSessions = new Map();
     for (const userId of pushRecipients) {
-      const session = await prisma.refreshToken.create({data:{userId,tokenHash:randomUUID(),sessionVersion:1,issuedAuthVersion:0,expiresAt:new Date(Date.now()+3600000)}});
+      const session = await prisma.refreshToken.create({data:{id:randomUUID(),userId,tokenHash:randomUUID(),sessionVersion:1,issuedAuthVersion:0,expiresAt:new Date(Date.now()+3600000)}});
       pushSessions.set(userId,session.id);
     }
     await prisma.pushDeviceToken.createMany({
