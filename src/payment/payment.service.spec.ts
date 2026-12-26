@@ -2145,6 +2145,36 @@ describe('PaymentService', () => {
       ...overrides,
     });
 
+    it.each([
+      [{ PAYSTACK_INITIALIZE_ENABLED: 'false' }, 'CHECKOUT_PAYMENT_UNAVAILABLE', 503],
+      [{ PAYSTACK_SANDBOX_ACTOR_IDS: 'different-buyer' }, 'CHECKOUT_TEST_ACCOUNT_NOT_ALLOWED', 403],
+    ])('rejects hosted checkout at the existing admission gate, before attempts or provider calls', async (patch, code, status) => {
+      process.env.PAYMENTS_MODE = 'live';
+      process.env.PAYSTACK_DEPLOYMENT = 'sit';
+      process.env.PAYSTACK_SANDBOX_ACTOR_IDS = 'buyer_1';
+      Object.assign(process.env, patch);
+      const redis = { set: jest.fn().mockResolvedValue('OK'), eval: jest.fn().mockResolvedValue(1) };
+      const prisma = { checkoutSession: { findFirst: jest.fn().mockResolvedValue(null) }, $transaction: jest.fn() } as any;
+      const fxQuote = jest.fn().mockResolvedValue({ convertedAmount: new Prisma.Decimal('14500'), snapshot: { id: 'fixture-fx' } });
+      const target = new PaymentService(
+        prisma, { getBaseCurrency: () => 'NGN', quoteAndPersist: fxQuote } as any,
+        {} as any, {} as any, {} as any, { getRedisClient: jest.fn().mockResolvedValue(redis) } as any,
+      );
+      jest.spyOn(target as any, 'loadUnifiedStandardLineDrafts').mockResolvedValue([makeDraft()]);
+      jest.spyOn(target as any, 'loadUnifiedCustomLineDrafts').mockResolvedValue({ lines: [], blocked: [] });
+      jest.spyOn(target as any, 'assertBuyerReservationAllowance').mockResolvedValue(undefined);
+      const gateway = jest.spyOn(target as any, 'initializeGateway');
+      await expect(target.initializeUnifiedCheckout({
+        ...baseDto, paymentMethod: PaymentMethod.PAYSTACK, expectedTotalMinor: 1450000,
+        expectedCurrency: 'NGN', acceptPaystackProviderFee: true,
+        paymentData: { email: 'ada@example.com', phone: '+2348030000000', channel: 'CARD',
+          consentAccepted: true, billingSameAsShipping: true, useSavedCard: false },
+      } as any, 'buyer_1', 'corr-checkout-denied')).rejects.toMatchObject({ status, response: { code } });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(gateway).not.toHaveBeenCalled();
+      expect(redis.eval).toHaveBeenCalled();
+    });
+
     it('reuses an active session only when the authoritative checkout snapshot matches', async () => {
       const redis = {
         set: jest.fn().mockResolvedValue('OK'),
