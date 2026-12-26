@@ -7,6 +7,7 @@ import {
 import {
   BrandMemberRole,
   BrandMemberStatus,
+  PasswordCredentialStatus,
   Role,
   UserStatus,
   UserType,
@@ -653,6 +654,40 @@ describe('AuthService', () => {
       }),
     );
     expect(result).not.toHaveProperty('password');
+  });
+
+  describe('transparent password hash upgrade', () => {
+    it.each([false, true])('only updates the credential verified by that login (reset raced: %s)', async (resetRaced) => {
+      let finishHash!: (hash: string) => void;
+      const row = {
+        id: 'rehash-fixture',
+        password: 'old-fixture-hash',
+        passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+        status: UserStatus.ACTIVE,
+      };
+      mockPasswordService.needsRehash.mockReturnValueOnce(true);
+      mockPasswordService.hashPassword.mockImplementationOnce(() => new Promise<string>((resolve) => { finishHash = resolve; }));
+      mockPrisma.user.updateMany.mockImplementationOnce(async ({where, data}) => {
+        if (!rowMatches(row, where)) return {count: 0};
+        applyData(row, data);
+        return {count: 1};
+      });
+      service['rehashPasswordIfStale'](row.id, row.password, 'synthetic-old-password');
+      if (resetRaced) row.password = 'new-reset-hash';
+      finishHash('upgrade-of-old-hash');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockPrisma.user.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'rehash-fixture',
+          password: 'old-fixture-hash',
+          passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+          status: UserStatus.ACTIVE,
+        },
+        data: { password: 'upgrade-of-old-hash' },
+      });
+      expect(row.password).toBe(resetRaced ? 'new-reset-hash' : 'upgrade-of-old-hash');
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
   });
 
   describe('validateUser evaluation lease (concurrent sign-in attempts)', () => {
