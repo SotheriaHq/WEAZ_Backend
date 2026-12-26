@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import {
   buildAdminPasswordResetLink,
   buildAppLinkBridgeHtml,
@@ -36,13 +37,13 @@ describe('auth link builders', () => {
 
   it('builds a password reset URL from WEB_APP_URL', () => {
     expect(buildPasswordResetLink('raw token/+')).toBe(
-      'https://app.wiez.test/reset-password?token=raw%20token%2F%2B',
+      'https://app.wiez.test/email/reset#token=raw%20token%2F%2B',
     );
   });
 
   it('builds an admin password reset URL from WEB_APP_URL', () => {
     expect(buildAdminPasswordResetLink('admin token/+')).toBe(
-      'https://app.wiez.test/admin/reset-password?token=admin%20token%2F%2B',
+      'https://app.wiez.test/admin/reset-password#token=admin%20token%2F%2B',
     );
   });
 
@@ -76,24 +77,24 @@ describe('auth link builders', () => {
     });
     expect(buildEmailVerificationLink('tok')).toBe('https://app.wiez.test/email/verify#token=tok');
     expect(buildPasswordResetLink('tok', { mobile: true })).toBe(
-      'https://links.wiez.test/reset-password?token=tok',
+      'https://app.wiez.test/email/reset#token=tok',
     );
   });
 
   describe('mobile password reset links', () => {
     it('use the HTTPS bridge when known and otherwise keep the web fallback', () => {
       expect(buildPasswordResetLink('tok', { mobile: true, bridgeBaseUrl: 'https://api.wiez.test/' }))
-        .toBe('https://api.wiez.test/auth/app-link/reset-password?token=tok');
+        .toBe('https://api.wiez.test/auth/app-link/reset-password#token=tok');
       resetEnv({ MOBILE_APP_URL: 'wiezmobile://' });
       expect(buildPasswordResetLink('tok', { mobile: true }))
-        .toBe('https://app.wiez.test/reset-password?token=tok');
+        .toBe('https://app.wiez.test/email/reset#token=tok');
     });
 
     it('ignores a malformed bridge base carrying its own key', () => {
       expect(buildPasswordResetLink('tok', {
         mobile: true,
         bridgeBaseUrl: '"APP_PUBLIC_URL=https://api.wiez.test"',
-      })).toBe('https://app.wiez.test/reset-password?token=tok');
+      })).toBe('https://app.wiez.test/email/reset#token=tok');
     });
 
     it('rejects a WEB_APP_URL that carries its own key', () => {
@@ -105,21 +106,50 @@ describe('auth link builders', () => {
   });
 
   describe('open-in-app bridge page', () => {
-    it('hands off to the app through script, with an Android intent URL', () => {
-      const html = buildAppLinkBridgeHtml('reset-password', { token: 'tok' });
-
-      expect(html).toContain('wiezmobile://reset-password/tok?token=tok');
-      expect(html).toContain('intent://reset-password/tok?token=tok#Intent');
-      expect(html).toContain('scheme=wiezmobile');
-      expect(html).toContain('package=com.wiez.wiez');
-      expect(html).toContain('S.browser_fallback_url=');
-      expect(html).toContain('href="https://app.wiez.test/reset-password?token=tok"');
+    function executeBridge(hash: string, legacy?: string, agent='Android') {
+      const html=buildAppLinkBridgeHtml('reset-password',{token:legacy});
+      const script=html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+      const location={hash,pathname:'/auth/app-link/reset-password',href:'',replace:jest.fn()};
+      const history={state:{},replaceState:jest.fn()};
+      const elements={'web-reset':{href:'',hidden:false},'open-app':{hidden:false,addEventListener:jest.fn()},'invalid-link':{hidden:true}};
+      const timers:Array<()=>void>=[];
+      runInNewContext(script!,{URLSearchParams,window:{location,history},navigator:{userAgent:agent},document:{hidden:false,visibilityState:'visible',getElementById:(id:keyof typeof elements)=>elements[id]},setTimeout:(cb:()=>void)=>timers.push(cb)});
+      return {html,location,history,elements,timers};
+    }
+    it('reads a fragment locally and hands off to the legacy installed app without an HTTP token request',()=>{
+      const {html,location,history,elements,timers}=executeBridge('#token=tok');
+      expect(html).not.toContain('#token=tok');
+      expect(history.replaceState).toHaveBeenCalledWith({},'','/auth/app-link/reset-password');
+      expect(location.href).toContain('intent://reset-password/tok?token=tok#Intent;scheme=wiezmobile;package=com.wiez.wiez;');
+      expect(location.href).toContain('S.browser_fallback_url='+encodeURIComponent('https://app.wiez.test/email/reset#token=tok'));
+      expect(elements['web-reset'].href).toBe('https://app.wiez.test/email/reset#token=tok');
+      timers[0]();
+      expect(location.replace).toHaveBeenCalledWith('https://app.wiez.test/email/reset#token=tok');
+    });
+    it('preserves old query links and uses the same scrubbed fragment browser fallback',()=>{
+      const {location,history,elements}=executeBridge('','old-fixture','iOS');
+      expect(location.href).toBe('wiezmobile://reset-password/old-fixture?token=old-fixture');
+      expect(elements['web-reset'].href).toBe('https://app.wiez.test/email/reset#token=old-fixture');
+      expect(history.replaceState).toHaveBeenCalledTimes(1);
+    });
+    it('rejects conflicts and absent tokens without app or browser navigation',()=>{
+      for(const [hash,legacy] of [['#token=a&token=b',undefined],['#token=a','b'],['',undefined]] as const){
+        const {location,elements,timers}=executeBridge(hash,legacy);
+        expect(location.href).toBe(''); expect(timers).toHaveLength(0);
+        expect(elements['web-reset'].hidden).toBe(true); expect(elements['invalid-link'].hidden).toBe(false);
+      }
+    });
+    it('keeps a configured HTTPS mobile origin from receiving a new query token',()=>{
+      resetEnv({MOBILE_APP_URL:'https://links.wiez.test/'});
+      const {location,elements}=executeBridge('#token=a%2F%2B');
+      expect(location.href).toContain('intent://reset-password/a%2F%2B#Intent;scheme=wiezmobile;');
+      expect(elements['web-reset'].href).toBe('https://app.wiez.test/email/reset#token=a%2F%2B');
     });
   });
 
   it('builds the public email change confirmation route', () => {
     expect(buildEmailChangeConfirmationLink('email token/+')).toBe(
-      'https://app.wiez.test/change-email/confirm?token=email%20token%2F%2B',
+      'https://app.wiez.test/change-email/confirm#token=email%20token%2F%2B',
     );
   });
 
@@ -185,7 +215,7 @@ describe('auth link builders', () => {
         mobile: true,
         bridgeBaseUrl: resolveMobileAppBridgeBaseUrl(forged),
       });
-      expect(link).toBe('https://app.wiez.test/reset-password?token=tok');
+      expect(link).toBe('https://app.wiez.test/email/reset#token=tok');
     });
 
     it('still derives the LAN host in local development', () => {

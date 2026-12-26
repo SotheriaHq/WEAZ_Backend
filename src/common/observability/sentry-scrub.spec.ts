@@ -79,6 +79,7 @@ describe('sentry scrubbing', () => {
   it('removes tokens, keys, codes, signed URLs and emails from free text', () => {
     const text = [
       'Reset failed for https://weaz.me/reset-password?token=tok_reset_abc123',
+      'Reset failed for https://weaz.me/email/reset#token=tok_reset_abc123&next=private-fragment-fixture',
       'GET https://wiez-media.r2.cloudflarestorage.com/a.jpg?X-Amz-Signature=deadbeef&X-Amz-Credential=key',
       'Paystack said: invalid key sk_live_51HxyzSECRET for AUTH_q8w7e6r5',
       'jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.c2lnbmF0dXJlLXZhbHVl',
@@ -88,6 +89,8 @@ describe('sentry scrubbing', () => {
     const redacted = redactSensitiveText(text);
     expectNoLeaks(redacted);
     expect(redacted).toContain('https://weaz.me/reset-password?<query>');
+    expect(redacted).toContain('https://weaz.me/email/reset#<fragment>');
+    expect(redacted).not.toContain('private-fragment-fixture');
     expect(redacted).toContain('<authorization-code>');
     expect(redacted).toContain('<email>');
     expect(
