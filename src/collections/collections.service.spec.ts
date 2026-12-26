@@ -799,6 +799,61 @@ describe('CollectionsService brand catalog access', () => {
         );
       });
 
+      it('keeps the same approved compound-tag matches when searching from either visible anchor', async () => {
+        const freed = createCollection({ id: '11111111-1111-4111-8111-111111111111', title: 'Adire robe', tags: [] });
+        const average = createCollection({ id: '22222222-2222-4222-8222-222222222222', title: 'Adire tailoring', tags: [] });
+        const tots = createCollection({ id: '33333333-3333-4333-8333-333333333333', title: 'Weekend dress', description: 'Editorial', tags: ['adire-global'] });
+        const banned = createCollection({ id: '44444444-4444-4444-8444-444444444444', title: 'Banned tag garment', description: 'Editorial', tags: ['adire-banned'] });
+        const unrelated = createCollection({ id: '55555555-5555-4555-8555-555555555555', title: 'Unrelated', description: 'Editorial', tags: ['madire-global'] });
+        const rows = [freed, average, tots, banned, unrelated];
+        const tagRows = [
+          { normalizedName: 'adire-global', status: 'APPROVED', isBanned: false, aliasOfTagId: null },
+          { normalizedName: 'madire-global', status: 'APPROVED', isBanned: false, aliasOfTagId: null },
+          { normalizedName: 'adire-banned', status: 'APPROVED', isBanned: true, aliasOfTagId: null },
+          { normalizedName: 'adire-pending', status: 'PENDING', isBanned: false, aliasOfTagId: null },
+          { normalizedName: 'adire-alias', status: 'APPROVED', isBanned: false, aliasOfTagId: 'alias' },
+        ];
+        const prisma = {
+          collection: {
+            findFirst: jest.fn(async ({ where }: any) => rows.find(row => row.id === where.AND[1].id) ?? null),
+            findMany: jest.fn(async ({ where }: any) => {
+              const match = where.AND.find((clause: any) => clause.OR?.some((item: any) => item.title));
+              const tags = match.OR.find((clause: any) => clause.tags)?.tags.hasSome ?? [];
+              const excluded = where.AND.find((clause: any) => clause.id?.not)?.id.not;
+              return rows.filter(row => row.id !== excluded && (row.title.toLowerCase().includes('adire') || row.tags.some((tag: string) => tags.includes(tag))));
+            }),
+          },
+          tag: { findMany: jest.fn(async ({ where }: any) => tagRows.filter(tag =>
+            tag.status === where.status && tag.isBanned === where.isBanned && tag.aliasOfTagId === where.aliasOfTagId &&
+            (where.normalizedName?.in?.includes(tag.normalizedName) || where.OR?.some((part: any) =>
+              part.normalizedName.in?.includes(tag.normalizedName) || (part.normalizedName.contains && tag.normalizedName.includes(part.normalizedName.contains))
+            ))).map(tag => ({ normalizedName: tag.normalizedName }))) },
+        };
+        const service = createService(prisma);
+        const fromFreed = await service.getRunwayPinnedFeed({ query: 'Adire', anchorDesignId: freed.id, limit: 10 });
+        const fromTots = await service.getRunwayPinnedFeed({ query: 'Adire', anchorDesignId: tots.id, limit: 10 });
+        expect(fromFreed.items.map(item => item.collectionId)).toEqual([freed.id, average.id, tots.id]);
+        expect(fromTots.items.map(item => item.collectionId)).toEqual([tots.id, freed.id, average.id]);
+        for (const [request] of prisma.collection.findMany.mock.calls) {
+          expect(request.where.AND[0]).toMatchObject({ domain: 'DESIGN', status: 'PUBLISHED', visibility: 'PUBLIC', deletedAt: null, medias: { some: expect.anything() } });
+          expect(request.where.AND[1].OR).toEqual(expect.arrayContaining([{ tags: { hasSome: ['adire-global'] } }]));
+        }
+        expect(prisma.collection.findMany).toHaveBeenCalledWith(expect.objectContaining({ orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }] }));
+        expect(prisma.tag.findMany).toHaveBeenCalledWith(expect.objectContaining({
+          where: expect.objectContaining({ status: 'APPROVED', isBanned: false, aliasOfTagId: null, OR: expect.any(Array) }),
+        }));
+      });
+
+      it('does not widen a multi-token pinned query to an unrelated compound tag', async () => {
+        const prisma = {
+          tag: { findMany: jest.fn().mockResolvedValue([
+            { normalizedName: 'adire-global' }, { normalizedName: 'adire-indigo' }, { normalizedName: 'indigo' }, { normalizedName: 'madire-indigo' },
+          ]) },
+        };
+        const service = createService(prisma) as any;
+        expect([...await service.approvedPinnedDesignTags(['adire','indigo'])]).toEqual(['adire-indigo','indigo']);
+      });
+
       it('does not leak an anchor that is not visible', async () => {
         const prisma = buildPrisma([], null);
         const service = createService(prisma);
