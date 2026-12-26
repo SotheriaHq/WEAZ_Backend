@@ -39,6 +39,7 @@ export function redactSensitiveText(value: string): string {
         '$1<credentials>@',
       )
       .replace(/(https?:\/\/[^\s?#"'<>]+)\?[^\s"'<>]*/gi, '$1?<query>')
+      .replace(/(https?:\/\/[^\s?#"'<>]+)#[^\s"'<>]*/gi, '$1#<fragment>')
       .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, '<jwt>')
       .replace(/\b(sk|rk)_(live|test)_[A-Za-z0-9]+/g, '<provider-secret>')
       .replace(/\bAUTH_[A-Za-z0-9]{6,}\b/g, '<authorization-code>')
