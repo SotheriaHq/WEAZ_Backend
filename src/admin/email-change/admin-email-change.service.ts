@@ -1,3 +1,4 @@
+import { emailAddressReservedByOther } from 'src/auth/helper/email-reservation';
 import { invalidateMfaRecoveryForEmailChange } from 'src/auth/access/mfa-recovery-state';
 import {
   BadRequestException,
@@ -62,10 +63,7 @@ export class AdminEmailChangeService {
     if (!passwordValid) throw new UnauthorizedException('Incorrect password');
 
     const taken = await (this.prisma as any).user.findFirst({
-      where: {
-        OR: [{ email: normalized }, { pendingEmail: normalized }],
-        id: { not: adminId },
-      },
+      where: emailAddressReservedByOther(normalized, adminId, new Date()),
       select: { id: true },
     });
     if (taken)
@@ -250,10 +248,7 @@ export class AdminEmailChangeService {
     }
 
     const taken = await (this.prisma as any).user.findFirst({
-      where: {
-        OR: [{ email: request.newEmail }, { pendingEmail: request.newEmail }],
-        id: { not: request.adminId },
-      },
+      where: emailAddressReservedByOther(request.newEmail, request.adminId, new Date()),
       select: { id: true },
     });
     if (taken) {

@@ -119,6 +119,29 @@ describe('AuthService account-change security', () => {
       }
     });
 
+    it('releases only expired reservations for the requested address before recording the new claim', async () => {
+      arrange();
+      await service.requestEmailChange('user-1', 'new@example.com', 'pw');
+      expect(prisma.user.findFirst).toHaveBeenCalledWith({
+        where: {id:{not:'user-1'}, OR:[{email:'new@example.com'}, {pendingEmail:'new@example.com',pendingEmailExpiresAt:{gt:expect.any(Date)}}]},
+        select:{id:true},
+      });
+      expect(prisma.user.updateMany).toHaveBeenNthCalledWith(1, {
+        where:{id:{not:'user-1'},pendingEmail:'new@example.com',OR:[{pendingEmailExpiresAt:{lte:expect.any(Date)}},{pendingEmailExpiresAt:null}]},
+        data:{pendingEmail:null,pendingEmailTokenHash:null,pendingEmailExpiresAt:null},
+      });
+      expect(prisma.user.updateMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        data: expect.objectContaining({pendingEmail:'new@example.com'}),
+      }));
+    });
+
+    it('keeps a claim acquired concurrently and sends no email on a unique conflict', async () => {
+      arrange();
+      prisma.user.updateMany.mockResolvedValueOnce({count:0}).mockRejectedValueOnce(Object.assign(new Error('conflict'), {code:'P2002'}));
+      await expect(service.requestEmailChange('user-1','new@example.com','pw')).rejects.toBeInstanceOf(ConflictException);
+      expect(emailService.send).not.toHaveBeenCalled();
+    });
+
     it('records the change only at the account state the password was checked against', async () => {
       arrange();
       await service.requestEmailChange('user-1', 'new@example.com', 'pw');
@@ -201,7 +224,7 @@ describe('AuthService account-change security', () => {
       prisma.user.updateMany.mockResolvedValue({ count: 1 });
       passwordService.verifyPassword.mockResolvedValue(true);
       await service.requestEmailChange('user-1', 'new@example.com', 'pw');
-      const stored = prisma.user.updateMany.mock.calls[0][0].data;
+      const stored = prisma.user.updateMany.mock.calls.find(([arg]) => arg.data.pendingEmail === 'new@example.com')![0].data;
       const confirmation = emailService.send.mock.calls.find(
         (call) => call[0] === 'new@example.com',
       )!;
