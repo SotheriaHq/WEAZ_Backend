@@ -60,6 +60,9 @@ describe('AuthService password reset hardening', () => {
       refreshToken: {
         deleteMany: jest.fn(),
       },
+      studioHandoffCode: {deleteMany: jest.fn()},
+      emailLoginCode: {updateMany: jest.fn()},
+      passwordSetupToken: {updateMany: jest.fn()},
       $transaction: jest.fn((callback: (tx: any) => unknown) =>
         callback(mockPrisma),
       ),

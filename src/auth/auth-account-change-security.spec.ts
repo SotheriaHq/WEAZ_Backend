@@ -31,6 +31,8 @@ describe('AuthService account-change security', () => {
       },
       userProfile: { update: jest.fn() },
       refreshToken: { deleteMany: jest.fn() },
+      studioHandoffCode: { deleteMany: jest.fn() },
+      passwordSetupToken: { updateMany: jest.fn() },
       emailLoginCode: {
         findFirst: jest.fn(),
         updateMany: jest.fn(),
@@ -262,9 +264,14 @@ describe('AuthService account-change security', () => {
             pendingEmail: null,
             pendingEmailTokenHash: null,
             emailVerificationCode: null,
+            authVersion: { increment: 1 },
           }),
         }),
       );
+      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({where: {userId: 'user-1'}});
+      expect(prisma.studioHandoffCode.deleteMany).toHaveBeenCalledWith({where: {userId: 'user-1'}});
+      expect(prisma.emailLoginCode.updateMany).toHaveBeenCalledWith({where: {userId: 'user-1', usedAt: null}, data: {usedAt: expect.any(Date)}});
+      expect(prisma.passwordSetupToken.updateMany).toHaveBeenCalledWith({where: {userId: 'user-1', usedAt: null}, data: {usedAt: expect.any(Date)}});
       expect(emailService.send).toHaveBeenCalledTimes(2);
     });
 
@@ -287,6 +294,8 @@ describe('AuthService account-change security', () => {
       await expect(
         service.confirmEmailChange(`${'a'.repeat(64)}.4`),
       ).rejects.toThrow('Invalid or expired email change link');
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.studioHandoffCode.deleteMany).not.toHaveBeenCalled();
       expect(emailService.send).not.toHaveBeenCalled();
     });
 
