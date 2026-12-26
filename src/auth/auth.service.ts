@@ -1,3 +1,4 @@
+import { emailAddressReservedByOther, expiredEmailReservation } from './helper/email-reservation';
 import { invalidateMfaRecoveryForEmailChange } from './access/mfa-recovery-state';
 import { retrySignupGeneratedIdentifier } from './helper/signup-identifier-retry';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
@@ -2838,10 +2839,7 @@ export class AuthService {
     }
 
     const existing = await this.prisma.user.findFirst({
-      where: {
-        OR: [{ email: normalizedEmail }, { pendingEmail: normalizedEmail }],
-        id: { not: userId },
-      },
+      where: emailAddressReservedByOther(normalizedEmail, userId, new Date()),
       select: { id: true },
     } as any);
     if (existing) {
@@ -2860,6 +2858,17 @@ export class AuthService {
     const noticeQueued = await withSecurityTransaction(
       this.prisma,
       async (tx) => {
+        const now = new Date();
+        // Release only this target address's expired, unusable prior claim.
+        // A live claim remains protected by the existing unique constraint.
+        await tx.user.updateMany({
+          where: expiredEmailReservation(normalizedEmail, userId, now),
+          data: { pendingEmail: null, pendingEmailTokenHash: null, pendingEmailExpiresAt: null },
+        });
+        if (await tx.user.findFirst({
+          where: emailAddressReservedByOther(normalizedEmail, userId, now),
+          select: { id: true },
+        })) throw new BadRequestException('That email address is already in use');
         const recorded = await tx.user.updateMany({
           where: {
             id: userId,
@@ -2894,7 +2903,12 @@ export class AuthService {
           tx,
         );
       },
-    );
+    ).catch((error: unknown) => {
+      if ((error as { code?: string })?.code === 'P2002') {
+        throw new ConflictException({ code: 'EMAIL_ALREADY_IN_USE', message: 'That email address is already in use' });
+      }
+      throw error;
+    });
     this.logEmailDispatchOutcome({
       scenarioKey: 'auth.email_change.requested',
       userId,
