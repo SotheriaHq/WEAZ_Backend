@@ -15,6 +15,7 @@ import {
 } from './subscription-invoice-query';
 import type { SubscriptionPaystackService } from './subscription-paystack.service';
 import { savedPaymentMethodVersion } from 'src/payment/saved-payment-method-version';
+import { subscriptionPaymentRefusal } from './subscription-payment-gate';
 
 const openStates = ['READY', 'DISPATCHED', 'WAITING', 'REVIEW'];
 const paidStates = ['PAID', 'PAID_REVIEW', 'PAYMENT_REVIEW'];
@@ -440,6 +441,22 @@ export class SubscriptionCheckoutCommands {
           'The billing period ended before payment began. Review a fresh quote.',
           { status: 'EXPIRED', nextAttemptAt: null },
         );
+        return this.result(id);
+      }
+      const refusal = row.dispatchedAt
+        ? null
+        : subscriptionPaymentRefusal(
+            invoice,
+            cmd.actorId,
+            Boolean(cmd.savedCardId),
+          );
+      if (refusal) {
+        // Nothing was sent to Paystack for this reference, so close it with the
+        // reason rather than leaving it to retry as an uncertain payment.
+        await this.finish(id, leaseToken, 'FAILED', refusal.message, {
+          status: 'FAILED',
+          nextAttemptAt: null,
+        });
         return this.result(id);
       }
       assertActivePaystackOrigin(invoice);

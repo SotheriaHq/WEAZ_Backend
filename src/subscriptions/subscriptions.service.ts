@@ -11,6 +11,7 @@ import {
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { requireBillingAction } from 'src/auth/access/billing-action-authority';
 import { SubscriptionCheckoutCommands } from './subscription-checkout-command';
+import { assertSubscriptionPaymentAdmitted } from './subscription-payment-gate';
 import { savedPaymentMethodVersion, savedPaymentMethodApprovalState } from 'src/payment/saved-payment-method-version';
 import { classifyPaystackTransaction, evidenceNeedsReview } from 'src/payment/paystack-evidence';
 import { getLiveSecurityContext, securityRequestContext } from 'src/auth/access/security-request-context';
@@ -1120,6 +1121,12 @@ export class SubscriptionsService {
         return { action: 'PAYMENT_REQUIRED' as const, quote, invoice };
       };
       const result = await prepare();
+      if (result.invoice && Number(result.invoice.amount) > 0)
+        assertSubscriptionPaymentAdmitted(
+          result.invoice,
+          userId,
+          Boolean(selectedCard),
+        );
       const commandId = result.invoice
         ? await this.checkoutCommands().admit(tx, result.invoice.id, {
           actorId: userId, brandId: resolved.brandId,
@@ -1159,6 +1166,8 @@ export class SubscriptionsService {
           .subscription,
       };
     }
+    if (payment.commandState === 'FAILED')
+      assertSubscriptionPaymentAdmitted(invoice, userId, Boolean(selectedCard));
     return { ...payment, action: selectedCard ? 'PAYMENT_SUBMITTED' : prepared.action };
   }
 
