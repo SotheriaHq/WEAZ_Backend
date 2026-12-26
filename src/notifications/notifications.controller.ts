@@ -71,7 +71,7 @@ export class NotificationsController {
     )
     dto: RegisterPushTokenDto,
   ) {
-    return this.pushTokens.register(req.user.id, dto);
+    return this.pushTokens.register(req.user.id, dto, { sid: req.user.sid, authVersion: req.user.authVersion });
   }
 
   @Get('push-tokens')
