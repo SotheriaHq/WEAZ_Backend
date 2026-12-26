@@ -22,6 +22,9 @@ const NT_BAG_CHECKOUT_REMINDER = 'BAG_CHECKOUT_REMINDER' as NotificationType;
 const CRITICAL_SCENARIOS = new Set<string>([
   'auth.signin.new_device',
   'auth.signin.high_risk',
+  'auth.password.changed',
+  'auth.email.changed',
+  'auth.two_factor.disabled',
   'notification.LOGIN',
   'notification.LOGOUT_ALL',
 ]);
