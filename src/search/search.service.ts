@@ -1404,10 +1404,20 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     return parsed;
   }
 
-  private async readPublicDesignPresentations(ids: string[]) {
+  private async approvedDesignTagNames(rows: Array<{ tags?: string[] | null }>) {
+    const names = [...new Set(rows.flatMap(row => row.tags ?? []))];
+    if (!names.length) return new Set<string>();
+    const approved = await this.prisma.tag.findMany({
+      where: { normalizedName: { in: names }, status: TagStatus.APPROVED, isBanned: false, aliasOfTagId: null },
+      select: { normalizedName: true },
+    });
+    return new Set(approved.map(tag => tag.normalizedName));
+  }
+
+  private async readPublicDesignPresentations(ids: string[], includeSearchTags = false) {
     const uniqueIds = [...new Set(ids)];
     if (uniqueIds.length === 0) return new Map<string, {
-      title: string | null; description: string | null; ownerId: string; brandName: string | null; imageUrl: string | null;
+      title: string | null; description: string | null; ownerId: string; brandName: string | null; imageUrl: string | null; searchTags: string[];
     }>();
     const rows = await this.prisma.collection.findMany({
       where: { ...eligibleDesignWhere(), id: { in: uniqueIds } },
@@ -1417,6 +1427,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         description: true,
         ownerId: true,
         coverMediaId: true,
+        tags: true,
         owner: { select: { brand: { select: { name: true } } } },
         medias: {
           where: {
@@ -1427,6 +1438,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         },
       },
     });
+    const approvedTags = includeSearchTags ? await this.approvedDesignTagNames(rows) : new Set<string>();
     const entries = rows.map(row => {
       const image = row.medias?.find(media => media.id === row.coverMediaId) ?? row.medias?.[0];
       return { row, cover: image?.fileUploadId ?? null, clip: /VIDEO/i.test(image?.mediaType ?? '') };
@@ -1447,6 +1459,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       title: row.title,
       description: row.description,
       ownerId: row.ownerId,
+      searchTags: (row.tags ?? []).filter(tag => approvedTags.has(tag)),
       brandName: row.owner?.brand?.name?.trim() || null,
       imageUrl: cover ? variants.get(cover) ?? (clip ? null : originals.get(cover) ?? null) : null,
     }]));
@@ -1454,6 +1467,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
 
   private async revalidateCommerceItems(
     items: SearchItem[],
+    designSuggestionQuery?: string,
   ): Promise<SearchItem[]> {
     const ids = (type: SearchEntityType) =>
       items.filter((item) => item.type === type).map((item) => item.id);
@@ -1482,7 +1496,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
             select: { id: true },
           })
         : [],
-      this.readPublicDesignPresentations(designs),
+      this.readPublicDesignPresentations(designs, Boolean(designSuggestionQuery)),
     ]);
     const productMap = new Map(
       productRows
@@ -1497,6 +1511,16 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         return collectionIds.has(item.id) ? [item] : [];
       if (item.type === 'design') {
         const design = designRows.get(item.id);
+        if (design && designSuggestionQuery) {
+          const tokens = this.tokenize(designSuggestionQuery);
+          const prefix = tokens[tokens.length - 1];
+          const title = design.title || 'Untitled design';
+          const matchText = this.normalizeQuery(`${title} ${design.searchTags.join(' ')} ${design.description ?? ''}`);
+          if (!tokens.slice(0, -1).every(token => matchText.includes(token)) ||
+              !this.suggestionWords(title, design.searchTags, this.buildDescriptionTerms(design.description)).some(word => word.startsWith(prefix))) {
+            return [];
+          }
+        }
         return design ? [{
           ...item, title: design.title || 'Untitled design', description: design.description,
           subtitle: design.brandName, imageUrl: design.imageUrl, metadata: { ownerId: design.ownerId, brandName: design.brandName, publicCover: Boolean(design.imageUrl) },
@@ -1598,7 +1622,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    return this.revalidateCommerceItems(items);
+    return this.revalidateCommerceItems(items, key === SEARCH_SUGGEST_KEYS.designs ? normalizedQuery : undefined);
   }
 
   private async fetchSuggestionItemsWithFallback(
@@ -2135,19 +2159,20 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     const ilikePat = `%${query}%`;
     const coverageTokens = this.searchCore.commerceGateTokens(tokens);
     const tokenArray = this.buildTokenArraySql(coverageTokens);
-    const designCoverage = this.tokenCoverageGate(
-      coverageTokens,
-      Prisma.sql`immutable_unaccent(COALESCE(c.title, '') || ' ' || COALESCE(c.description, ''))`,
-    );
-    const cleanVector = Prisma.sql`
-      setweight(to_tsvector('english', immutable_unaccent(COALESCE(c.title, ''))), 'A')
-      || setweight(to_tsvector('english', immutable_unaccent(COALESCE(c.description, ''))), 'B')
-      || setweight(to_tsvector('english', immutable_unaccent(COALESCE((
+    const approvedTagText = Prisma.sql`COALESCE((
         SELECT string_agg(tag."normalizedName", ' ' ORDER BY source.pos)
         FROM unnest(c.tags) WITH ORDINALITY AS source(name, pos)
         JOIN "Tag" tag ON tag."normalizedName" = source.name
         WHERE tag.status = 'APPROVED' AND NOT tag."isBanned" AND tag."aliasOfTagId" IS NULL
-      ), ''))), 'B')
+      ), '')`;
+    const designCoverage = this.tokenCoverageGate(
+      coverageTokens,
+      Prisma.sql`immutable_unaccent(COALESCE(c.title, '') || ' ' || COALESCE(c.description, '') || ' ' || (${approvedTagText}))`,
+    );
+    const cleanVector = Prisma.sql`
+      setweight(to_tsvector('english', immutable_unaccent(COALESCE(c.title, ''))), 'A')
+      || setweight(to_tsvector('english', immutable_unaccent(COALESCE(c.description, ''))), 'B')
+      || setweight(to_tsvector('english', immutable_unaccent(${approvedTagText})), 'B')
     `;
     const visibleVector = Prisma.sql`
       CASE WHEN EXISTS (
@@ -2213,6 +2238,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           AND (
             immutable_unaccent(COALESCE(c.title, '')) ILIKE immutable_unaccent(${ilikePat})
             OR immutable_unaccent(COALESCE(c.description, '')) ILIKE immutable_unaccent(${ilikePat})
+            OR immutable_unaccent(${approvedTagText}) ILIKE immutable_unaccent(${ilikePat})
           )${designCoverage}
       )
       SELECT id, "ownerId", title, description, "viewsCount", score
@@ -2260,6 +2286,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           AND (
             immutable_unaccent(COALESCE(c.title, '')) ILIKE immutable_unaccent(${ilikePat})
             OR immutable_unaccent(COALESCE(c.description, '')) ILIKE immutable_unaccent(${ilikePat})
+            OR immutable_unaccent(${approvedTagText}) ILIKE immutable_unaccent(${ilikePat})
           )${designCoverage}
       )
       SELECT COUNT(*)::bigint AS total
@@ -2949,11 +2976,13 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         break;
       }
 
+      const approvedTags = await this.approvedDesignTagNames(rows);
       const members = rows.flatMap((row) => {
-        const payload = this.createDesignSuggestionPayload(row);
+        const tags = (row.tags ?? []).filter(tag => approvedTags.has(tag));
+        const payload = this.createDesignSuggestionPayload({ ...row, tags });
         const searchTerms = this.suggestionWords(
           payload.title,
-          row.tags,
+          tags,
           this.buildDescriptionTerms(row.description),
         );
         return [{ payload, searchTerms }];
@@ -3180,10 +3209,12 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const payload = this.createDesignSuggestionPayload(row);
+    const approvedTags = await this.approvedDesignTagNames([row]);
+    const tags = (row.tags ?? []).filter(tag => approvedTags.has(tag));
+    const payload = this.createDesignSuggestionPayload({ ...row, tags });
     const searchTerms = this.suggestionWords(
       payload.title,
-      row.tags,
+      tags,
       this.buildDescriptionTerms(row.description),
     );
     await this.upsertSuggestion(
@@ -3521,7 +3552,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       page,
       limit,
       brandId: params.brandId,
-      versionToken: `public-tag-policy.${moderationVersion?.updatedAt?.getTime() ?? 0}.${versionToken}`,
+      versionToken: `public-tag-policy.${moderationVersion?.updatedAt?.getTime() ?? 0}.${versionToken}${types.includes('design') ? '.approved-design-tags-v2' : ''}`,
       variant: lexicon
         ? [
             'lexicon',
