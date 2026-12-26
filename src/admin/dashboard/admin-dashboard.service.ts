@@ -9,6 +9,7 @@ import {
   Role,
 } from '@prisma/client';
 import { adminAttentionActiveWhere } from 'src/custom-orders/custom-order-admin-attention';
+import { ACTIVE_DISPUTE_STATUSES } from 'src/custom-orders/custom-order-dispute-resolution.policy';
 import { SystemConfigService } from '../system-config/system-config.service';
 import {
   adminUserDisplaySelect,
@@ -21,6 +22,24 @@ export class AdminDashboardService {
     private readonly prisma: PrismaService,
     private readonly systemConfigService: SystemConfigService,
   ) {}
+
+  /**
+   * Open disputes across both queues the Admin Disputes page lists:
+   * general reports and custom-order disputes, including consent-pending.
+   */
+  private async countOpenDisputes(): Promise<number> {
+    const [general, customOrder] = await Promise.all([
+      this.prisma.dispute.count({
+        where: {
+          status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] },
+        },
+      }),
+      this.prisma.customOrderDispute.count({
+        where: { status: { in: [...ACTIVE_DISPUTE_STATUSES] } },
+      }),
+    ]);
+    return general + customOrder;
+  }
 
   async getLiveBadges() {
     const attentionThreshold = new Date();
@@ -37,9 +56,7 @@ export class AdminDashboardService {
       this.prisma.customOrder
         .count({ where: adminAttentionActiveWhere() })
         .catch(() => null),
-      this.prisma.dispute.count({
-        where: { status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] } },
-      }),
+      this.countOpenDisputes(),
       (this.prisma as any).payout
         .count({
           where: {
@@ -138,9 +155,7 @@ export class AdminDashboardService {
           },
         })
         .catch(() => null) as Promise<number | null>,
-      this.prisma.dispute.count({
-        where: { status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] } },
-      }),
+      this.countOpenDisputes(),
       this.prisma.order.count({
         where: {
           status: { in: [OrderStatus.PENDING, OrderStatus.PROCESSING] },
