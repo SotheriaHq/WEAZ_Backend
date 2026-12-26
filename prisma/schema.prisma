@@ -7603,3 +7603,16 @@ model StandardDeliveryRecoveryDecision {
 
   @@index([buyerId, acceptedAt])
 }
+
+model CustomQueueDisclosureQuote {
+  id                String @id @default(uuid()) @db.Uuid
+  buyerId           String @db.Uuid
+  version           String
+  materialDigest    String
+  expiresAt         DateTime
+  acceptedAt        DateTime?
+  checkoutSessionId String? @unique @db.Uuid
+  createdAt         DateTime @default(now())
+  @@index([buyerId, expiresAt])
+  @@index([expiresAt])
+}
