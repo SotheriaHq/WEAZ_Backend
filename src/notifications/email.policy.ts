@@ -3,7 +3,6 @@ import {
   EMAIL_COLORS,
   escapeHtml,
   normalizeCompanyName,
-  renderBrandedAppName,
   renderEmailButton,
   renderEmailLink,
   renderEmailShell,
@@ -206,44 +205,26 @@ function renderSignupWelcomeEmail(args: {
   const safeTime = escapeHtml(timeLabel);
   const safeDevice = escapeHtml(device);
   const safeLocation = escapeHtml(location);
-  const brandedName = renderBrandedAppName(companyName);
-
   const html = renderEmailShell({
     appName: companyName,
-    title: `🎉 Welcome to ${companyName}`,
-    bodyHtml: `<p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">Hi <strong>${safeUsername}</strong>, welcome to ${brandedName}.</p>
-      <p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">We're thrilled to have you join Africa's most vibrant fashion social commerce community.</p>
-      <p style="margin:0 0 16px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">Your account was successfully created on <strong>${safeDate}</strong> at <strong>${safeTime}</strong> from <strong>${safeDevice}</strong> in <strong>${safeLocation}</strong>.</p>
-      <p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">Here is what you can start doing right away on ${escapeHtml(companyName)}:</p>
-      <ul style="margin:0 0 18px;padding-left:20px;color:${EMAIL_COLORS.textSecondary};line-height:1.8">
-        <li>Update your profile as a brand and complete your account setup.</li>
-        <li>Verify your identity and build trust with your audience.</li>
-        <li>Explore stunning collections from verified brands and tailors.</li>
-        <li>Connect directly with designers through in-app messaging.</li>
-        <li>Share your style, get inspired, and shop ready-to-wear or bespoke pieces.</li>
-      </ul>
-      <p style="margin:24px 0 16px">${renderEmailButton(ctaUrl, 'Get Started Now', { padding: '14px 28px' })}</p>
-      <p style="margin:0;color:${EMAIL_COLORS.textSecondary};line-height:1.7">Need help getting started? Our support team is always here for you.</p>`,
-    footerContextText: `This email was sent because you signed up for a ${companyName} account and enabled email notifications.`,
+    title: `Welcome to ${companyName}`,
+    bodyHtml: `<p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">Hi <strong>${safeUsername}</strong>, make fashion your own. Discover African designers, connect with the community and find inspiration for your next look.</p>
+      <p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">Complete your profile to make the most of ${escapeHtml(companyName)}.</p>
+      <p style="margin:24px 0 16px">${renderEmailButton(ctaUrl, 'Open ' + companyName, { padding: '14px 28px' })}</p>
+      <p style="margin:0;color:${EMAIL_COLORS.textSecondary};font-size:13px;line-height:1.6">Account created on ${safeDate} at ${safeTime} from ${safeDevice} in ${safeLocation}.</p>`,
+    footerContextText: `You signed up for a ${companyName} account and enabled email notifications.`,
   });
 
   const text = [
     `Welcome to ${companyName}, ${username}!`,
     '',
-    "We're thrilled to have you join Africa's most vibrant fashion social commerce community.",
+    'Discover African designers, connect with the community and find inspiration for your next look.',
     '',
-    `Your account was successfully created on ${dateLabel} at ${timeLabel} from ${device} in ${location}.`,
+    `Complete your profile to make the most of ${companyName}.`,
     '',
-    `Start now on ${companyName}:`,
-    '- Update your profile as a brand and complete your account setup.',
-    '- Verify your identity and build trust with your audience.',
-    '- Explore collections from verified brands and tailors.',
-    '- Connect directly with designers through in-app messaging.',
-    '- Share your style, get inspired, and shop ready-to-wear or bespoke pieces.',
+    `Open ${companyName}: ${ctaUrl}`,
     '',
-    `Get started: ${ctaUrl}`,
-    '',
-    'Need help getting started? Our support team is always here for you.',
+    `Account created on ${dateLabel} at ${timeLabel} from ${device} in ${location}.`,
   ].join('\n');
 
   return {
@@ -263,29 +244,18 @@ function renderEmailVerifiedConfirmationEmail(args: {
 
   const html = renderEmailShell({
     appName: companyName,
-    headerSubtitle: 'Email verification complete',
-    title: `✅ Your ${companyName} email is verified`,
-    bodyHtml: `<p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">Great news, your ${safeCompanyName} account email has been confirmed successfully.</p>
-      <p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">You can now continue with profile setup, account personalization, and secure account actions without interruption.</p>
-      <ul style="margin:0 0 18px;padding-left:20px;color:${EMAIL_COLORS.textSecondary};line-height:1.8">
-        <li>Complete your profile details</li>
-        <li>Set up your store (for brand accounts)</li>
-        <li>Start discovering and engaging with the community</li>
-      </ul>
+    headerSubtitle: 'Account security',
+    title: 'Your email is verified',
+    bodyHtml: `<p style="margin:0 0 12px;color:${EMAIL_COLORS.textSecondary};line-height:1.7">You can now continue setting up your ${safeCompanyName} profile and account.</p>
       <p style="margin:24px 0 16px">${renderEmailButton(ctaUrl, 'Continue in ' + safeCompanyName, { padding: '14px 28px' })}</p>
-      <p style="margin:0;color:${EMAIL_COLORS.textSecondary};line-height:1.7">If this was not you, please reset your password and review your account security settings immediately.</p>`,
-    footerContextText: `This confirmation was sent because your ${companyName} email verification completed successfully.`,
+      <p style="margin:0;color:${EMAIL_COLORS.textSecondary};line-height:1.7">If this was not you, reset your password and review your account security settings immediately.</p>`,
+    footerContextText: `This is a confirmation of your ${companyName} email verification.`,
   });
 
   const text = [
-    `Your ${companyName} email is now verified.`,
+    `Your ${companyName} email is verified.`,
     '',
-    `Great news, your ${companyName} account email has been confirmed successfully.`,
-    '',
-    'You can now:',
-    '- Complete your profile details',
-    '- Set up your store (for brand accounts)',
-    '- Start discovering and engaging with the community',
+    'Continue setting up your profile and account.',
     '',
     `Continue: ${ctaUrl}`,
     '',
@@ -414,6 +384,40 @@ function renderNotificationDetailsTable(
   return `<div style="margin:14px 0 8px;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden">${rows}</div>`;
 }
 
+function getNotificationHeaderSubtitle(notificationType?: NotificationType): string {
+  const type = String(notificationType ?? '');
+  if (type === 'LOGIN' || type === 'LOGOUT' || type === 'LOGOUT_ALL') return 'Account security';
+  if (type.startsWith('MESSAGE_') || ['THREAD', 'COMMENT', 'FOLLOW', 'TAG_MENTION', 'PATCH', 'FOLLOWED_BRAND_LAUNCH', 'REVIEW_REPLY_RECEIVED'].includes(type)) return 'Your community';
+  if (type.startsWith('CUSTOM_ORDER_')) return 'Made to order';
+  if (type.startsWith('ORDER_') || type.startsWith('BAG_')) return 'Shopping';
+  if (type.startsWith('PAYMENT_') || type.startsWith('PAYOUT_')) return 'Payments';
+  if (type.startsWith('VERIFICATION_')) return 'Brand verification';
+  if (type.startsWith('CONTENT_') || ['PRODUCT_UPLOAD', 'COLLECTION_UPLOAD'].includes(type)) return 'Your content';
+  return 'Account update';
+}
+
+// Mail-specific labels. Keep the original notification message and routing, so
+// app and push copy are unaffected.
+function getNotificationEmailHeading(type: NotificationType | undefined, fallback: string): string {
+  switch (String(type ?? '')) {
+    case 'LOGIN': return 'New sign-in';
+    case 'LOGOUT': return 'Signed out';
+    case 'LOGOUT_ALL': return 'All devices signed out';
+    case 'BAG_ITEM_ADDED': return 'Added to your bag';
+    case 'BAG_CHECKOUT_REMINDER': return 'Still in your bag';
+    case 'COMMENT': return 'New comment';
+    case 'FOLLOW': return 'New follower';
+    case 'THREAD': return 'New thread';
+    case 'TAG_MENTION': return 'You were mentioned';
+    case 'PATCH': return 'Patch update';
+    case 'MESSAGE_RECEIVED': return 'New message';
+    case 'MESSAGE_UNREAD_REMINDER': return 'Unread messages';
+    case 'FOLLOWED_BRAND_LAUNCH': return 'New from a brand you follow';
+    case 'REVIEW_REPLY_RECEIVED': return 'Reply to your review';
+    default: return fallback;
+  }
+}
+
 function getNotificationSubjectPrefix(
   notificationType?: NotificationType,
 ): string {
@@ -491,6 +495,7 @@ function getNotificationCtaLabel(
   }
   if (type.startsWith('ORDER_')) return isAdminLink ? 'Review order' : 'View order';
   if (type.startsWith('MESSAGE_') || type === 'THREAD') return 'Open conversation';
+  if (['COMMENT', 'TAG_MENTION', 'FOLLOW', 'PATCH', 'FOLLOWED_BRAND_LAUNCH', 'REVIEW_REPLY_RECEIVED'].includes(type)) return 'View update';
   if (type.startsWith('VERIFICATION_')) return 'Open verification';
   if (type.startsWith('PAYOUT_')) return 'View payout';
   return `Open in ${companyName}`;
@@ -596,9 +601,10 @@ export function renderNotificationEmail(input: {
     const subjectVerb =
       args.notificationType === NotificationType.CONTENT_SUBMITTED_FOR_REVIEW
         ? 'submitted for review'
-        : args.notificationType === NotificationType.CONTENT_REVIEW_APPROVED ||
-            args.notificationType === NotificationType.CONTENT_PUBLISHED
-          ? 'approved / live'
+        : args.notificationType === NotificationType.CONTENT_REVIEW_APPROVED
+          ? 'approved'
+          : args.notificationType === NotificationType.CONTENT_PUBLISHED
+            ? 'published'
           : args.notificationType === NotificationType.CONTENT_REVIEW_REJECTED
             ? 'not approved'
             : args.notificationType === NotificationType.CONTENT_CHANGES_REQUESTED
@@ -650,13 +656,14 @@ export function renderNotificationEmail(input: {
       );
   const detailTable = renderNotificationDetailsTable(detailRows);
   const subjectPrefix = getNotificationSubjectPrefix(args.notificationType);
+  const emailHeading = getNotificationEmailHeading(args.notificationType, args.heading);
   const displayHeading = subjectPrefix
-    ? `${subjectPrefix} ${args.heading}`
-    : args.heading;
+    ? `${subjectPrefix} ${emailHeading}`
+    : emailHeading;
 
   const html = renderEmailShell({
     appName: companyName,
-    headerSubtitle: 'Account activity update',
+    headerSubtitle: getNotificationHeaderSubtitle(args.notificationType),
     title: displayHeading,
     bodyHtml: `<p style="margin:0 0 10px;line-height:1.7;color:${EMAIL_COLORS.textSecondary}">${linkifyOrderReferences(escapeHtml(args.message), args.targetUrl)}</p>
       ${detailTable}
@@ -664,7 +671,7 @@ export function renderNotificationEmail(input: {
     footerContextText: `You are receiving this email because your ${companyName} account has email notifications enabled.`,
   });
 
-  const textParts = [args.heading, '', args.message];
+  const textParts = [emailHeading, '', args.message];
   if (detailRows.length > 0) {
     textParts.push('', 'Details:');
     for (const detail of detailRows) {
@@ -679,7 +686,7 @@ export function renderNotificationEmail(input: {
   }
 
   return {
-    subject: `${subjectPrefix ? `${subjectPrefix} ` : ''}${companyName}: ${args.heading}`,
+    subject: `${subjectPrefix ? `${subjectPrefix} ` : ''}${companyName}: ${emailHeading}`,
     html,
     text: textParts.join('\n'),
   };

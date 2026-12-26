@@ -68,14 +68,14 @@ export function passwordResetEmail(
     subject: `🔐 Reset your ${companyName} password`,
     html: wrap(
       '🔐 Reset your password',
-      `${p(`No worries — it happens to the best of us. We received a request to reset the password on your <strong>${companyName}</strong> account.`)}
-      ${p(`Click the button below to create a new password. The link is valid for <strong>${EMAIL_LINK_TTL_LABEL}</strong> and can only be used once.`)}
+      `${p(`Someone requested a password reset for your <strong>${companyName}</strong> account.`)}
+      ${p(`Choose a new password using this single-use link within <strong>${EMAIL_LINK_TTL_LABEL}</strong>.`)}
       <div style="text-align:center;margin:24px 0">${btn(resetLink, 'Reset My Password')}</div>
       ${linkFallback(resetLink, 'Reset your password')}
-      ${warningBox(`<p style="margin:0;color:#9a3412;font-size:13px">If you didn't request this, your account is safe — just ignore this email. Your current password remains unchanged.</p>`)}`,
+      ${warningBox(`<p style="margin:0;color:#9a3412;font-size:13px">If you didn't request this, ignore this email. Your current password stays unchanged.</p>`)}`,
       companyName,
     ),
-    text: `Reset Your Password\n\nWe received a request to reset your ${companyName} password. Click the link below:\n\n${resetLink}\n\nThis link expires in ${EMAIL_LINK_TTL_LABEL} and is single-use. If you didn't request this, ignore this email.`,
+    text: `Reset Your Password\n\nWe received a request to reset your ${companyName} password. Choose a new password:\n\n${resetLink}\n\nThis link expires in ${EMAIL_LINK_TTL_LABEL} and is single-use. If you didn't request this, ignore this email. Your current password stays unchanged.`,
   };
 }
 
@@ -89,15 +89,14 @@ export function emailVerificationEmail(
     subject: `✨ You're almost in — confirm your ${companyName} email`,
     html: wrap(
       `✨ Confirm your ${companyName} email`,
-      `${p(`Welcome to <strong>${companyName}</strong> — Africa's Fashion Media community. You're just one click away from unlocking your full workspace.`)}
-      ${p('Verifying your email lets you create designs, connect with buyers, build your brand, and do so much more. It keeps your account secure too.')}
+      `${p(`Welcome to <strong>${companyName}</strong>. Verify your email to secure your account and get started.`)}
       <div style="text-align:center;margin:24px 0">${btn(verifyLink, 'Verify my email')}</div>
       ${linkFallback(verifyLink, 'Verify your email')}
       ${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:13px">This link is single-use and works for ${EMAIL_LINK_TTL_LABEL}. If it has expired, open ${companyName} and tap Resend for a fresh one.</p>`)}`,
       companyName,
       `This email was sent because someone signed up for a ${companyName} account with this address.`,
     ),
-    text: `Welcome to ${companyName}!\n\nConfirm your email to unlock your full workspace:\n\n${verifyLink}\n\nThis link is single-use and expires in ${EMAIL_LINK_TTL_LABEL}.`,
+    text: `Welcome to ${companyName}!\n\nVerify your email to secure your account and get started:\n\n${verifyLink}\n\nThis link is single-use and expires in ${EMAIL_LINK_TTL_LABEL}. If it expires, open ${companyName} and tap Resend.`,
   };
 }
 
@@ -338,15 +337,8 @@ export function brandVerificationApprovedEmail(
     html: wrap(
       "✅ You're verified",
       `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">🎉 Congratulations — <strong>${escapeHtml(brandName)}</strong> is now verified on ${companyName}!</p>`)}
-      ${p(`Your verified badge is now live on your public brand profile. Buyers notice it — it signals trust, authenticity, and that you mean business.`)}
-      ${p(`Here is what unlocks for verified brands:`)}
-      <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
-        <li>✅ Verified badge on your profile and designs</li>
-        <li>✅ Priority placement in search results</li>
-        <li>✅ Access to premium promotional tools</li>
-        <li>✅ Higher buyer confidence and conversion</li>
-      </ul>
-      <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'View My Verified Profile')}</div>`,
+      ${p('Your verified badge is visible on your public brand profile, helping buyers recognise that your brand has completed verification.')}
+      <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'View verification')}</div>`,
       companyName,
     ),
     text: `Congratulations! "${brandName}" is now verified on ${companyName}.\n\nYour verified badge is live. View it here: ${VERIFICATION_WORKSPACE_URL}`,
@@ -363,15 +355,9 @@ export function verificationSubmittedEmail(
     html: wrap(
       '📥 Verification submitted',
       `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">📥 Your verification request for <strong>${escapeHtml(brandName)}</strong> is in our review queue.</p>`)}
-      ${p(`Our team reviews each brand manually to maintain the trust and quality that ${companyName} buyers expect. Here's what happens next:`)}
-      <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
-        <li>🔍 Our team reviews your brand details and documents</li>
-        <li>📞 We may reach out if we need additional information</li>
-        <li>✅ Most requests are resolved within <strong>1–3 business days</strong></li>
-        <li>📧 You'll get an email the moment a decision is made</li>
-      </ul>
-      <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'Track My Verification')}</div>
-      ${muted("While you wait, keep creating and publishing designs. Verified status applies to everything you've built.")}`,
+      ${p('Our team will review your brand details and documents. We will contact you if we need anything else.')}
+      ${p('Most requests are resolved within <strong>1–3 business days</strong>. We will email you when a decision is made.')}
+      <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'Track My Verification')}</div>`,
       companyName,
     ),
     text: `Verification Submitted for "${brandName}"\n\nYour request is in our review queue. Most reviews complete in 1–3 business days. Track it here: ${VERIFICATION_WORKSPACE_URL}`,
@@ -387,9 +373,9 @@ export function verificationInReviewEmail(
     subject: `👀 "${brandName}" verification is under review`,
     html: wrap(
       '👀 Under review',
-      `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">👀 A reviewer has picked up the verification request for <strong>${escapeHtml(brandName)}</strong>.</p>`)}
-      ${p(`No action is needed from your side right now. Our team is reviewing your brand profile, documents, and contact information.`)}
-      ${p(`If we need anything else, we'll reach out directly. Otherwise, you'll hear from us soon with a decision.`)}
+      `${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px">A reviewer is checking the verification request for <strong>${escapeHtml(brandName)}</strong>.</p>`)}
+      ${p(`No action is needed right now. We’re reviewing your brand profile, documents and contact details.`)}
+      ${p(`We’ll contact you if we need more information and email you when a decision is made.`)}
       <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'Check Verification Status')}</div>`,
       companyName,
     ),
@@ -416,12 +402,12 @@ export function verificationInfoRequestedEmail(
     subject: `📎 Action needed: "${brandName}" verification needs info`,
     html: wrap(
       '📎 A little more info needed',
-      `${warningBox(`<p style="margin:0;color:#9a3412;font-size:14px">📋 We need a bit more information to complete the review for <strong>${escapeHtml(brandName)}</strong>.</p>`)}
-      ${p(`Here's exactly what we need from you:`)}
+      `${warningBox(`<p style="margin:0;color:#9a3412;font-size:14px">We need more information to complete the review for <strong>${escapeHtml(brandName)}</strong>.</p>`)}
+      ${p(`Please review the requested details:`)}
       ${itemsMarkup}
-      ${p(`Providing complete, accurate information speeds up your review. Head to the verification workspace to make the updates.`)}
+      ${p(`Open your verification workspace to make the updates.`)}
       <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'Submit Requested Info')}</div>
-      ${muted("Once you've submitted the updates, our team will continue the review without delay.")}`,
+      ${muted("We’ll continue the review once you submit the updates.")}`,
       companyName,
     ),
     text: `Action Needed: Additional info for "${brandName}"\n\n${itemsText}\n\nSubmit updates here: ${VERIFICATION_WORKSPACE_URL}`,
@@ -440,14 +426,14 @@ export function brandVerificationRejectedEmail(
       'Verification not approved',
       `${p(`Thank you for applying for brand verification on ${companyName}. After reviewing <strong>${escapeHtml(brandName)}</strong>, we were unable to approve the request at this time.`)}
       ${errorBox(`<p style="color:#991b1b;margin:0;font-size:14px;line-height:1.6"><strong>Reason:</strong> ${escapeHtml(reason)}</p>`)}
-      ${p(`This isn't the end of the road. Here's how to move forward:`)}
+      ${p(`To reapply, review the feedback and update the requested details.`)}
       <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
         <li>📖 Review the feedback carefully</li>
         <li>✏️ Update the missing or unclear details on your brand profile</li>
-        <li>📤 Resubmit when you're ready — there's no penalty for reapplying</li>
+        <li>📤 Resubmit when eligible</li>
       </ul>
       <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'Review Feedback & Resubmit')}</div>
-      ${muted(`Many brands are approved on their second attempt after addressing the feedback. We look forward to your next submission.`)}`,
+      ${muted(`You can check your eligibility to reapply in the verification workspace.`)}`,
       companyName,
     ),
     text: `Verification Update for "${brandName}"\n\nReason: ${reason}\n\nReview feedback and resubmit: ${VERIFICATION_WORKSPACE_URL}`,
@@ -465,7 +451,7 @@ export function verificationCooldownExpiredEmail(
       '✅ Ready to reapply',
       `${successBox(`<p style="margin:0;color:#166534;font-size:14px">✅ The verification cooldown for <strong>${escapeHtml(brandName)}</strong> has expired — you can submit a new request.</p>`)}
       ${p(`Take a moment to review your brand profile before reapplying. Make sure your brand name, logo, category, and any documents are complete and accurate.`)}
-      ${p(`Strong applications are specific: clear photos, a consistent brand story, and a real contact presence. The more we can verify, the faster we can approve.`)}
+      ${p(`Clear photos, a consistent brand story and accurate contact details help us review your application.`)}
       <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'Start a New Application')}</div>`,
       companyName,
     ),
@@ -482,20 +468,12 @@ export function verificationNudgeEmail(
     subject: `🏅 Build more trust — verify "${brandName}" on ${companyName}`,
     html: wrap(
       '🏅 Make your brand stand out',
-      `${p(`<strong>${escapeHtml(brandName)}</strong> is live on ${companyName}. That's a great start — but verified brands consistently sell more, get more followers, and stand out in the market.`)}
-      ${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:14px;font-weight:600">Verified brands see up to 3× more buyer engagement than unverified ones.</p>`)}
-      ${p(`What you unlock with verification:`)}
-      <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
-        <li>🏅 Verified badge on your profile, designs, and products</li>
-        <li>📈 Priority placement in search and explore results</li>
-        <li>🛡️ Buyer confidence that converts to real sales</li>
-        <li>🌟 Access to promotional and featured placement opportunities</li>
-      </ul>
-      ${p(`The process takes just a few minutes. We typically review within 1–3 business days.`)}
+      `${p(`<strong>${escapeHtml(brandName)}</strong> is live on ${companyName}. Ready to apply for verification?`)}
+      ${p('Verification adds a badge to your public profile so buyers can recognise that your brand has completed the review. We typically review requests within 1–3 business days.')}
       <div style="text-align:center;margin:24px 0">${btn(VERIFICATION_WORKSPACE_URL, 'Start Verification Now')}</div>`,
       companyName,
     ),
-    text: `Get "${brandName}" verified on ${companyName} and unlock more visibility.\n\nStart here: ${VERIFICATION_WORKSPACE_URL}`,
+    text: `Get "${brandName}" verified on ${companyName} to help buyers recognise your verified status.\n\nStart here: ${VERIFICATION_WORKSPACE_URL}`,
   };
 }
 
@@ -563,12 +541,11 @@ export function accountReactivatedEmail(
     html: wrap(
       `✅ Welcome back, ${firstName}`,
       `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">✅ Your ${companyName} account has been fully reactivated, ${escapeHtml(firstName)}.</p>`)}
-      ${p(`Everything is exactly as you left it — your designs, products, orders, and followers are all still there.`)}
-      ${p(`We're glad to have you back. If you have any questions or need help getting back up to speed, reply to this email and our team will assist you right away.`)}
+      ${p(`We're glad to have you back.`)}
       <div style="text-align:center;margin:24px 0">${btn(resolveAppUrl('/'), `Back to ${companyName}`)}</div>`,
       companyName,
     ),
-    text: `Welcome back, ${firstName}! Your ${companyName} account has been reactivated. Everything is as you left it.`,
+    text: `Welcome back, ${firstName}! Your ${companyName} account access has been restored.`,
   };
 }
 
@@ -667,16 +644,16 @@ export function collectionPublishedEmail(
     html: wrap(
       '🎨 Your design is live',
       `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">🎨 <strong>${escapeHtml(designTitle)}</strong> is now published and visible to the ${companyName} community!</p>`)}
-      ${p(`<strong>${escapeHtml(brandName)}</strong>, your design is out in the world. Buyers, followers, and fashion lovers can now discover it, save it, comment, and place custom orders.`)}
-      ${p(`Here's how to maximise its reach:`)}
+      ${p(`<strong>${escapeHtml(brandName)}</strong>, your latest work is ready for people to discover, save and discuss.`)}
+      ${p(`Help people discover it:`)}
       <ul style="color:${TEXT_SECONDARY};line-height:1.9;padding-left:22px;margin:0 0 16px;font-size:14px">
         <li>📲 Share the design link on your socials and stories</li>
-        <li>🏷️ Make sure tags and categories are set — they power search</li>
-        <li>💬 Engage with early comments to build momentum</li>
-        <li>📸 Add more media angles if you have them — designs with more images get more saves</li>
+        <li>🏷️ Add relevant tags and categories</li>
+        <li>💬 Join the conversation in the comments</li>
+        <li>📸 Add other photo angles if available</li>
       </ul>
       <div style="text-align:center;margin:24px 0">${btn(designUrl, 'View My Live Design')}</div>
-      ${muted(`Keep creating — brands that publish consistently get significantly more reach on ${companyName}.`)}`,
+      ${muted(`Keep sharing the work you are proud of.`)}`,
       companyName,
       `This notification was sent because you published a design on your ${companyName} brand account.`,
     ),
@@ -723,7 +700,6 @@ export function payoutProcessedEmail(
       isSuccess
         ? `${successBox(`<p style="margin:0;color:#166534;font-size:15px;font-weight:600">💸 ${currency} ${amount} is on its way to your account!</p>`)}
           ${p(`Your payout has been processed and is headed to your registered payout account. Depending on your bank, funds typically arrive within <strong>1–3 business days</strong>.`)}
-          ${p(`Keep building, keep selling — every order gets you closer to the next payout.`)}
           <div style="text-align:center;margin:24px 0">${btn(resolveAppUrl('/store/payouts'), 'View Payout History')}</div>`
         : `${p(`Your payout of <strong>${currency} ${amount}</strong> has a status update: <strong>${status}</strong>.`)}
           ${infoBox(`<p style="margin:0;color:${BRAND_PRIMARY};font-size:13px">If you have questions about this payout, check your payout history or contact support.</p>`)}
