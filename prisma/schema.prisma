@@ -333,6 +333,7 @@ model RefreshToken {
   parentSession RefreshToken? @relation("SessionChildren", fields: [parentSessionId], references: [id], onDelete: Cascade)
   childSessions RefreshToken[] @relation("SessionChildren")
   handoffs StudioHandoffCode[]
+  pushDeviceTokens PushDeviceToken[]
   id            String    @id @map("_id") @db.Uuid
   tokenHash     String    @unique
   userId        String    @db.Uuid
@@ -1982,6 +1983,8 @@ model PushDeviceToken {
   id             String       @id @default(uuid()) @db.Uuid
   userId         String       @db.Uuid
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId      String?      @db.Uuid
+  session        RefreshToken? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   token          String       @unique
   provider       PushProvider @default(EXPO)
   platform       PushPlatform @default(UNKNOWN)
@@ -2000,6 +2003,7 @@ model PushDeviceToken {
   updatedAt      DateTime     @updatedAt
 
   @@index([userId, isActive])
+  @@index([sessionId])
   @@index([token])
 }
 

@@ -715,9 +715,15 @@ async function main() {
         { id: randomUUID(), recipientId, type: 'THREAD', isRead: true },
       ]),
     });
+    const pushSessions = new Map();
+    for (const userId of pushRecipients) {
+      const session = await prisma.refreshToken.create({data:{id:randomUUID(),userId,tokenHash:randomUUID(),sessionVersion:1,issuedAuthVersion:0,expiresAt:new Date(Date.now()+3600000)}});
+      pushSessions.set(userId,session.id);
+    }
     await prisma.pushDeviceToken.createMany({
       data: pushRecipients.map((userId, index) => ({
         userId,
+        sessionId:pushSessions.get(userId),
         token: `invalid-fixture-${randomUUID()}`,
         isActive: index % 2 === 0,
         provider: 'EXPO',
@@ -809,6 +815,7 @@ async function main() {
       await request('/__reset', { method: 'POST' });
       const validTokens = [0, 0, 1].map((index) => ({
         userId: pushRecipients[index],
+        sessionId:pushSessions.get(pushRecipients[index]),
         token: `ExponentPushToken[fixture-${randomUUID()}]`,
         provider: 'EXPO',
       }));
