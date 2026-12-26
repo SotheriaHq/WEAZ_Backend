@@ -845,7 +845,11 @@ describe('public design search presentation', () => {
     medias: [{ id: 'blocked', fileUploadId: 'blocked-file', mediaType: 'POST_IMAGE' }],
   };
   const fixture = () => {
-    const prisma = { collection: { findMany: jest.fn().mockResolvedValue([design1, design2]) }, $queryRaw: jest.fn() };
+    const prisma = {
+      collection: { findMany: jest.fn().mockResolvedValue([design1, design2]), findFirst: jest.fn() },
+      tag: { findMany: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn(),
+    };
     const upload = {
       getBatchAuthorizedDisplayUrls: jest.fn().mockResolvedValue(new Map([['cover-file', 'https://cdn.example.test/cover']])),
       getBatchVariantDisplayUrls: jest.fn().mockResolvedValue(new Map([['cover-file', 'https://cdn.example.test/card']])),
@@ -871,6 +875,53 @@ describe('public design search presentation', () => {
       { fileId: 'blocked-file', source: { type: 'DESIGN', id: 'design-b' } },
     ]);
     expect(upload.getBatchVariantDisplayUrls).toHaveBeenCalledWith(['cover-file'], 'CARD');
+  });
+  it('uses the same approved canonical tag coverage and fallback in design rows and count', async () => {
+    const { service, prisma } = fixture();
+    prisma.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ total: BigInt(0) }]);
+    await service.searchDesignsPage('adire', ['adire'], 10, 0);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    for (const [query] of prisma.$queryRaw.mock.calls) {
+      const sql = query.sql as string;
+      expect(sql).toMatch(/COALESCE\(c\.description, ''\) \|\| ' ' \|\| \(COALESCE\(\(/);
+      expect(sql).toMatch(/OR immutable_unaccent\(COALESCE\(\(\s*SELECT string_agg\(tag\."normalizedName"/);
+      expect(sql).toContain("tag.status = 'APPROVED' AND NOT tag.\"isBanned\" AND tag.\"aliasOfTagId\" IS NULL");
+    }
+  });
+  it('indexes only approved canonical design tags during single-design synchronization', async () => {
+    const { service, prisma } = fixture();
+    prisma.collection.findFirst.mockResolvedValue({
+      ...design1, title: 'Weekend couture', description: 'Linen', tags: ['adire', 'banned-tag', 'old-alias'],
+    });
+    prisma.tag.findMany.mockResolvedValue([{ normalizedName: 'adire' }]);
+    const upsert = jest.spyOn(service, 'upsertSuggestion').mockResolvedValue(undefined);
+    await service.syncDesignSuggestionById('design-a');
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const [, , document, words] = upsert.mock.calls[0] as [string, string, { matchText: string }, string[]];
+    expect(document.matchText).toContain('adire');
+    expect(document.matchText).not.toContain('banned');
+    expect(document.matchText).not.toContain('alias');
+    expect(words).toContain('adire');
+    expect(words).not.toContain('banned');
+    expect(words).not.toContain('alias');
+  });
+  it('revalidates suggestion match against current canonical tags in one batch, not stale indexed tags', async () => {
+    const { service, prisma } = fixture();
+    prisma.collection.findMany.mockResolvedValue([
+      { ...design1, title: 'Weekend couture', description: 'Linen', tags: ['adire'] },
+      { ...design2, title: 'Evening couture', description: 'Velvet', tags: ['banned-adire', 'retired-adire'] },
+    ]);
+    prisma.tag.findMany.mockResolvedValue([{ normalizedName: 'adire' }]);
+    const items = ['design-a', 'design-b', 'private-design'].map(id => ({ id, type: 'design', title: 'Old indexed Adire' }));
+    expect((await service.revalidateCommerceItems(items, 'adir')).map((item: { id: string }) => item.id)).toEqual(['design-a']);
+    expect(prisma.tag.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.tag.findMany).toHaveBeenCalledWith({
+      where: { normalizedName: { in: ['adire', 'banned-adire', 'retired-adire'] }, status: TagStatus.APPROVED, isBanned: false, aliasOfTagId: null },
+      select: { normalizedName: true },
+    });
+    prisma.tag.findMany.mockResolvedValue([]);
+    expect(await service.revalidateCommerceItems(items, 'adir')).toEqual([]);
+    expect((await service.revalidateCommerceItems(items, 'weekend')).map((item: { id: string }) => item.id)).toEqual(['design-a']);
   });
   it('replaces stale indexed art and brand names, and omits a now-private suggestion', async () => {
     const { service } = fixture();
