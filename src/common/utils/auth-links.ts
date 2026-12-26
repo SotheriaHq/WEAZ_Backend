@@ -96,27 +96,18 @@ export function buildPasswordResetLink(
   token: string,
   options?: { mobile?: boolean; bridgeBaseUrl?: string | null },
 ): string {
-  const query = `token=${encodeToken(token)}`;
-
+  const fragment = `token=${encodeToken(token)}`;
   if (options?.mobile) {
-    const bridgeBase = readAbsoluteHttpUrl(
-      options.bridgeBaseUrl ?? undefined,
-      'bridgeBaseUrl',
-    );
-    if (bridgeBase) {
-      return `${bridgeBase}/auth/app-link/reset-password?${query}`;
-    }
-    if (/^https?:\/\//i.test(String(process.env.MOBILE_APP_URL ?? '').trim())) {
-      return `${resolveMobileAuthLinkBaseUrl()}reset-password?${query}`;
-    }
-    return `${resolveAuthLinkBaseUrl()}/reset-password?${query}`;
+    const bridgeBase = readAbsoluteHttpUrl(options.bridgeBaseUrl ?? undefined, 'bridgeBaseUrl');
+    if (bridgeBase) return `${bridgeBase}/auth/app-link/reset-password#${fragment}`;
   }
-
-  return `${resolveAuthLinkBaseUrl()}/reset-password?${query}`;
+  // Older installed APKs claim /reset-password but cannot read fragments.
+  // This distinct browser fallback works before they receive the new app link.
+  return `${resolveAuthLinkBaseUrl()}/email/reset#${fragment}`;
 }
 
 export function buildAdminPasswordResetLink(token: string): string {
-  return `${resolveAuthLinkBaseUrl()}/admin/reset-password?token=${encodeToken(token)}`;
+  return `${resolveAuthLinkBaseUrl()}/admin/reset-password#token=${encodeToken(token)}`;
 }
 
 export function buildAdminEmailVerificationLink(token: string): string {
@@ -137,7 +128,7 @@ export function buildEmailVerificationLink(
 }
 
 export function buildEmailChangeConfirmationLink(token: string): string {
-  return `${resolveAuthLinkBaseUrl()}/change-email/confirm?token=${encodeToken(token)}`;
+  return `${resolveAuthLinkBaseUrl()}/change-email/confirm#token=${encodeToken(token)}`;
 }
 
 function escapeHtmlAttr(value: string): string {
@@ -149,28 +140,29 @@ function escapeHtmlAttr(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function buildAndroidIntentUrl(schemeUrl: string, fallbackUrl: string): string {
-  const withoutScheme = schemeUrl.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
-  const scheme = (schemeUrl.match(/^([a-z][a-z0-9+.-]*):\/\//i)?.[1] ??
-    'wiezmobile') as string;
-  return `intent://${withoutScheme}#Intent;scheme=${scheme};package=${ANDROID_APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(
-    fallbackUrl,
-  )};end`;
+// Escape script literals even if deployment configuration contains HTML syntax.
+function scriptLiteral(value: string): string {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
 export function buildAppLinkBridgeHtml(
   route: 'reset-password',
-  params: { token: string },
+  params: { token?: string },
 ): string {
-  const schemeUrl = buildMobileSchemeAuthLink(route, params.token);
-  const webUrl = buildPasswordResetLink(params.token);
+  const marker = 'ARU_RESET_TOKEN_PLACEHOLDER';
+  const supplied = typeof params.token === 'string' ? params.token.trim() : '';
+  const configuredScheme = buildMobileSchemeAuthLink(route, marker);
+  // Never create a new HTTP query request carrying a credential. The legacy
+  // custom-scheme path works with installed versions that do not read fragments.
+  const schemeTemplate = /^https?:\/\//i.test(configuredScheme)
+    ? `wiezmobile://${route}/${marker}` : configuredScheme;
+  const webTemplate = buildPasswordResetLink(marker);
   const title = 'Reset your password';
   const primaryLabel = 'Reset my password';
-  const intentUrl = buildAndroidIntentUrl(schemeUrl, webUrl);
-  const webAttr = escapeHtmlAttr(webUrl);
-  const schemeJson = JSON.stringify(schemeUrl);
-  const intentJson = JSON.stringify(intentUrl);
-  const webJson = JSON.stringify(webUrl);
+  const webAttr = escapeHtmlAttr(supplied ? buildPasswordResetLink(supplied) : webTemplate.split('#')[0]);
+  const schemeJson = scriptLiteral(schemeTemplate);
+  const webJson = scriptLiteral(webTemplate);
+  const legacyTokenJson = scriptLiteral(encodeToken(supplied));
 
   return `<!doctype html>
 <html lang="en">
@@ -178,9 +170,11 @@ export function buildAppLinkBridgeHtml(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex" />
+<meta name="referrer" content="no-referrer" />
 <title>ARU — ${title}</title>
 <style>
   :root { color-scheme: dark; }
+  [hidden] { display:none !important; }
   body { margin:0; background:#0f0a14; color:#fff; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; display:flex; min-height:100vh; align-items:center; justify-content:center; padding:24px; }
   .card { max-width:420px; width:100%; text-align:center; }
   .logo { font-size:30px; font-weight:800; letter-spacing:3px; color:#a855f7; margin-bottom:8px; }
@@ -195,16 +189,34 @@ export function buildAppLinkBridgeHtml(
     <div class="logo">ARU</div>
     <h1>${title}</h1>
     <p>We are opening the ARU app. If it does not open, use the button below — it works right here in your browser.</p>
-    <a class="btn" href="${webAttr}">${primaryLabel}</a>
+    <a class="btn" id="web-reset" href="${webAttr}" rel="noreferrer">${primaryLabel}</a>
+    <p id="invalid-link" hidden>This reset link is invalid. Request a new link and try again.</p>
     <button class="alt" type="button" id="open-app">Open in the ARU app instead</button>
   </div>
   <script>
     (function () {
-      var scheme = ${schemeJson};
-      var intent = ${intentJson};
-      var web = ${webJson};
+      var marker = '${marker}';
+      var values = new URLSearchParams(window.location.hash.slice(1)).getAll('token').map(function (value) { return value.trim(); });
+      var legacy = decodeURIComponent(${legacyTokenJson});
+      if (legacy) values.push(legacy);
+      var token = values.length && values.every(function (value) { return value === values[0]; }) ? values[0] : '';
+      // The URL is never sent to the server for fragment links; erase it from
+      // the visible bridge history before starting app/browser handoff.
+      try { window.history.replaceState(window.history.state, '', window.location.pathname); } catch (e) {}
+      if (!token || token.length > 4096) {
+        document.getElementById('invalid-link').hidden = false;
+        document.getElementById('web-reset').hidden = true;
+        document.getElementById('open-app').hidden = true;
+        return;
+      }
+      var encoded = encodeURIComponent(token);
+      var scheme = ${schemeJson}.split(marker).join(encoded);
+      var web = ${webJson}.split(marker).join(encoded);
+      var match = scheme.match(/^([a-z][a-z0-9+.-]*):\\/\\//i);
+      var intent = match ? 'intent://' + scheme.slice(match[0].length) + '#Intent;scheme=' + match[1] + ';package=${ANDROID_APP_PACKAGE};S.browser_fallback_url=' + encodeURIComponent(web) + ';end' : web;
       var isAndroid = /android/i.test(navigator.userAgent || '');
       var appTarget = isAndroid ? intent : scheme;
+      document.getElementById('web-reset').href = web;
 
       function openApp() {
         try { window.location.href = appTarget; } catch (e) {}

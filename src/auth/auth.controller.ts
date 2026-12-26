@@ -716,7 +716,8 @@ export class AuthController {
     @Query('token') token: string,
     @Res() res: Response,
   ) {
-    res.type('html').send(buildAppLinkBridgeHtml('reset-password', { token }));
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' })
+      .type('html').send(buildAppLinkBridgeHtml('reset-password', { token }));
   }
 
   @Get('security/devices')
