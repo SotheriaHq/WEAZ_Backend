@@ -10,6 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { CustomOrderQueueService } from 'src/custom-orders/queue/custom-order-queue.service';
 import {
+  AdminAuditAction,
   CustomOrderActorType,
   CustomOrderDisputeStatus,
   CustomOrderLedgerAllocationStatus,
@@ -21,7 +22,11 @@ import {
   Prisma,
 } from '@prisma/client';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
-import { BRAND_SETTLEMENT_CURRENCY } from 'src/finance/brand-position-query';
+import {
+  BRAND_SETTLEMENT_CURRENCY,
+  loadDisputeFrozenByOrder,
+} from 'src/finance/brand-position-query';
+import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import {
   assertBrandPayoutSafe,
   assertNoPaystackDisputeForReference,
@@ -65,6 +70,7 @@ import {
   QueryCustomOrderRefundReviewsDto,
   QueryCustomOrderRiskDashboardDto,
   ReleaseCustomOrderLedgerAllocationsDto,
+  ReleaseDisputeFrozenFundsDto,
   ResolveCustomOrderInterventionDto,
   QueryStaleCustomOrdersDto,
   ReviewCustomFabricRuleBasisDto,
@@ -1494,11 +1500,190 @@ export class CustomOrderAdminService {
     }
 
     const hydrated = await this.customOrdersService.hydrateAdminOrderSnapshot(order);
+    const disputeFunds = await this.loadDisputeFundsView(order);
 
     return {
       statusCode: 200,
       message: 'Custom-order admin detail retrieved',
-      data: { ...this.mapAdminOrderDetail(hydrated, paymentAttempts), queue: this.queue ? (await this.queue.present([id]))[id] : null },
+      data: { ...this.mapAdminOrderDetail(hydrated, paymentAttempts), disputeFunds, queue: this.queue ? (await this.queue.present([id]))[id] : null },
+    };
+  }
+
+  /**
+   * Released money on this order that is frozen out of the brand's payout
+   * balance while a dispute is open, and any admin release of that hold.
+   */
+  private async loadDisputeFundsView(order: any) {
+    const currency = order.currency ?? BRAND_SETTLEMENT_CURRENCY;
+    const disputes: Array<{ id: string; status: CustomOrderDisputeStatus }> =
+      Array.isArray(order.disputes) ? order.disputes : [];
+    const activeDisputeIds = disputes
+      .filter((dispute) => ACTIVE_DISPUTE_STATUSES.has(dispute.status))
+      .map((dispute) => dispute.id);
+    const frozen = activeDisputeIds.length
+      ? ((await loadDisputeFrozenByOrder(this.prisma, [order.id])).get(
+          order.id,
+        ) ?? new Prisma.Decimal(0))
+      : new Prisma.Decimal(0);
+    const releases: any[] = Array.isArray(order.disputeFundsReleases)
+      ? order.disputeFundsReleases
+      : [];
+    const adminIds = Array.from(
+      new Set(releases.map((release) => release.releasedById).filter(Boolean)),
+    );
+    const admins = adminIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: adminIds } },
+          select: { id: true, email: true, username: true },
+        })
+      : [];
+    const adminById = new Map(admins.map((admin) => [admin.id, admin]));
+    const mapped = releases.map((release) => {
+      const admin = adminById.get(release.releasedById);
+      return {
+        id: release.id,
+        disputeId: release.disputeId,
+        reason: release.reason,
+        amount: Number(release.amount ?? 0),
+        currency: release.currency ?? currency,
+        releasedAt: release.createdAt,
+        releasedBy: {
+          id: release.releasedById,
+          username: admin?.username ?? null,
+          email: admin?.email ?? null,
+        },
+        active:
+          !release.revokedAt && activeDisputeIds.includes(release.disputeId),
+        revokedAt: release.revokedAt ?? null,
+      };
+    });
+    return {
+      currency,
+      frozenForDispute: Number(frozen.toFixed(2)),
+      hasActiveDispute: activeDisputeIds.length > 0,
+      activeRelease: mapped.find((release) => release.active) ?? null,
+      releases: mapped,
+    };
+  }
+
+  /**
+   * Lets released money on a disputed custom order be withdrawn again before
+   * the dispute is resolved. The release is tied to the open dispute: a new
+   * dispute on the same order freezes the money again.
+   */
+  async releaseDisputeFrozenFunds(
+    id: string,
+    dto: ReleaseDisputeFrozenFundsDto,
+    adminUserId: string,
+  ) {
+    const reason = String(dto.reason ?? '').trim();
+    if (reason.length < 10) {
+      throw new BadRequestException({
+        code: 'DISPUTE_FUNDS_RELEASE_REASON_REQUIRED',
+        message: 'Give a reason of at least 10 characters.',
+      });
+    }
+    const result = await withSecurityTransaction(this.prisma, async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{ id: string; brandId: string; currency: string | null }>
+      >`SELECT id, "brandId", currency FROM "CustomOrder" WHERE id = ${id}::uuid FOR UPDATE`;
+      const order = locked[0];
+      if (!order) throw new NotFoundException('Custom order not found');
+
+      const active = await tx.customOrderDispute.findMany({
+        where: {
+          customOrderId: id,
+          status: { in: [...ACTIVE_DISPUTE_STATUSES] },
+        },
+        orderBy: { openedAt: 'desc' },
+        select: { id: true, status: true },
+      });
+      if (!active.length) {
+        throw new ConflictException({
+          code: 'DISPUTE_FUNDS_NO_ACTIVE_DISPUTE',
+          message: 'This order has no open dispute, so nothing is frozen.',
+        });
+      }
+      const existing = await tx.customOrderDisputeFundsRelease.findMany({
+        where: {
+          disputeId: { in: active.map((dispute) => dispute.id) },
+          revokedAt: null,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      const covered = new Set(existing.map((release) => release.disputeId));
+      const missing = active.filter((dispute) => !covered.has(dispute.id));
+      if (!missing.length) {
+        return { release: existing[0], created: false };
+      }
+
+      const frozen =
+        (await loadDisputeFrozenByOrder(tx, [id])).get(id) ??
+        new Prisma.Decimal(0);
+      if (!frozen.greaterThan(0)) {
+        throw new ConflictException({
+          code: 'DISPUTE_FUNDS_NOTHING_FROZEN',
+          message:
+            'No released money on this order is frozen by the open dispute.',
+        });
+      }
+      const currency = order.currency ?? BRAND_SETTLEMENT_CURRENCY;
+      const created: any[] = [];
+      for (const dispute of missing) {
+        created.push(
+          await tx.customOrderDisputeFundsRelease.create({
+            data: {
+              id: uuidv4(),
+              customOrderId: id,
+              disputeId: dispute.id,
+              releasedById: adminUserId,
+              reason,
+              amount: frozen,
+              currency,
+            },
+          }),
+        );
+      }
+      await tx.adminAuditLog.create({
+        data: {
+          id: uuidv4(),
+          actorUserId: adminUserId,
+          action: AdminAuditAction.ADMIN_DISPUTE_FUNDS_RELEASE,
+          targetType: 'CustomOrder',
+          targetId: id,
+          metadata: {
+            brandId: order.brandId,
+            disputeIds: missing.map((dispute) => dispute.id),
+            releaseIds: created.map((release) => release.id),
+            amount: frozen.toFixed(2),
+            currency,
+            reason,
+          },
+          previousState: { frozenForDispute: frozen.toFixed(2) },
+          newState: { frozenForDispute: '0.00', released: true },
+        },
+      });
+      return { release: created[0], created: true };
+    });
+
+    return {
+      statusCode: result.created ? 201 : 200,
+      message: result.created
+        ? 'Frozen dispute funds released'
+        : 'Frozen dispute funds were already released for this dispute',
+      data: {
+        created: result.created,
+        release: {
+          id: result.release.id,
+          customOrderId: result.release.customOrderId,
+          disputeId: result.release.disputeId,
+          reason: result.release.reason,
+          amount: Number(result.release.amount ?? 0),
+          currency: result.release.currency,
+          releasedById: result.release.releasedById,
+          releasedAt: result.release.createdAt,
+        },
+      },
     };
   }
 
@@ -1865,7 +2050,7 @@ export class CustomOrderAdminService {
         disputes: {
           none: {
             status: {
-              in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+              in: [...ACTIVE_DISPUTE_STATUSES],
             },
           },
         },
@@ -2005,7 +2190,7 @@ export class CustomOrderAdminService {
             disputes: {
               where: {
                 status: {
-                  in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                  in: [...ACTIVE_DISPUTE_STATUSES],
                 },
               },
               select: { id: true },
@@ -2853,6 +3038,10 @@ export class CustomOrderAdminService {
       },
       disputes: {
         orderBy: { openedAt: 'desc' as const },
+        take: 20,
+      },
+      disputeFundsReleases: {
+        orderBy: { createdAt: 'desc' as const },
         take: 20,
       },
       ledgerAllocations: {

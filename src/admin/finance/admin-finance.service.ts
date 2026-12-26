@@ -37,6 +37,7 @@ import {
 } from 'src/finance/settlement-policy.service';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
+import { loadDisputeFrozenTotal } from 'src/finance/brand-position-query';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.service';
 import { PaymentService } from 'src/payment/payment.service';
@@ -1546,6 +1547,7 @@ export class AdminFinanceService {
       brandWalletEntries,
       pendingPayouts,
       paidPayouts,
+      disputeFrozen,
     ] = await Promise.all([
       this.prisma.escrowHold.findMany({
         select: {
@@ -1590,7 +1592,9 @@ export class AdminFinanceService {
         where: { status: PayoutStatus.PAID },
         _sum: { amount: true },
       }),
+      loadDisputeFrozenTotal(this.prisma, 'NGN'),
     ]);
+    const customDisputeFrozen = Number(disputeFrozen.toFixed(2));
 
     let standardHeld = 0;
     let standardUpfrontReleased = 0;
@@ -1696,7 +1700,9 @@ export class AdminFinanceService {
       finalReleaseEligibleFunds: this.roundMoney(
         standardFinalEligible + customFinalEligible,
       ),
-      frozenFunds: this.roundMoney(standardFrozen),
+      frozenFunds: this.roundMoney(standardFrozen + customDisputeFrozen),
+      standardFrozenFunds: this.roundMoney(standardFrozen),
+      disputeFrozenFunds: this.roundMoney(customDisputeFrozen),
       refundedFunds: this.roundMoney(standardRefunded + customRefunded),
       availableBrandWalletFunds: this.roundMoney(availableBrandWalletFunds),
       payoutPendingFunds: this.roundMoney(

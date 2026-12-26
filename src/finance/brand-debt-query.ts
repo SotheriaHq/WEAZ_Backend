@@ -28,9 +28,11 @@ export async function loadBrandDebtContext(
     WHERE b."_id" = ${brandId}::uuid
   `);
   const row = rows[0];
-  const { position } = row
+  // Debt is what the ledger owes against: money frozen for a dispute is
+  // still the brand's, so it never turns into debt.
+  const { ledgerPosition: position } = row
     ? await loadBrandPosition(tx, brandId, currency)
-    : { position: new Prisma.Decimal(0) };
+    : { ledgerPosition: new Prisma.Decimal(0) };
   const outstanding = position.isNegative() ? position.negated().toNumber() : 0;
   return {
     ownerId: row?.ownerId ?? null,

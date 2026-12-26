@@ -216,7 +216,11 @@ export class BrandBalanceService {
         AND type::text IN (${Prisma.join(DEBT_TYPES)})
       ORDER BY "createdAt", id FOR UPDATE
     `);
-    const { position } = await loadBrandPosition(tx, brandId, currency);
+    const { ledgerPosition: position } = await loadBrandPosition(
+      tx,
+      brandId,
+      currency,
+    );
     const owed = position.isNegative()
       ? position.negated()
       : new Prisma.Decimal(0);
@@ -268,7 +272,14 @@ export class BrandBalanceService {
     const currency = params.currency ?? BRAND_SETTLEMENT_CURRENCY;
     await this.lockBrand(tx, params.brandId);
     const amount = decimal(params.amount);
-    const { position } = await loadBrandPosition(tx, params.brandId, currency);
+    // Debt recovery is measured on the ledger position. Money frozen for a
+    // dispute is still owed to the brand; payout approval and transfer
+    // re-check the frozen-aware balance before any money moves.
+    const { ledgerPosition: position } = await loadBrandPosition(
+      tx,
+      params.brandId,
+      currency,
+    );
     const capped = Prisma.Decimal.max(0, Prisma.Decimal.min(amount, position));
     return { payable: capped, withheld: amount.minus(capped) };
   }

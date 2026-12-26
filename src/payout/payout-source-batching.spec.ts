@@ -8,6 +8,7 @@ describe('Payout source reservation', () => {
   const setup = (entries: ReturnType<typeof entry>[]) => {
     const service = Object.create(PayoutService.prototype) as any;
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       ledgerEntry: { findMany: jest.fn().mockResolvedValue(entries) },
       escrowHold: { findMany: jest.fn(async ({ where }: any) => where.orderId.in.map((orderId: string) => ({
         id: `hold-${orderId}`, orderId, firstReleasedAt: null,
@@ -42,6 +43,19 @@ describe('Payout source reservation', () => {
     await expect(service.reserveLedgerSources(tx, 'brand', 'payout', 2, 'NGN')).rejects.toThrow('Exact payout source reservation failed');
     expect(tx.escrowHold.findMany).not.toHaveBeenCalled();
     expect(tx.payoutLedgerSourceAllocation.createMany).not.toHaveBeenCalled();
+  });
+
+  it('never funds a payout from a custom order whose money is frozen by an open dispute', async () => {
+    const frozen = entry('frozen-credit', 'disputed-order', 50);
+    frozen.transaction.referenceType = 'CustomOrder';
+    const clean = entry('clean-credit', 'clean-order', 50);
+    clean.transaction.referenceType = 'CustomOrder';
+    const { service, tx } = setup([frozen, clean]);
+    tx.$queryRaw.mockResolvedValue([{ customOrderId: 'disputed-order' }]);
+    await service.reserveLedgerSources(tx, 'brand', 'payout', 30, 'NGN');
+    const rows = tx.payoutLedgerSourceAllocation.createMany.mock.calls[0][0].data;
+    expect(rows.map((row: any) => row.ledgerEntryId)).toEqual(['clean-credit']);
+    await expect(service.reserveLedgerSources(tx, 'brand', 'payout', 60, 'NGN')).rejects.toThrow('Exact payout source reservation failed');
   });
 
   it('preserves non-order and missing-source metadata behavior', async () => {

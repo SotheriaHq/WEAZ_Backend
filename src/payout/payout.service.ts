@@ -29,6 +29,7 @@ import * as emailTemplates from 'src/email/email.templates';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
 import {
   BRAND_SETTLEMENT_CURRENCY,
+  disputeFrozenAllocationSql,
   loadBrandPosition,
   loadOtherCurrencyEarnings,
 } from 'src/finance/brand-position-query';
@@ -465,6 +466,7 @@ export class PayoutService {
       releasedBalance,
       reservedPayoutBalance,
       paidOutBalance,
+      frozenForDispute,
     } = await this.calculateBalanceSnapshot(brandId);
 
     const [
@@ -515,6 +517,7 @@ export class PayoutService {
       releasedBalance,
       reservedPayoutBalance,
       paidOutBalance,
+      frozenForDispute,
       incomingCredits: releasedBalance,
       totalOrders:
         (orderStats._count?.id ?? 0) + (customOrderStats._count?.id ?? 0),
@@ -1135,6 +1138,7 @@ export class PayoutService {
       releasedBalance: position.released.toNumber(),
       reservedPayoutBalance: position.reserved.toNumber(),
       paidOutBalance: position.paidOut.toNumber(),
+      frozenForDispute: position.frozenForDispute.toNumber(),
     };
   }
 
@@ -1216,6 +1220,23 @@ export class PayoutService {
       },
     });
 
+    // Credits from a custom order whose released money is frozen for an open
+    // dispute cannot fund a payout.
+    const frozenRows = await tx.$queryRaw<Array<{ customOrderId: string }>>(
+      Prisma.sql`
+        SELECT DISTINCT a."customOrderId"
+        FROM "CustomOrderLedgerAllocation" a
+        JOIN "CustomOrder" c ON c.id = a."customOrderId"
+        WHERE c."brandId" = ${brandId}::uuid AND a.currency = ${currency}
+          AND ${disputeFrozenAllocationSql('a')}
+      `,
+    );
+    const frozenOrderIds = new Set(
+      (Array.isArray(frozenRows) ? frozenRows : [])
+        .map((row) => String(row?.customOrderId ?? ''))
+        .filter(Boolean),
+    );
+
     let remaining = this.roundMoney(requestedAmount);
     const selectedEntries: Array<{ entry: (typeof creditEntries)[number]; amount: number }> = [];
     const rows: Array<{
@@ -1228,6 +1249,13 @@ export class PayoutService {
     }> = [];
 
     for (const entry of creditEntries) {
+      if (
+        frozenOrderIds.size > 0 &&
+        String(entry.transaction?.referenceType ?? '') === 'CustomOrder' &&
+        frozenOrderIds.has(String(entry.transaction?.referenceId ?? ''))
+      ) {
+        continue;
+      }
       const alreadyReserved = this.roundMoney(
         (entry.payoutSourceAllocations ?? []).reduce(
           (sum: number, allocation: { amount: Prisma.Decimal }) =>

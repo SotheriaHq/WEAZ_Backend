@@ -34,6 +34,7 @@ import {
   QueryCustomOrderExceptionReviewsDto,
   QueryCustomOrderLedgerAllocationsDto,
   ReleaseCustomOrderLedgerAllocationsDto,
+  ReleaseDisputeFrozenFundsDto,
   QueryCustomOrderRefundReviewsDto,
   QueryCustomOrderRiskDashboardDto,
   QueryStaleCustomOrdersDto,
@@ -212,6 +213,23 @@ export class CustomOrderAdminController {
   @RequirePermissions(ADMIN_PERMISSIONS.MODERATION_READ)
   async getOrder(@Param('id') id: string) {
     return this.service.getOrder(id);
+  }
+
+  @Post('custom-orders/:id/dispute-funds/release')
+  @RequirePermissions(ADMIN_PERMISSIONS.FINANCE_DISPUTE_FUNDS_RELEASE)
+  async releaseDisputeFrozenFunds(
+    @Param('id') id: string,
+    @Req() req: Request & { user: { id: string } },
+    @Body(
+      new ValidationPipe({
+        transform: true,
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      }),
+    )
+    dto: ReleaseDisputeFrozenFundsDto,
+  ) {
+    return this.service.releaseDisputeFrozenFunds(id, dto, req.user.id);
   }
 
   @Post('custom-orders/:id/remind-brand')
