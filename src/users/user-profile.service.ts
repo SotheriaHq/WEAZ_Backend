@@ -5,7 +5,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, ProfileVisibility } from '@prisma/client';
 import {
@@ -594,28 +594,44 @@ export class UserProfileService {
 
   private static readonly MAX_DELIVERY_ADDRESSES = 10;
 
-  private sanitizeDeliveryAddresses(input: unknown): Array<Record<string, string>> {
+  private deliveryAddressIdentity(address: Record<string, string>): string {
+    const normalize = (value: string) => value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+    return JSON.stringify([
+      address.firstName, address.lastName, address.customerName, address.contactEmail,
+      address.phone, address.street, address.apartment, address.city, address.state,
+      address.postalCode, address.country,
+    ].map(normalize));
+  }
+
+  private sanitizeDeliveryAddresses(
+    input: unknown,
+    userId: string,
+    canonical: Array<Record<string, string>> = [],
+  ): Array<Record<string, string>> {
     const items = Array.isArray(input) ? input : [];
     const clean = (value: unknown, max: number): string =>
-      String(value ?? '')
-        .trim()
-        .slice(0, max);
+      String(value ?? '').trim().slice(0, max);
+    const canonicalByIdentity = new Map(canonical.map(address => [this.deliveryAddressIdentity(address), address.id]));
 
-    return items
+    const candidates = items
       .map((entry) => {
         const record =
           entry && typeof entry === 'object'
             ? (entry as Record<string, unknown>)
             : {};
-        const firstName = clean(record.firstName, 80);
-        const lastName = clean(record.lastName, 80);
-        const customerName =
-          clean(record.customerName, 160) ||
-          [firstName, lastName].filter(Boolean).join(' ');
-        const rawPhone = clean(record.phone, 40);
+        const explicitName = clean(record.customerName, 160);
+        const nameParts = explicitName.split(/\s+/).filter(Boolean);
+        const rawFirstName = clean(record.firstName, 80);
+        const rawLastName = clean(record.lastName, 80);
+        const hasSplitName = Boolean(rawFirstName || rawLastName);
+        const firstName = hasSplitName ? rawFirstName : clean(nameParts[0], 80);
+        const lastName = hasSplitName ? rawLastName : clean(nameParts.slice(1).join(' '), 80);
+        const customerName = explicitName || [firstName, lastName].filter(Boolean).join(' ');
+        const rawPhone = clean(record.phone ?? record.contactPhone, 40);
         const phone = normalizePhoneToE164(rawPhone) ?? '';
+        const stamp = Date.parse(clean(record.updatedAt, 40));
         const address = {
-          id: clean(record.id, 64) || randomUUID(),
+          id: clean(record.id, 64),
           firstName,
           lastName,
           customerName,
@@ -627,19 +643,39 @@ export class UserProfileService {
           state: clean(record.state, 120),
           postalCode: clean(record.postalCode, 20),
           country: clean(record.country, 80) || 'Nigeria',
-          updatedAt: clean(record.updatedAt, 40) || new Date().toISOString(),
+          updatedAt: new Date(Number.isFinite(stamp) ? stamp : 0).toISOString(),
         };
-        const isValid = Boolean(
-          address.customerName &&
-            address.street &&
-            address.city &&
-            address.state &&
-            address.phone,
-        );
-        return isValid ? address : null;
+        return address.customerName && address.street && address.city && address.state && address.phone
+          ? address : null;
       })
       .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
-      .slice(0, UserProfileService.MAX_DELIVERY_ADDRESSES);
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+
+    // Select an already stored identifier when exact contact and destination
+    // details match; blank legacy identifiers derive an owner-scoped fallback.
+    const ids = new Set<string>();
+    const identities = new Set<string>();
+    const explicitIds = new Map<string, string>();
+    const explicitIdentitiesById = new Map<string, string>();
+    for (const address of candidates) {
+      const identity = this.deliveryAddressIdentity(address);
+      if (address.id && !explicitIds.has(identity)) explicitIds.set(identity, address.id);
+      if (address.id && !explicitIdentitiesById.has(address.id)) explicitIdentitiesById.set(address.id, identity);
+    }
+    const result: Array<Record<string, string>> = [];
+    for (const address of candidates) {
+      const identity = this.deliveryAddressIdentity(address);
+      const canonicalId = canonicalByIdentity.get(identity);
+      const canonicalStillAvailable = canonicalId && (!explicitIdentitiesById.has(canonicalId) || explicitIdentitiesById.get(canonicalId) === identity);
+      const id = (canonicalStillAvailable ? canonicalId : undefined) || explicitIds.get(identity) ||
+        `addr_${createHash('sha256').update(JSON.stringify([userId, identity])).digest('hex').slice(0, 32)}`;
+      if (ids.has(id) || identities.has(identity)) continue;
+      ids.add(id);
+      identities.add(identity);
+      result.push({ ...address, id });
+      if (result.length >= UserProfileService.MAX_DELIVERY_ADDRESSES) break;
+    }
+    return result;
   }
 
   async getDeliveryAddresses(userId: string) {
@@ -650,14 +686,19 @@ export class UserProfileService {
       where: { userId },
       select: { deliveryAddresses: true },
     });
-    return { items: this.sanitizeDeliveryAddresses(profile?.deliveryAddresses) };
+    return { items: this.sanitizeDeliveryAddresses(profile?.deliveryAddresses, userId) };
   }
 
   async replaceDeliveryAddresses(userId: string, items: unknown) {
     if (!userId) {
       throw new UnauthorizedException('Unauthorized');
     }
-    const sanitized = this.sanitizeDeliveryAddresses(items);
+    const profile = await this.prisma.userProfile.findUnique({
+      where: { userId },
+      select: { deliveryAddresses: true },
+    });
+    const canonical = this.sanitizeDeliveryAddresses(profile?.deliveryAddresses, userId);
+    const sanitized = this.sanitizeDeliveryAddresses(items, userId, canonical);
     await this.prisma.userProfile.update({
       where: { userId },
       data: { deliveryAddresses: sanitized as any },
