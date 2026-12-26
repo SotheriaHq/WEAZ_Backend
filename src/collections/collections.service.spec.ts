@@ -29,6 +29,82 @@ describe('CollectionsService brand catalog access', () => {
       brandAccessService,
     );
 
+  it('projects only authoritative brand identity in consumer views', async () => {
+    const service = createService({}) as any;
+    const account = {
+      id: 'owner_1',
+      type: 'BRAND',
+      username: 'private-handle',
+      userProfile: {
+        firstName: 'Personal',
+        lastName: 'Alias',
+        showUsername: false,
+        profileImage: 'https://images.example.test/personal.png',
+        profileImageFile: { id: 'personal-file' },
+      },
+      brand: { id: 'brand_1', name: 'Public Atelier' },
+    };
+
+    expect(service.mapPublicCollectionOwner(account)).toMatchObject({
+      brandFullName: 'Public Atelier',
+      firstName: '',
+      lastName: '',
+      username: null,
+      profileImage: null,
+      profileImageId: null,
+      profileImageFile: null,
+    });
+    await expect(service.buildFeedBrandAvatar(account)).resolves.toBeNull();
+    expect(service.mapCollectionOwner(account)).toMatchObject({
+      firstName: 'Personal',
+      lastName: 'Alias',
+      username: 'private-handle',
+    });
+    expect(service.mapPublicCollectionOwner({ ...account, type: 'USER', brand: null }))
+      .toMatchObject({ firstName: 'Personal', lastName: 'Alias' });
+    expect(service.mapPublicCollectionOwner({
+      ...account,
+      brand: { ...account.brand, logo: 'https://images.example.test/logo.png' },
+      userProfile: { ...account.userProfile, showUsername: true },
+    })).toMatchObject({
+      username: 'private-handle',
+      profileImage: 'https://images.example.test/logo.png',
+      profileImageFile: null,
+    });
+  });
+
+  it('projects one batched authorized brand logo into nested and legacy Runway fields without raw or private fallback', async () => {
+    const service = createService({}) as any;
+    const privateOwner = { id: 'owner_1', type: 'BRAND', username: 'hidden',
+      userProfile: { showUsername: false, profileImage: 'https://fixture.invalid/private-profile',
+        profileImageFile: { id: 'private-file', s3Url: 'https://fixture.invalid/private-profile' } },
+      brand: { id: 'brand_1', name: 'Public Atelier', logo: 'https://fixture.invalid/raw-logo' } };
+    const readLogos = jest.fn().mockResolvedValue(new Map([['brand_1', {
+      fileId: 'canonical-logo-id', displayUrl: 'https://fixture.invalid/authorized-logo', width: 400, height: 400,
+    }]]));
+    service.uploadService.getBatchPublicBrandLogoAssets = readLogos;
+    const media = { id: 'media_1', fileUploadId: 'cover-id', mediaType: 'IMAGE', file: {
+      id: 'cover-id', s3Url: 'https://fixture.invalid/design', processingStatus: 'READY', originalDeletedAt: null,
+    } };
+    const row = { id: 'design_1', owner: privateOwner, title: 'Fixture', medias: [media], createdAt: new Date(),
+      updatedAt: new Date(), tags: [], coverMediaId: media.id, _count: {} };
+    const result = await service.buildMarketFeedItems([row, { ...row, id: 'design_2' }]);
+    expect(readLogos).toHaveBeenCalledTimes(1);
+    expect(result).toHaveLength(2);
+    for (const item of result) expect(item).toMatchObject({
+      brand: { avatar: { id: 'canonical-logo-id', fileId: 'canonical-logo-id', status: 'READY',
+        displayUrl: 'https://fixture.invalid/authorized-logo' } },
+      brandLogo: 'https://fixture.invalid/authorized-logo', brandLogoFileId: 'canonical-logo-id',
+    });
+    expect(JSON.stringify(result)).not.toContain('raw-logo');
+    expect(JSON.stringify(result)).not.toContain('private-profile');
+    readLogos.mockResolvedValue(new Map());
+    const missing = await service.buildMarketFeedItems([row]);
+    expect(missing[0]).toMatchObject({ brand: { avatar: null }, brandLogo: null, brandLogoFileId: null });
+    expect(JSON.stringify(missing)).not.toContain('raw-logo');
+    expect(JSON.stringify(missing)).not.toContain('private-profile');
+  });
+
   it('parses quoted bulk CSV fields and trims surrounding whitespace', () => {
     const rows = (createService({}) as any).parseBulkCsv({
       buffer: Buffer.from(' name ,description\n"Aso, blue", soft cotton \n\n'),

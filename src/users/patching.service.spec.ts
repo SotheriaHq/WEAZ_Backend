@@ -58,6 +58,29 @@ describe('PatchingService brand id resolution', () => {
     wireBrandLookups();
   });
 
+  it('projects only public brand identity in the shopper patch list', async () => {
+    prisma.patchConnection.findMany.mockResolvedValue([{
+      createdAt: new Date('2026-01-01'),
+      target: {
+        id: BRAND_USER_ID,
+        username: 'private-owner',
+        brand: { name: 'Public Atelier', logo: 'public-logo' },
+        userProfile: {
+          firstName: 'Private', lastName: 'Owner', showUsername: false,
+          address: 'Private address', profileImage: 'private-avatar', bannerImage: 'private-banner',
+        },
+      },
+    }]);
+
+    await expect(service.getBrandPatches(SHOPPER_ID)).resolves.toEqual([
+      expect.objectContaining({
+        id: BRAND_USER_ID, brandName: 'Public Atelier', username: '',
+        firstName: '', lastName: '', profileImage: 'public-logo',
+        bannerImage: null, location: null,
+      }),
+    ]);
+  });
+
   describe('patchBrand', () => {
     it('patches when handed the Brand record id, which is what the feed sends', async () => {
       prisma.patchConnection.findUnique.mockResolvedValue(null);

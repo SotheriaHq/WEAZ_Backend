@@ -41,7 +41,7 @@ import {
 } from './refund-provider.client';
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { PrismaService } from 'src/prisma/prisma.service';
-import { assertSharedCaptureRefundCeiling } from './capture-refund-ceiling';
+import { assertReservedCaptureRefundCeiling, assertSharedCaptureRefundCeiling } from './capture-refund-ceiling';
 
 type Tx = Prisma.TransactionClient;
 export type StandardRefundTrigger =
@@ -271,14 +271,32 @@ export class StandardOrderRefundsService {
       return false;
     }
     const leaseToken = randomUUID();
-    const claimed = await claimStandardRefundSubmission(
-      this.prisma,
-      id,
-      leaseToken,
-      MAX_ATTEMPTS,
-    );
-    if (!claimed) return false;
-    const row = await this.load(id);
+    const row = await withSecurityTransaction(this.prisma, async (tx) => {
+      const head = await this.lockParents(tx, id);
+      if (!(await claimStandardRefundSubmission(tx, id, leaseToken, MAX_ATTEMPTS))) return null;
+      const current = await this.load(id, tx);
+      if (current.paymentAttemptId !== head.paymentAttemptId || current.orderId !== head.orderId) {
+        throw new ConflictException('REFUND_CONTEXT_CHANGED');
+      }
+      try {
+        await assertReservedCaptureRefundCeiling(tx, {
+          paymentAttemptId: current.paymentAttemptId,
+          captureAmount: current.capture.amount,
+          captureCurrency: current.capture.currency,
+          captureSettlementAmount: current.capture.settlementAmount,
+          captureSettlementCurrency: current.capture.settlementCurrency,
+          captureSnapshot: current.capture.responseSnapshot,
+          newRefundCurrency: current.currency,
+          errorCode: 'REFUND_SHARED_CAPTURE_REQUIRES_RECONCILIATION',
+        });
+      } catch (error) {
+        if (!(error instanceof ConflictException)) throw error;
+        await this.writeAttention(tx, id, error.message, null);
+        return null;
+      }
+      return current;
+    }, { timeout: 15_000 });
+    if (!row) return false;
     if (row.capture.providerMode.toLowerCase() === 'mock') {
       return this.simulate(row, leaseToken);
     }
@@ -688,6 +706,13 @@ export class StandardOrderRefundsService {
       },
       update: {
         occurrenceCount: { increment: 1 },
+        status: 'OPEN',
+        acknowledgedAt: null,
+        acknowledgedBy: null,
+        resolvedAt: null,
+        resolvedBy: null,
+        ignoredAt: null,
+        ignoredBy: null,
         lastSeenAt: new Date(),
         metadata: { orderId: row.orderId, code },
       },

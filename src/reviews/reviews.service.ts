@@ -22,6 +22,8 @@ import {
   BrandMemberStatus,
 } from '@prisma/client';
 import type { Request } from 'express';
+import { resourceUuid } from 'src/common/content-audience';
+import { eligibleBrandWhere, eligibleProductWhere } from 'src/market/eligibility/market-eligibility';
 import { effectiveBrandPermissions } from 'src/brands/permissions/effective-brand-permissions';
 import {
   BRAND_PERMISSIONS,
@@ -164,12 +166,16 @@ export class ReviewsService {
       REVIEW_FEATURE_FLAGS.READ,
       REVIEW_FEATURE_FLAGS.WRITE,
       REVIEW_FEATURE_FLAGS.BRAND_REPLIES,
+      REVIEW_FEATURE_FLAGS.CAPTURE,
+      REVIEW_FEATURE_FLAGS.PROMPT_AFTER_COMPLETION,
     ]);
 
     return {
       readEnabled: states[REVIEW_FEATURE_FLAGS.READ] ?? false,
       writeEnabled: states[REVIEW_FEATURE_FLAGS.WRITE] ?? false,
       brandRepliesEnabled: states[REVIEW_FEATURE_FLAGS.BRAND_REPLIES] ?? false,
+      captureEnabled: states[REVIEW_FEATURE_FLAGS.CAPTURE] ?? false,
+      promptAfterCompletionEnabled: states[REVIEW_FEATURE_FLAGS.PROMPT_AFTER_COMPLETION] ?? false,
     };
   }
 
@@ -392,67 +398,7 @@ export class ReviewsService {
     query: ReviewQueryDto,
     viewerId?: string,
   ): Promise<ProductReviewListResponse> {
-    const startedAt = Date.now();
-    await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.READ);
-    const limit = query.limit ?? 20;
-    const where = this.buildReviewWhere(productId, 'product', query);
-    const orderBy = this.buildOrderBy(query.sort);
-    const cursorWhere = buildReviewCursorWhere(query.sort, query.cursor);
-
-    const reviews = await this.prisma.productReview.findMany({
-      where: cursorWhere
-        ? { AND: [where, cursorWhere as Prisma.ProductReviewWhereInput] }
-        : where,
-      orderBy,
-      take: limit + 1, // fetch one extra to determine nextCursor
-      include: getReviewInclude(viewerId),
-    });
-
-    const hasMore = reviews.length > limit;
-    const items = hasMore ? reviews.slice(0, limit) : reviews;
-    const nextCursor = hasMore
-      ? buildReviewCursor(query.sort, items[items.length - 1])
-      : null;
-
-    const product = await this.prisma.product.findUnique({
-      where: { id: productId },
-      select: { avgRating: true, totalReviews: true, ratingBreakdown: true },
-    });
-
-    const breakdown = (product?.ratingBreakdown as any) ?? {
-      1: 0,
-      2: 0,
-      3: 0,
-      4: 0,
-      5: 0,
-    };
-
-    const response = {
-      items: await this.mapReviewsWithMedia(items, viewerId),
-      summary: {
-        averageRating: product?.avgRating ?? 0,
-        totalReviews: product?.totalReviews ?? 0,
-        ratingBreakdown: {
-          1: breakdown['1'] ?? 0,
-          2: breakdown['2'] ?? 0,
-          3: breakdown['3'] ?? 0,
-          4: breakdown['4'] ?? 0,
-          5: breakdown['5'] ?? 0,
-        },
-      },
-      nextCursor,
-    };
-
-    this.observability.recordRead({
-      surface: 'product',
-      resultCount: response.items.length,
-      durationMs: Date.now() - startedAt,
-      hasNextPage: Boolean(response.nextCursor),
-      sort: query.sort,
-      filter: query.filter,
-    });
-
-    return response;
+    return this.readPublicLegacyReviews('product', productId, query, viewerId);
   }
 
   async getBrandReviews(
@@ -460,67 +406,84 @@ export class ReviewsService {
     query: ReviewQueryDto,
     viewerId?: string,
   ): Promise<ProductReviewListResponse> {
+    return this.readPublicLegacyReviews('brand', brandId, query, viewerId);
+  }
+
+  private async readPublicLegacyReviews(
+    target: 'product' | 'brand',
+    targetId: string,
+    query: ReviewQueryDto,
+    viewerId?: string,
+  ): Promise<ProductReviewListResponse> {
     const startedAt = Date.now();
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.READ);
-    const resolvedBrandId = await this.resolveBrandReviewTargetId(brandId);
+    if (!resourceUuid.test(targetId)) throw new NotFoundException('Review target not found');
     const limit = query.limit ?? 20;
-    const where = this.buildReviewWhere(resolvedBrandId, 'brand', query);
-    const orderBy = this.buildOrderBy(query.sort);
-    const cursorWhere = buildReviewCursorWhere(query.sort, query.cursor);
+    const now = new Date();
+    const productScope = eligibleProductWhere(now);
+    const { items, summary, nextCursor } = await this.prisma.$transaction(async (tx) => {
+      let id = targetId;
+      if (target === 'product') {
+        const product = await tx.product.findFirst({
+          where: { id, ...productScope },
+          select: { id: true },
+        });
+        if (!product) throw new NotFoundException('Review target not found');
+      } else {
+        const brand = await tx.brand.findFirst({
+          where: { ...eligibleBrandWhere(), AND: [{ OR: [{ id }, { ownerId: id }] }] },
+          select: { id: true },
+        });
+        if (!brand) throw new NotFoundException('Review target not found');
+        id = brand.id;
+      }
 
-    const reviews = await this.prisma.productReview.findMany({
-      where: cursorWhere
-        ? { AND: [where, cursorWhere as Prisma.ProductReviewWhereInput] }
-        : where,
-      orderBy,
-      take: limit + 1,
-      include: getReviewInclude(viewerId),
-    });
-
-    const hasMore = reviews.length > limit;
-    const items = hasMore ? reviews.slice(0, limit) : reviews;
-    const nextCursor = hasMore
-      ? buildReviewCursor(query.sort, items[items.length - 1])
-      : null;
-
-    const brand = await this.prisma.brand.findUnique({
-      where: { id: resolvedBrandId },
-      select: { avgRating: true, totalReviews: true, ratingBreakdown: true },
-    });
-
-    const breakdown = (brand?.ratingBreakdown as any) ?? {
-      1: 0,
-      2: 0,
-      3: 0,
-      4: 0,
-      5: 0,
-    };
-
-    const response = {
-      items: await this.mapReviewsWithMedia(items, viewerId),
-      summary: {
-        averageRating: brand?.avgRating ?? 0,
-        totalReviews: brand?.totalReviews ?? 0,
-        ratingBreakdown: {
-          1: breakdown['1'] ?? 0,
-          2: breakdown['2'] ?? 0,
-          3: breakdown['3'] ?? 0,
-          4: breakdown['4'] ?? 0,
-          5: breakdown['5'] ?? 0,
+      // Use the same visible product population for the list and all summary counts,
+      // regardless of the shopper's rating filter or cursor.
+      const population: Prisma.ProductReviewWhereInput = {
+        status: ProductReviewStatus.PUBLISHED,
+        ...(target === 'product' ? { productId: id } : { brandId: id }),
+        product: productScope,
+      };
+      const where = { AND: [population, this.buildReviewWhere(id, target, query)] };
+      const cursorWhere = buildReviewCursorWhere(query.sort, query.cursor);
+      const [reviews, stats, ratingRows] = await Promise.all([
+        tx.productReview.findMany({
+          where: cursorWhere ? { AND: [where, cursorWhere as Prisma.ProductReviewWhereInput] } : where,
+          orderBy: this.buildOrderBy(query.sort),
+          take: limit + 1,
+          include: getReviewInclude(viewerId),
+        }),
+        tx.productReview.aggregate({ where: population, _avg: { rating: true }, _count: { rating: true } }),
+        tx.productReview.groupBy({ where: population, by: ['rating'], _count: { rating: true } }),
+      ]);
+      const hasMore = reviews.length > limit;
+      const items = hasMore ? reviews.slice(0, limit) : reviews;
+      const ratingBreakdown = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+      for (const row of ratingRows) {
+        if (row.rating >= 1 && row.rating <= 5) {
+          ratingBreakdown[row.rating as 1 | 2 | 3 | 4 | 5] = row._count.rating;
+        }
+      }
+      return {
+        items,
+        summary: {
+          averageRating: Math.round((stats._avg.rating ?? 0) * 100) / 100,
+          totalReviews: stats._count.rating,
+          ratingBreakdown,
         },
-      },
-      nextCursor,
-    };
-
+        nextCursor: hasMore ? buildReviewCursor(query.sort, items[items.length - 1]) : null,
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const response = { items: await this.mapReviewsWithMedia(items, viewerId), summary, nextCursor };
     this.observability.recordRead({
-      surface: 'brand',
+      surface: target,
       resultCount: response.items.length,
       durationMs: Date.now() - startedAt,
       hasNextPage: Boolean(response.nextCursor),
       sort: query.sort,
       filter: query.filter,
     });
-
     return response;
   }
 
@@ -1014,19 +977,6 @@ export class ReviewsService {
     return brand.id;
   }
 
-  private async resolveBrandReviewTargetId(targetId: string): Promise<string> {
-    const brandById = await this.prisma.brand.findUnique({
-      where: { id: targetId },
-      select: { id: true },
-    });
-
-    if (brandById) {
-      return brandById.id;
-    }
-
-    return this.getBrandIdForOwner(targetId);
-  }
-
   async processDueReviewReminders(limit = 100): Promise<{
     processed: number;
     sent: number;
@@ -1181,10 +1131,21 @@ export class ReviewsService {
     return summary;
   }
 
-  async getReviewPrompts(userId: string) {
+  async getReviewPrompts(
+    userId: string,
+    query: { orderId?: string; customOrderId?: string } = {},
+  ) {
+    if (query.orderId !== undefined && query.customOrderId !== undefined) {
+      throw new BadRequestException('Specify either orderId or customOrderId');
+    }
+    if (query.orderId === '' || query.customOrderId === '') {
+      throw new BadRequestException('Order reference cannot be empty');
+    }
     const prompts = await this.prisma.reviewPrompt.findMany({
       where: {
         buyerId: userId,
+        ...(query.orderId !== undefined ? { orderId: query.orderId } : {}),
+        ...(query.customOrderId !== undefined ? { customOrderId: query.customOrderId } : {}),
         status: {
           in: [ReviewPromptStatus.PENDING, ReviewPromptStatus.SHOWN],
         },
@@ -1470,56 +1431,33 @@ export class ReviewsService {
     };
   }
 
-  async getLifecycleProductReviews(productId: string, query: ReviewQueryDto) {
+  async getLifecycleProductReviews(productId: string, query: ReviewQueryDto, viewerId?: string) {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.PUBLIC_PRODUCT);
-    const limit = query.limit ?? 20;
-    const [items, summary] = await Promise.all([
-      this.lifecycleAggregate.listPublicReviews({ productId }, limit),
-      this.lifecycleAggregate.getProductSummary(productId),
-    ]);
-
-    return { items, summary, nextCursor: null };
+    return this.lifecycleAggregate.getPublicTargetReviews('product', productId, query.limit ?? 20, false, viewerId);
   }
 
   async getLifecycleCollectionReviews(
     collectionId: string,
     query: ReviewQueryDto,
+    viewerId?: string,
   ) {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.PUBLIC_COLLECTION);
-    const limit = query.limit ?? 20;
-    const [items, summary] = await Promise.all([
-      this.lifecycleAggregate.listPublicReviews({ collectionId }, limit),
-      this.lifecycleAggregate.getCollectionSummary(collectionId),
-    ]);
-
-    return { items, summary, nextCursor: null };
+    return this.lifecycleAggregate.getPublicTargetReviews('collection', collectionId, query.limit ?? 20, false, viewerId);
   }
 
-  async getLifecycleDesignReviews(designId: string, query: ReviewQueryDto) {
+  async getLifecycleDesignReviews(designId: string, query: ReviewQueryDto, viewerId?: string) {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.PUBLIC_DESIGN);
-    const limit = query.limit ?? 20;
-    const [items, summary] = await Promise.all([
-      this.lifecycleAggregate.listPublicReviews({ designId }, limit),
-      this.lifecycleAggregate.getDesignSummary(designId),
-    ]);
-
-    return { items, summary, nextCursor: null };
+    return this.lifecycleAggregate.getPublicTargetReviews('design', designId, query.limit ?? 20, false, viewerId);
   }
 
   async getLifecycleBrandSummary(brandId: string) {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.PUBLIC_BRAND);
-    return this.lifecycleAggregate.getBrandSummary(brandId);
+    return (await this.lifecycleAggregate.getPublicTargetReviews('brand', brandId, 1, true)).summary;
   }
 
-  async getLifecycleBrandReviews(brandId: string, query: ReviewQueryDto) {
+  async getLifecycleBrandReviews(brandId: string, query: ReviewQueryDto, viewerId?: string) {
     await this.assertFeatureEnabled(REVIEW_FEATURE_FLAGS.PUBLIC_BRAND);
-    const limit = query.limit ?? 20;
-    const [items, summary] = await Promise.all([
-      this.lifecycleAggregate.listPublicReviews({ brandId }, limit),
-      this.lifecycleAggregate.getBrandSummary(brandId),
-    ]);
-
-    return { items, summary, nextCursor: null };
+    return this.lifecycleAggregate.getPublicTargetReviews('brand', brandId, query.limit ?? 20, false, viewerId);
   }
 
   async getBrandLifecycleDashboard(
@@ -1606,18 +1544,37 @@ export class ReviewsService {
       .filter(Boolean)
       .join(' - ');
 
-    const updated =
-      review.status === ReviewStatus.FLAGGED && review.hiddenReason
-        ? review
-        : await this.prisma.review.update({
-            where: { id: reviewId },
-            data: {
-              status: ReviewStatus.FLAGGED,
-              hiddenReason: reason,
-            },
-            include: LIFECYCLE_REVIEW_CONTEXT_INCLUDE,
-          });
+    if (review.status === ReviewStatus.FLAGGED && review.hiddenReason) {
+      return this.mapLifecycleReviewWithContext(review, userId, {
+        includeReviewerEmail: false,
+      });
+    }
 
+    // Compare-and-set the exact authorized state. Two simultaneous brand reports
+    // must not overwrite the first accepted reason or any intervening moderation.
+    const write = await this.prisma.review.updateMany({
+      where: {
+        id: reviewId,
+        brandId,
+        status: review.status,
+        hiddenReason: review.hiddenReason,
+        updatedAt: review.updatedAt,
+      },
+      data: { status: ReviewStatus.FLAGGED, hiddenReason: reason },
+    });
+    const updated = await this.prisma.review.findUnique({
+      where: { id: reviewId },
+      include: LIFECYCLE_REVIEW_CONTEXT_INCLUDE,
+    });
+    if (!updated || updated.status === ReviewStatus.DELETED) {
+      throw new NotFoundException(REVIEW_ERRORS.NOT_FOUND);
+    }
+    if (updated.brandId !== brandId) {
+      throw new ForbiddenException(REVIEW_ERRORS.FORBIDDEN);
+    }
+    if (write.count !== 1 && !(updated.status === ReviewStatus.FLAGGED && updated.hiddenReason)) {
+      throw new ConflictException('Review changed. Refresh before reporting again.');
+    }
     return this.mapLifecycleReviewWithContext(updated, userId, {
       includeReviewerEmail: false,
     });

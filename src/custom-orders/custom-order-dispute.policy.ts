@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { CustomOrderIssueType, CustomOrderStatus } from '@prisma/client';
+import { ACTIVE_DISPUTE_STATUSES } from './custom-order-dispute-resolution.policy';
 
 export const DISPUTE_POLICY = {
   productionGraceHours: 24,
@@ -117,8 +118,4 @@ export function assertDisputeEvidence(params: {
 
 export const DISPUTE_RESPONSE_CANNOT_MOVE_DATES = true as const;
 
-export const OPEN_DISPUTE_STATUSES = [
-  'OPEN',
-  'BRAND_RESPONDED',
-  'ADMIN_REVIEW',
-] as const;
+export const OPEN_DISPUTE_STATUSES = Object.freeze([...ACTIVE_DISPUTE_STATUSES]);

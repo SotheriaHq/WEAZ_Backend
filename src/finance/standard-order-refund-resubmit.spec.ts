@@ -80,7 +80,10 @@ describe('StandardOrderRefundsService resubmission of a provider-failed refund (
           ];
         return [];
       }),
+      customOrderQueueRefund: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }) },
+      lateCaptureRecovery: { aggregate: jest.fn().mockResolvedValue({ _sum: { refundAmount: 0 } }) },
       standardOrderRefund: {
+        aggregate: jest.fn(async () => ({ _sum: { amount: row.amount } })),
         findUnique: jest.fn(async () => row),
         findUniqueOrThrow: jest.fn(async () => ({
           orderId: row.orderId,

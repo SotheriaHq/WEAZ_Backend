@@ -70,10 +70,13 @@ jobs:
         run: npm test -- src/auth/access src/realtime src/upload/file-read-response.spec.ts src/brand-verification/physical-verification.service.spec.ts src/brand-verification/brand-verification.service.spec.ts src/collections/collections.service.spec.ts src/dev-tools/metadata-only-upload.storage.spec.ts src/common/content-audience.spec.ts src/common/read-content-access.spec.ts src/store/store-payment-account-sync.spec.ts src/store/store.service.spec.ts src/store/store.controller.spec.ts src/admin/payouts/payout-outcome-authority.spec.ts --runInBand
       - name: HTTP and realtime transport security headers
         run: npm test -- src/common/middleware/security-headers.spec.ts src/app.controller.spec.ts src/common/config/production-env.validation.spec.ts --runInBand
+      - name: Brand social format and authorized edit regressions
+        run: npm test -- src/common/utils/brand-social-profile-input.spec.ts src/store/store-delegated-authority.spec.ts src/brands/brands.service.spec.ts --runInBand
+
       - name: Brand content, social links, bag price, reserved names and staff reviews (Cycles F and G)
-        run: npm test -- src/seo/seo.config.spec.ts src/seo/seo.service.spec.ts src/seo/cycles-f-g-brand-content.security.spec.ts src/common/decorators/od-fg-1-reserved-names.security.spec.ts src/reviews/od-fg-2-staff-review.security.spec.ts --runInBand
+        run: npm test -- src/seo/seo.config.spec.ts src/seo/seo-canonical-redirect.spec.ts src/seo/seo.service.spec.ts src/seo/cycles-f-g-brand-content.security.spec.ts src/common/decorators/od-fg-1-reserved-names.security.spec.ts src/reviews/od-fg-2-staff-review.security.spec.ts --runInBand
       - name: Brand dependent location patch consistency
-        run: npm test -- src/brands/brand-location-patch.spec.ts src/brands/brands.service.spec.ts --runInBand
+        run: npm test -- src/brands/brand-location-patch.spec.ts src/brands/brands.service.spec.ts src/brands/dto/update-brand-profile.dto.spec.ts --runInBand
       - name: Studio overview authoritative read-only metrics and priority candidates
         run: npm test -- src/brands/brands-dashboard-overview.service.spec.ts --runInBand
       - name: Origin policy, realtime handshake, email subject and signup limits (Cycle H)
@@ -112,7 +115,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
         run: |
-          npm test -- src/monitoring/monitoring.service.spec.ts src/telegram-monitoring/infra-watchdog.spec.ts src/finance/reconciliation.service.spec.ts src/admin/admin-phase0-permissions.spec.ts src/sponsored-placements/sponsored-placements.spec.ts --runInBand
+          npm test -- src/monitoring/monitoring.service.spec.ts src/telegram-monitoring/infra-watchdog.spec.ts src/finance/reconciliation.service.spec.ts src/admin/admin-phase0-permissions.spec.ts src/admin/dashboard/admin-dashboard.service.spec.ts src/sponsored-placements/sponsored-placements.spec.ts --runInBand
           npm run test:cycle-kl-postgres
           npm test -- src/custom-order-configurations/custom-order-lead-time-clamp.spec.ts src/custom-order-configurations/custom-order-configurations.guardrails.spec.ts src/store/store-lead-time-impact.spec.ts src/store/store-custom-order-capabilities.spec.ts --runInBand
           npm run test:custom-order-lead-time-clamp-postgres
@@ -163,6 +166,7 @@ jobs:
         run: |
           npm run test:market-catalog
           npm run test:market-catalog-postgres
+          node scripts/test-market-pipeline-postgres.cjs
 
       - name: Market Intelligence worker gating, privacy cleanup and ingestion regressions
         env:
@@ -170,7 +174,7 @@ jobs:
         run: npm run test:market-intelligence
 
       - name: Market rail fallback composition regressions
-        run: npm test -- src/market/pipeline/market-pipeline.composer.spec.ts --runInBand
+        run: npm test -- src/market/pipeline/market-pipeline.composer.spec.ts src/market/pipeline/market-pipeline.service.spec.ts src/market/pipeline/market-published-specs.spec.ts --runInBand
 
       - name: Market signal contribution and discovery attribution regressions
         env:
@@ -240,7 +244,7 @@ jobs:
           QUEUE_URL="postgresql://postgres:ci-disposable-only@localhost:5432/${QUEUE_DB}"
           node -e "const {Client}=require('pg');(async()=>{const c=new Client({connectionString:process.env.DATABASE_URL});await c.connect();await c.query('CREATE DATABASE \"'+process.argv[1]+'\"');await c.end();})().catch(e=>{console.error(e);process.exit(1);})" "${QUEUE_DB}"
           DATABASE_URL="${QUEUE_URL}" npx prisma migrate deploy
-          QUEUE_TEST_DATABASE_URL="${QUEUE_URL}" RUN_WAVE0_CONCURRENCY_PG_TESTS=1 npm test -- src/custom-orders/queue/custom-order-queue.integration.spec.ts src/finance/wave0-concurrency-postgres.integration.spec.ts --runInBand
+          QUEUE_TEST_DATABASE_URL="${QUEUE_URL}" RUN_WAVE0_CONCURRENCY_PG_TESTS=1 npm test -- src/custom-orders/queue/custom-order-queue.integration.spec.ts src/custom-orders/queue/custom-order-consent-lifecycle.integration.spec.ts src/finance/wave0-concurrency-postgres.integration.spec.ts --runInBand
 
       - name: Payment review SLA eligibility and stage markers (real PostgreSQL)
         env:
@@ -253,6 +257,9 @@ jobs:
 
       - name: Paystack customer fee evidence and clearing contract
         run: npm test -- src/payment/paystack-customer-fee.spec.ts src/payment/payment-breakdown.spec.ts src/finance/financial-payment-breakdown.spec.ts src/payment/paystack-webhook-policy.spec.ts src/finance/buyer-provider-fee.spec.ts src/finance/buyer-fee-receipt.spec.ts src/payment/legacy-buyer-fee-preview.spec.ts src/admin/finance/admin-finance.controller.spec.ts --runInBand
+
+      - name: Public brand identity and search projection boundaries
+        run: npm test -- src/users/saved-items.service.spec.ts src/users/patching.service.spec.ts src/messaging/public-messaging-identity.spec.ts src/collections/collection-public-profile-fields.spec.ts src/commentsv2/comment-delete-concurrency.spec.ts src/search/search.service.spec.ts --runInBand
 
       - name: Build
         run: npm run build

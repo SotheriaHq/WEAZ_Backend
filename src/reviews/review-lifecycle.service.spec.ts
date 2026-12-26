@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import {
@@ -24,6 +24,10 @@ import { ReviewsObservabilityService } from './reviews-observability.service';
 import { ReviewsService } from './reviews.service';
 import { CreateReviewDto } from './dto';
 import { REVIEW_FEATURE_FLAGS } from './review.constants';
+import { eligibleBrandWhere, eligibleDesignWhere, eligibleProductWhere } from 'src/market/eligibility/market-eligibility';
+import { ReviewLifecycleController } from './review-lifecycle.controller';
+import { ReviewsController } from './reviews.controller';
+import { BrandReviewsController } from './brand-reviews.controller';
 
 describe('completed-order review lifecycle', () => {
   let prisma: any;
@@ -135,10 +139,12 @@ describe('completed-order review lifecycle', () => {
         findMany: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn(),
         aggregate: jest.fn(),
         groupBy: jest.fn(),
       },
       productReview: {
+        findMany: jest.fn(),
         findUnique: jest.fn(),
         findFirst: jest.fn(),
         create: jest.fn(),
@@ -161,7 +167,10 @@ describe('completed-order review lifecycle', () => {
       fileUpload: {
         findMany: jest.fn(),
       },
+      collection: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+      storeCollection: { findFirst: jest.fn() },
       product: {
+        findFirst: jest.fn(),
         findUnique: jest.fn(),
         findMany: jest.fn(),
         update: jest.fn(),
@@ -209,6 +218,45 @@ describe('completed-order review lifecycle', () => {
       eligibility,
       aggregate,
     );
+  });
+
+  it('reports independent lifecycle capture and prompt switches without altering legacy write', async () => {
+    featureFlags.getStates.mockResolvedValue({
+      [REVIEW_FEATURE_FLAGS.WRITE]: false,
+      [REVIEW_FEATURE_FLAGS.CAPTURE]: true,
+      [REVIEW_FEATURE_FLAGS.PROMPT_AFTER_COMPLETION]: true,
+    });
+    expect(await service.getRuntimeFlags()).toEqual({
+      readEnabled: false, writeEnabled: false, brandRepliesEnabled: false,
+      captureEnabled: true, promptAfterCompletionEnabled: true,
+    });
+    featureFlags.getStates.mockResolvedValue({});
+    expect(await service.getRuntimeFlags()).toMatchObject({
+      captureEnabled: false, promptAfterCompletionEnabled: false,
+    });
+  });
+
+  it.each([{ orderId: 'standard-fixture' }, { customOrderId: 'custom-fixture' }])(
+    'scopes shown prompt bookkeeping to the exact buyer and selected order %j',
+    async (query) => {
+      prisma.reviewPrompt.findMany.mockResolvedValue([{ id: 'prompt-fixture', status: ReviewPromptStatus.PENDING }]);
+      prisma.reviewPrompt.updateMany.mockResolvedValue({ count: 1 });
+      const prompts = await service.getReviewPrompts('buyer-fixture', query);
+      expect(prisma.reviewPrompt.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ buyerId: 'buyer-fixture', ...query }),
+      }));
+      expect(prisma.reviewPrompt.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['prompt-fixture'] }, buyerId: 'buyer-fixture' },
+        data: { status: ReviewPromptStatus.SHOWN, shownAt: expect.any(Date) },
+      });
+      expect(prompts[0]).toMatchObject({ id: 'prompt-fixture', status: ReviewPromptStatus.SHOWN });
+    },
+  );
+
+  it('rejects ambiguous and empty prompt filters before any query', async () => {
+    await expect(service.getReviewPrompts('buyer-fixture', { orderId: '', customOrderId: 'custom' })).rejects.toThrow();
+    await expect(service.getReviewPrompts('buyer-fixture', { orderId: '' })).rejects.toThrow();
+    expect(prisma.reviewPrompt.findMany).not.toHaveBeenCalled();
   });
 
   it('completed standard order creates product, collection, and brand prompts', async () => {
@@ -570,6 +618,7 @@ describe('completed-order review lifecycle', () => {
   });
 
   it('excludes deleted and hidden reviews from public lists and aggregates', async () => {
+    prisma.product.findFirst.mockResolvedValue({ id: 'product_1' });
     prisma.review.findMany.mockResolvedValue([buildReview()]);
     prisma.review.aggregate.mockResolvedValue({
       _avg: { rating: 5 },
@@ -584,7 +633,7 @@ describe('completed-order review lifecycle', () => {
         },
       ]);
 
-    const result = await service.getLifecycleProductReviews('product_1', {
+    const result = await service.getLifecycleProductReviews('10000000-0000-4000-a000-000000000001', {
       limit: 20,
     });
 
@@ -599,6 +648,96 @@ describe('completed-order review lifecycle', () => {
         where: expect.objectContaining({ status: ReviewStatus.APPROVED }),
       }),
     );
+  });
+
+  it('rejects inaccessible targets at every actual public review entry point before fetching any review', async () => {
+    const lifecycle = new ReviewLifecycleController(service);
+    const legacy = new ReviewsController(service);
+    const brand = new BrandReviewsController(service);
+    // Each canonical DB predicate refuses an unpublished, private, deleted, closed-store or suspended-owner target.
+    for (const call of [
+      () => lifecycle.getProductReviews('10000000-0000-4000-a000-000000000001', {}),
+      () => lifecycle.getCollectionReviews('10000000-0000-4000-a000-000000000002', {}),
+      () => lifecycle.getDesignReviews('10000000-0000-4000-a000-000000000003', {}),
+      () => lifecycle.getBrandReviews('10000000-0000-4000-a000-000000000004', {}),
+      () => lifecycle.getBrandSummary('10000000-0000-4000-a000-000000000004'),
+      () => legacy.getProductReviews('10000000-0000-4000-a000-000000000001', {}, {}),
+      () => brand.getBrandReviews('10000000-0000-4000-a000-000000000004', {}, {}),
+    ]) {
+      await expect(call()).rejects.toBeInstanceOf(NotFoundException);
+    }
+    expect(prisma.collection.findFirst).toHaveBeenCalledWith({
+      where: { id: '10000000-0000-4000-a000-000000000003', ...eligibleDesignWhere() }, select: { id: true },
+    });
+    expect(prisma.storeCollection.findFirst.mock.calls[0][0].where).toMatchObject({
+      id: '10000000-0000-4000-a000-000000000002', status: 'PUBLISHED', visibility: 'PUBLIC', deletedAt: null,
+      products: { some: { product: { isActive: true, publicationStatus: 'PUBLISHED' } } },
+    });
+    expect(prisma.review.findMany).not.toHaveBeenCalled();
+    expect(prisma.review.aggregate).not.toHaveBeenCalled();
+    expect(prisma.review.groupBy).not.toHaveBeenCalled();
+    expect(prisma.productReview.findMany).not.toHaveBeenCalled();
+    expect(prisma.productReview.aggregate).not.toHaveBeenCalled();
+  });
+
+  it('uses a single public-target population for brand lists and summary, strips private custom order reference', async () => {
+    prisma.brand.findFirst.mockResolvedValue({ id: '10000000-0000-4000-a000-000000000005', ownerId: '10000000-0000-4000-a000-000000000006' });
+    prisma.collection.findMany.mockResolvedValue([{ id: 'design_public' }]);
+    prisma.review.findMany.mockResolvedValue([buildReview({
+      targetType: ReviewTargetType.BRAND, productId: null, customOrderId: 'private_order',
+    })]);
+    prisma.review.aggregate.mockResolvedValue({ _avg: { rating: 5 }, _count: { rating: 1 } });
+    prisma.review.groupBy.mockResolvedValue([]);
+    const controller = new ReviewLifecycleController(service);
+    const list = await controller.getBrandReviews('10000000-0000-4000-a000-000000000005', {});
+    const summary = await controller.getBrandSummary('10000000-0000-4000-a000-000000000005');
+    expect(list.items[0].customOrderId).toBeNull();
+    expect(list.items[0].reviewerId).toBeNull();
+    const self = await controller.getBrandReviews('10000000-0000-4000-a000-000000000005', {}, { user: { id: 'buyer_1' } });
+    const stranger = await controller.getBrandReviews('10000000-0000-4000-a000-000000000005', {}, { user: { id: 'other_buyer' } });
+    expect(self.items[0].reviewerId).toBe('buyer_1');
+    expect(stranger.items[0].reviewerId).toBeNull();
+    expect(summary).toEqual(list.summary);
+    const where = prisma.review.findMany.mock.calls[0][0].where;
+    expect(where).toMatchObject({
+      brandId: '10000000-0000-4000-a000-000000000005', status: ReviewStatus.APPROVED,
+      OR: [
+        { targetType: ReviewTargetType.BRAND },
+        { targetType: { in: [ReviewTargetType.PRODUCT, ReviewTargetType.CUSTOM_ORDER] }, product: { isActive: true, deletedAt: null, publicationStatus: 'PUBLISHED' } },
+        { targetType: ReviewTargetType.COLLECTION, collection: { status: 'PUBLISHED', visibility: 'PUBLIC', deletedAt: null } },
+        { targetType: ReviewTargetType.DESIGN, designId: { in: ['design_public'] } },
+      ],
+    });
+    expect(prisma.brand.findFirst).toHaveBeenCalledWith({
+      where: { ...eligibleBrandWhere(), AND: [{ OR: [{ id: '10000000-0000-4000-a000-000000000005' }, { ownerId: '10000000-0000-4000-a000-000000000005' }] }] },
+      select: { id: true, ownerId: true },
+    });
+    expect(prisma.collection.findMany).toHaveBeenCalledWith({
+      where: { ...eligibleDesignWhere(), ownerId: '10000000-0000-4000-a000-000000000006' },
+      select: { id: true },
+    });
+    expect(prisma.review.aggregate).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ brandId: '10000000-0000-4000-a000-000000000005', status: ReviewStatus.APPROVED }) }));
+    expect(prisma.review.groupBy).toHaveBeenCalledWith(expect.objectContaining({ where }));
+  });
+
+  it('filters legacy brand review list and summary to currently public products', async () => {
+    prisma.brand.findFirst.mockResolvedValue({ id: '10000000-0000-4000-a000-000000000005' });
+    prisma.productReview.findMany.mockResolvedValue([]);
+    prisma.productReview.aggregate.mockResolvedValue({ _avg: { rating: 0 }, _count: { rating: 0 } });
+    prisma.productReview.groupBy.mockResolvedValue([]);
+    const result = await new BrandReviewsController(service).getBrandReviews('10000000-0000-4000-a000-000000000005', {}, {});
+    expect(result.summary.totalReviews).toBe(0);
+    const population = prisma.productReview.aggregate.mock.calls[0][0].where;
+    const expected = eligibleProductWhere(new Date(0));
+    expect(population).toMatchObject({
+      brandId: '10000000-0000-4000-a000-000000000005', status: ProductReviewStatus.PUBLISHED,
+      product: { ...expected, AND: [
+        { OR: [{ publishAt: null }, { publishAt: { lte: expect.any(Date) } }] },
+        ...(Array.isArray(expected.AND) ? expected.AND.slice(1) : []),
+      ] },
+    });
+    expect(prisma.productReview.findMany.mock.calls[0][0].where.AND[0]).toEqual(population);
+    expect(prisma.productReview.groupBy.mock.calls[0][0].where).toEqual(population);
   });
 
   it('validates rating 1-5 and required satisfaction', async () => {
@@ -851,13 +990,14 @@ describe('completed-order review lifecycle', () => {
 
   it('lets a brand report only its own lifecycle reviews without delete power', async () => {
     prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
-    prisma.review.findUnique.mockResolvedValue(buildContextReview());
-    prisma.review.update.mockResolvedValue(
-      buildContextReview({
+    const original = buildContextReview();
+    prisma.review.findUnique
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(buildContextReview({
         status: ReviewStatus.FLAGGED,
         hiddenReason: 'Brand report: OFF_TOPIC',
-      }),
-    );
+      }));
+    prisma.review.updateMany.mockResolvedValue({ count: 1 });
 
     const result = await service.reportLifecycleReviewForBrand(
       'brand_owner_1',
@@ -865,14 +1005,11 @@ describe('completed-order review lifecycle', () => {
       { reason: 'OFF_TOPIC' as any },
     );
 
-    expect(prisma.review.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          status: ReviewStatus.FLAGGED,
-          hiddenReason: 'Brand report: OFF_TOPIC',
-        }),
-      }),
-    );
+    expect(prisma.review.updateMany).toHaveBeenCalledWith({
+      where: { id: 'review_1', brandId: 'brand_1', status: ReviewStatus.APPROVED, hiddenReason: null, updatedAt: original.updatedAt },
+      data: { status: ReviewStatus.FLAGGED, hiddenReason: 'Brand report: OFF_TOPIC' },
+    });
+    expect(prisma.review.update).not.toHaveBeenCalled();
     expect(result.status).toBe(ReviewStatus.FLAGGED);
 
     prisma.review.findUnique.mockResolvedValue(
@@ -883,6 +1020,66 @@ describe('completed-order review lifecycle', () => {
         reason: 'SPAM' as any,
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('returns an already reported review without another write', async () => {
+    prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
+    const reported = buildContextReview({ status: ReviewStatus.FLAGGED, hiddenReason: 'Brand report: OFF_TOPIC' });
+    prisma.review.findUnique.mockResolvedValue(reported);
+    const result = await service.reportLifecycleReviewForBrand('brand_owner_1', 'review_1', { reason: 'SPAM' as any });
+    expect(result).toMatchObject({ status: ReviewStatus.FLAGGED, hiddenReason: 'Brand report: OFF_TOPIC' });
+    expect(prisma.review.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps the winning reason when concurrent reports read the same prior review', async () => {
+    prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
+    const original = buildContextReview();
+    let stored = original;
+    let firstReads = 0;
+    let releaseReads!: () => void;
+    const bothRead = new Promise<void>(resolve => { releaseReads = resolve; });
+    prisma.review.findUnique.mockImplementation(async () => {
+      if (++firstReads <= 2) {
+        if (firstReads === 2) releaseReads();
+        await bothRead;
+        return original;
+      }
+      return stored;
+    });
+    prisma.review.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (stored.status !== where.status || stored.hiddenReason !== where.hiddenReason) return { count: 0 };
+      stored = { ...stored, ...data };
+      return { count: 1 };
+    });
+    const results = await Promise.all([
+      service.reportLifecycleReviewForBrand('brand_owner_1', 'review_1', { reason: 'OFF_TOPIC' as any }),
+      service.reportLifecycleReviewForBrand('brand_owner_1', 'review_1', { reason: 'SPAM' as any }),
+    ]);
+    expect(prisma.review.updateMany).toHaveBeenCalledTimes(2);
+    expect(results[0].hiddenReason).toEqual(results[1].hiddenReason);
+    expect(results[0].hiddenReason).toEqual(stored.hiddenReason);
+    expect(results.every(result => result.status === ReviewStatus.FLAGGED)).toBe(true);
+  });
+
+  it('does not overwrite intervening admin moderation', async () => {
+    prisma.brand.findUnique.mockResolvedValue({ id: 'brand_1' });
+    prisma.review.findUnique
+      .mockResolvedValueOnce(buildContextReview())
+      .mockResolvedValueOnce(buildContextReview({ status: ReviewStatus.HIDDEN, hiddenReason: 'Admin moderation' }));
+    prisma.review.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.reportLifecycleReviewForBrand('brand_owner_1', 'review_1', { reason: 'SPAM' as any }))
+      .rejects.toThrow('Review changed. Refresh before reporting again.');
+    expect(prisma.review.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.review.update).not.toHaveBeenCalled();
+  });
+
+  it('requires the separate admin moderation flag for queue, detail and analytics', async () => {
+    featureFlags.isEnabled.mockImplementation(async (key: string) => key === REVIEW_FEATURE_FLAGS.CAPTURE);
+    await expect(service.adminGetLifecycleReviews({})).rejects.toThrow('REVIEW_FEATURE_DISABLED');
+    await expect(service.adminGetReviewAnalytics()).rejects.toThrow('REVIEW_FEATURE_DISABLED');
+    await expect(service.adminGetLifecycleReview('review_1')).rejects.toThrow('REVIEW_FEATURE_DISABLED');
+    expect(prisma.review.findMany).not.toHaveBeenCalled();
+    expect(prisma.review.aggregate).not.toHaveBeenCalled();
   });
 
   it('returns admin review analytics structure', async () => {

@@ -1,4 +1,4 @@
-import { PrismaService } from 'src/prisma/prisma.service';
+import { MarketCatalogReadService } from '../catalog/market-catalog-read.service';
 import { defaultPipelineSpecs } from './market-pipeline.defaults';
 import { parsePipelineSpec } from './market-pipeline.schema';
 import {
@@ -32,8 +32,8 @@ function deferred<T>() {
 
 function serviceWith(findMany: jest.Mock) {
   return new MarketPublishedSpecsService({
-    marketSectionConfig: { findMany },
-  } as unknown as PrismaService);
+    run: (read: any) => read({ marketSectionConfig: { findMany } }),
+  } as unknown as MarketCatalogReadService);
 }
 
 describe('published Market section specs', () => {
@@ -84,6 +84,16 @@ describe('published Market section specs', () => {
     jest.setSystemTime(31_001);
     await service.list();
     expect(findMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('forwards the existing page deadline to the bounded read pool', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const run = jest.fn(async (read: any) => read({ marketSectionConfig: { findMany } }));
+    const service = new MarketPublishedSpecsService({run} as unknown as MarketCatalogReadService);
+    const deadline = performance.now() + 550;
+    await service.list(deadline);
+    expect(run).toHaveBeenCalledWith(expect.any(Function), {deadline});
+    expect(findMany).toHaveBeenCalledTimes(1);
   });
 
   it('skips a published row that no longer parses', async () => {

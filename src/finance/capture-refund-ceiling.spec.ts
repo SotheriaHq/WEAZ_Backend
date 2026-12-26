@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { PaymentStatus, Prisma } from '@prisma/client';
-import { assertSharedCaptureRefundCeiling } from './capture-refund-ceiling';
+import { assertReservedCaptureRefundCeiling, assertSharedCaptureRefundCeiling } from './capture-refund-ceiling';
 import { StandardOrderRefundsService } from './standard-order-refunds.service';
 
 describe('Shared capture refund ceiling across standard & custom engines (CYCLE-B-B07-01)', () => {
@@ -113,5 +113,41 @@ describe('Shared capture refund ceiling across standard & custom engines (CYCLE-
         newRefundCurrency: 'NGN',
       }),
     ).resolves.toBeUndefined();
+  });
+  it('does not release FAILED reservations that remain eligible for retry', async () => {
+    const aggregateFor = (rows: Array<{status: string; amount: number}>) => jest.fn(async ({where}: any) => ({
+      _sum: { amount: rows.filter(row => !where.status.notIn.includes(row.status)).reduce((sum,row)=>sum+row.amount,0) },
+    }));
+    const tx = {
+      standardOrderRefund: { aggregate: aggregateFor([{status:'FAILED',amount:6000}]) },
+      customOrderQueueRefund: { aggregate: aggregateFor([{status:'NEEDS_ATTENTION',amount:2000}]) },
+      lateCaptureRecovery: { aggregate: jest.fn().mockResolvedValue({_sum:{refundAmount:1000}}) },
+    };
+    const capture={paymentAttemptId:'shared',captureAmount:10000,captureCurrency:'NGN',newRefundCurrency:'NGN'};
+    await expect(assertSharedCaptureRefundCeiling(tx,{...capture,newRefundAmount:2000})).rejects.toThrow('ORDER_REFUND_EXCEEDS_CAPTURE');
+    await expect(assertSharedCaptureRefundCeiling(tx,{...capture,newRefundAmount:1000})).resolves.toBeUndefined();
+    await expect(assertReservedCaptureRefundCeiling(tx,capture)).resolves.toBeUndefined();
+    expect(tx.standardOrderRefund.aggregate).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({status:{notIn:['CANCELLED','REJECTED']}})}));
+  });
+
+  it('blocks submission of historically over-reserved or provider-disputed captures before any provider operation', async () => {
+    const tx={
+      standardOrderRefund:{aggregate:jest.fn().mockResolvedValue({_sum:{amount:6000}})},
+      customOrderQueueRefund:{aggregate:jest.fn().mockResolvedValue({_sum:{amount:5000}})},
+      lateCaptureRecovery:{aggregate:jest.fn().mockResolvedValue({_sum:{refundAmount:0}})},
+    };
+    const capture={paymentAttemptId:'shared',captureAmount:10000,captureCurrency:'NGN',newRefundCurrency:'NGN',errorCode:'REFUND_SHARED_CAPTURE_REQUIRES_RECONCILIATION'};
+    await expect(assertReservedCaptureRefundCeiling(tx,capture)).rejects.toThrow('REFUND_SHARED_CAPTURE_REQUIRES_RECONCILIATION');
+    await expect(assertReservedCaptureRefundCeiling(tx,{...capture,captureSnapshot:{hasActivePaystackDispute:true}})).rejects.toThrow('CAPTURE_HAS_ACTIVE_PROVIDER_DISPUTE');
+    await expect(assertReservedCaptureRefundCeiling({},capture)).rejects.toThrow('REFUND_SHARED_CAPTURE_RESERVATIONS_UNAVAILABLE');
+  });
+  it('reserves the original capture for a legacy late-refund obligation with a missing refund amount', async () => {
+    const tx = {
+      standardOrderRefund: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }) },
+      customOrderQueueRefund: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }) },
+      lateCaptureRecovery: { aggregate: jest.fn(async ({where}: any) =>
+        where.refundAmount === null ? {_sum:{captureAmount:10000}} : {_sum:{refundAmount:null}}) },
+    };
+    await expect(assertSharedCaptureRefundCeiling(tx, {paymentAttemptId:'legacy',captureAmount:10000,captureCurrency:'NGN',newRefundAmount:1,newRefundCurrency:'NGN'})).rejects.toThrow('ORDER_REFUND_EXCEEDS_CAPTURE');
   });
 });

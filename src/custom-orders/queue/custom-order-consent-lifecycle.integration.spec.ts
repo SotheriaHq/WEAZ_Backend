@@ -1,0 +1,266 @@
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaClient, CustomOrderStatus, CustomOrderIssueType, CustomOrderProgressStage } from '@prisma/client';
+import { LedgerService } from 'src/finance/ledger.service';
+import { SettlementSnapshotService } from 'src/finance/settlement-snapshot.service';
+import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
+import { BrandBalanceService } from 'src/finance/brand-balance.service';
+import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
+import { CustomOrderAccessService } from '../custom-order-access.service';
+import { CustomOrderQueueService } from './custom-order-queue.service';
+import { CustomOrderRefundService } from '../custom-order-refund.service';
+import { CustomOrdersService } from '../custom-orders.service';
+import { CustomOrderDisputeService } from '../custom-order-dispute.service';
+import { CustomOrderOpsCronService } from 'src/custom-order-ops/custom-order-ops.cron.service';
+
+const databaseUrl = process.env.QUEUE_TEST_DATABASE_URL;
+const integration = databaseUrl ? describe : describe.skip;
+
+integration('owned custom order delivery and consent hold against disposable PostgreSQL', () => {
+  let pool: Pool;
+  let prisma: PrismaClient;
+  let queue: CustomOrderQueueService;
+  let service: CustomOrdersService;
+  let disputes: CustomOrderDisputeService;
+  let cron: CustomOrderOpsCronService;
+  const brandId = randomUUID(), ownerId = randomUUID(), buyerId = randomUUID(), foreignId = randomUUID();
+  const externalFetch = global.fetch;
+  const deniedFetch = jest.fn(async () => { throw new Error('External provider/network denied in lifecycle fixture'); });
+  let configurationId: string, configurationVersionId: string;
+  const notice = jest.fn(async () => undefined);
+
+  beforeAll(async () => {
+    const url = new URL(databaseUrl!);
+    if (!['127.0.0.1','localhost'].includes(url.hostname) || !/^\/wiez_queue_validation_[a-zA-Z0-9_]+$/.test(url.pathname))
+      throw new Error('Only isolated local queue validation database allowed');
+    global.fetch = deniedFetch as any;
+    pool = new Pool({ connectionString: databaseUrl, max: 10 });
+    prisma = new PrismaClient({adapter:new PrismaPg(pool)});
+    const db = prisma as any;
+    const ledger = new LedgerService(db), balance = new BrandBalanceService(db);
+    const calculator = {
+      calculate: async (input:any) => ({
+        ...input, orderId:null, commissionRuleId:null, commissionScope:null, commissionSource:null,
+        commissionRate:10, commissionAmount:input.grossAmount*0.1, brandNetAmount:input.grossAmount*0.9,
+        settlementPolicyId:null, releaseMode:'SPLIT_RELEASE', upfrontReleaseEnabled:true,
+        upfrontReleasePercent:60, upfrontReleaseGrossAmount:input.grossAmount*0.6,
+        upfrontReleaseCommissionAmount:input.grossAmount*0.06,
+        upfrontReleaseNetBrandAmount:input.grossAmount*0.54, finalReleaseGrossAmount:input.grossAmount*0.4,
+        finalReleaseCommissionAmount:input.grossAmount*0.04,
+        finalReleaseNetBrandAmount:input.grossAmount*0.36, settlementDelayHours:48, autoReleaseDays:7,
+        finalReleaseTrigger:'BUYER_CONFIRMATION', calculatedAt:new Date(),
+      }),
+    };
+    const finance = new CustomOrderFinanceSyncService(db,ledger,calculator as any,new SettlementSnapshotService(db));
+    const permissions = new BrandPermissionService(db);
+    queue = new CustomOrderQueueService(db,permissions,finance,ledger,balance);
+    service = new CustomOrdersService(db,null as any,{enqueueNotification:notice} as any,
+      new CustomOrderRefundService(queue),ledger,new CustomOrderAccessService(db,permissions),null as any,balance,undefined,undefined,queue);
+    disputes = new CustomOrderDisputeService(db,new CustomOrderRefundService(queue),{enqueueNotification:notice} as any);
+    cron = new CustomOrderOpsCronService(db,{enqueueNotification:notice} as any,new CustomOrderRefundService(queue),null as any,null as any,ledger,queue);
+    await prisma.user.createMany({data:[
+      {id:ownerId,username:'owner-'+ownerId,email:ownerId+'@example.invalid',type:'BRAND',status:'ACTIVE'},
+      {id:buyerId,username:'buyer-'+buyerId,email:buyerId+'@example.invalid',type:'REGULAR',status:'ACTIVE'},
+      {id:foreignId,username:'foreign-'+foreignId,email:foreignId+'@example.invalid',type:'REGULAR',status:'ACTIVE'},
+    ]});
+    await prisma.brand.create({data:{
+      id:brandId,name:'Consent lifecycle fixture',ownerId,verificationStatus:'APPROVED',
+      storePublishedAt:new Date('2026-10-01T00:00:00Z'),activeOrderCapOverride:1,queueJumpEnabled:true,
+    }});
+    await prisma.brandSubscription.create({data:{
+      brandId,tierKey:'ARU',priceSnapshotNgn:30000,status:'ACTIVE',currentPeriodStart:new Date(),currentPeriodEnd:new Date(Date.now()+86400000),
+    }});
+    const basis = await prisma.customFabricRuleBasis.create({data:{label:'Consent lifecycle fixture',brandId}});
+    const configuration = await prisma.customOrderConfiguration.create({data:{
+      brandId,sourceType:'DESIGN',sourceId:randomUUID(),title:'Consent lifecycle fixture',fabricRuleBasisId:basis.id,
+      baseProductionCharge:1000,fabricCostPerYard:0,productionLeadDays:3,deliveryMinDays:1,deliveryMaxDays:2,
+      deliveryScope:'NG',revisionPolicy:'Fixture',returnPolicy:'Fixture',defectPolicy:'Fixture',fabricSourcingMode:'BRAND_SOURCED',
+    }});
+    configurationId=configuration.id;
+    configurationVersionId=(await prisma.customOrderConfigurationVersion.create({data:{
+      configurationId,version:1,snapshotJson:{},createdById:ownerId,
+    }})).id;
+  },30000);
+
+  afterAll(async () => {
+    global.fetch = externalFetch;
+    await prisma?.$disconnect();
+    await pool?.end();
+  });
+
+  const current = (id:string) => prisma.customOrder.findUniqueOrThrow({where:{id}});
+  const finalAllocation = (id:string) => prisma.customOrderLedgerAllocation.findFirstOrThrow({
+    where:{customOrderId:id,allocationType:'FINAL_COMPLETION_PORTION'},
+  });
+  const journals = (id:string) => prisma.ledgerTransaction.count({
+    where:{idempotencyKey:'ledger:custom-order:'+id+':final_release'},
+  });
+  const completeEventCount = (id:string) => prisma.customOrderTimelineEvent.count({
+    where:{customOrderId:id,eventType:'BUYER_CONFIRMED_DELIVERY'},
+  });
+
+  async function queuePaidOrder() {
+    const reference = 'consent-lifecycle-'+randomUUID();
+    await prisma.paymentAttempt.create({data:{
+      reference,provider:'PAYSTACK',providerMode:'test',paymentMethod:'PAYSTACK',status:'PAID',
+      amount:1050,currency:'NGN',buyerId,subjectType:'UNIFIED_CHECKOUT',paystackMerchantId:'fixture',paystackEnvironment:'test',
+    }});
+    const row=await prisma.customOrder.create({data:{
+      brandId,buyerId,configurationId,configurationVersionId,sourceType:'DESIGN',sourceId:randomUUID(),
+      sourceTitleSnapshot:'Consent lifecycle fixture',paymentStatus:'PAID',paymentMethod:'PAYSTACK',paymentReference:reference,
+      baseProductionChargeSnapshot:1000,fabricCostPerYardSnapshot:0,computedYards:0,internalPriceBreakdownJson:{},
+      buyerPriceSummaryJson:{outfitTotal:'1000.00',delivery:'50.00',queueJumpFee:'0.00',grandTotal:'1050.00'},
+      measurementSnapshotJson:{},measurementConfirmedAt:new Date(),productionLeadDaysSnapshot:3,deliveryMinDaysSnapshot:1,deliveryMaxDaysSnapshot:2,
+    }});
+    await prisma.$transaction(tx=>queue.admitPaid(tx,row.id));
+    expect((await current(row.id)).status).toBe(CustomOrderStatus.ACCEPTED);
+    expect((await current(row.id)).lane).toBe('ACTIVE');
+    expect((await finalAllocation(row.id)).status).toBe('HELD');
+    return row.id;
+  }
+
+  async function deliver(id:string) {
+    await expect(service.confirmDelivery(buyerId,id,{})).rejects.toThrow('CUSTOM_ORDER_INVALID_STATE');
+    await expect(service.updateBrandProgressStage(foreignId,brandId,id,{stage:CustomOrderProgressStage.DESIGN_MODE})).rejects.toThrow();
+    for(const stage of [CustomOrderProgressStage.FABRIC_AND_PIECE_PURCHASE_GATHERING,CustomOrderProgressStage.DESIGN_MODE,
+      CustomOrderProgressStage.FINAL_TOUCHES_AND_PACKAGING,CustomOrderProgressStage.READY_FOR_DELIVERY]){
+      await service.updateBrandProgressStage(ownerId,brandId,id,{stage});
+      expect((await current(id)).currentProgressStage).toBe(stage);
+      expect((await finalAllocation(id)).status).toBe('HELD');
+    }
+    expect((await current(id)).status).toBe(CustomOrderStatus.READY_FOR_DISPATCH);
+    await service.updateLifecycleStatus(ownerId,brandId,id,{status:CustomOrderStatus.IN_TRANSIT});
+    expect((await current(id)).lane).toBe('IN_DELIVERY');
+    await service.updateLifecycleStatus(ownerId,brandId,id,{status:CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION});
+    const delivered=await current(id);
+    expect(delivered.deliveredAt).toBeTruthy();
+    expect(delivered.buyerAcceptanceWindowEndsAt!.getTime()).toBeGreaterThan(delivered.deliveredAt!.getTime());
+    expect((await finalAllocation(id)).status).toBe('HELD');
+    expect(await journals(id)).toBe(0);
+    await expect(service.confirmDelivery(foreignId,id,{})).rejects.toThrow('Custom order not found');
+  }
+
+  it('runs ordinary brand progress/dispatch/delivery with real authorization and buyer confirmation once',async()=>{
+    const id=await queuePaidOrder();
+    await deliver(id);
+    await service.confirmDelivery(buyerId,id,{note:'Synthetic delivery accepted'});
+    expect((await current(id)).status).toBe(CustomOrderStatus.COMPLETED);
+    expect((await current(id)).lane).toBe('TERMINAL');
+    expect((await finalAllocation(id)).status).toBe('PAYOUT_ELIGIBLE');
+    expect((await finalAllocation(id)).paidOutAt).toBeNull();
+    expect((await finalAllocation(id)).payoutId).toBeNull();
+    await expect(service.confirmDelivery(buyerId,id,{})).rejects.toThrow('CUSTOM_ORDER_INVALID_STATE');
+    expect(await journals(id)).toBe(1);
+    expect(await completeEventCount(id)).toBe(1);
+    expect(deniedFetch).not.toHaveBeenCalled();
+  },30000);
+
+  it('retains held final allocation for a consent-pending stale delivered row; no duplicate case or completion journal',async()=>{
+    const id=await queuePaidOrder();
+    await deliver(id);
+    const dispute=await prisma.customOrderDispute.create({data:{
+      customOrderId:id,openedById:buyerId,reasonType:'OTHER',status:'AWAITING_PARTY_CONSENT',buyerStatement:'Synthetic consent pending',
+    }});
+    await expect(service.confirmDelivery(buyerId,id,{})).rejects.toThrow('CUSTOM_ORDER_ACTIVE_DISPUTE');
+    await expect(service.reportIssue(buyerId,id,{
+      issueType:CustomOrderIssueType.WRONG_ITEM,description:'Synthetic related concern',
+      evidenceJson:{photos:['https://example.invalid/fixture-proof.webp']},
+    })).rejects.toThrow('CUSTOM_ORDER_ACTIVE_DISPUTE');
+    expect((await current(id)).status).toBe(CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION);
+    expect((await current(id)).completedAt).toBeNull();
+    expect(await prisma.customOrderDispute.count({where:{customOrderId:id}})).toBe(1);
+    expect(await prisma.customOrderIssue.count({where:{customOrderId:id}})).toBe(0);
+    expect((await finalAllocation(id)).status).toBe('HELD');
+    expect(await journals(id)).toBe(0);
+    expect(await completeEventCount(id)).toBe(0);
+    // Test-only terminal incident record; actual reviewed resolution is covered separately by B173.
+    await prisma.customOrderDispute.update({where:{id:dispute.id},data:{status:'RESOLVED',resolvedAt:new Date()}});
+    await service.confirmDelivery(buyerId,id,{});
+    expect((await current(id)).status).toBe(CustomOrderStatus.COMPLETED);
+    expect((await finalAllocation(id)).status).toBe('PAYOUT_ELIGIBLE');
+    expect((await finalAllocation(id)).paidOutAt).toBeNull();
+    expect(await journals(id)).toBe(1);
+    expect(await completeEventCount(id)).toBe(1);
+    expect(deniedFetch).not.toHaveBeenCalled();
+  },30000);
+
+  async function lockWaiters() {
+    const [row]=await prisma.$queryRaw<Array<{count:bigint}>>`SELECT count(*) AS count FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`;
+    return Number(row.count);
+  }
+
+  async function waitForLockWaiters(expected:number) {
+    const deadline=Date.now()+10000;
+    while(await lockWaiters()<expected){
+      if(Date.now()>deadline) throw new Error('Expected blocked sessions were not observed');
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+  }
+
+  async function whileOrderLocked<T>(id:string,waiters:number,start:()=>Promise<T>,change:(tx:any)=>Promise<unknown>) {
+    let work!:Promise<T>;
+    await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id"=${id}::uuid FOR UPDATE`;
+      work=start();
+      work.catch(()=>undefined);
+      await waitForLockWaiters(waiters);
+      await change(tx);
+    },{timeout:20000});
+    return work;
+  }
+
+  it('does not auto-complete when a consent-pending dispute commits between the scan and the order lock',async()=>{
+    const id=await queuePaidOrder();
+    await deliver(id);
+    await prisma.customOrder.update({where:{id},data:{buyerAcceptanceWindowEndsAt:new Date(Date.now()-60000)}});
+    let disputeId='';
+    await whileOrderLocked(id,1,()=>cron.autoCompleteExpiredAcceptanceWindows(),async tx=>{
+      disputeId=(await tx.customOrderDispute.create({data:{
+        customOrderId:id,openedById:buyerId,reasonType:'OTHER',status:'AWAITING_PARTY_CONSENT',buyerStatement:'Synthetic late consent',
+      }})).id;
+    });
+    expect((await current(id)).status).toBe(CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION);
+    expect((await finalAllocation(id)).status).toBe('HELD');
+    expect(await journals(id)).toBe(0);
+    await prisma.customOrderDispute.update({where:{id:disputeId},data:{status:'RESOLVED',resolvedAt:new Date()}});
+    await cron.autoCompleteExpiredAcceptanceWindows();
+    await cron.autoCompleteExpiredAcceptanceWindows();
+    expect((await current(id)).status).toBe(CustomOrderStatus.COMPLETED);
+    expect(await journals(id)).toBe(1);
+    expect(await completeEventCount(id)).toBe(1);
+  },30000);
+
+  it('applies an agreed extension once when the buyer accepts twice at the same time',async()=>{
+    const id=await queuePaidOrder();
+    const dispute=await prisma.customOrderDispute.create({data:{
+      customOrderId:id,openedById:buyerId,reasonType:'OTHER',status:'AWAITING_PARTY_CONSENT',buyerStatement:'Synthetic extension',
+      claimedByAdminId:ownerId,proposedByAdminId:ownerId,proposedAt:new Date(),proposedResolution:'MEDIATED_EXTENSION',
+      proposalConsentBy:'BUYER',proposalExtraDays:2,proposalRespondByAt:new Date(Date.now()+86400000),
+    }});
+    const accept=()=>disputes.recordConsent(dispute.id,'BUYER',true,buyerId);
+    const results=await whileOrderLocked(id,2,()=>Promise.allSettled([accept(),accept()]),async()=>undefined);
+    expect(results.filter(result=>result.status==='fulfilled')).toHaveLength(1);
+    const order=await current(id);
+    expect(order.totalExtensionDaysGranted).toBe(2);
+    expect(order.approvedExtensionCount).toBe(1);
+    expect((await prisma.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}})).status).toBe('RESOLVED');
+    await prisma.customOrder.update({where:{id},data:{status:CustomOrderStatus.COMPLETED,lane:'TERMINAL'}});
+  },30000);
+
+  it('does not reopen a dispute that was resolved while an admin was sending a proposal',async()=>{
+    const id=await queuePaidOrder();
+    const dispute=await prisma.customOrderDispute.create({data:{
+      customOrderId:id,openedById:buyerId,reasonType:'UNREASONABLE_DELAY',status:'ADMIN_REVIEW',buyerStatement:'Synthetic late proposal',claimedByAdminId:ownerId,
+    }});
+    let proposal!:Promise<unknown>;
+    await prisma.$transaction(async tx=>{
+      await tx.customOrderDispute.update({where:{id:dispute.id},data:{status:'RESOLVED',resolvedAt:new Date()}});
+      proposal=disputes.proposeResolution(dispute.id,ownerId,{resolution:'MEDIATED_EXTENSION',extraDays:1},{canRefund:false});
+      proposal.catch(()=>undefined);
+      await waitForLockWaiters(1);
+    },{timeout:20000});
+    await expect(proposal).rejects.toThrow('CUSTOM_ORDER_DISPUTE_NOT_ACTIVE');
+    expect((await prisma.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}})).status).toBe('RESOLVED');
+  },30000);
+});

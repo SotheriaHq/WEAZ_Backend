@@ -7,6 +7,7 @@ import {
 import {
   BrandMemberRole,
   BrandMemberStatus,
+  PasswordCredentialStatus,
   Role,
   UserStatus,
   UserType,
@@ -653,6 +654,40 @@ describe('AuthService', () => {
       }),
     );
     expect(result).not.toHaveProperty('password');
+  });
+
+  describe('transparent password hash upgrade', () => {
+    it.each([false, true])('only updates the credential verified by that login (reset raced: %s)', async (resetRaced) => {
+      let finishHash!: (hash: string) => void;
+      const row = {
+        id: 'rehash-fixture',
+        password: 'old-fixture-hash',
+        passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+        status: UserStatus.ACTIVE,
+      };
+      mockPasswordService.needsRehash.mockReturnValueOnce(true);
+      mockPasswordService.hashPassword.mockImplementationOnce(() => new Promise<string>((resolve) => { finishHash = resolve; }));
+      mockPrisma.user.updateMany.mockImplementationOnce(async ({where, data}) => {
+        if (!rowMatches(row, where)) return {count: 0};
+        applyData(row, data);
+        return {count: 1};
+      });
+      service['rehashPasswordIfStale'](row.id, row.password, 'synthetic-old-password');
+      if (resetRaced) row.password = 'new-reset-hash';
+      finishHash('upgrade-of-old-hash');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockPrisma.user.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'rehash-fixture',
+          password: 'old-fixture-hash',
+          passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+          status: UserStatus.ACTIVE,
+        },
+        data: { password: 'upgrade-of-old-hash' },
+      });
+      expect(row.password).toBe(resetRaced ? 'new-reset-hash' : 'upgrade-of-old-hash');
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
   });
 
   describe('validateUser evaluation lease (concurrent sign-in attempts)', () => {
@@ -1534,6 +1569,65 @@ describe('AuthService', () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it.each([
+    [UserType.REGULAR, UserType.REGULAR],
+    [UserType.REGULAR, UserType.BRAND],
+    [UserType.BRAND, UserType.REGULAR],
+    [UserType.BRAND, UserType.BRAND],
+  ])('rejects a normalized duplicate email from %s to %s without account mutation', async (existingType, requestedType) => {
+    mockPrisma.user.findUnique.mockResolvedValueOnce({
+      id: 'existing-fixture-user',
+      type: existingType,
+      email: 'duplicate@example.invalid',
+    });
+
+    await expect(service.CreateUser({
+      firstName: 'Synthetic',
+      lastName: 'Person',
+      brandFullName: requestedType === UserType.BRAND ? 'Synthetic Boutique' : undefined,
+      email: '  Duplicate@Example.Invalid  ',
+      password: 'Fixture9#Quartz58',
+      type: requestedType,
+    }, { headers: {}, socket: {} } as any, {} as any)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'EMAIL_ALREADY_EXISTS' },
+    });
+
+    expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({ where: { email: 'duplicate@example.invalid' } });
+    expect(mockPrisma.user.create).not.toHaveBeenCalled();
+    expect(mockPrisma.brandMember.create).not.toHaveBeenCalled();
+    expect(mockPasswordService.hashPassword).not.toHaveBeenCalled();
+    expect(mockEmailVerificationHelper.issueVerificationToken).not.toHaveBeenCalled();
+    expect(mockLegalService.recordAcceptedDocuments).not.toHaveBeenCalled();
+    expect(mockEmailService.send).not.toHaveBeenCalled();
+    expect(mockNotifications.create).not.toHaveBeenCalled();
+    expect(mockTokenService.generateTokens).not.toHaveBeenCalled();
+  });
+
+  it('reports a safe conflict if the email is claimed after preflight but before insert', async () => {
+    mockPrisma.user.findUnique.mockResolvedValueOnce(null);
+    mockUserHelperService.generateUniqueUsername.mockResolvedValueOnce('synthetic-person');
+    mockPasswordService.hashPassword.mockResolvedValueOnce('fixture-hash');
+    mockEmailVerificationHelper.issueVerificationToken.mockReturnValueOnce({
+      token: 'fixture-token', stored: 'fixture-proof', expiresAt: new Date(),
+    });
+    mockPrisma.user.create.mockRejectedValueOnce({ code: 'P2002', meta: { target: ['email'] } });
+
+    await expect(service.CreateUser({
+      firstName: 'Synthetic', lastName: 'Person', email: 'duplicate@example.invalid',
+      type: UserType.REGULAR, password: 'Fixture9#Quartz58',
+    }, { headers: {}, socket: {} } as any, {} as any)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'SIGNUP_CONFLICT' },
+    });
+    expect(mockPrisma.user.create).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.brandMember.create).not.toHaveBeenCalled();
+    expect(mockLegalService.recordAcceptedDocuments).not.toHaveBeenCalled();
+    expect(mockEmailService.send).not.toHaveBeenCalled();
+    expect(mockNotifications.create).not.toHaveBeenCalled();
+    expect(mockTokenService.generateTokens).not.toHaveBeenCalled();
   });
 
   it('signup creates a UserProfile for regular users', async () => {

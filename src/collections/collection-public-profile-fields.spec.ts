@@ -10,6 +10,8 @@ const PUBLIC_COLUMNS: Record<string, Record<string, unknown>> = {
     lastName: 'Obi',
     profileImage: 'https://media.example/ada.webp',
     profileImageId: null,
+    showUsername: false,
+    showLocation: false,
   },
   Brand: {
     name: 'Ada Atelier',
@@ -191,6 +193,12 @@ describe('collection responses carry only public profile fields', () => {
     const body = JSON.stringify(await call(fixture().service));
     expect(body).toContain('Ada Atelier');
     expect(body).not.toContain(INTERNAL);
+  });
+
+  it.each(responses.slice(0, 8))('protects the public brand identity: %s', async (_name, call) => {
+    const body = JSON.stringify(await call(fixture().service));
+    expect(body).toContain('Ada Atelier');
+    for (const value of ['"firstName":"Ada"', '"lastName":"Obi"', '"username":"ada"', 'https://media.example/ada.webp']) expect(body).not.toContain(value);
   });
 
   it('keeps pending tags private and shows them publicly after approval', async () => {

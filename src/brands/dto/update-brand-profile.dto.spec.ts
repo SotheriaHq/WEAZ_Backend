@@ -19,6 +19,18 @@ describe('UpdateBrandProfileDto', () => {
     expect(errors).toHaveLength(0);
   });
 
+  it('preserves explicit null clears and omitted fields independently', async () => {
+    const dto = plainToInstance(UpdateBrandProfileDto, {
+      brandCountry: 'American Samoa',
+      brandState: null,
+      brandCity: null,
+    });
+    expect(await validate(dto)).toHaveLength(0);
+    expect(dto.brandState).toBeNull();
+    expect(dto.brandCity).toBeNull();
+    expect(plainToInstance(UpdateBrandProfileDto, {}).brandState).toBeUndefined();
+  });
+
   it('rejects more than the current brand setup tag limit', async () => {
     const dto = plainToInstance(UpdateBrandProfileDto, {
       brandTags: makeTags(BRAND_PROFILE_TAG_LIMIT + 1),

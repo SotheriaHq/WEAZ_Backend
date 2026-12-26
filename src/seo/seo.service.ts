@@ -4,6 +4,7 @@ import {
   CollectionStatus,
   CollectionVisibility,
   ProfileVisibility,
+  Prisma,
   UserType,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -29,13 +30,14 @@ import {
   serializeJsonLdForHtml,
 } from './seo-schema.helpers';
 import { parseSeoPath } from './seo-path.parser';
+import { eligibleProductWhere, usableProductImage } from '../market/eligibility/market-eligibility';
+import { seoProductPath } from './seo-public-product';
 import type { SeoPageMeta, SeoSitemapEntry } from './seo.types';
 import {
   buildAbsoluteWebPath,
   buildBrandPath,
   buildCollectionPath,
   buildDesignPath,
-  buildProductPath,
   buildProfilePath,
 } from './seo-url.builder';
 
@@ -241,15 +243,8 @@ ${jsonLd}
         orderBy: { updatedAt: 'desc' },
       }),
       this.prisma.product.findMany({
-        where: {
-          slug: { not: null },
-          deletedAt: null,
-          archivedAt: null,
-          isActive: true,
-          publicationStatus: CollectionStatus.PUBLISHED,
-          brand: { isStoreOpen: true },
-        },
-        select: { id: true, slug: true, updatedAt: true },
+        where: eligibleProductWhere(new Date(), [{ slug: { not: null } }]),
+        select: { id: true, slug: true, updatedAt: true, thumbnail: true, images: true },
         take: 10000,
         orderBy: { updatedAt: 'desc' },
       }),
@@ -286,10 +281,9 @@ ${jsonLd}
     }
 
     for (const product of products) {
+      if (!usableProductImage(product)) continue;
       entries.push({
-        loc: buildAbsoluteWebPath(
-          buildProductPath({ id: product.id, slug: product.slug }),
-        ),
+        loc: buildAbsoluteWebPath(seoProductPath(product)),
         lastmod: product.updatedAt.toISOString(),
       });
     }
@@ -407,23 +401,24 @@ ${jsonLd}
     slug: string,
     robots: SeoPageMeta['robots'],
   ): Promise<SeoPageMeta> {
-    const resolved = await this.storeService.resolvePublicProductBySlug(slug);
-    return this.resolveProductRecord(resolved.id, robots);
+    const normalized = slug.trim();
+    if (!normalized) throw new NotFoundException('Product not found');
+    return this.resolveProductRecord({ slug: normalized }, robots);
   }
 
   private async resolveProductIdMeta(
     productId: string,
     robots: SeoPageMeta['robots'],
   ): Promise<SeoPageMeta> {
-    return this.resolveProductRecord(productId, robots);
+    return this.resolveProductRecord({ id: productId }, robots);
   }
 
   private async resolveProductRecord(
-    productId: string,
+    identity: Prisma.ProductWhereInput,
     robots: SeoPageMeta['robots'],
   ): Promise<SeoPageMeta> {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: eligibleProductWhere(new Date(), [identity]),
       select: {
         id: true,
         slug: true,
@@ -432,6 +427,7 @@ ${jsonLd}
         metaTitle: true,
         metaDescription: true,
         thumbnail: true,
+        images: true,
         price: true,
         salePrice: true,
         saleStartAt: true,
@@ -453,13 +449,7 @@ ${jsonLd}
       },
     });
 
-    if (
-      !product ||
-      product.archivedAt ||
-      product.isActive === false ||
-      product.publicationStatus !== CollectionStatus.PUBLISHED ||
-      !product.brand?.isStoreOpen
-    ) {
+    if (!product || !usableProductImage(product)) {
       throw new NotFoundException('Product not found');
     }
 
@@ -478,9 +468,9 @@ ${jsonLd}
       (!product.saleStartAt || product.saleStartAt <= now) &&
       (!product.saleEndAt || product.saleEndAt >= now);
     const effectivePrice = saleActive ? product.salePrice : product.price;
-    const imageUrl = product.thumbnail || getDefaultSeoImageUrl();
+    const imageUrl = usableProductImage(product) || getDefaultSeoImageUrl();
 
-    const productPath = buildProductPath(product);
+    const productPath = seoProductPath(product);
     const brandPath =
       product.brand?.owner?.username?.trim()
         ? buildBrandPath(product.brand.owner.username.trim())

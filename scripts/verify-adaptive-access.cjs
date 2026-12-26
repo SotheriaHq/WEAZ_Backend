@@ -198,6 +198,7 @@ async function main() {
     await require('./adaptive-factor-enrollment-scenarios.cjs')({ prisma, makeUser, tokenService, record });
     await require('./adaptive-passkey-scenarios.cjs')({ prisma, makeUser, record });
     await require('./adaptive-mfa-recovery-scenarios.cjs')({ prisma, makeUser, tokenService, record });
+    await require('./admin-email-change-review-scenarios.cjs')({ prisma, makeUser, record });
     await require('./adaptive-payout-outcome-scenarios.cjs')({ prisma, tokenService, makeUser, record });
     await require('./adaptive-bank-sync-scenarios.cjs')({ prisma, tokenService, makeUser, record });
     await require('./adaptive-subscription-change-scenarios.cjs')({ prisma, tokenService, makeUser, record });
@@ -248,6 +249,7 @@ async function main() {
     await prisma.user.delete({ where: { id: c.actor.id } });
     assert.equal(await prisma.securitySessionHistory.count({ where: { userId: c.actor.id } }), 0);
     record('account deletion cascades session history without trigger/FK failures');
+    await require('./public-profile-search-privacy-scenarios.cjs')({ prisma, makeUser, record });
     evidence.passed = true;
   } finally {
     if (riskService) await riskService.onModuleDestroy();

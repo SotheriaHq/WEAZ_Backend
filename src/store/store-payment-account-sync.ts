@@ -283,8 +283,19 @@ export class StorePaymentAccountSynchronizer {
         throw new ForbiddenException(
           'A live approval for this payout-account change is required',
         );
-      requirePaystackExecution('DESTINATION');
-      const merchant = paystackMerchant();
+      // The synthetic account path deliberately does NOT bypass the global
+      // destination execution gate. Expose its denial without the ambiguous
+      // generic 500 or leaking deployment/merchant/credential details.
+      let merchant: string;
+      try {
+        requirePaystackExecution('DESTINATION');
+        merchant = paystackMerchant();
+      } catch {
+        throw new ServiceUnavailableException({
+          code: 'PAYOUT_DESTINATION_EXECUTION_UNAVAILABLE',
+          message: 'Payout-account synchronization is temporarily unavailable. Please contact support.',
+        });
+      }
       if (current && (current.paystackMerchantId !== merchant || current.paystackEnvironment !== 'test')) {
         if (!current.paystackMerchantId || current.paystackEnvironment !== 'test' ||
           current.paystackMerchantId !== process.env.PAYSTACK_HISTORICAL_MERCHANT_ID?.trim() ||

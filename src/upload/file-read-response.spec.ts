@@ -57,6 +57,64 @@ describe('file read authorization at response delivery', () => {
     })).rejects.toMatchObject({ status: 403 });
   });
 
+  it('resolves only a current owned public brand logo and protects it against replacement before delivery', async () => {
+    const { file, service, prisma, read } = fixture();
+    Object.assign(file, { fileType: 'PROFILE_IMAGE', s3Url: 'https://storage.fixture.invalid/current.jpg', mimeType: 'image/jpeg', width: 400, height: 400 });
+    const brand = { id: randomUUID(), ownerId: file.userId, logo: (file as any).s3Url };
+    const brandRead = jest.fn(async () => [{ ...brand }]);
+    Object.assign(prisma, { brand: { findMany: brandRead } });
+    const reference = { brandId: brand.id, ownerId: brand.ownerId, logo: brand.logo };
+    await expect(read(() => service.getBatchPublicBrandLogoAssets([reference, reference]))).resolves.toEqual(new Map([
+      [brand.id, { fileId: file.id, displayUrl: 'https://fixture.invalid/public', width: 400, height: 400 }],
+    ]));
+    expect(brandRead).toHaveBeenCalledTimes(2);
+    expect((brandRead.mock.calls as any)[0]).toEqual([expect.objectContaining({ where: expect.objectContaining({
+      isStoreOpen: true, owner: expect.objectContaining({ deactivatedAt: null }),
+    }) })]);
+    expect(prisma.fileUpload.findMany).toHaveBeenCalledTimes(3);
+    expect(prisma.fileUpload.findUnique).not.toHaveBeenCalled();
+    expect((prisma.fileUpload.findMany.mock.calls as any)[0]).toEqual([expect.objectContaining({ where: expect.objectContaining({
+      OR: [{ userId: brand.ownerId, s3Url: brand.logo }], fileType: 'PROFILE_IMAGE', processingStatus: 'READY',
+      originalDeletedAt: null,
+    }) })]);
+    await expect(read(() => service.getBatchPublicBrandLogoAssets([reference]),
+      () => { brand.logo = 'https://storage.fixture.invalid/replaced.jpg'; })).rejects.toMatchObject({ status: 403 });
+    await expect(service.getBatchPublicBrandLogoAssets([reference])).resolves.toEqual(new Map());
+  });
+
+  it.each(['foreign-owner', 'private', 'pending', 'wrong-type', 'duplicate'] as const)('omits a %s brand logo without falling back to another profile image', async mode => {
+    const { file, service, prisma } = fixture();
+    Object.assign(file, { fileType: 'PROFILE_IMAGE', s3Url: 'https://storage.fixture.invalid/current.jpg', mimeType: 'image/jpeg' });
+    const brand = { id: randomUUID(), ownerId: file.userId, logo: (file as any).s3Url };
+    Object.assign(prisma, { brand: { findMany: jest.fn().mockResolvedValue([brand]) } });
+    if (mode === 'foreign-owner') file.userId = randomUUID();
+    if (mode === 'private') file.isPublic = false;
+    if (mode === 'pending') file.processingStatus = 'PENDING';
+    if (mode === 'wrong-type') file.fileType = 'BRAND_VERIFICATION';
+    if (mode === 'duplicate') prisma.fileUpload.findMany.mockResolvedValue([{ ...file }, { ...file, id: randomUUID() }]);
+    const variant = jest.spyOn(service, 'getBatchVariantDisplayUrls');
+    await expect(service.getBatchPublicBrandLogoAssets([{ brandId: brand.id, ownerId: brand.ownerId, logo: brand.logo }])).resolves.toEqual(new Map());
+    expect(variant).not.toHaveBeenCalled();
+  });
+
+  it('keeps brand logo resolution and delivery proof batched for 50 brands', async () => {
+    const { file, service, prisma, read } = fixture();
+    const files = Array.from({ length: 50 }, (_, index) => ({ ...file, id: randomUUID(), userId: randomUUID(),
+      fileType: 'PROFILE_IMAGE', s3Url: 'https://storage.fixture.invalid/' + index, mimeType: 'image/jpeg', width: 100, height: 100 }));
+    const brands = files.map(file => ({ id: randomUUID(), ownerId: file.userId, logo: file.s3Url }));
+    const brandRead = jest.fn().mockResolvedValue(brands);
+    Object.assign(prisma, { brand: { findMany: brandRead } });
+    prisma.fileUpload.findMany.mockImplementation(async () => files);
+    const result = await read(() => service.getBatchPublicBrandLogoAssets(brands.map(brand => ({
+      brandId: brand.id, ownerId: brand.ownerId, logo: brand.logo,
+    }))));
+    expect((result as Map<string, unknown>).size).toBe(50);
+    expect(brandRead).toHaveBeenCalledTimes(2);
+    expect(prisma.fileUpload.findMany).toHaveBeenCalledTimes(3);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.fileUpload.findUnique).not.toHaveBeenCalled();
+  });
+
   it('preserves owner access to private drafts and checks the actor last', async () => {
     const { file, service, actor, read, prisma } = fixture(); file.isPublic = false;
     await expect(read(() => service.getSignedUrl(file.id, file.userId, 'User'))).resolves.toBe('https://fixture.invalid/private');

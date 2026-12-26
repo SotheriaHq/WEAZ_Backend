@@ -189,12 +189,14 @@ describe('Market pipeline published sections', () => {
     return { service, list };
   }
   it('passes published specs to the default page and none for caller specs', async () => {
-    const { service } = withPublished();
+    const { service, list } = withPublished();
     await service.getPage({ viewer: {} });
     expect(build.mock.calls[0][0]).toMatchObject({
       useDefaultSpecs: true,
       published: [linen, paused],
+      deadline: expect.any(Number),
     });
+    expect(list).toHaveBeenCalledWith(build.mock.calls[0][0].deadline);
     await service.getPage({ viewer: {}, specs: [spec] });
     expect(build.mock.calls[1][0].published).toBeUndefined();
   });

@@ -151,7 +151,10 @@ function harness(override: Record<string, unknown> = {}) {
     return { count: 1 };
   });
   const tx = {
+    standardOrderRefund: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }) },
+    lateCaptureRecovery: { aggregate: jest.fn().mockResolvedValue({ _sum: { refundAmount: 0 } }) },
     customOrderQueueRefund: {
+      aggregate: jest.fn(async () => ({ _sum: { amount: row.amount } })),
       findUnique: jest.fn(async () => ({ ...row })),
       findUniqueOrThrow: jest.fn(async () => ({ ...row })),
       findFirst: jest.fn(async ({ where }) =>
@@ -346,6 +349,18 @@ describe('durable per-order queued refunds', () => {
     expect(h.tx.paymentAttempt.update).not.toHaveBeenCalled();
     expect(h.row.paymentAttempt.status).toBe('PAID');
     expect(h.row.customOrder.paymentStatus).toBe('REFUNDED');
+  });
+
+  it('parks an over-reserved mixed capture before reserve, verification or submission', async () => {
+    const h = harness({ status: 'FAILED', attempts: 1 });
+    h.tx.standardOrderRefund.aggregate.mockResolvedValueOnce({ _sum: { amount: 150000 } });
+    global.fetch = jest.fn(async () => response(paystackData()));
+    expect(await (h.service as any).processOne(h.row.id)).toBe(false);
+    expect(h.row.status).toBe('NEEDS_ATTENTION');
+    expect(h.row.lastError).toBe('REFUND_SHARED_CAPTURE_REQUIRES_RECONCILIATION');
+    expect(h.ledger.postTransaction).not.toHaveBeenCalled();
+    expect(h.verification).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it.each([

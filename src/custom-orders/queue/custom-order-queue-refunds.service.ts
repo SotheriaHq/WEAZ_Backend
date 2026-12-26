@@ -10,6 +10,7 @@ import { NotificationType, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { v5 as uuidv5 } from 'uuid';
 import { LedgerService } from 'src/finance/ledger.service';
+import { assertReservedCaptureRefundCeiling } from 'src/finance/capture-refund-ceiling';
 import { PrismaService } from 'src/prisma/prisma.service';
 import {
   RefundProviderClient,
@@ -169,6 +170,24 @@ export class CustomOrderQueueRefundsService {
           current.customOrderId !== row.customOrderId
         )
           throw new ConflictException('REFUND_CONTEXT_CHANGED');
+        if (this.money(current.amount).gt(0)) {
+          try {
+            await assertReservedCaptureRefundCeiling(tx, {
+              paymentAttemptId: current.paymentAttemptId,
+              captureAmount: current.paymentAttempt.amount,
+              captureCurrency: current.paymentAttempt.currency,
+              captureSettlementAmount: current.paymentAttempt.settlementAmount,
+              captureSettlementCurrency: current.paymentAttempt.settlementCurrency,
+              captureSnapshot: current.paymentAttempt.responseSnapshot,
+              newRefundCurrency: current.currency,
+              errorCode: 'REFUND_SHARED_CAPTURE_REQUIRES_RECONCILIATION',
+            });
+          } catch (error) {
+            if (!(error instanceof ConflictException)) throw error;
+            await this.writeAttention(tx, current, error.message);
+            return null;
+          }
+        }
         await this.reserve(tx, current);
         if(process.env.APP_ENV?.trim().toLowerCase()==='sit' && process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase()==='sit') {
           try {

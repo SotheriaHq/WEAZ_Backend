@@ -3,6 +3,7 @@ import type { PrismaService } from 'src/prisma/prisma.service';
 import type { FileReadResource } from 'src/auth/access/read-resource-context';
 import { UploadReadAccess } from 'src/upload/upload-read-access';
 import { BrandPermissionService } from 'src/brands/permissions/brand-permission.service';
+import { currentPublicBrandLogoWhere, matchesPublicBrandLogo } from 'src/upload/public-brand-logo';
 
 const denied = (): never => { throw new ForbiddenException('Access to this file changed. Refresh before continuing.'); };
 
@@ -17,6 +18,11 @@ export async function assertCurrentFileReads(prisma: PrismaService, items: FileR
   const productIds = [...new Set(items.flatMap(item => item.source?.type === 'PRODUCT' ? [item.source.id] : []))];
   const products = productIds.length ? await prisma.product.findMany({ where: { id: { in: productIds } },
     select: { id: true, thumbnail: true, images: true } }) : [];
+  const brandLogoIds = [...new Set(items.flatMap(item => item.brandLogoId ? [item.brandLogoId] : []))];
+  const brands = brandLogoIds.length ? await prisma.brand.findMany({
+    where: currentPublicBrandLogoWhere(brandLogoIds), select: { id: true, ownerId: true, logo: true },
+  }) : [];
+  const logos = new Map(brands.map(brand => [brand.id, brand]));
   const pending = new Map<string, { viewer: string; enabled: boolean; administrator: boolean; ids: string[] }>();
   for (const item of items) {
     const file = byId.get(item.id);
@@ -25,6 +31,11 @@ export async function assertCurrentFileReads(prisma: PrismaService, items: FileR
       (item.expectedFileType !== undefined && file.fileType !== item.expectedFileType)) denied();
     if (item.variantKey && !variants.some(variant => variant.s3Key === item.variantKey &&
       variant.fileUploadId === item.id && variant.assetVersion === file.assetVersion)) denied();
+    if (item.brandLogoId) {
+      const brand = logos.get(item.brandLogoId);
+      if (!brand || !matchesPublicBrandLogo(brand, file) || !policy.canReturnPublicFileUrl(file)) denied();
+      continue;
+    }
     if (item.source) {
       const source = item.source;
       const linked = source.type === 'PRODUCT'

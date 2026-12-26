@@ -864,4 +864,181 @@ describe('Product update collection admission', () => {
     const { admit } = build(4);
     await expect(admit(false)).resolves.toBeUndefined();
   });
+
+  describe('cart line quantity authority', () => {
+    function fixture(current: any = {
+      selectedSize: 'M',
+      selectedColor: 'Black',
+      product: { trackInventory: true, allowBackorders: false, totalStock: 52,
+        variants: [{ size: 'M', color: 'Black', stock: 2 }, { size: 'L', color: 'Blue', stock: 50 }] },
+    }) {
+      const tx = {
+        $executeRaw: jest.fn().mockResolvedValue(1),
+        cartItem: {
+          findFirst: jest.fn().mockResolvedValue(current),
+          update: jest.fn().mockResolvedValue({ id: 'line' }),
+        },
+      };
+      const db = { $transaction: jest.fn(async (operation: any) => operation(tx)) };
+      const cartService = new StoreService(db as any, {} as any, {} as any, {} as any);
+      const getCart = jest.spyOn(cartService, 'getCart').mockResolvedValue({} as any);
+      return { tx, db, cartService, getCart };
+    }
+
+    it('updates only the buyer-owned exact SKU at its available quantity under the cart transaction', async () => {
+      const { cartService, tx, getCart } = fixture();
+      await cartService.updateCartItem('buyer', 'line', { quantity: 2 });
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(tx.cartItem.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'line', userId: 'buyer' } }));
+      expect(tx.cartItem.update).toHaveBeenCalledWith({ where: { id: 'line' }, data: { quantity: 2 } });
+      expect(getCart).toHaveBeenCalledWith('buyer');
+    });
+
+    it('never treats sibling SKU stock as stock for the chosen variant', async () => {
+      const { cartService, tx, getCart } = fixture();
+      await expect(cartService.updateCartItem('buyer', 'line', { quantity: 3 })).rejects.toThrow('Only 2 items available');
+      expect(tx.cartItem.update).not.toHaveBeenCalled();
+      expect(getCart).not.toHaveBeenCalled();
+    });
+
+    it.each([0, -1, 1.5, 100])('rejects invalid cart quantity %s before opening a transaction', async (quantity) => {
+      const { cartService, db } = fixture();
+      await expect(cartService.updateCartItem('buyer', 'line', { quantity })).rejects.toThrow('whole number between 1 and 99');
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rejects a removed variant or a missing owner-scoped item without a write', async () => {
+      const removed = fixture({
+        selectedSize: 'M',
+        selectedColor: 'Black',
+        product: { trackInventory: true, allowBackorders: false, totalStock: 50,
+          variants: [{ size: 'L', color: 'Blue', stock: 50 }] },
+      });
+      await expect(removed.cartService.updateCartItem('buyer', 'line', { quantity: 1 })).rejects.toThrow('Selected variant is not available');
+      expect(removed.tx.cartItem.update).not.toHaveBeenCalled();
+      const absent = fixture(null);
+      await expect(absent.cartService.updateCartItem('buyer', 'other-line', { quantity: 1 })).rejects.toThrow('Cart item not found');
+      expect(absent.tx.cartItem.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'other-line', userId: 'buyer' } }));
+      expect(absent.tx.cartItem.update).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('brand setup opening and destination rule admission', () => {
+  const ownerId = 'owner-fixture';
+  const brandId = 'brand-fixture';
+  const publishedAt = new Date('2026-12-24T10:00:00Z');
+  const setupBrand = { id: brandId, ownerId, name: 'Synthetic atelier',
+    description: 'Synthetic store for onboarding regression only', tags: ['fashion'],
+    isStoreOpen: false, storePublishedAt: null, businessHoursConfiguredAt: publishedAt };
+  const fixture = () => {
+    const db = {
+      user: { findUnique: jest.fn().mockResolvedValue({ id: ownerId, isEmailVerified: true }) },
+      brand: { findUnique: jest.fn().mockResolvedValue(setupBrand), update: jest.fn().mockResolvedValue({}) },
+      storePaymentAccount: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE' }) },
+      storePolicy: { findUnique: jest.fn(), upsert: jest.fn().mockResolvedValue({}) },
+      product: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
+      $queryRaw: jest.fn().mockResolvedValue([]), $transaction: jest.fn(),
+    };
+    db.$transaction.mockImplementation(async (work) => work(db));
+    const legal = { ensureCurrentAcceptancesForUser: jest.fn().mockResolvedValue(undefined) };
+    const notification = { create: jest.fn().mockResolvedValue(undefined) };
+    const service = new StoreService(db as any, {} as any, {} as any, {} as any, notification as any);
+    Object.assign(service, { legalService: legal });
+    return { db, service, legal, notification };
+  };
+  const originalHours = process.env.STORE_WORKING_HOURS_REQUIRED;
+  beforeEach(() => { process.env.STORE_WORKING_HOURS_REQUIRED = 'true'; });
+  afterEach(() => {
+    if (originalHours === undefined) delete process.env.STORE_WORKING_HOURS_REQUIRED;
+    else process.env.STORE_WORKING_HOURS_REQUIRED = originalHours;
+  });
+
+  it('refuses unverified owner before legal checks, store lookup or opening effects', async () => {
+    const { db, service, legal, notification } = fixture();
+    db.user.findUnique.mockResolvedValue({ id: ownerId, isEmailVerified: false });
+    await expect(service.openStore(ownerId)).rejects.toThrow('Verify your email before completing store setup');
+    expect(legal.ensureCurrentAcceptancesForUser).not.toHaveBeenCalled();
+    expect(db.brand.findUnique).not.toHaveBeenCalled();
+    expect(db.storePaymentAccount.findUnique).not.toHaveBeenCalled();
+    expect(db.brand.update).not.toHaveBeenCalled();
+    expect(notification.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses incomplete setup and stale legal acceptance without opening the store', async () => {
+    const { db, service, legal, notification } = fixture();
+    db.brand.findUnique.mockResolvedValue({ ...setupBrand, description: '', tags: [], businessHoursConfiguredAt: null });
+    db.storePaymentAccount.findUnique.mockResolvedValue({ status: 'PENDING' });
+    await expect(service.openStore(ownerId)).rejects.toMatchObject({ response: {
+      message: expect.stringContaining('Store setup is incomplete'),
+      missingFields: ['description', 'tags', 'paymentAccount', 'businessHours'],
+    } });
+    expect(db.brand.update).not.toHaveBeenCalled();
+    expect(notification.create).not.toHaveBeenCalled();
+    legal.ensureCurrentAcceptancesForUser.mockRejectedValueOnce(new BadRequestException('Current terms required'));
+    await expect(service.openStore(ownerId)).rejects.toThrow('Current terms required');
+    expect(db.brand.update).not.toHaveBeenCalled();
+    expect(notification.create).not.toHaveBeenCalled();
+  });
+
+  it('opens only after required setup, preserves the first publishing timestamp and closes idempotently', async () => {
+    const { db, service, legal, notification } = fixture();
+    await expect(service.openStore(ownerId)).resolves.toMatchObject({ success: true, brandId });
+    expect(legal.ensureCurrentAcceptancesForUser).toHaveBeenCalledWith(expect.objectContaining({
+      userId: ownerId, requiredKeys: expect.arrayContaining(['SELLER_TERMS', 'STORE_GUIDELINES']),
+    }));
+    expect(db.brand.update).toHaveBeenCalledWith({ where: { id: brandId },
+      data: { isStoreOpen: true, storePublishedAt: expect.any(Date) } });
+    expect(notification.create).toHaveBeenCalledTimes(1);
+    db.brand.findUnique.mockResolvedValue({ ...setupBrand, isStoreOpen: true, storePublishedAt: publishedAt });
+    await expect(service.openStore(ownerId)).resolves.toMatchObject({ message: 'Store is already open' });
+    expect(db.brand.update).toHaveBeenCalledTimes(1);
+    expect(notification.create).toHaveBeenCalledTimes(1);
+    await expect(service.closeStore(ownerId)).resolves.toMatchObject({ message: 'Store is now closed' });
+    expect(db.brand.update).toHaveBeenLastCalledWith({ where: { id: brandId }, data: { isStoreOpen: false } });
+    db.brand.findUnique.mockResolvedValue({ ...setupBrand, storePublishedAt: publishedAt });
+    await expect(service.closeStore(ownerId)).resolves.toMatchObject({ message: 'Store is already closed' });
+    expect(db.brand.update).toHaveBeenCalledTimes(2);
+    await expect(service.openStore(ownerId)).resolves.toMatchObject({ success: true });
+    expect(db.brand.update).toHaveBeenLastCalledWith({ where: { id: brandId }, data: { isStoreOpen: true } });
+  });
+
+  it('closed storefront denies guest and unrelated reads before querying catalog; owner can inspect drafts', async () => {
+    const { db, service } = fixture();
+    await expect(service.getBrandProducts(brandId)).rejects.toThrow('Store is closed');
+    await expect(service.getBrandProducts(brandId, { requesterId: 'unrelated-fixture' })).rejects.toThrow('Store is closed');
+    expect(db.product.findMany).not.toHaveBeenCalled();
+    expect(db.product.count).not.toHaveBeenCalled();
+    await expect(service.getBrandProducts(brandId, { requesterId: ownerId, publicationStatus: CollectionStatus.DRAFT })).resolves.toBeDefined();
+    expect(db.product.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      brandId, publicationStatus: CollectionStatus.DRAFT,
+    }) }));
+  });
+
+  it('rejects disabled or stale delivery revisions and methods outside seller choices before persistence', async () => {
+    const { db, service } = fixture();
+    const { standardDeliverySettingsContract } = require('./standard-delivery-settings');
+    const policy = { brandId, updatedAt: publishedAt, shippingMethods: ['standard'], shippingRegions: ['Nigeria'], standardDeliveryRules: [] };
+    const destinationCatalog = JSON.stringify([{ id: 'ng-la', countryCode: 'NG', countryLabels: ['Nigeria'],
+      subdivisionCode: 'LA', subdivisionLabels: ['Lagos'], timeZones: ['Africa/Lagos'] }]);
+    db.storePolicy.findUnique.mockResolvedValue(policy);
+    const config = jest.spyOn(service as any, 'standardDeliverySettingsConfig').mockResolvedValue({ enabled: false, destinationCatalog });
+    const rule = { countryCode: 'NG', subdivisionCode: 'LA', methodId: 'standard', currency: 'NGN',
+      calendar: 'CALENDAR_DAYS', timeZone: 'Africa/Lagos', dispatchMinDays: 1, dispatchMaxDays: 2,
+      transitMinDays: 3, transitMaxDays: 4, rateMinor: 10000 };
+    const revision = standardDeliverySettingsContract(policy, { enabled: true, destinationCatalog }).revision;
+    await expect(service.updateStorePolicies(ownerId, { standardDeliveryRules: [rule], standardDeliveryRulesExpectedRevision: revision } as any))
+      .rejects.toMatchObject({ response: expect.objectContaining({ code: 'STANDARD_DELIVERY_RULES_CHANGED' }) });
+    config.mockResolvedValue({ enabled: true, destinationCatalog });
+    await expect(service.updateStorePolicies(ownerId, { standardDeliveryRules: [rule], standardDeliveryRulesExpectedRevision: '0'.repeat(64) } as any))
+      .rejects.toMatchObject({ response: expect.objectContaining({ code: 'STANDARD_DELIVERY_RULES_CHANGED' }) });
+    await expect(service.updateStorePolicies(ownerId, { standardDeliveryRules: [{ ...rule, methodId: 'express' }], standardDeliveryRulesExpectedRevision: revision } as any))
+      .rejects.toThrow('Select a configured shipping destination and method');
+    expect(db.storePolicy.upsert).not.toHaveBeenCalled();
+    jest.spyOn(service, 'getStorePolicies').mockResolvedValue({ brandId } as any);
+    await expect(service.updateStorePolicies(ownerId, { standardDeliveryRules: [rule], standardDeliveryRulesExpectedRevision: revision } as any)).resolves.toMatchObject({ brandId });
+    expect(db.storePolicy.upsert).toHaveBeenCalledTimes(1);
+    expect(db.storePolicy.upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { brandId }, update: expect.objectContaining({ standardDeliveryRules: [rule] }) }));
+    expect(db.brand.update).not.toHaveBeenCalled();
+  });
 });

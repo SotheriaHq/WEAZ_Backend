@@ -1,10 +1,11 @@
 import { UserType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizeSeoPath } from './seo.config';
+import { eligibleProductWhere, usableProductImage } from '../market/eligibility/market-eligibility';
+import { seoProductPath } from './seo-public-product';
 import {
   buildAbsoluteWebPath,
   buildBrandPath,
-  buildProductPath,
 } from './seo-url.builder';
 
 const UUID_PATTERN =
@@ -32,12 +33,12 @@ export async function resolveCanonicalRedirect(
     }
 
     const product = await prisma.product.findFirst({
-      where: { id: productId, deletedAt: null, slug: { not: null } },
-      select: { slug: true },
+      where: eligibleProductWhere(new Date(), [{ id: productId, slug: { not: null } }]),
+      select: { slug: true, thumbnail: true, images: true },
     });
 
-    if (product?.slug) {
-      const canonicalPath = buildProductPath({ id: productId, slug: product.slug });
+    if (product?.slug && usableProductImage(product)) {
+      const canonicalPath = seoProductPath({ id: productId, slug: product.slug });
       if (canonicalPath !== pathname) {
         return {
           location: buildAbsoluteWebPath(canonicalPath),

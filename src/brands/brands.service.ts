@@ -1,3 +1,4 @@
+import { brandSocialProfileUpdate } from '../common/utils/brand-social-profile-input';
 import {
   Injectable,
   NotFoundException,
@@ -18,6 +19,7 @@ import {
   NotificationType,
   BrandVerificationStatus,
   AdminAuditAction,
+  ReviewStatus,
 } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
@@ -53,6 +55,7 @@ import {
   type BrandStoreStatus,
 } from './brand-metrics.service';
 import { BrandProfileLinkService } from './brand-profile-link.service';
+import { REVIEW_FEATURE_FLAGS } from '../reviews/review.constants';
 import {
   ProfilePhotoViewService,
   type ProfilePhotoViewState,
@@ -768,6 +771,11 @@ export class BrandsService {
   ): Promise<AuthUserResponseDto> {
     const brand = await this.getBrandOrThrow(brandId);
     const ownerId = brand.id;
+    const social = {
+      socialInstagram: brandSocialProfileUpdate('instagram', dto.socialInstagram, brand.brand?.socialInstagram),
+      socialTwitter: brandSocialProfileUpdate('twitter', dto.socialTwitter, brand.brand?.socialTwitter),
+      socialWebsite: brandSocialProfileUpdate('website', dto.socialWebsite, brand.brand?.socialWebsite),
+    };
 
     const trimOrNull = (value: string | undefined): string | null => {
       if (typeof value !== 'string') {
@@ -805,17 +813,17 @@ export class BrandsService {
       }),
       ...locationPatch,
       ...(sanitizedTags !== undefined && { tags: sanitizedTags }),
-      ...(dto.socialInstagram !== undefined && {
-        socialInstagram: trimOrNull(dto.socialInstagram),
+      ...(social.socialInstagram !== undefined && {
+        socialInstagram: social.socialInstagram,
       }),
       ...(dto.socialFacebook !== undefined && {
         socialFacebook: trimOrNull(dto.socialFacebook),
       }),
-      ...(dto.socialTwitter !== undefined && {
-        socialTwitter: trimOrNull(dto.socialTwitter),
+      ...(social.socialTwitter !== undefined && {
+        socialTwitter: social.socialTwitter,
       }),
-      ...(dto.socialWebsite !== undefined && {
-        socialWebsite: trimOrNull(dto.socialWebsite),
+      ...(social.socialWebsite !== undefined && {
+        socialWebsite: social.socialWebsite,
       }),
       ...(dto.businessType !== undefined && {
         businessType: trimOrNull(dto.businessType),
@@ -835,8 +843,7 @@ export class BrandsService {
         dto.brandDescription !== undefined
           ? trimOrNull(dto.brandDescription)
           : brand.brand?.description,
-      country:
-        locationPatch.country !== undefined ? locationPatch.country : brand.brand?.country,
+      country: locationPatch.country !== undefined ? locationPatch.country : brand.brand?.country,
       state: locationPatch.state !== undefined ? locationPatch.state : brand.brand?.state,
       city: locationPatch.city !== undefined ? locationPatch.city : brand.brand?.city,
       tags:
@@ -846,20 +853,20 @@ export class BrandsService {
           ? trimOrNull(dto.businessType)
           : brand.brand?.businessType,
       socialInstagram:
-        dto.socialInstagram !== undefined
-          ? trimOrNull(dto.socialInstagram)
+        social.socialInstagram !== undefined
+          ? social.socialInstagram
           : brand.brand?.socialInstagram,
       socialFacebook:
         dto.socialFacebook !== undefined
           ? trimOrNull(dto.socialFacebook)
           : brand.brand?.socialFacebook,
       socialTwitter:
-        dto.socialTwitter !== undefined
-          ? trimOrNull(dto.socialTwitter)
+        social.socialTwitter !== undefined
+          ? social.socialTwitter
           : brand.brand?.socialTwitter,
       socialWebsite:
-        dto.socialWebsite !== undefined
-          ? trimOrNull(dto.socialWebsite)
+        social.socialWebsite !== undefined
+          ? social.socialWebsite
           : brand.brand?.socialWebsite,
       companyLocation: streetAddressWasProvided
         ? brandStreetAddress
@@ -1537,6 +1544,32 @@ export class BrandsService {
     return brand;
   }
 
+  private async dashboardReviewMetrics(brandId: string): Promise<{ reviewCount: number | null; reviewScore: number | null }> {
+    try {
+      const flag = await this.prisma.featureFlag.findUnique({
+        where: { key: REVIEW_FEATURE_FLAGS.CAPTURE },
+        select: { isEnabled: true },
+      });
+      if (!flag?.isEnabled) return { reviewCount: null, reviewScore: null };
+      // Match the owner Studio lifecycle summary: all current non-deleted reviews
+      // for this single brand, independent of the sales period or list filters.
+      const rating = await this.prisma.review.aggregate({
+        where: { brandId, status: { not: ReviewStatus.DELETED } },
+        _avg: { rating: true },
+        _count: { rating: true },
+      });
+      const reviewCount = rating._count.rating;
+      const average = rating._avg.rating;
+      return {
+        reviewCount,
+        reviewScore: reviewCount > 0 && average !== null ? Math.round(average * 100) / 100 : null,
+      };
+    } catch {
+      // Review data being unavailable must not manufacture zero or break other KPIs.
+      return { reviewCount: null, reviewScore: null };
+    }
+  }
+
   async getDashboardOverview(brandId: string, range = 'all') {
     if (!['all', '7d', '30d', 'ytd'].includes(range)) {
       throw new BadRequestException('Unsupported dashboard range');
@@ -1564,6 +1597,7 @@ export class BrandsService {
       recentNotifications,
       recentOrders,
       actionRequired,
+      reviewMetrics,
     ] = await Promise.all([
       this.prisma.order.count({ where: { brandId: brand.id, ...createdWindow } }),
       this.prisma.customOrder.count({ where: { brandId: brand.id, ...createdWindow } }),
@@ -1622,6 +1656,7 @@ export class BrandsService {
         ownerId: brand.ownerId,
         verificationStatus: brand.verificationStatus,
       }),
+      this.dashboardReviewMetrics(brand.id),
     ]);
 
     const customSales = Number(customSalesAgg?.[0]?.total ?? 0);
@@ -1651,6 +1686,7 @@ export class BrandsService {
         pendingOrders,
         patches: patchesCount,
         activeProducts,
+        ...reviewMetrics,
       },
       store: {
         name: brand.name,

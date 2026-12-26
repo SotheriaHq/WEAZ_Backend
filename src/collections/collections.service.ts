@@ -115,6 +115,7 @@ import {
   rankFeedRows,
 } from './feed-ranking.util';
 import { UploadService } from 'src/upload/upload.service';
+import type { PublicBrandLogoAsset } from 'src/upload/public-brand-logo';
 import { StoreService } from 'src/store/store.service';
 import { CreateProductDto } from 'src/store/dto/create-product.dto';
 import { validateProductCommercialInput } from 'src/store/product-commercial-input';
@@ -279,6 +280,37 @@ export class CollectionsService {
         ? isBrandStoreVerified(owner.brand.verificationStatus)
         : undefined,
     };
+  }
+
+  private isCollectionBrandOwner(owner: any): boolean {
+    return Boolean(owner?.brand || owner?.type === 'BRAND');
+  }
+
+  private mapPublicCollectionOwner(owner: any) {
+    const display = this.mapCollectionOwner(owner);
+    if (!display || !this.isCollectionBrandOwner(owner)) return display;
+    return {
+      ...display,
+      username: owner.userProfile?.showUsername === true ? display.username : null,
+      firstName: '',
+      lastName: '',
+      isBrand: true,
+      brandFullName: owner.brand?.name?.trim() || 'Brand',
+      brandLogo: owner.brand?.logo?.trim() || null,
+      profileImage: owner.brand?.logo?.trim() || null,
+      profileImageId: null,
+      profileImageFile: null,
+      brand: display.brand && owner.userProfile?.showLocation !== true
+        ? { ...display.brand, country: null, state: null, city: null }
+        : display.brand,
+    };
+  }
+
+  private selectPublicCollectionOwnerDisplay() {
+    return {
+      ...this.selectCollectionOwnerDisplay(),
+      userProfile: { select: { ...publicUserProfileSelect, showUsername: true, showLocation: true } },
+    } as const;
   }
 
   private selectCollectionOwnerDisplay() {
@@ -939,24 +971,18 @@ export class CollectionsService {
   private async buildFeedBrandAvatar(
     owner: any,
     prefetchedAvatars?: ReadonlyMap<string, string>,
+    brandLogos?: ReadonlyMap<string, PublicBrandLogoAsset>,
   ): Promise<FeedMediaAssetDto | null> {
-    const profileImageFile = owner?.userProfile?.profileImageFile ?? null;
-    const brandLogoUrl =
-      typeof owner?.brand?.logo === 'string' &&
-      owner.brand.logo.trim().length > 0
-        ? owner.brand.logo.trim()
-        : null;
-    const file =
-      profileImageFile ??
-      (brandLogoUrl
-        ? {
-            id: null,
-            s3Url: brandLogoUrl,
-            fileType: 'PROFILE_IMAGE',
-            processingStatus: 'READY',
-            originalDeletedAt: null,
-          }
-        : null);
+    if (this.isCollectionBrandOwner(owner)) {
+      const logo = owner?.brand?.id ? brandLogos?.get(owner.brand.id) : undefined;
+      if (!logo) return null;
+      const { fileId, displayUrl, width, height } = logo;
+      return { id: fileId, fileId, type: 'IMAGE', displayUrl, thumbnailUrl: null,
+        previewUrl: null, blurHash: null, dominantColor: null, width, height,
+        aspectRatio: width && height && width > 0 && height > 0 ? width / height : null,
+        status: 'READY', orderIndex: 0 };
+    }
+    const file = owner?.userProfile?.profileImageFile ?? null;
     if (!file) return null;
     const asset = await this.buildFeedMediaAsset({
       id: file?.id,
@@ -3189,7 +3215,7 @@ export class CollectionsService {
   private marketFeedInclude() {
     return {
       owner: {
-        select: this.selectCollectionOwnerDisplay(),
+        select: this.selectPublicCollectionOwnerDisplay(),
       },
       medias: {
         where: this.marketReadyMediaWhere(),
@@ -3264,6 +3290,7 @@ export class CollectionsService {
     const avatarIds = [
       ...new Set(
         feedRows
+          .filter((row) => !this.isCollectionBrandOwner(row.collection.owner))
           .map((row) => row.collection.owner?.userProfile?.profileImageFile?.id)
           .filter(
             (id): id is string => typeof id === 'string' && id.length > 0,
@@ -3278,6 +3305,17 @@ export class CollectionsService {
             'AVATAR',
           )
         : new Map<string, string>();
+
+    const brandLogoReferences = feedRows.flatMap(({ collection }) => {
+      const owner = collection.owner;
+      const brand = owner?.brand;
+      return brand?.id && typeof brand.logo === 'string' && brand.logo.length
+        ? [{ brandId: brand.id, ownerId: owner.id, logo: brand.logo }]
+        : [];
+    });
+    const brandLogos = brandLogoReferences.length && typeof this.uploadService.getBatchPublicBrandLogoAssets === 'function'
+      ? await this.uploadService.getBatchPublicBrandLogoAssets(brandLogoReferences)
+      : new Map<string, PublicBrandLogoAsset>();
 
     let isThreadedMap: Record<string, boolean> = {};
     if (requesterId) {
@@ -3335,7 +3373,7 @@ export class CollectionsService {
     const items = (
       await Promise.all(
         feedRows.map(async ({ collection, media }) => {
-          const owner = this.mapCollectionOwner(collection.owner)!;
+          const owner = this.mapPublicCollectionOwner(collection.owner)!;
           const mediaItems = (
             await Promise.all(
               collection.medias.map((entry: any) =>
@@ -3366,6 +3404,7 @@ export class CollectionsService {
           const avatar = await this.buildFeedBrandAvatar(
             collection.owner,
             avatarUrls,
+            brandLogos,
           );
           const logoFileId =
             avatar?.fileId ??
@@ -3390,7 +3429,7 @@ export class CollectionsService {
             description: collection.description ?? null,
             brand: {
               id: owner.id,
-              name: owner.brandFullName ?? owner.username ?? '',
+              name: owner.brandFullName ?? owner.username ?? 'Brand',
               username: owner.username ?? null,
               avatar,
               acceptsOrders: owner.acceptsOrders,
@@ -3434,9 +3473,9 @@ export class CollectionsService {
             commentsCount: media.commentsCount,
             collectionCollabCount: collection.collectionCollabsCount,
             brandId: owner.id,
-            brandName: owner.brandFullName ?? owner.username ?? '',
+            brandName: owner.brandFullName ?? owner.username ?? 'Brand',
             username: owner.username ?? '',
-            brandLogo: avatar?.displayUrl ?? owner.profileImage ?? null,
+            brandLogo: avatar?.displayUrl ?? (this.isCollectionBrandOwner(collection.owner) ? null : owner.profileImage ?? null),
             brandLogoFileId: logoFileId ?? null,
             isThreaded: requesterId ? !!isThreadedMap[media.id] : false,
             isPatched: requesterId ? !!isPatchedBrandMap[owner.id] : false,
@@ -5824,7 +5863,7 @@ export class CollectionsService {
           select: { id: true, name: true, garmentTypeName: true, status: true },
         },
         owner: {
-          select: this.selectCollectionOwnerDisplay(),
+          select: this.selectPublicCollectionOwnerDisplay(),
         },
         medias: {
           include: { file: true },
@@ -5845,7 +5884,7 @@ export class CollectionsService {
         reactions: {
           include: {
             user: {
-              select: this.selectCollectionOwnerDisplay(),
+              select: this.selectPublicCollectionOwnerDisplay(),
             },
           },
         },
@@ -5969,11 +6008,15 @@ export class CollectionsService {
       designId: rest.id,
       legacyCollectionId: rest.id,
       collectionId: rest.id,
-      owner: this.mapCollectionOwner(rest.owner),
+      owner: isOwner
+        ? this.mapCollectionOwner(rest.owner)
+        : this.mapPublicCollectionOwner(rest.owner),
       reactions: Array.isArray(rest.reactions)
         ? rest.reactions.map((reaction: any) => ({
             ...reaction,
-            user: this.mapCollectionOwner(reaction.user),
+            user: reaction.user?.id === requesterId
+              ? this.mapCollectionOwner(reaction.user)
+              : this.mapPublicCollectionOwner(reaction.user),
           }))
         : rest.reactions,
       medias: mappedMedias,
@@ -6062,7 +6105,7 @@ export class CollectionsService {
       },
       include: {
         owner: {
-          select: this.selectCollectionOwnerDisplay(),
+          select: this.selectPublicCollectionOwnerDisplay(),
         },
         products: {
           include: {
@@ -6122,7 +6165,9 @@ export class CollectionsService {
       ...collection,
       ...(isOwner ? publication : {}),
       entityType: 'COLLECTION',
-      owner: this.mapCollectionOwner(collection.owner),
+      owner: isOwner
+        ? this.mapCollectionOwner(collection.owner)
+        : this.mapPublicCollectionOwner(collection.owner),
       domain: 'STORE' as const,
       isAvailableInStore: true,
       medias: [],
@@ -6412,7 +6457,7 @@ export class CollectionsService {
           },
         },
         owner: {
-          select: this.selectCollectionOwnerDisplay(),
+          select: this.selectPublicCollectionOwnerDisplay(),
         },
       },
     });
@@ -6458,7 +6503,9 @@ export class CollectionsService {
         coverFileIdByCollection.set(c.id, preferredCover.file.id);
         authorizedFiles.push({ fileId: preferredCover.file.id, source });
       }
-      const owner = this.mapCollectionOwner(c.owner);
+      const owner = requesterId === resolvedOwnerId
+        ? this.mapCollectionOwner(c.owner)
+        : this.mapPublicCollectionOwner(c.owner);
       const logoFileId = owner?.profileImageFile?.id ?? owner?.profileImageId;
       if (logoFileId) {
         fileIds.add(logoFileId);
@@ -6511,7 +6558,9 @@ export class CollectionsService {
           return m;
         });
 
-        const owner = this.mapCollectionOwner(c.owner);
+        const owner = requesterId === resolvedOwnerId
+        ? this.mapCollectionOwner(c.owner)
+        : this.mapPublicCollectionOwner(c.owner);
         let ownerWithSignedUrl = owner;
         const logoId = owner?.profileImageFile?.id || owner?.profileImageId;
         if (logoId && signedUrlMap.has(logoId)) {
@@ -6612,7 +6661,7 @@ export class CollectionsService {
           take: this.maxProductsPerCollection,
         },
         owner: {
-          select: this.selectCollectionOwnerDisplay(),
+          select: this.selectPublicCollectionOwnerDisplay(),
         },
         _count: {
           select: {
@@ -6645,7 +6694,7 @@ export class CollectionsService {
               Number(product.salePrice ?? product.price ?? 0),
             )
             .filter((price: number) => Number.isFinite(price) && price > 0);
-          const owner = this.mapCollectionOwner(collection.owner);
+          const owner = this.mapPublicCollectionOwner(collection.owner);
 
           return {
             id: collection.id,
@@ -6784,7 +6833,7 @@ export class CollectionsService {
           take: this.maxProductsPerCollection,
         },
         owner: {
-          select: this.selectCollectionOwnerDisplay(),
+          select: this.selectPublicCollectionOwnerDisplay(),
         },
       },
     });
@@ -6825,7 +6874,7 @@ export class CollectionsService {
     data.forEach((c: any) => {
       rememberReadResource({ type: 'STORE_COLLECTION', id: c.id, viewer: requesterId,
         allowDeletedByOwner: shouldIncludeDeleted || shouldOnlyDeleted });
-      const owner = this.mapCollectionOwner(c.owner);
+      const owner = requesterId === userId ? this.mapCollectionOwner(c.owner) : this.mapPublicCollectionOwner(c.owner);
       const ownerLogoFileId =
         owner?.profileImageFile?.id ?? owner?.profileImageId;
       if (ownerLogoFileId) {
@@ -6929,7 +6978,7 @@ export class CollectionsService {
     return {
       items: data
         .map((c: any) => {
-          const logoOwner = this.mapCollectionOwner(c.owner);
+          const logoOwner = requesterId === userId ? this.mapCollectionOwner(c.owner) : this.mapPublicCollectionOwner(c.owner);
           const logoId =
             logoOwner?.profileImageFile?.id || logoOwner?.profileImageId;
           const previewMeta = collectionPreviewById.get(c.id);
@@ -7789,7 +7838,7 @@ export class CollectionsService {
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       include: {
         owner: {
-          select: this.selectCollectionOwnerDisplay(),
+          select: this.selectPublicCollectionOwnerDisplay(),
         },
         medias: {
           select: {
@@ -7858,7 +7907,7 @@ export class CollectionsService {
         return {
           ...rest,
           tags: (c.tags ?? []).filter((tag) => approvedTags.has(tag)),
-          owner: this.mapCollectionOwner(rest.owner),
+          owner: this.mapPublicCollectionOwner(rest.owner),
           coverMediaId: c.coverMediaId ?? coverMedias[0]?.id ?? null,
           medias: coverMedias,
           collectionCollabCount: collectionCollabsCount,
@@ -8299,7 +8348,7 @@ export class CollectionsService {
         },
         include: {
           patchingBrand: {
-            select: this.selectCollectionOwnerDisplay(),
+            select: this.selectPublicCollectionOwnerDisplay(),
           },
         },
       });
@@ -8336,7 +8385,7 @@ export class CollectionsService {
 
     return {
       ...collab,
-      patchingBrand: this.mapCollectionOwner(collab.patchingBrand),
+      patchingBrand: this.mapPublicCollectionOwner(collab.patchingBrand),
     };
   }
 
@@ -8354,7 +8403,7 @@ export class CollectionsService {
       where: { collectionId },
       include: {
         patchingBrand: {
-          select: this.selectCollectionOwnerDisplay(),
+          select: this.selectPublicCollectionOwnerDisplay(),
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -8368,7 +8417,7 @@ export class CollectionsService {
     return {
       collabs: data.map((collab) => ({
         ...collab,
-        patchingBrand: this.mapCollectionOwner(collab.patchingBrand),
+        patchingBrand: this.mapPublicCollectionOwner(collab.patchingBrand),
       })),
       hasNextPage: hasNext,
       endCursor: data.length ? data[data.length - 1].id : null,
@@ -8385,7 +8434,7 @@ export class CollectionsService {
         collection: {
           include: {
             owner: {
-              select: this.selectCollectionOwnerDisplay(),
+              select: this.selectPublicCollectionOwnerDisplay(),
             },
             medias: {
               select: {
@@ -8432,7 +8481,7 @@ export class CollectionsService {
         ...row,
         collection: {
           ...row.collection,
-          owner: this.mapCollectionOwner(row.collection.owner),
+          owner: this.mapPublicCollectionOwner(row.collection.owner),
           coverMediaId:
             row.collection.coverMediaId ?? coverMedias[0]?.id ?? null,
           medias: coverMedias,
@@ -8484,7 +8533,7 @@ export class CollectionsService {
         where: { collectionId, type: ReactionType.THREAD },
         include: {
           user: {
-            select: this.selectCollectionOwnerDisplay(),
+            select: this.selectPublicCollectionOwnerDisplay(),
           },
         },
         orderBy: { createdAt: 'desc' },
@@ -8499,7 +8548,7 @@ export class CollectionsService {
     ]);
 
     return {
-      users: reactions.map((r) => this.mapCollectionOwner(r.user)),
+      users: reactions.map((r) => this.mapPublicCollectionOwner(r.user)),
       totalThreads,
       totalDislikes,
     };
@@ -8680,7 +8729,7 @@ export class CollectionsService {
       where: { collectionMediaId: mediaId, type: ReactionType.THREAD },
       include: {
         user: {
-          select: this.selectCollectionOwnerDisplay(),
+          select: this.selectPublicCollectionOwnerDisplay(),
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -8690,7 +8739,7 @@ export class CollectionsService {
       where: { collectionMediaId: mediaId, type: ReactionType.THREAD },
     });
     return {
-      users: rows.map((r) => this.mapCollectionOwner(r.user)),
+      users: rows.map((r) => this.mapPublicCollectionOwner(r.user)),
       totalThreads: total,
     };
   }

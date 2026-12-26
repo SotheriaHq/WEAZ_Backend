@@ -19,7 +19,7 @@ import { parseMarketCatalogRequest } from '../catalog/market-catalog-request';
 import { PipelineCandidateCache } from './market-pipeline.cache';
 import { defaultPipelineSpecs } from './market-pipeline.defaults';
 import { MarketPipelineMediaResolver } from './market-pipeline.media';
-import { marketRailTitle } from './market-pipeline.composer';
+import { marketRailTitle, PIPELINE_PAGE_TIMEOUT_MS } from './market-pipeline.composer';
 import { buildMarketPipelinePage } from './market-pipeline.page';
 import { resolvePipelineSectionSource } from './market-pipeline.section-source';
 import { readPipelineSourceSection } from './market-pipeline.section-reader';
@@ -111,8 +111,8 @@ export class MarketPipelineService {
     @Optional() private readonly published?: MarketPublishedSpecsService,
   ) {}
 
-  private async publishedSpecs(): Promise<readonly PipelineSpec[]> {
-    return this.published ? this.published.list() : [];
+  private async publishedSpecs(deadline?: number): Promise<readonly PipelineSpec[]> {
+    return this.published ? this.published.list(deadline) : [];
   }
 
   private async sectionSpecs(
@@ -133,8 +133,9 @@ export class MarketPipelineService {
   }
 
   private async build(input: MarketPipelinePageInput) {
+    const deadline = performance.now() + PIPELINE_PAGE_TIMEOUT_MS;
     const published =
-      input.specs === undefined ? await this.publishedSpecs() : undefined;
+      input.specs === undefined ? await this.publishedSpecs(deadline) : undefined;
     return buildMarketPipelinePage({
       read: this.reads,
       media: new MarketPipelineMediaResolver(this.media),
@@ -145,6 +146,7 @@ export class MarketPipelineService {
       specs: input.specs ?? defaultPipelineSpecs(),
       useDefaultSpecs: input.specs === undefined,
       published,
+      deadline,
       signal: input.signal,
       sectionLimit: input.sectionLimit,
       cache: this.cache,

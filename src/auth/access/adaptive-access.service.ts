@@ -9,7 +9,7 @@ import { lockCurrentSecurityActor, type SecurityActor } from './security-actor';
 import { operationDigest, randomSecuritySecret, secretDigest } from './security-factor-crypto';
 import type { SessionRiskState } from './session-risk.engine';
 import { adaptiveActionReview } from './adaptive-action-review';
-import { hasSuperAdminTestMfaException, requiresStrictTestRefundPermitMfa } from './mfa-environment-policy';
+import { hasSuperAdminTestMfaException, requiresStrictTestRefundPermitMfa, requiresStrictStandardDeliveryPilotMfa } from './mfa-environment-policy';
 
 export type AdaptiveOperation = {
   actor: SecurityActor; policy: AdaptiveActionPolicy; method: string; path: string; route: string; body: unknown;
@@ -72,7 +72,7 @@ export class AdaptiveAccessService {
         now: Date.now(), actorId: operation.actor.id, sessionId: operation.actor.sid, authVersion: operation.actor.authVersion,
         accountActive: true, sessionActive: true, authorityCurrent: true, permissionsAllowed: true, resourceAllowed: true,
         sensitivity: operation.policy.sensitivity, risk: currentRisk, riskAvailable: true,
-        mandatoryMfaExempt: hasSuperAdminTestMfaException(user.role) && !requiresStrictTestRefundPermitMfa(operation.method,operation.route),
+        mandatoryMfaExempt: hasSuperAdminTestMfaException(user.role) && !requiresStrictTestRefundPermitMfa(operation.method,operation.route) && !requiresStrictStandardDeliveryPilotMfa(operation.method, operation.route),
         strongAuthentication: session.strongAuthenticatedAt && session.strongAuthVersion !== null ? {
           actorId: operation.actor.id, sessionId: operation.actor.sid, authVersion: session.strongAuthVersion, verifiedAt: session.strongAuthenticatedAt.getTime(),
         } : null,

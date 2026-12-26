@@ -5,6 +5,7 @@ import {
   Body,
   Delete,
   Get,
+  Header,
   GoneException,
   Param,
   Query,
@@ -192,6 +193,27 @@ export class PaymentController {
   async getBuyerPaymentStatus(@Param('reference') reference: string, @Req() req: Request) {
     const userId = (req as any).user?.id ?? (req as any).user?.sub;
     return this.paymentService.getBuyerPaymentHistoryItem(userId, reference);
+  }
+
+  @Get('attempts/:reference/standard-delivery-recovery-proposal')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
+  @Header('Cache-Control', 'no-store')
+  getStandardDeliveryRecoveryProposal(@Param('reference') reference: string, @Req() req: Request) {
+    return this.paymentService.getStandardDeliveryRecoveryProposal(reference, (req as any).user?.id ?? (req as any).user?.sub);
+  }
+
+  @Post('attempts/:reference/standard-delivery-recovery-decision')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Header('Cache-Control', 'no-store')
+  decideStandardDeliveryRecovery(@Param('reference') reference: string, @Req() req: Request, @Body() body: unknown) {
+    const input = (body ?? {}) as Record<string, unknown>;
+    if (Object.keys(input).length !== 2 || typeof input.proposalId !== 'string' || !/^[0-9a-f]{64}$/.test(input.proposalId) ||
+        (input.choice !== 'ACCEPT_UPDATED_TERMS' && input.choice !== 'REFUND_REVIEW'))
+      throw new BadRequestException('An exact recovery proposal and explicit choice are required.');
+    return this.paymentService.decideStandardDeliveryRecovery(reference, (req as any).user?.id ?? (req as any).user?.sub,
+      input.proposalId, input.choice);
   }
 
   @Get('attempts/:reference/recovery-quote')

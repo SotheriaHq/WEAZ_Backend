@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { HEADERS_METADATA } from '@nestjs/common/constants';
 import { CollectionStatus, TagStatus } from '@prisma/client';
 import { SearchController } from './search.controller';
 import { RECENT_SEARCH_TTL_SECONDS, SearchService } from './search.service';
@@ -15,6 +16,26 @@ const OWNER_IN_GOOD_STANDING = {
 
 
 describe('SearchController', () => {
+  it('marks both search endpoints private and no-store for every viewer', () => {
+    for (const handler of [SearchController.prototype.search, SearchController.prototype.suggest]) {
+      const headers = Reflect.getMetadata(HEADERS_METADATA, handler);
+      expect(headers).toEqual(expect.arrayContaining([
+        { name: 'Cache-Control', value: 'private, no-store' },
+        { name: 'Vary', value: 'Authorization, Cookie' },
+      ]));
+    }
+  });
+
+  it('only derives the recent search owner from the authenticated viewer', async () => {
+    const suggest = jest.fn().mockResolvedValue({});
+    const controller = new SearchController({ suggest } as unknown as SearchService);
+    await controller.suggest({ q: '', userId: 'other' } as any, { user: { id: 'viewer-a' } });
+    await controller.suggest({ q: '', userId: 'other' } as any, {});
+    expect(suggest.mock.calls).toEqual([
+      ['', 'viewer-a', undefined],
+      ['', undefined, undefined],
+    ]);
+  });
   it('does not request or expose internal search index diagnostics publicly', async () => {
     const health = jest.fn().mockResolvedValue({
       postgres: { ready: true },
@@ -165,6 +186,8 @@ describe('SearchService', () => {
           firstName: 'Avery',
           lastName: 'Agunji',
           profileImage: 'https://cdn.example/avatar.jpg',
+          showUsername: true,
+          isBrand: true,
           brandId: 'brand-avery',
           brandName: 'Avery Cotour',
           brandDescription: 'Closed-store profile',
@@ -199,12 +222,17 @@ describe('SearchService', () => {
       }),
     ]);
     expect(response.counts.profile).toBe(1);
+    expect((service as any).getCachedSearchResult).not.toHaveBeenCalled();
+    expect((service as any).setCachedSearchResult).not.toHaveBeenCalled();
 
     const sqlText = prisma.$queryRaw.mock.calls
       .map(([sql]: any[]) => sql.strings.join(' '))
       .join('\n');
     expect(sqlText).toContain('up."profileVisibility"');
     expect(sqlText).toContain('u.status');
+    expect(sqlText).toContain("u.role = 'User'");
+    expect(sqlText).toContain('up."showUsername"');
+    expect(sqlText).toContain('CASE WHEN (b."_id" IS NOT NULL OR u."type"::text = \'BRAND\') THEN \'\' ELSE CONCAT_WS');
     expect(sqlText).not.toContain('b."isStoreOpen" = true');
   });
 
@@ -651,6 +679,8 @@ describe('SearchService', () => {
         firstName: 'Avery',
         lastName: 'Agunji',
         profileImage: null,
+        showUsername: true,
+        isBrand: true,
         brandId: 'brand-avery',
         brandName: 'Avery Cotour',
         brandDescription: null,
@@ -668,29 +698,52 @@ describe('SearchService', () => {
     expect(item.matchReason).toBe('exact-handle');
   });
 
-  it('owner full-name query (Avery Agunji) resolves to an exact identity tier', async () => {
+  it('never ranks or renders a brand identity from the owner name, avatar or hidden handle', async () => {
     const { service } = createService();
     const item = (service as any).profileToItem(
       {
-        id: 'user-avery',
-        username: 'averycotour',
-        firstName: 'Avery',
-        lastName: 'Agunji',
-        profileImage: null,
-        brandId: 'brand-avery',
-        brandName: 'Avery Cotour',
+        id: 'synthetic-brand-owner',
+        username: 'hiddenhandle',
+        firstName: 'Privategiven',
+        lastName: 'Privatefamily',
+        profileImage: 'https://example.invalid/private-avatar',
+        showUsername: false,
+        isBrand: true,
+        brandId: 'synthetic-brand',
+        brandName: 'Public Atelier',
         brandDescription: null,
         brandTagline: null,
         brandLogo: null,
         brandTags: [],
         isStoreOpen: false,
-        score: 900,
+        score: 0,
       },
-      'avery agunji',
-      ['avery', 'agunji'],
+      'privategiven privatefamily hiddenhandle',
+      ['privategiven', 'privatefamily', 'hiddenhandle'],
     );
+    expect(item.title).toBe('Public Atelier');
+    expect(item.subtitle).toBeNull();
+    expect(item.description).toBeNull();
+    expect(item.imageUrl).toBeNull();
+    expect(item.metadata).toMatchObject({ isBrand: true, brandLogo: null, username: null });
+    expect(item.matchTier).not.toBe(0);
+    expect(item.matchedTokens).toEqual([]);
+    expect(JSON.stringify(item)).not.toMatch(/privategiven|privatefamily|hiddenhandle|private-avatar/i);
+  });
 
+  it('preserves ordinary unlocked profile identity without exposing a hidden username', async () => {
+    const { service } = createService();
+    const item = (service as any).profileToItem({
+      id: 'synthetic-shopper', username: 'hiddenhandle', firstName: 'Public', lastName: 'Shopper',
+      profileImage: 'https://example.invalid/avatar', showUsername: false, isBrand: false,
+      brandId: null, brandName: null, brandDescription: null, brandLogo: null, brandTagline: null,
+      brandTags: null, isStoreOpen: false, score: 0,
+    }, 'public shopper', ['public', 'shopper']);
     expect(item.matchTier).toBe(0);
+    expect(item.title).toBe('Public Shopper');
+    expect(item.imageUrl).toBe('https://example.invalid/avatar');
+    expect(item.metadata.username).toBeNull();
+    expect(item.metadata.isBrand).toBe(false);
   });
 
   it('removes tag suggestions when a tag is not approved', async () => {
@@ -720,6 +773,33 @@ describe('SearchService', () => {
 });
 
 describe('SearchService recent searches', () => {
+  it('never exposes historical raw global trending data or persists a guest query', async () => {
+    const privateQuery = 'synthetic-private-contact@example.test';
+    const redis = {
+      hGetAll: jest.fn().mockResolvedValue({ [privateQuery]: '1' }),
+      lRange: jest.fn(async (key: string) =>
+        key === 'search:recent:viewer-a' ? [privateQuery] : [],
+      ),
+      multi: jest.fn(),
+    };
+    const service = new SearchService({} as any, {} as any);
+    (service as any).redis = redis;
+    const controller = new SearchController(service);
+    const own = await controller.suggest({ q: '' } as any, { user: { id: 'viewer-a' } });
+    const other = await controller.suggest({ q: '' } as any, { user: { id: 'viewer-b' } });
+    const guest = await controller.suggest({ q: '' } as any, {});
+    expect(own.recent.map((item) => item.query)).toEqual([privateQuery]);
+    expect(other.recent).toEqual([]);
+    expect(guest.recent).toEqual([]);
+    expect([own.trending, other.trending, guest.trending]).toEqual([[], [], []]);
+    expect(redis.hGetAll).not.toHaveBeenCalled();
+    expect(redis.lRange.mock.calls.map(([key]) => key)).toEqual([
+      'search:recent:viewer-a', 'search:recent:viewer-b',
+    ]);
+    await (service as any).recordSearch(undefined, privateQuery);
+    expect(redis.multi).not.toHaveBeenCalled();
+  });
+
   it("keeps a user's server-side recent searches for 30 days", async () => {
     const pipeline = {
       lRem: jest.fn(),
@@ -734,10 +814,70 @@ describe('SearchService recent searches', () => {
 
     await (service as any).recordSearch('user-1', 'Ankara dress');
 
+    expect(pipeline.lPush).toHaveBeenCalledWith('search:recent:user-1', 'ankara dress');
+    expect(pipeline.hIncrBy).not.toHaveBeenCalled();
+    expect(pipeline.expire).toHaveBeenCalledTimes(1);
     expect(RECENT_SEARCH_TTL_SECONDS).toBe(30 * 24 * 60 * 60);
     expect(pipeline.expire).toHaveBeenCalledWith(
       'search:recent:user-1',
       RECENT_SEARCH_TTL_SECONDS,
     );
+  });
+});
+
+describe('public design search presentation', () => {
+  const design1 = {
+    id: 'design-a',
+    title: 'Emerald couture',
+    description: 'Five garment views',
+    ownerId: 'owner-a',
+    coverMediaId: 'chosen-cover',
+    owner: { username: 'private-owner', brand: { name: 'Public Atelier' } },
+    medias: [
+      { id: 'earlier', fileUploadId: 'earlier-file', mediaType: 'POST_IMAGE' },
+      { id: 'chosen-cover', fileUploadId: 'cover-file', mediaType: 'POST_IMAGE' },
+    ],
+  };
+  const design2 = {
+    ...design1, id: 'design-b', ownerId: 'owner-b',
+    owner: { username: 'private-no-brand', brand: null },
+    coverMediaId: null,
+    medias: [{ id: 'blocked', fileUploadId: 'blocked-file', mediaType: 'POST_IMAGE' }],
+  };
+  const fixture = () => {
+    const prisma = { collection: { findMany: jest.fn().mockResolvedValue([design1, design2]) }, $queryRaw: jest.fn() };
+    const upload = {
+      getBatchAuthorizedDisplayUrls: jest.fn().mockResolvedValue(new Map([['cover-file', 'https://cdn.example.test/cover']])),
+      getBatchVariantDisplayUrls: jest.fn().mockResolvedValue(new Map([['cover-file', 'https://cdn.example.test/card']])),
+    };
+    const service = new SearchService(prisma as never, {} as never, undefined, undefined, undefined, upload as never) as any;
+    return { service, prisma, upload };
+  };
+  it('keeps ranked identities, revalidates public scope and authorizes covers in a single batch', async () => {
+    const { service, prisma, upload } = fixture();
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { ...design2, score: 20 }, { ...design1, score: 12 },
+    ]).mockResolvedValueOnce([{ total: BigInt(2) }]);
+    const result = await service.searchDesignsPage('emerald', ['emerald'], 10, 0);
+    expect(result.items.map((item: { id: string }) => item.id)).toEqual(['design-b', 'design-a']);
+    expect(result.items[0]).toMatchObject({ subtitle: null, imageUrl: null });
+    expect(result.items[1]).toMatchObject({ subtitle: 'Public Atelier', imageUrl: 'https://cdn.example.test/card' });
+    expect(result.total).toBe(2);
+    expect(prisma.collection.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.collection.findMany.mock.calls[0][0].where).toMatchObject({ visibility: 'PUBLIC', status: 'PUBLISHED' });
+    expect(upload.getBatchAuthorizedDisplayUrls).toHaveBeenCalledTimes(1);
+    expect(upload.getBatchAuthorizedDisplayUrls).toHaveBeenCalledWith(['cover-file', 'blocked-file'], [
+      { fileId: 'cover-file', source: { type: 'DESIGN', id: 'design-a' } },
+      { fileId: 'blocked-file', source: { type: 'DESIGN', id: 'design-b' } },
+    ]);
+    expect(upload.getBatchVariantDisplayUrls).toHaveBeenCalledWith(['cover-file'], 'CARD');
+  });
+  it('replaces stale indexed art and brand names, and omits a now-private suggestion', async () => {
+    const { service } = fixture();
+    const items = await service.revalidateCommerceItems(['design-a', 'private-design'].map(id => ({
+      id, type: 'design', title: 'Old title', subtitle: 'Design', imageUrl: 'stale-image',
+    })));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ id: 'design-a', title: 'Emerald couture', subtitle: 'Public Atelier', imageUrl: 'https://cdn.example.test/card' });
   });
 });

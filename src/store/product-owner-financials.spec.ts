@@ -39,6 +39,31 @@ describe('product order availability', () => {
     });
   });
 
+  it.each([
+    ['APPROVED', true, 'ACTIVE', null, true],
+    ['APPROVED', false, 'ACTIVE', null, false],
+    ['APPROVED', true, 'SUSPENDED', null, false],
+    ['APPROVED', true, 'ACTIVE', new Date(), false],
+    ['NOT_SUBMITTED', true, 'ACTIVE', null, false],
+  ])('derives explicit seal from complete current authority (%s, %s, %s, %s)', (verificationStatus, isStoreOpen, status, deactivatedAt, expected) => {
+    const view = transform({
+      ...product,
+      brand: {
+        id: 'brand-1', name: 'Brand', isStoreOpen, verificationStatus,
+        isVerified: true,
+        owner: { status, adminSuspendedReason: null, deactivatedAt },
+      },
+    });
+    expect(view.brand.isVerified).toBe(expected);
+    expect(view.brand).not.toHaveProperty('verificationStatus');
+    expect(view.brand).not.toHaveProperty('owner');
+  });
+
+  it('does not accept an unproven preexisting seal', () => {
+    expect(transform({ ...product, brand: { id: 'brand', isVerified: true, verificationStatus: 'APPROVED', owner: { status: 'ACTIVE' } } }).brand).not.toHaveProperty('isVerified');
+    expect(transform({ ...product, brand: { id: 'brand', isVerified: true, verificationStatus: 'APPROVED', isStoreOpen:true, owner: { status: 'ACTIVE', deactivatedAt: undefined } } }).brand).not.toHaveProperty('isVerified');
+  });
+
   it('returns only public brand fields with a product', () => {
     const view = transform(
       {
