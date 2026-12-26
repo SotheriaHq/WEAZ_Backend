@@ -2968,12 +2968,14 @@ export class AuthService {
 
     try {
       const applied = await withSecurityTransaction(this.prisma, async (tx) => {
+        await lockSecurityAccount(tx, user.id);
+        const confirmedAt = new Date();
         const changed = await tx.user.updateMany({
           where: {
             id: user.id,
             pendingEmailTokenHash: tokenHash,
             pendingEmail: nextEmail,
-            pendingEmailExpiresAt: { gt: now },
+            pendingEmailExpiresAt: { gt: confirmedAt },
             authVersion: boundAuthVersion,
             status: UserStatus.ACTIVE,
           },
@@ -2986,9 +2988,16 @@ export class AuthService {
             emailVerificationFallbackCode: null,
             emailVerificationProofAuthVersion: null,
             isEmailVerified: true,
+            authVersion: { increment: 1 },
           },
         } as any);
         if (changed.count === 1) {
+          // A confirmed address change ends every previous session and makes
+          // credentials delivered to the previous address unusable.
+          await tx.refreshToken.deleteMany({ where: { userId: user.id } });
+          await tx.studioHandoffCode.deleteMany({ where: { userId: user.id } });
+          await tx.emailLoginCode.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: confirmedAt } });
+          await tx.passwordSetupToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: confirmedAt } });
           await invalidateMfaRecoveryForEmailChange(tx, user.id);
           await tx.passwordResetToken.updateMany({
             where: { userId: user.id, usedAt: null },
