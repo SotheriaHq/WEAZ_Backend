@@ -30,6 +30,7 @@ describe('AuthService account-change security', () => {
         updateMany: jest.fn(),
       },
       userProfile: { update: jest.fn() },
+      authIdentity: { deleteMany: jest.fn() },
       refreshToken: { deleteMany: jest.fn() },
       studioHandoffCode: { deleteMany: jest.fn() },
       passwordSetupToken: { updateMany: jest.fn() },
@@ -257,6 +258,7 @@ describe('AuthService account-change security', () => {
 
     it('looks the link up and applies it only at the bound revision, active, unexpired', async () => {
       const token = `${'a'.repeat(64)}.4`;
+      prisma.user.findUnique.mockResolvedValue(account);
       prisma.user.findFirst.mockResolvedValue({
         id: 'user-1',
         email: 'old@example.com',
@@ -291,11 +293,26 @@ describe('AuthService account-change security', () => {
           }),
         }),
       );
+      expect(prisma.authIdentity.deleteMany).toHaveBeenCalledWith({
+        where:{userId:'user-1',provider:'GOOGLE',OR:[
+          {email:null},{email:{not:'new@example.com',mode:'insensitive'}},{emailVerified:false},
+        ]},
+      });
       expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({where: {userId: 'user-1'}});
       expect(prisma.studioHandoffCode.deleteMany).toHaveBeenCalledWith({where: {userId: 'user-1'}});
       expect(prisma.emailLoginCode.updateMany).toHaveBeenCalledWith({where: {userId: 'user-1', usedAt: null}, data: {usedAt: expect.any(Date)}});
       expect(prisma.passwordSetupToken.updateMany).toHaveBeenCalledWith({where: {userId: 'user-1', usedAt: null}, data: {usedAt: expect.any(Date)}});
       expect(emailService.send).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the current email and Google method when no usable local password remains', async () => {
+      prisma.user.findFirst.mockResolvedValue({id:'user-1',email:'old@example.com',pendingEmail:'new@example.com'});
+      prisma.user.findUnique.mockResolvedValue({...account,password:null,passwordCredentialStatus:PasswordCredentialStatus.NOT_SET});
+      await expect(service.confirmEmailChange(`${'a'.repeat(64)}.4`)).rejects.toThrow('Invalid or expired email change link');
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
+      expect(prisma.authIdentity.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+      expect(emailService.send).not.toHaveBeenCalled();
     });
 
     it('a password reset after the request retires the link (no row at the old revision)', async () => {
@@ -308,6 +325,7 @@ describe('AuthService account-change security', () => {
     });
 
     it('a reset that lands between the read and the write still wins', async () => {
+      prisma.user.findUnique.mockResolvedValue(account);
       prisma.user.findFirst.mockResolvedValue({
         id: 'user-1',
         email: 'old@example.com',
@@ -342,6 +360,7 @@ describe('AuthService account-change security', () => {
     );
 
     it('reports an address taken meanwhile as a conflict, not a server error', async () => {
+      prisma.user.findUnique.mockResolvedValue(account);
       prisma.user.findFirst.mockResolvedValue({
         id: 'user-1',
         email: 'old@example.com',

@@ -57,6 +57,7 @@ describe('AuthService password reset hardening', () => {
         updateMany: jest.fn(),
         create: jest.fn(),
       },
+      authIdentity: {deleteMany: jest.fn()},
       refreshToken: {
         deleteMany: jest.fn(),
       },
