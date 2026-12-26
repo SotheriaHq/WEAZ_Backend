@@ -2061,8 +2061,15 @@ export class AuthService {
     }
     void (async () => {
       const nextHash = await this.passwordService.hashPassword(plainPassword);
-      await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
-        where: { id: userId },
+      // Password reset/change can finish while the expensive hash is calculated.
+      // Upgrade only the exact credential that was successfully verified.
+      await withSecurityWrite(this.prisma, async (tx) => tx.user.updateMany({
+        where: {
+          id: userId,
+          password: storedHash,
+          passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+          status: UserStatus.ACTIVE,
+        },
         data: { password: nextHash },
       }));
     })().catch((error) => {
