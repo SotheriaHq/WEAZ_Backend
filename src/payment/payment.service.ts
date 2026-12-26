@@ -1,3 +1,7 @@
+import { getLiveSecurityContext, createSecurityLease, securityRequestContext } from 'src/auth/access/security-request-context';
+import { bindObservedIsolatedStage } from 'src/finance/isolated-commerce-stage-observations';
+import { lockCurrentSecurityActor } from 'src/auth/access/security-actor';
+import { admitIsolatedCheckoutInitialization, lockIsolatedCommerceStage } from 'src/finance/isolated-commerce-stage-authority';
 import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
 import { adoptRecordedLateCaptureLiability, validateRecordedLateCaptureLiability } from './late-capture-liability-adoption';
 import { classifyStandardRecovery, preserveAcceptedStandardRecovery, type StandardRecoveryTermsV2 } from './standard-capture-recovery-v2';
@@ -12,7 +16,7 @@ import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-ca
 import { captureStandardCheckoutSelectionV1, firstReleasedCaptureMismatch, RELEASED_CAPTURE_FULFILLMENT_REASONS } from './released-capture-fulfillment-evidence';
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
 import { identityControls } from '../brand-verification/paystack-identity';
-import { UnauthorizedException } from '@nestjs/common';
+import { UnauthorizedException, ForbiddenException } from '@nestjs/common';
 import {
   authenticatePaystackWebhook,
   describePaystackWebhookRejection,
@@ -521,12 +525,69 @@ export class PaymentService implements OnModuleInit {
     this.assertProductionCheckoutCallbackConfiguration();
   }
 
+  async quoteIsolatedUnifiedCheckout(pilotId:string,dto:InitializeUnifiedCheckoutDto,userId:string) {
+    const live=getLiveSecurityContext();
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||!live||live.transaction||
+       live.operation.method!=='POST'||live.operation.route!=='/payment/quote-isolated-unified'||live.operation.actor.id!==userId||live.operation.actor.role!=='User')
+      throw new ForbiddenException('Dedicated authenticated isolated quote required');
+    const gateway=this.preparePaymentGatewayRequest(dto.paymentMethod,{...(dto.paymentData??{}),email:dto.email});
+    const payment=this.preparePaymentRequest(dto.paymentMethod,{...(dto.paymentData??{}),email:dto.email});
+    const address=this.asObject(dto.shippingAddress);
+    const shippingState=String(address.state??'').trim();
+    const key=String(dto.idempotencyKey??'').trim();
+    const callback=this.resolveCallbackBaseUrl(dto.callbackUrl);
+    if(!shippingState||!key||dto.paymentMethod!==PaymentMethod.PAYSTACK||dto.promoCode||dto.standardDeliveryAcceptance||dto.validationSessionId||
+      gateway.useSavedCard||this.hasRawPaystackCardDetails(gateway)||String(gateway.channel??'').toUpperCase()!=='CARD'||
+      !this.legalService||payment.consentAccepted!==true||dto.acceptPaystackProviderFee!==true||
+      this.getProviderMode()==='mock'||String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY??'').trim()!==PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY)
+      throw new ConflictException('Exact isolated secure checkout required');
+    const [standards,custom]=await Promise.all([this.loadUnifiedStandardLineDrafts(userId,this.buildActiveReservedAdjustments(null)),this.loadUnifiedCustomLineDrafts(userId)]);
+    if(standards.length||custom.lines.length!==1||custom.blocked.length)throw new ConflictException('Exact single custom checkout required');
+    const snapshot=this.computeUnifiedCheckoutSnapshot({userId,standardLineDrafts:standards,customLineDrafts:custom.lines,
+      shippingAddress:address,shippingState,paymentMethod:PaymentMethod.PAYSTACK,channel:'CARD',savedCardId:null});
+    const net=toExactMinorUnits(snapshot.grandTotal,snapshot.currency);
+    if(snapshot.currency!=='NGN'||snapshot.grandTotal>MAX_CHECKOUT_TOTAL_NGN)throw new ConflictException('Exact NGN checkout required');
+    return this.prisma.$transaction(async tx=>{
+      const {run,now}=await lockIsolatedCommerceStage(tx,pilotId,'BAGGED');
+      const current=await lockCurrentSecurityActor(tx,live.operation.actor);
+      if(current.session.riskState!=='NORMAL'||run.buyerId!==userId||run.buyerAuthVersion!==live.operation.actor.authVersion||
+         run.merchantId!==paystackMerchant()||run.callbackUrl!==callback||run.intentId!==custom.lines[0].checkoutIntentId||
+         run.customSessionId!==custom.lines[0].sessionId||await tx.paymentAttempt.count({where:{buyerId:userId}}))
+        throw new ConflictException('Isolated quote scope mismatch');
+      const session=await tx.customOrderCheckoutSession.findUnique({where:{id:custom.lines[0].sessionId},include:{checkoutIntent:true}});
+      if(!session||session.buyerId!==userId||session.checkoutIntent.buyerId!==userId||session.checkoutIntentId!==run.intentId||
+        session.checkoutIntent.configurationId!==run.configurationId||session.checkoutIntent.configurationVersionId!==run.configurationVersionId||
+        session.checkoutIntent.expiresAt<=now||session.customOrderId||session.lastAttemptId||session.attemptsCount!==0||session.status!=='SUBMITTED')
+        throw new ConflictException('Isolated quote scope mismatch');
+      const expiresAt=new Date(Math.min(run.expiresAt.getTime(),session.checkoutIntent.expiresAt.getTime(),now.getTime()+UNIFIED_QUOTE_TTL_MS));
+      getLiveSecurityContext();
+      await tx.isolatedCommercePilot.update({where:{id:pilotId},data:{stage:'QUOTED',version:{increment:1},
+        quoteDigest:snapshot.snapshotDigest,quoteExpiresAt:expiresAt,idempotencyKey:key,netMinor:net}});
+      return {quoteDigest:snapshot.snapshotDigest,netMinor:net.toString(),currency:'NGN',idempotencyKey:key,callbackUrl:callback,expiresAt};
+    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+  }
+
+  async initializeIsolatedUnifiedCheckout(
+    pilotId:string, dto:InitializeUnifiedCheckoutDto, userId:string, requestCorrelationId?:string|null, requestMetadata?:LegalRequestMetadata
+  ):Promise<PaymentInitResult> {
+    const context=getLiveSecurityContext();
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
+       !context||context.transaction||context.operation.method!=='POST'||context.operation.route!=='/payment/initialize-unified'||
+       context.operation.actor.id!==userId)throw new ForbiddenException('Isolated checkout requires its dedicated authenticated API');
+    return this.initializeUnifiedCheckout(dto,userId,requestCorrelationId,requestMetadata,pilotId);
+  }
+
   async initializeUnifiedCheckout(
     dto: InitializeUnifiedCheckoutDto,
     userId: string,
     requestCorrelationId?: string | null,
     requestMetadata?: LegalRequestMetadata,
+    isolatedPilotId?: string,
   ): Promise<PaymentInitResult> {
+    const isolatedContext=isolatedPilotId ? getLiveSecurityContext() : undefined;
+    if(isolatedPilotId && (process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
+       !isolatedContext||isolatedContext.transaction||isolatedContext.operation.method!=='POST'||isolatedContext.operation.route!=='/payment/initialize-unified'||
+       isolatedContext.operation.actor.id!==userId))throw new ForbiddenException('Dedicated isolated checkout authorization required');
     const deliveryAcceptance = dto.standardDeliveryAcceptance;
     const checkoutPilot = this.standardDeliveryFlag() ? null : await readShopperPilot(this.prisma, userId);
     if (checkoutPilot && !deliveryAcceptance) throw deliveryRequote();
@@ -619,6 +680,7 @@ export class PaymentService implements OnModuleInit {
           orderBy: { createdAt: 'desc' },
         });
 
+        if(isolatedPilotId && existingSession) throw new ConflictException('Isolated checkout already exists; check its status instead.');
         if (existingSession?.paymentAttempt) {
           const quoteFromExisting = this.asObject(existingSession.summaryJson).standardDeliveryQuoteId;
           if ((quoteFromExisting ?? null) !== (deliveryAcceptance?.quoteId ?? null)) throw deliveryRequote();
@@ -757,6 +819,7 @@ export class PaymentService implements OnModuleInit {
           orderBy: { createdAt: 'desc' },
         });
 
+        if(isolatedPilotId && activeSession) throw new ConflictException('Isolated checkout already exists; check its status instead.');
         if (activeSession?.paymentAttempt) {
           const activeQuote = this.asObject(activeSession.summaryJson).standardDeliveryQuoteId;
           if ((activeQuote ?? null) !== (deliveryAcceptance?.quoteId ?? null) && (activeQuote || deliveryAcceptance)) {
@@ -881,6 +944,11 @@ export class PaymentService implements OnModuleInit {
           throw new ConflictException('Review the current NGN order total and payment processing fee before checkout.');
         }
         this.assertAcceptedCheckoutTotal(dto, currentSnapshot);
+        if(isolatedPilotId && (deliveryAcceptance || dto.promoCode || dto.validationSessionId || standardLineDrafts.length!==0 ||
+          customLineDrafts.length!==1 || blockedCustomLines.length!==0 || dto.paymentMethod!==PaymentMethod.PAYSTACK ||
+          providerMode==='mock'||!customerFeePolicy||currency!=='NGN'||gatewayPaymentData.useSavedCard||
+          this.hasRawPaystackCardDetails(gatewayPaymentData)||String(gatewayPaymentData.channel??'').toUpperCase()!=='CARD'||
+          !this.legalService||paymentData.consentAccepted!==true||dto.acceptPaystackProviderFee!==true)) throw new ConflictException('Only exact approved hosted TEST custom checkout is allowed.');
         if (grandTotal > MAX_CHECKOUT_TOTAL_NGN) {
           throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
         }
@@ -980,6 +1048,16 @@ export class PaymentService implements OnModuleInit {
         }
 
         const created = await this.prisma.$transaction(async (tx) => {
+          if(isolatedPilotId && isolatedContext){
+            getLiveSecurityContext();
+            const transactionLease=createSecurityLease();
+            try {
+              await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease},()=>admitIsolatedCheckoutInitialization(tx,isolatedPilotId,{
+                customSessionId:customLineDrafts[0].sessionId,quoteDigest:snapshotDigest,idempotencyKey,
+                netMinor:toExactMinorUnits(grandTotal,currency),callbackUrl:callbackBaseUrl,
+              }));
+            } finally { transactionLease.close(); }
+          }
           await this.consumeCardValidationSessionForInitialize(
             tx,
             userId,
@@ -1295,11 +1373,15 @@ export class PaymentService implements OnModuleInit {
             },
           });
 
+          if(isolatedPilotId){
+            getLiveSecurityContext();
+            await tx.isolatedCommercePilot.update({where:{id:isolatedPilotId},data:{stage:'INITIALIZED',version:{increment:1},unifiedSessionId:checkoutSession.id,reference:createdAttempt.reference}});
+          }
           return {
             attempt: createdAttempt,
             checkoutSession,
           };
-        }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+        }, { isolationLevel: isolatedPilotId ? Prisma.TransactionIsolationLevel.Serializable : Prisma.TransactionIsolationLevel.ReadCommitted });
 
         let gatewayResult: GatewayInitializationResult;
         try {
@@ -3753,7 +3835,27 @@ export class PaymentService implements OnModuleInit {
   async verifyPayment(
     dto: VerifyPaymentDto,
     userId: string,
+    isolatedPilotId?:string,
   ): Promise<PaymentVerifyResult> {
+    const isolatedContext=isolatedPilotId?getLiveSecurityContext():undefined;
+    if(isolatedPilotId){
+      if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
+         !isolatedContext||isolatedContext.transaction||isolatedContext.operation.route!=='/payment/verify'||
+         isolatedContext.operation.method!=='POST'||isolatedContext.operation.actor.id!==userId||dto.gateway!=='PAYSTACK')
+        throw new ForbiddenException('Dedicated authenticated isolated verification required');
+      await this.prisma.$transaction(async tx=>{
+        const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'INITIALIZED');
+        const current=await lockCurrentSecurityActor(tx,isolatedContext.operation.actor);
+        const attempt=await tx.paymentAttempt.findUnique({where:{reference:dto.reference}});
+        if(current.session.riskState!=='NORMAL'||run.buyerId!==userId||run.buyerAuthVersion!==isolatedContext.operation.actor.authVersion||
+           run.reference!==dto.reference||run.merchantId!==paystackMerchant()||!attempt||attempt.buyerId!==userId||
+           attempt.checkoutSessionId!==run.unifiedSessionId||attempt.checkoutIntentId!==run.intentId||
+           attempt.provider!=='PAYSTACK'||attempt.paystackEnvironment!=='test'||attempt.providerMode!=='test'||
+           attempt.paystackMerchantId!==run.merchantId||attempt.currency!=='NGN'||toExactMinorUnits(attempt.amount,'NGN')!==run.netMinor||
+           (attempt.status!=='PAID'&&this.isTerminalStatus(attempt.status as PaymentAttemptStatus)))throw new ConflictException('Isolated verification scope mismatch');
+      });
+    }
+    const finalizeForVerify=(reference:string)=>isolatedPilotId ? this.finalizeUnifiedCheckoutAttempt(reference,userId,isolatedPilotId) : this.finalizeUnifiedCheckoutAttempt(reference,userId);
     const attempt = await this.prisma.paymentAttempt.findUnique({
       where: { reference: dto.reference },
     });
@@ -3776,10 +3878,7 @@ export class PaymentService implements OnModuleInit {
 
     if (attempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT) {
       if (attempt.status === 'PAID') {
-        const finalized = await this.finalizeUnifiedCheckoutAttempt(
-          attempt.reference,
-          userId,
-        );
+        const finalized = await finalizeForVerify(attempt.reference);
         return this.buildUnifiedVerifyResult(
           attempt,
           true,
@@ -3793,7 +3892,7 @@ export class PaymentService implements OnModuleInit {
           'verify-explicit',
         );
         const finalized = checkedAttempt.status === 'PAID'
-          ? await this.finalizeUnifiedCheckoutAttempt(checkedAttempt.reference, userId)
+          ? await finalizeForVerify(checkedAttempt.reference)
           : undefined;
         return this.buildUnifiedVerifyResult(checkedAttempt, checkedAttempt.status === 'PAID', finalized ?? undefined);
       }
@@ -3802,20 +3901,11 @@ export class PaymentService implements OnModuleInit {
         attempt,
         dto,
       );
-      const updatedAttempt = await this.applyAttemptStatus(
-        attempt.reference,
-        userId,
-        resolvedVerification.nextStatus,
-        'verify',
-        resolvedVerification,
-      );
+      const updatedAttempt = isolatedPilotId ? await this.applyAttemptStatus(attempt.reference,userId,resolvedVerification.nextStatus,'verify',resolvedVerification,isolatedPilotId) : await this.applyAttemptStatus(attempt.reference,userId,resolvedVerification.nextStatus,'verify',resolvedVerification);
 
       const finalized =
         updatedAttempt.status === 'PAID'
-          ? await this.finalizeUnifiedCheckoutAttempt(
-              updatedAttempt.reference,
-              userId,
-            )
+          ? await finalizeForVerify(updatedAttempt.reference)
           : undefined;
       return this.buildUnifiedVerifyResult(
         updatedAttempt,
@@ -6626,6 +6716,7 @@ export class PaymentService implements OnModuleInit {
     nextStatus: PaymentAttemptStatus,
     source: 'verify' | 'simulation' | 'webhook' | 'reconcile' | 'initialize',
     payload?: AttemptStatusUpdatePayload,
+    isolatedPilotId?:string,
   ) {
     const now = new Date();
     const eventPayload = payload?.eventPayload ?? null;
@@ -6806,7 +6897,7 @@ export class PaymentService implements OnModuleInit {
         },
       });
 
-      if (nextStatus === 'PAID' || nextStatus === 'FAILED' || nextStatus === 'CANCELLED' || nextStatus === 'EXPIRED') {
+      if (!isolatedPilotId && (nextStatus === 'PAID' || nextStatus === 'FAILED' || nextStatus === 'CANCELLED' || nextStatus === 'EXPIRED')) {
         await this.stageBuyerPaymentStatusNotice(tx, updated, nextStatus);
       }
       return {
@@ -6819,13 +6910,13 @@ export class PaymentService implements OnModuleInit {
     const updatedAttempt = transitionResult.attempt;
 
     if (
-      transitionResult.transitioned &&
+      !isolatedPilotId && transitionResult.transitioned &&
       ['PAID', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(updatedAttempt.status)
     ) {
       this.telegramEvents?.record(paymentOutcome(updatedAttempt, source));
     }
 
-    if (transitionResult.transitionedToPaid) {
+    if (!isolatedPilotId && transitionResult.transitionedToPaid) {
       await this.rememberVerifiedCheckoutCard(
         updatedAttempt,
         payload?.providerAuthorization,
@@ -6833,7 +6924,7 @@ export class PaymentService implements OnModuleInit {
     }
 
     if (updatedAttempt.subjectType === PaymentSubjectType.UNIFIED_CHECKOUT) {
-      if (transitionResult.transitionedToPaid) {
+      if (transitionResult.transitionedToPaid && !isolatedPilotId) {
         await this.finalizeUnifiedCheckoutAttempt(
           updatedAttempt.reference,
           userId,
@@ -10904,19 +10995,36 @@ export class PaymentService implements OnModuleInit {
   private async finalizeUnifiedCheckoutAttempt(
     reference: string,
     userId: string,
+    isolatedPilotId?:string,
   ): Promise<UnifiedCheckoutFinalizeResult | null> {
     let finalized: UnifiedCheckoutFinalizeResult | null;
     try {
       finalized = await this.prisma.$transaction(
-        async (tx) => this.finalizeUnifiedCheckoutInTx(tx, reference, userId),
-        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+        async (tx) => {
+          const isolatedContext=isolatedPilotId?getLiveSecurityContext():undefined;
+          if(isolatedPilotId){
+            if(!isolatedContext||isolatedContext.transaction||isolatedContext.operation.actor.id!==userId||
+               isolatedContext.operation.route!=='/payment/verify')throw new ForbiddenException('Dedicated verification required');
+            const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'INITIALIZED');
+            if(run.reference!==reference||run.buyerId!==userId)throw new ConflictException('Exact capture scope mismatch');
+          }
+          const result=await this.finalizeUnifiedCheckoutInTx(tx,reference,userId);
+          if(isolatedPilotId&&isolatedContext&&result){
+            if(result.orderIds.length!==0||result.customOrderIds.length!==1)throw new ConflictException('Mixed or missing isolated order');
+            const lease=createSecurityLease();
+            try {await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease:lease},()=>bindObservedIsolatedStage(tx,isolatedPilotId,'CAPTURE',result.customOrderIds[0]));}
+            finally {lease.close();}
+          }
+          return result;
+        },
+        { isolationLevel: isolatedPilotId?Prisma.TransactionIsolationLevel.Serializable:Prisma.TransactionIsolationLevel.ReadCommitted },
       );
     } catch (error) {
       await this.recordUnifiedFinalizationFailure(reference, userId, error);
       throw error;
     }
 
-    if (finalized) {
+    if (finalized && !isolatedPilotId) {
       await this.postUnifiedCheckoutFinalizationSideEffects(
         reference,
         userId,

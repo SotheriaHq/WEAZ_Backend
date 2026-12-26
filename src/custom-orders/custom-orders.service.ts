@@ -1,3 +1,6 @@
+import { getLiveSecurityContext, createSecurityLease, securityRequestContext } from 'src/auth/access/security-request-context';
+import { bindObservedIsolatedStage } from 'src/finance/isolated-commerce-stage-observations';
+import { lockIsolatedCommerceStage } from 'src/finance/isolated-commerce-stage-authority';
 import { assertStoreCustomOrderCapability } from 'src/store/store-custom-order-capabilities';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
 import {
@@ -651,7 +654,16 @@ export class CustomOrdersService {
     })();
   }
 
-  async createPricePreview(userId: string, dto: CustomOrderPricePreviewDto) {
+  private requireIsolatedUserContext(userId:string,route:string) {
+    const context=getLiveSecurityContext();
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME!=='exact-commerce-api-v1'||process.env.APP_ENV!=='sit'||
+       !context||context.transaction||context.operation.actor.id!==userId||context.operation.actor.role!=='User'||
+       context.operation.method!=='POST'||context.operation.route!==route)throw new ForbiddenException('Dedicated authenticated isolated commerce request required');
+    return context;
+  }
+
+  async createPricePreview(userId: string, dto: CustomOrderPricePreviewDto, isolatedPilotId?:string) {
+    const isolatedContext=isolatedPilotId ? this.requireIsolatedUserContext(userId,'/custom-orders/price-preview') : undefined;
     const submittedMeasurementValues = this.normalizeMeasurementValues(
       dto.measurementValues,
     );
@@ -792,10 +804,7 @@ export class CustomOrdersService {
       where: { previewHash },
     });
 
-    const checkoutIntent =
-      existing && existing.expiresAt > new Date() && !existing.consumedAt
-        ? existing
-        : await this.prisma.customOrderCheckoutIntent.upsert({
+    const saveIntent=(db:Prisma.TransactionClient)=>db.customOrderCheckoutIntent.upsert({
             where: { previewHash },
             update: {
               requestSnapshotJson: requestSnapshot as Prisma.InputJsonValue,
@@ -815,6 +824,15 @@ export class CustomOrdersService {
               expiresAt,
             },
           });
+    const checkoutIntent=isolatedPilotId && isolatedContext ? await this.prisma.$transaction(async tx=>{
+      await lockIsolatedCommerceStage(tx,isolatedPilotId,'EMPTY');
+      if(existing||await tx.customOrderCheckoutIntent.count({where:{buyerId:userId}}))throw new ForbiddenException('Fresh isolated intent required');
+      const saved=await saveIntent(tx);
+      const lease=createSecurityLease();
+      try {await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease:lease},()=>bindObservedIsolatedStage(tx,isolatedPilotId,'PRICE',saved.id));}
+      finally {lease.close();}
+      return saved;
+    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable}) : existing && existing.expiresAt > new Date() && !existing.consumedAt ? existing : await saveIntent(this.prisma);
 
     return {
       statusCode: 200,
@@ -849,7 +867,8 @@ export class CustomOrdersService {
     };
   }
 
-  async createOrder(userId: string, dto: CreateCustomOrderDto) {
+  async createOrder(userId: string, dto: CreateCustomOrderDto, isolatedPilotId?:string) {
+    const isolatedContext=isolatedPilotId ? this.requireIsolatedUserContext(userId,'/custom-orders') : undefined;
     const actingUser = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { type: true },
@@ -876,6 +895,7 @@ export class CustomOrdersService {
       },
     });
     if (existingOrder) {
+      if(isolatedPilotId)throw new ForbiddenException('Fresh isolated order required');
       return {
         statusCode: 200,
         message: 'Custom order already placed for this checkout intent',
@@ -1001,6 +1021,7 @@ export class CustomOrdersService {
         );
 
         if (duplicateContext.existingBagLine) {
+          if(isolatedPilotId)throw new ForbiddenException('Fresh isolated bag required');
           return {
             statusCode: 200,
             message: 'Custom order checkout already exists in your bag',
@@ -1031,10 +1052,11 @@ export class CustomOrdersService {
       submittedMeasurementValues,
     );
 
-    await this.syncMeasurementsToProfile(userId, submittedMeasurementValues);
+    const saveBag=async(db:Prisma.TransactionClient)=>{
+    await this.syncMeasurementsToProfile(userId, submittedMeasurementValues,isolatedPilotId ? db : undefined);
 
     if (!alreadySubmitted) {
-      await this.prisma.customOrderCheckoutIntent.update({
+      await db.customOrderCheckoutIntent.update({
         where: { id: intent.id },
         data: {
           requestSnapshotJson: this.buildCheckoutIntentSubmissionSnapshot(
@@ -1055,7 +1077,7 @@ export class CustomOrdersService {
       alreadySubmitted && submissionMeta.submittedAt
         ? new Date(submissionMeta.submittedAt)
         : new Date();
-    const session = await this.prisma.customOrderCheckoutSession.upsert({
+    const session = await db.customOrderCheckoutSession.upsert({
       where: { checkoutIntentId: intent.id },
       update: {
         status: CustomOrderCheckoutStatus.SUBMITTED,
@@ -1095,6 +1117,18 @@ export class CustomOrdersService {
       },
     });
 
+      return session;
+    };
+    const session=isolatedPilotId && isolatedContext ? await this.prisma.$transaction(async tx=>{
+      const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'PREVIEWED');
+      if(run.intentId!==intent.id||alreadySubmitted||dto.previousOrderId||await tx.customOrderCheckoutSession.count({where:{buyerId:userId}}))throw new ForbiddenException('Fresh isolated bag required');
+      const saved=await saveBag(tx);
+      const lease=createSecurityLease();
+      try {await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease:lease},()=>bindObservedIsolatedStage(tx,isolatedPilotId,'BAG',saved.id));}
+      finally {lease.close();}
+      return saved;
+    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable}):await saveBag(this.prisma);
+
     if (alreadySubmitted) {
       return {
         statusCode: 200,
@@ -1109,7 +1143,7 @@ export class CustomOrdersService {
       };
     }
 
-    await this.notifyBuyerCustomOrderBagged({
+    if (!isolatedPilotId) await this.notifyBuyerCustomOrderBagged({
       userId,
       checkoutSessionId: session.id,
       checkoutIntentId: intent.id,
@@ -2664,7 +2698,10 @@ export class CustomOrdersService {
     customOrderId: string,
     requestId: string,
     dto: RespondToCustomOrderExtensionDto,
+    isolatedPilotId?:string,
   ) {
+    const isolatedContext=isolatedPilotId ? this.requireIsolatedUserContext(userId,'/custom-orders/:id/extension-requests/:requestId/respond') : undefined;
+    if(isolatedPilotId && (dto.response!==CustomOrderExtensionResponseStatus.REJECTED||dto.counterDays))throw new ForbiddenException('Exact isolated buyer rejection required');
     const order = await this.requireBuyerOrder(userId, customOrderId);
     const extensionRequest = order.extensionRequests.find(
       (entry) => entry.id === requestId,
@@ -2713,6 +2750,8 @@ export class CustomOrdersService {
 
     let resolvedAt = new Date();
     const updated = await this.prisma.$transaction(async (tx) => {
+      let rejectedDisputeId:string|undefined;
+      if(isolatedPilotId){const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'EXTENSION_REQUESTED');if(run.orderId!==customOrderId||run.extensionRequestId!==requestId||run.buyerId!==userId)throw new ForbiddenException('Isolated rejection scope mismatch');}
       const current = await this.lockBuyerOrderForIssue(
         tx,
         userId,
@@ -2814,7 +2853,7 @@ export class CustomOrdersService {
       }
 
       if (response === CustomOrderExtensionResponseStatus.REJECTED) {
-        await tx.customOrderDispute.create({
+        const rejectedDispute=await tx.customOrderDispute.create({
           data: {
             customOrderId,
             openedById: userId,
@@ -2825,6 +2864,7 @@ export class CustomOrdersService {
           },
         });
 
+        if(isolatedPilotId)rejectedDisputeId=rejectedDispute.id;
         await tx.customOrder.update({
           where: { id: customOrderId },
           data: {
@@ -2889,7 +2929,7 @@ export class CustomOrdersService {
         );
       }
 
-      if (response === CustomOrderExtensionResponseStatus.REJECTED) {
+      if (!isolatedPilotId && response === CustomOrderExtensionResponseStatus.REJECTED) {
         await this.queueBrandNotification(
           order.brandId,
           'CUSTOM_ORDER_BUYER_REJECTED_EXTENSION' as NotificationType,
@@ -2922,10 +2962,11 @@ export class CustomOrdersService {
         );
       }
 
+      if(isolatedPilotId && isolatedContext){if(!rejectedDisputeId)throw new ForbiddenException('Exact isolated dispute required');const lease=createSecurityLease();try{await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease:lease},()=>bindObservedIsolatedStage(tx,isolatedPilotId,'DISPUTE',rejectedDisputeId!));}finally{lease.close();}}
       return next;
-    });
+    },isolatedPilotId?{isolationLevel:Prisma.TransactionIsolationLevel.Serializable}:undefined);
 
-    if (response === CustomOrderExtensionResponseStatus.REJECTED)
+    if (!isolatedPilotId && response === CustomOrderExtensionResponseStatus.REJECTED)
       this.emitBuyerOrderUpdated(updated.buyerId, customOrderId);
 
     return {
@@ -3438,7 +3479,9 @@ export class CustomOrdersService {
     brandId: string,
     customOrderId: string,
     dto: AcceptCustomOrderDto,
+    isolatedPilotId?:string,
   ) {
+    const isolatedContext=isolatedPilotId ? this.requireIsolatedUserContext(ownerUserId,'/brands/:brandId/custom-orders/:id/accept') : undefined;
     await this.customOrderAccessService.assertCustomOrderBrandUpdate(
       ownerUserId,
       customOrderId,
@@ -3457,6 +3500,7 @@ export class CustomOrdersService {
       order.status === CustomOrderStatus.ACCEPTED ||
       order.status === CustomOrderStatus.IN_PRODUCTION
     ) {
+      if(isolatedPilotId)throw new ForbiddenException('Fresh isolated acceptance required');
       return {
         statusCode: 200,
         message: 'Custom order already accepted',
@@ -3486,6 +3530,7 @@ export class CustomOrdersService {
     );
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if(isolatedPilotId){const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'CAPTURED');if(run.orderId!==customOrderId||run.sellerOwnerId!==ownerUserId)throw new ForbiddenException('Isolated seller scope mismatch');}
 
       await assertBrandPermissionInTransaction(
         tx,
@@ -3614,10 +3659,11 @@ export class CustomOrdersService {
         }
       }
 
+      if(isolatedPilotId && isolatedContext){const lease=createSecurityLease();try{await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease:lease},()=>bindObservedIsolatedStage(tx,isolatedPilotId,'ACCEPT',next.id));}finally{lease.close();}}
       return next;
-    });
+    },isolatedPilotId?{isolationLevel:Prisma.TransactionIsolationLevel.Serializable}:undefined);
 
-    await this.queueBuyerNotification(
+    if(!isolatedPilotId) await this.queueBuyerNotification(
       order.buyerId,
       'CUSTOM_ORDER_BRAND_ACCEPTED' as NotificationType,
       customOrderId,
@@ -3625,7 +3671,7 @@ export class CustomOrdersService {
       ownerUserId,
     );
 
-    await clearAdminAttention(this.prisma, customOrderId, ownerUserId);
+    if(!isolatedPilotId) await clearAdminAttention(this.prisma, customOrderId, ownerUserId);
 
     return {
       statusCode: 200,
@@ -3754,7 +3800,9 @@ export class CustomOrdersService {
     brandId: string,
     customOrderId: string,
     dto: CreateCustomOrderExtensionRequestDto,
+    isolatedPilotId?:string,
   ) {
+    const isolatedContext=isolatedPilotId ? this.requireIsolatedUserContext(ownerUserId,'/brands/:brandId/custom-orders/:id/extension-requests') : undefined;
     await this.customOrderAccessService.assertCustomOrderBrandUpdate(
       ownerUserId,
       customOrderId,
@@ -3788,6 +3836,7 @@ export class CustomOrdersService {
     });
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if(isolatedPilotId){const {run}=await lockIsolatedCommerceStage(tx,isolatedPilotId,'BRAND_ACCEPTED');if(run.orderId!==customOrderId||run.sellerOwnerId!==ownerUserId||run.extensionDays!==dto.requestedExtraDays||run.extensionTargetType!==dto.targetType)throw new ForbiddenException('Isolated extension scope mismatch');}
 
 
       await assertBrandPermissionInTransaction(
@@ -3853,7 +3902,7 @@ export class CustomOrdersService {
           entry.buyerResponseStatus === CustomOrderExtensionResponseStatus.OPEN,
       );
 
-      await this.queueBuyerNotification(
+      if(!isolatedPilotId) await this.queueBuyerNotification(
         order.buyerId,
         'CUSTOM_ORDER_EXTENSION_REQUESTED' as NotificationType,
         customOrderId,
@@ -3873,10 +3922,11 @@ export class CustomOrdersService {
         tx,
       );
 
+      if(isolatedPilotId && isolatedContext){if(!createdRequest)throw new ForbiddenException('Exact isolated extension required');const lease=createSecurityLease();try{await securityRequestContext.run({...isolatedContext,transaction:tx,transactionLease:lease},()=>bindObservedIsolatedStage(tx,isolatedPilotId,'EXTENSION',createdRequest.id));}finally{lease.close();}}
       return next;
-    });
+    },isolatedPilotId?{isolationLevel:Prisma.TransactionIsolationLevel.Serializable}:undefined);
 
-    this.emitBuyerOrderUpdated(updated.buyerId, customOrderId);
+    if(!isolatedPilotId) this.emitBuyerOrderUpdated(updated.buyerId, customOrderId);
 
     return {
       statusCode: 201,

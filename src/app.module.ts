@@ -127,4 +127,8 @@ const isHardProduction =
     { provide: APP_GUARD, useClass: AuthIntentGuard },
   ],
 })
-export class AppModule {}
+export class AppModule {
+  constructor() {
+    if(process.env.ARU_ISOLATED_COMMERCE_RUNTIME) throw new Error('ISOLATED_COMMERCE_SHARED_RUNTIME_DENIED');
+  }
+}
