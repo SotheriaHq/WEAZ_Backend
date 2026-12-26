@@ -21,6 +21,10 @@ import { BRAND_PERMISSIONS } from 'src/brands/permissions/brand-permissions';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
 import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
 import { canonicalUserProfileSelect } from 'src/common/user-profile-source.helper';
+import {
+  orderBrandSelect,
+  toPublicOrderBrand,
+} from 'src/common/brand-profile-source.helper';
 
 @Injectable()
 export class OrderService {
@@ -244,19 +248,7 @@ export class OrderService {
       include: {
         orderItems: { omit: { sourceSection: true } },
         brand: {
-          select: {
-            id: true,
-            name: true,
-            logo: true,
-            currency: true,
-            contactEmail: true,
-            owner: {
-              select: {
-                id: true,
-                userProfile: { select: canonicalUserProfileSelect },
-              },
-            },
-          },
+          select: orderBrandSelect,
         },
       },
     });
@@ -264,7 +256,11 @@ export class OrderService {
     if (!order) {
       throw new NotFoundException('Order not found');
     }
-    return this.hydrateOrderDetail(order);
+    const detail = await this.hydrateOrderDetail(order);
+    return {
+      ...detail,
+      brand: order.brand ? toPublicOrderBrand(order.brand) : order.brand,
+    };
   }
 
   async findOneForAdmin(orderId: string) {

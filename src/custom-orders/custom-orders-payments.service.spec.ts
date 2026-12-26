@@ -764,6 +764,7 @@ describe('CustomOrdersPaymentsService', () => {
   });
 
   it('verifies a successful payment and creates ledger allocations once', async () => {
+    const { sideEffects } = service as any;
     const updatedAttempt = {
       id: 'attempt_2',
       buyerId: 'buyer_1',
@@ -840,6 +841,7 @@ describe('CustomOrdersPaymentsService', () => {
       brandId: 'brand_1',
       currency: 'NGN',
       sourceBrandNameSnapshot: 'ARU Atelier',
+      buyer: { username: 'shopper', email: 'buyer-login@example.invalid' },
       productionLeadDaysSnapshot: 5,
       deliveryMaxDaysSnapshot: 4,
       buyerPriceSummaryJson: { grandTotal: 1000 },
@@ -977,6 +979,16 @@ describe('CustomOrdersPaymentsService', () => {
       failureMessage: undefined,
       customOrderId: 'co_2',
     });
+    const notificationTo = (recipientId: string) =>
+      sideEffects.enqueueNotification.mock.calls
+        .map(([event]: any[]) => event)
+        .find((event: any) => event.recipientIds[0] === recipientId);
+    expect(notificationTo('buyer_1').payload.buyerEmail).toBe(
+      'buyer-login@example.invalid',
+    );
+    expect(notificationTo('brand-owner-1').payload).not.toHaveProperty(
+      'buyerEmail',
+    );
   });
 
   it('returns terminal payment attempts without mutating state', async () => {
