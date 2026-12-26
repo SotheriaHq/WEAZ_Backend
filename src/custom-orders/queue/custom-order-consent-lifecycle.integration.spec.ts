@@ -251,7 +251,7 @@ integration('owned custom order delivery and consent hold against disposable Pos
   it('does not reopen a dispute that was resolved while an admin was sending a proposal',async()=>{
     const id=await queuePaidOrder();
     const dispute=await prisma.customOrderDispute.create({data:{
-      customOrderId:id,openedById:buyerId,reasonType:'OTHER',status:'ADMIN_REVIEW',buyerStatement:'Synthetic late proposal',claimedByAdminId:ownerId,
+      customOrderId:id,openedById:buyerId,reasonType:'UNREASONABLE_DELAY',status:'ADMIN_REVIEW',buyerStatement:'Synthetic late proposal',claimedByAdminId:ownerId,
     }});
     let proposal!:Promise<unknown>;
     await prisma.$transaction(async tx=>{
