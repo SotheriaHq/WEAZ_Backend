@@ -2008,6 +2008,18 @@ describe('CustomOrdersService', () => {
       buyerDeclinedAt: null,
       brandConsentAt: null,
       brandDeclinedAt: null,
+      proposal: {
+        resolution: 'MEDIATED_EXTENSION',
+        note: 'Two more days',
+        extraDays: 2,
+        refundAmount: null,
+        consentBy: 'BUYER',
+        respondByAt: disputeRow.proposalRespondByAt,
+        buyerConsentAt: null,
+        buyerDeclinedAt: null,
+        brandConsentAt: null,
+        brandDeclinedAt: null,
+      },
     };
 
     const chartLock = {
@@ -2091,6 +2103,73 @@ describe('CustomOrdersService', () => {
         new Date('2026-03-12T09:00:00.000Z'),
       );
       expect(data.delayDispute).toBeDefined();
+    });
+
+    it('gives the buyer the settlement as a nested proposal the order screen reads', async () => {
+      prisma.customOrder.findFirst.mockResolvedValue(detailOrder());
+
+      const result = await service.getBuyerOrder('buyer_1', 'co_1');
+      const proposal = (result.data as Record<string, any>).disputes[0]
+        .proposal;
+
+      expect(proposal).toEqual(
+        expect.objectContaining({
+          resolution: 'MEDIATED_EXTENSION',
+          note: 'Two more days',
+          extraDays: 2,
+          refundAmount: null,
+          consentBy: 'BUYER',
+          respondByAt: disputeRow.proposalRespondByAt,
+          buyerConsentAt: null,
+          buyerDeclinedAt: null,
+        }),
+      );
+      expect(Object.keys(proposal).sort()).toEqual(
+        [
+          'brandConsentAt',
+          'brandDeclinedAt',
+          'buyerConsentAt',
+          'buyerDeclinedAt',
+          'consentBy',
+          'extraDays',
+          'note',
+          'refundAmount',
+          'resolution',
+          'respondByAt',
+        ].sort(),
+      );
+      expect(JSON.stringify(proposal)).not.toMatch(/admin_/);
+    });
+
+    it('sends a null proposal when no settlement has been put to the parties', async () => {
+      prisma.customOrder.findFirst.mockResolvedValue(
+        buildOrder({
+          status: CustomOrderStatus.DISPUTED,
+          sourcePrimaryMediaUrlSnapshot: 'https://cdn.example.com/jacket.jpg',
+          disputes: [
+            {
+              ...disputeRow,
+              status: 'OPEN',
+              proposedResolution: null,
+              proposedByAdminId: null,
+              proposedAt: null,
+              proposalNote: null,
+              proposalExtraDays: null,
+              proposalConsentBy: null,
+              proposalRespondByAt: null,
+            },
+          ],
+        }),
+      );
+
+      const buyer = await service.getBuyerOrder('buyer_1', 'co_1');
+      const brand = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+
+      for (const result of [buyer, brand]) {
+        const dispute = (result.data as Record<string, any>).disputes[0];
+        expect(dispute).toHaveProperty('proposal', null);
+        expect(dispute.proposedResolution).toBeNull();
+      }
     });
 
     it('gives the brand its pricing breakdown without checkout ids or staff ids', async () => {

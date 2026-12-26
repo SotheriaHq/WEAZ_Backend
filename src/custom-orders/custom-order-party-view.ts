@@ -64,6 +64,51 @@ function withoutKeys(
   return copy;
 }
 
+/** Dispute columns that hold a settlement put to the parties. */
+type DisputeProposalColumns = {
+  proposedResolution?: unknown;
+  proposalNote?: unknown;
+  proposalExtraDays?: unknown;
+  proposalRefundAmount?: unknown;
+  proposalConsentBy?: unknown;
+  proposalRespondByAt?: unknown;
+  buyerConsentAt?: unknown;
+  buyerDeclinedAt?: unknown;
+  brandConsentAt?: unknown;
+  brandDeclinedAt?: unknown;
+};
+
+/**
+ * The settlement put to the parties, grouped the way the admin queue, the
+ * buyer detail and the brand detail all read it. Null when no settlement has
+ * been proposed. It carries no staff user id.
+ */
+export function toDisputeProposal<T extends DisputeProposalColumns>(
+  dispute: T,
+) {
+  if (!dispute.proposedResolution) {
+    return null;
+  }
+  return {
+    resolution: dispute.proposedResolution as T['proposedResolution'],
+    note: (dispute.proposalNote ?? null) as T['proposalNote'],
+    extraDays: (dispute.proposalExtraDays ?? null) as T['proposalExtraDays'],
+    refundAmount: (dispute.proposalRefundAmount ??
+      null) as T['proposalRefundAmount'],
+    consentBy: (dispute.proposalConsentBy ?? null) as T['proposalConsentBy'],
+    respondByAt: (dispute.proposalRespondByAt ??
+      null) as T['proposalRespondByAt'],
+    buyerConsentAt: (dispute.buyerConsentAt ?? null) as T['buyerConsentAt'],
+    buyerDeclinedAt: (dispute.buyerDeclinedAt ?? null) as T['buyerDeclinedAt'],
+    brandConsentAt: (dispute.brandConsentAt ?? null) as T['brandConsentAt'],
+    brandDeclinedAt: (dispute.brandDeclinedAt ?? null) as T['brandDeclinedAt'],
+  };
+}
+
+/**
+ * The flat columns stay as they were, and the settlement is also given as a
+ * nested `proposal`, which is what the buyer and brand clients read.
+ */
 export function toPartyDispute(dispute: unknown): unknown {
   if (!isRecord(dispute)) {
     return dispute;
@@ -74,6 +119,7 @@ export function toPartyDispute(dispute: unknown): unknown {
       view[key] = dispute[key];
     }
   }
+  view.proposal = toDisputeProposal(dispute);
   return view;
 }
 

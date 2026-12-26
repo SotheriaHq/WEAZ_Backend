@@ -38,6 +38,7 @@ import {
   type ResolutionContext,
 } from './custom-order-dispute-resolution.policy';
 import { isRushOrder } from './custom-order-extension.policy';
+import { toDisputeProposal } from './custom-order-party-view';
 
 type DisputeWithOrder = Prisma.CustomOrderDisputeGetPayload<object> & {
   customOrder: {
@@ -336,20 +337,7 @@ export class CustomOrderDisputeService {
           }
         : null,
 
-      proposal: dispute.proposedResolution
-        ? {
-            resolution: dispute.proposedResolution,
-            note: dispute.proposalNote,
-            extraDays: dispute.proposalExtraDays,
-            refundAmount: dispute.proposalRefundAmount,
-            consentBy: dispute.proposalConsentBy,
-            respondByAt: dispute.proposalRespondByAt,
-            buyerConsentAt: dispute.buyerConsentAt,
-            buyerDeclinedAt: dispute.buyerDeclinedAt,
-            brandConsentAt: dispute.brandConsentAt,
-            brandDeclinedAt: dispute.brandDeclinedAt,
-          }
-        : null,
+      proposal: toDisputeProposal(dispute),
 
       order: order
         ? {
