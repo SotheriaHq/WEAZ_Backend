@@ -4142,6 +4142,7 @@ model CustomOrder {
   timelineEvents                CustomOrderTimelineEvent[]
   issues                        CustomOrderIssue[]
   disputes                      CustomOrderDispute[]
+  disputeFundsReleases          CustomOrderDisputeFundsRelease[]
   ledgerAllocations             CustomOrderLedgerAllocation[]
   notificationOutboxEvents      CustomOrderNotificationOutbox[]
   analyticsEvents               CustomOrderAnalyticsEvent[]
@@ -4617,6 +4618,7 @@ model CustomOrderIssue {
 
 model CustomOrderDispute {
   exactTestRefundPermits PaystackTestRefundPermit[]
+  fundsReleases          CustomOrderDisputeFundsRelease[]
   id               String                        @id @default(uuid()) @db.Uuid
   customOrderId    String                        @db.Uuid
   customOrder      CustomOrder                   @relation(fields: [customOrderId], references: [id], onDelete: Cascade)
@@ -4666,6 +4668,27 @@ model CustomOrderDispute {
   @@index([status, openedAt])
   @@index([claimedByAdminId, claimDueAt])
   @@index([claimedByAdminId, status])
+}
+
+/// Admin decision that lets a disputed custom order's released money be
+/// withdrawn again before the dispute is resolved. Tied to one dispute: a
+/// later dispute on the same order freezes the money again.
+model CustomOrderDisputeFundsRelease {
+  id            String             @id @default(uuid()) @db.Uuid
+  customOrderId String             @db.Uuid
+  customOrder   CustomOrder        @relation(fields: [customOrderId], references: [id], onDelete: Restrict)
+  disputeId     String             @db.Uuid
+  dispute       CustomOrderDispute @relation(fields: [disputeId], references: [id], onDelete: Restrict)
+  releasedById  String             @db.Uuid
+  reason        String
+  amount        Decimal            @db.Decimal(10, 2)
+  currency      String             @default("NGN")
+  createdAt     DateTime           @default(now())
+  revokedAt     DateTime?
+  revokedById   String?            @db.Uuid
+
+  @@index([customOrderId, createdAt])
+  @@index([disputeId])
 }
 
 model CustomOrderLedgerAllocation {
@@ -6069,6 +6092,7 @@ enum AdminAuditAction {
   BRAND_PROFILE_UPDATE
   BRAND_PAYOUT_REQUEST
   ADMIN_SIT_TEST_REFUND_PERMIT_ISSUE
+  ADMIN_DISPUTE_FUNDS_RELEASE
 }
 
 enum DisputeType {

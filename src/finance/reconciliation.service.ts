@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { providerMinorToMajorDecimal } from 'src/common/utils/money.util';
 import { providerFeeToPost } from 'src/payment/payment-capture-evidence';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { disputeFrozenAllocationSql } from './brand-position-query';
 
 const RECONCILIATION_SCOPE = {
   PAYMENTS: 'PAYMENTS',
@@ -1689,6 +1690,7 @@ export class ReconciliationService {
         walletCode: string | null;
         walletBalance: Prisma.Decimal | null;
         released: Prisma.Decimal;
+        frozenForDispute: Prisma.Decimal | null;
         paidOut: Prisma.Decimal;
         chargebacks: Prisma.Decimal;
         manualNet: Prisma.Decimal;
@@ -1719,6 +1721,10 @@ export class ReconciliationService {
           FROM "CustomOrderLedgerAllocation" a JOIN "CustomOrder" c ON c.id = a."customOrderId"
           WHERE c."brandId" = cur."brandId" AND a.currency = cur.currency
             AND a.status IN ('PAYOUT_ELIGIBLE', 'PAID_OUT')) AS released,
+        (SELECT COALESCE(SUM(a."netBrandAmount"), 0)
+          FROM "CustomOrderLedgerAllocation" a JOIN "CustomOrder" c ON c.id = a."customOrderId"
+          WHERE c."brandId" = cur."brandId" AND a.currency = cur.currency
+            AND ${disputeFrozenAllocationSql('a')}) AS "frozenForDispute",
         (SELECT COALESCE(SUM(p.amount), 0) FROM "Payout" p
           WHERE p."brandId" = cur."brandId" AND p.currency = cur.currency
             AND (p.status = 'PAID' OR (p.status = 'RECONCILIATION_REVIEW' AND p."providerTransferReversedAt" IS NULL))) AS "paidOut",
@@ -1771,6 +1777,9 @@ export class ReconciliationService {
           accountCode: label,
           walletMissing,
           released: released.toFixed(2),
+          // Frozen money is still in the wallet (the brand is owed it); it
+          // is only held back from withdrawal, so it stays in `released`.
+          frozenForDispute: money(row.frozenForDispute ?? 0).toFixed(2),
           paidOut: paidOut.toFixed(2),
           chargebacks: chargebacks.toFixed(2),
           operationalOnlyManualAdjustments: manualNet.toFixed(2),

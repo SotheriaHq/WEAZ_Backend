@@ -39,7 +39,22 @@ export async function assertPayoutPosition(
   brandId: string,
   currency: string,
 ) {
-  const { position } = await loadBrandPosition(tx, brandId, currency);
+  const { position, ledgerPosition, frozenForDispute } =
+    await loadBrandPosition(tx, brandId, currency);
+  if (
+    position.isFinite() &&
+    position.isNegative() &&
+    frozenForDispute.greaterThan(0) &&
+    !ledgerPosition.isNegative()
+  ) {
+    throw new ConflictException({
+      code: 'PAYOUT_FUNDS_FROZEN_FOR_DISPUTE',
+      message:
+        'Part of this payout is held while a dispute on a custom order is open. Reject this payout, or wait until the dispute is resolved or an administrator releases the held funds.',
+      frozenForDispute: frozenForDispute.toFixed(2),
+      shortfall: position.negated().toFixed(2),
+    });
+  }
   if (!position.isFinite() || position.isNegative()) {
     throw new ConflictException({
       code: 'PAYOUT_FUNDS_CHANGED',

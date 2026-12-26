@@ -145,8 +145,49 @@ describe('PayoutService', () => {
       releasedBalance: 1000,
       reservedPayoutBalance: 200,
       paidOutBalance: 300,
+      frozenForDispute: 0,
+      ledgerBalance: 450,
     });
     expect(client.order.findMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps money frozen by an open dispute out of the withdrawable balance', async () => {
+    const client = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        {
+          released: '80440.00',
+          frozenForDispute: '55440.00',
+          reserved: '0.00',
+          paidOut: '0.00',
+          manualNetDebit: '0.00',
+        },
+      ]),
+      order: { findMany: jest.fn() },
+    };
+    const snapshot = await (service as any).calculateBalanceSnapshot(
+      BRAND_ID,
+      client,
+    );
+    expect(snapshot).toEqual({
+      availableBalance: 25000,
+      releasedBalance: 80440,
+      reservedPayoutBalance: 0,
+      paidOutBalance: 0,
+      frozenForDispute: 55440,
+      ledgerBalance: 80440,
+    });
+    const sql = client.$queryRaw.mock.calls[0][0];
+    const text = String(sql.strings?.join('?') ?? sql.sql ?? sql);
+    expect(text).toContain('"CustomOrderDisputeFundsRelease"');
+    expect(text).toContain("status = 'PAYOUT_ELIGIBLE'");
+    expect(sql.values).toEqual(
+      expect.arrayContaining([
+        'OPEN',
+        'BRAND_RESPONDED',
+        'ADMIN_REVIEW',
+        'AWAITING_PARTY_CONSENT',
+      ]),
+    );
   });
 
   describe('requestPayout', () => {
