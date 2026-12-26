@@ -81,4 +81,43 @@ describe('AdminDisputesService', () => {
       assignedToId: 'admin_1',
     });
   });
+
+  it('stores the canonical order id under the shared dispute lock', async () => {
+    const orderId = '3f2c1a40-9b7e-4d55-8c11-aa10bb20cc30';
+    const calls: string[] = [];
+    const create = jest.fn().mockImplementation(async () => {
+      calls.push('create');
+      return { id: 'd_1' };
+    });
+    const executeRaw = jest.fn().mockImplementation(async () => {
+      calls.push('lock');
+      return 1;
+    });
+    prisma.$transaction.mockImplementation(async (callback: any) =>
+      callback({
+        order: { findUnique: jest.fn().mockResolvedValue({ id: orderId }) },
+        dispute: { create },
+        adminAuditLog: { create: jest.fn().mockResolvedValue(undefined) },
+        $executeRaw: executeRaw,
+      }),
+    );
+
+    await service.create(
+      {
+        type: 'ORDER',
+        reporterId: 'user_1',
+        targetType: ' order ',
+        targetId: orderId.toUpperCase(),
+        description: 'Item never arrived',
+      } as any,
+      'admin_1',
+      req,
+    );
+
+    expect(calls).toEqual(['lock', 'create']);
+    expect(executeRaw.mock.calls[0][1]).toBe(`order-dispute-${orderId}`);
+    expect(create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ targetType: 'ORDER', targetId: orderId }),
+    });
+  });
 });

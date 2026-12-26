@@ -1,3 +1,4 @@
+import { ACTIVE_DISPUTE_STATUSES } from 'src/custom-orders/custom-order-dispute-resolution.policy';
 import { standardDeliveryPilotCapability, issueStandardDeliveryPilot, previewStandardDeliveryPilot, revokeStandardDeliveryPilot, type PilotScope, type PilotIssue } from 'src/payment/standard-delivery-pilot';
 import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
 import { adminPaymentCheckoutLinkSelect, confirmedPaymentFigures, linkedAdminPaymentOrders, safeAdminPaymentSnapshot } from './admin-payment-presentation';
@@ -1938,34 +1939,34 @@ export class AdminFinanceService {
         throw new NotFoundException('Escrow hold not found');
       }
 
-      const updated = await withSecurityTransaction(this.prisma, async (tx) => {
+      return withSecurityTransaction(this.prisma, async (tx) => {
         const released =
           await this.standardOrderEscrowService.releaseFinalPortionNow(
             tx,
             hold.orderId!,
             EscrowReleaseCondition.MANUAL_ADMIN,
           );
-        if (!released) {
+        if (!released || released.id !== id || released.status !== 'RELEASED' || !released.secondReleasedAt) {
           throw new BadRequestException('Escrow hold could not be released');
         }
+        await tx.adminAuditLog.create({
+          data: {
+            id: uuidv4(),
+            actorUserId: actorId,
+            action: AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RESOLVE,
+            targetType: 'Finance',
+            targetId: id,
+            newState: {
+              holdType: params.holdType,
+              releasedAt: released.secondReleasedAt.toISOString(),
+              note: params.note ?? null,
+            },
+            ipAddress: req.socket?.remoteAddress ?? null,
+            userAgent: req.headers['user-agent'] ?? null,
+          },
+        });
         return released;
       });
-
-      await this.recordAudit(
-        req,
-        actorId,
-        AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RESOLVE,
-        {
-          targetId: id,
-          newState: {
-            holdType: params.holdType,
-            releasedAt: now.toISOString(),
-            note: params.note ?? null,
-          },
-        },
-      );
-
-      return updated;
     }
 
     const updated = await withSecurityTransaction(this.prisma, async (tx) => {
@@ -1996,7 +1997,7 @@ export class AdminFinanceService {
               disputes: {
                 where: {
                   status: {
-                    in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                    in: [...ACTIVE_DISPUTE_STATUSES],
                   },
                 },
                 select: { id: true },

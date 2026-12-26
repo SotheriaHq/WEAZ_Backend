@@ -1,11 +1,12 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { CustomOrderQueueService } from 'src/custom-orders/queue/custom-order-queue.service';
 import { isPaymentReferencePaystackDisputed } from 'src/finance/brand-financial-safety';
+import { lockPaymentAttempt } from 'src/payment/payment-attempt-query';
+import { releaseFreshCustomFinalAllocation } from 'src/custom-orders/custom-order-final-release';
 import {
   CustomOrderActorType,
   CustomOrderCheckoutStatus,
   CustomOrderLedgerAllocationStatus,
-  CustomOrderLedgerAllocationType,
   CustomOrderStatus,
   NotificationType,
   PaymentStatus,
@@ -586,11 +587,15 @@ export class CustomOrderOpsCronService {
       let completedCount = 0;
       for (const order of orders) {
         const completed = await this.prisma.$transaction(async (tx) => {
+          const lockedCapture = order.paymentReference ? await lockPaymentAttempt(tx, order.paymentReference) : null;
           if (this.queue) await this.queue.lockBrand(tx, order.brandId);
           await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id" = ${order.id}::uuid FOR UPDATE`;
           const updated = await tx.customOrder.updateMany({
             where: {
               id: order.id,
+              brandId: order.brandId,
+              buyerId: order.buyerId,
+              paymentReference: order.paymentReference ?? null,
               status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
               paymentStatus: PaymentStatus.PAID,
               buyerAcceptanceWindowEndsAt: { lte: now },
@@ -612,7 +617,7 @@ export class CustomOrderOpsCronService {
           if (updated.count === 0) {
             return false;
           }
-          let canRelease = !(await isPaymentReferencePaystackDisputed(
+          let canRelease = (!order.paymentReference || Boolean(lockedCapture)) && !(await isPaymentReferencePaystackDisputed(
             tx,
             order.paymentReference,
           ));
@@ -633,43 +638,7 @@ export class CustomOrderOpsCronService {
           });
           if (!canRelease) return true;
 
-          const finalAllocation =
-            await tx.customOrderLedgerAllocation.findFirst({
-              where: {
-                customOrderId: order.id,
-                allocationType:
-                  CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
-                status: CustomOrderLedgerAllocationStatus.HELD,
-              },
-              select: {
-                id: true,
-                amount: true,
-                commissionAmount: true,
-                netBrandAmount: true,
-                currency: true,
-              },
-            });
-
-          if (!finalAllocation) {
-            return true;
-          }
-
-          await tx.customOrderLedgerAllocation.update({
-            where: { id: finalAllocation.id },
-            data: {
-              status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
-              eligibleAt: now,
-            },
-          });
-
-          await this.ledgerService.postCustomOrderFinalRelease(tx, {
-            customOrderId: order.id,
-            brandId: order.brandId,
-            currency: finalAllocation.currency,
-            amount: Number(finalAllocation.amount),
-            commissionAmount: Number(finalAllocation.commissionAmount),
-            netBrandAmount: Number(finalAllocation.netBrandAmount),
-          });
+          await releaseFreshCustomFinalAllocation(tx, this.ledgerService, order.id, order.brandId, now);
           return true;
         });
         if (!completed) continue;

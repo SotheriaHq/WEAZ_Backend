@@ -566,5 +566,38 @@ describe('BrandsService', () => {
       expect(response.tin).toBe('TIN-456');
       expect(response.username).toBe('maison');
     });
+
+    it('never falls back to a private street address for other viewers', async () => {
+      const now = new Date('2026-05-01T00:00:00.000Z');
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'owner-1',
+        username: 'maison',
+        email: 'owner@example.com',
+        isEmailVerified: true,
+        status: 'ACTIVE',
+        deactivatedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        type: UserType.BRAND,
+        userProfile: { address: '1 Private Close' },
+        brand: { id: 'brand-1', name: 'Maison Vant', tags: [] },
+      });
+      mockPrisma.collection.count.mockResolvedValue(0);
+      mockPrisma.product.count.mockResolvedValue(0);
+      mockPrisma.patchConnection.count.mockResolvedValue(0);
+      mockPrisma.collection.aggregate.mockResolvedValue({
+        _sum: { threadsCount: 0 },
+      });
+      mockPrisma.collectionMedia.aggregate.mockResolvedValue({
+        _sum: { threadsCount: 0 },
+      });
+
+      const guest = await service.getBrandProfile('owner-1', null);
+      const owner = await service.getBrandProfile('owner-1', 'owner-1');
+
+      expect(guest.location).toBeNull();
+      expect(JSON.stringify(guest)).not.toContain('1 Private Close');
+      expect(owner.location).toBe('1 Private Close');
+    });
   });
 });

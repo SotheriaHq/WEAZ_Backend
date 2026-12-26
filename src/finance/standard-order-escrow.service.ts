@@ -1,10 +1,13 @@
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { ConflictException, Injectable } from '@nestjs/common';
 import {
+  AdminDisputeStatus,
   BrandBalanceAdjustmentType,
   EscrowHoldStatus,
   EscrowHold,
   EscrowReleaseCondition,
+  OrderStatus,
+  PaymentStatus,
   Prisma,
   SettlementOrderType,
   SettlementReleaseMode,
@@ -20,6 +23,9 @@ import {
 } from './settlement-calculator.service';
 import { SettlementSnapshotService } from './settlement-snapshot.service';
 import { loadDeliverySettlementCandidates } from './standard-order-settlement-query';
+import { lockForTransaction } from 'src/common/transaction-lock.util';
+import { lockPaymentAttempt } from 'src/payment/payment-attempt-query';
+import { hasActiveOrLostPaystackDispute } from './brand-financial-safety';
 
 type OrderSettlementInput = {
   id: string;
@@ -38,6 +44,8 @@ const RELEASABLE: EscrowHoldStatus[] = [
 
 @Injectable()
 export class StandardOrderEscrowService {
+  private finalReleaseCursor: { eligibleAt: Date; id: string } | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly systemConfigService: SystemConfigService,
@@ -324,23 +332,33 @@ export class StandardOrderEscrowService {
   }
 
   async releaseEligibleFinalPortions() {
+    const cursor = this.finalReleaseCursor;
     const candidates = await this.prisma.escrowHold.findMany({
       where: {
         status: { in: RELEASABLE },
         refundedAt: null,
         secondReleasedAt: null,
         secondReleaseEligibleAt: { lte: new Date() },
+        ...(cursor ? { OR: [
+          { secondReleaseEligibleAt: { gt: cursor.eligibleAt } },
+          { secondReleaseEligibleAt: cursor.eligibleAt, id: { gt: cursor.id } },
+        ] } : {}),
       },
-      select: { id: true },
+      select: { id: true, orderId: true, secondReleaseEligibleAt: true },
       take: 200,
-      orderBy: { secondReleaseEligibleAt: 'asc' },
+      orderBy: [{ secondReleaseEligibleAt: 'asc' }, { id: 'asc' }],
     });
+    const last = candidates.at(-1);
+    this.finalReleaseCursor = candidates.length === 200 && last?.secondReleaseEligibleAt
+      ? { eligibleAt: last.secondReleaseEligibleAt, id: last.id }
+      : null;
 
     let released = 0;
     for (const candidate of candidates) {
-      const hold = await withSecurityTransaction(this.prisma, async (tx) =>
-        this.releaseFinalPortionByHoldId(tx, candidate.id, true),
-      );
+      const hold = await withSecurityTransaction(this.prisma, async (tx) => {
+        if (candidate.orderId) await this.lockFinalReleaseContext(tx, candidate.orderId);
+        return this.releaseFinalPortionByHoldId(tx, candidate.id, true);
+      });
       if (hold?.secondReleasedAt) released += 1;
     }
 
@@ -352,15 +370,12 @@ export class StandardOrderEscrowService {
     orderId: string,
     condition: EscrowReleaseCondition = EscrowReleaseCondition.MANUAL_ADMIN,
   ) {
+    await this.lockFinalReleaseContext(tx, orderId);
     const existing = await this.lockHoldByOrderId(tx, orderId);
-    if (
-      !existing ||
-      existing.secondReleasedAt ||
-      !RELEASABLE.includes(existing.status)
-    ) {
-      return existing;
-    }
+    if (existing?.secondReleasedAt) return null;
+    if (!existing || !RELEASABLE.includes(existing.status)) return existing;
 
+    if (!(await this.canReleaseWithoutDispute(tx, existing, false))) return existing;
     await tx.escrowHold.update({
       where: { id: existing.id },
       data: {
@@ -536,12 +551,47 @@ export class StandardOrderEscrowService {
     );
   }
 
+  private async lockFinalReleaseContext(tx: Prisma.TransactionClient, orderId: string) {
+    const head = await tx.order.findUnique({ where: { id: orderId }, select: { paymentReference: true } });
+    if (head?.paymentReference) await lockPaymentAttempt(tx, head.paymentReference);
+    await tx.$queryRaw`SELECT "_id" FROM "Order" WHERE "_id" = ${orderId}::uuid FOR UPDATE`;
+    const current = await tx.order.findUnique({ where: { id: orderId }, select: { paymentReference: true } });
+    if (current?.paymentReference !== head?.paymentReference) throw new ConflictException('ORDER_PAYMENT_REFERENCE_CHANGED');
+    await lockForTransaction(tx, `order-dispute-${orderId.toLowerCase()}`);
+  }
+
+  private async canReleaseWithoutDispute(tx: Prisma.TransactionClient, hold: EscrowHold, scheduled: boolean) {
+    if (!hold.orderId || hold.refundedAt) return false;
+    const order = await tx.order.findUnique({ where: { id: hold.orderId }, select: {
+      brandId: true, buyerId: true, status: true, paymentStatus: true, paymentReference: true, buyerConfirmedDeliveryAt: true,
+    } });
+    if (!order || order.brandId !== hold.brandId || order.buyerId !== hold.buyerId || order.paymentStatus !== PaymentStatus.PAID) return false;
+    if (scheduled) {
+      const historicalAuthority = hold.secondReleaseCondition === EscrowReleaseCondition.MANUAL_ADMIN ||
+        hold.secondReleaseCondition === EscrowReleaseCondition.DISPUTE_RESOLVED;
+      const receiptCondition = hold.secondReleaseCondition === EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED ||
+        hold.secondReleaseCondition === EscrowReleaseCondition.BUYER_TIMEOUT;
+      if (!historicalAuthority && (!receiptCondition || order.status !== OrderStatus.DELIVERED || !order.buyerConfirmedDeliveryAt)) return false;
+    }
+    const disputes = await tx.dispute.findMany({ where: { targetId: hold.orderId, status: { in: [
+      AdminDisputeStatus.OPEN, AdminDisputeStatus.ASSIGNED, AdminDisputeStatus.IN_PROGRESS, AdminDisputeStatus.REOPENED,
+    ] } }, select: { targetType: true } });
+    if (disputes.some(dispute => dispute.targetType.trim().toUpperCase() === 'ORDER')) return false;
+    if (await tx.sizingDispute.findFirst({ where: { orderItem: { orderId: hold.orderId }, status: { in: ['OPEN', 'IN_PROGRESS'] } }, select: { id: true } })) return false;
+    if (order.paymentReference) {
+      const capture = await tx.paymentAttempt.findUnique({ where: { reference: order.paymentReference }, select: { status: true, responseSnapshot: true } });
+      if (!capture || !['PAID', 'PARTIALLY_REFUNDED'].includes(capture.status) || hasActiveOrLostPaystackDispute(capture.responseSnapshot)) return false;
+    }
+    return true;
+  }
+
   private async releaseFinalPortionByHoldId(
     tx: Prisma.TransactionClient,
     holdId: string,
     requireEligible: boolean,
   ) {
     const hold = await this.lockHoldById(tx, holdId);
+    if (requireEligible && hold?.secondReleasedAt) return null;
     if (
       !hold ||
       hold.secondReleasedAt ||
@@ -553,6 +603,7 @@ export class StandardOrderEscrowService {
       return hold;
     }
 
+    if (!(await this.canReleaseWithoutDispute(tx, hold, requireEligible))) return hold;
     const updated = await tx.escrowHold.update({
       where: { id: hold.id },
       data: {

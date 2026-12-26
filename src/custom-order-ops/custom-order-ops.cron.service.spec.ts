@@ -367,7 +367,7 @@ describe('CustomOrderOpsCronService', () => {
           netBrandAmount: 360,
           currency: 'NGN',
         }),
-        update: jest.fn().mockResolvedValue(undefined),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
     prisma.$transaction.mockImplementation(
@@ -380,6 +380,9 @@ describe('CustomOrderOpsCronService', () => {
     expect(tx.customOrder.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'co_1',
+        brandId: 'brand_1',
+        buyerId: 'buyer_1',
+        paymentReference: null,
         status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
         paymentStatus: 'PAID',
         buyerAcceptanceWindowEndsAt: { lte: fixedNow },
@@ -394,27 +397,22 @@ describe('CustomOrderOpsCronService', () => {
         completedAt: fixedNow,
       },
     });
+    expect(tx.customOrderLedgerAllocation.updateMany).toHaveBeenCalledWith({
+      where: {
+        customOrderId: 'co_1',
+        allocationType: CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+        status: CustomOrderLedgerAllocationStatus.HELD,
+        eligibleAt: null, payoutId: null, paidOutAt: null, reversedAt: null, reversalReason: null,
+      },
+      data: { status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE, eligibleAt: fixedNow },
+    });
     expect(tx.customOrderLedgerAllocation.findFirst).toHaveBeenCalledWith({
       where: {
         customOrderId: 'co_1',
-        allocationType:
-          CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
-        status: CustomOrderLedgerAllocationStatus.HELD,
+        allocationType: CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
+        status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE, eligibleAt: fixedNow,
       },
-      select: {
-        id: true,
-        amount: true,
-        commissionAmount: true,
-        netBrandAmount: true,
-        currency: true,
-      },
-    });
-    expect(tx.customOrderLedgerAllocation.update).toHaveBeenCalledWith({
-      where: { id: 'alloc_final_1' },
-      data: {
-        status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
-        eligibleAt: fixedNow,
-      },
+      select: { amount: true, commissionAmount: true, netBrandAmount: true, currency: true },
     });
     expect(ledgerService.postCustomOrderFinalRelease).toHaveBeenCalledWith(tx, {
       customOrderId: 'co_1',
@@ -437,7 +435,7 @@ describe('CustomOrderOpsCronService', () => {
       },
     ]);
     const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([]),
+      $queryRaw: jest.fn().mockResolvedValueOnce([{ id: 'capture_1' }]).mockResolvedValue([]),
       customOrder: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -451,7 +449,7 @@ describe('CustomOrderOpsCronService', () => {
       },
       customOrderLedgerAllocation: {
         findFirst: jest.fn(),
-        update: jest.fn(),
+        updateMany: jest.fn(),
       },
     };
     prisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
@@ -459,7 +457,8 @@ describe('CustomOrderOpsCronService', () => {
     await service.autoCompleteExpiredAcceptanceWindows();
 
     expect(tx.customOrder.updateMany).toHaveBeenCalledTimes(1);
-    expect(tx.customOrderLedgerAllocation.update).not.toHaveBeenCalled();
+    expect(tx.customOrderLedgerAllocation.updateMany).not.toHaveBeenCalled();
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.customOrder.updateMany.mock.invocationCallOrder[0]);
     expect(ledgerService.postCustomOrderFinalRelease).not.toHaveBeenCalled();
   });
 
