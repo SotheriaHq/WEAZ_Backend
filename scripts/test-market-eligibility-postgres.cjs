@@ -250,8 +250,8 @@ async function main() {
       'PASS collection SQL/Prisma policies agree and caller zero-price bounds cannot override eligibility',
     );
     // Actual SEO routes against the same disposable PostgreSQL rows.
-    // The fixture deliberately models only selected read columns and uses real
-    // Prisma for products; unrelated sitemap collections/brands are empty.
+    // The fixture models only selected read columns and uses real Prisma for
+    // products and storefront collections; unrelated design/brand inventory is empty.
     const priorWebAppUrl = process.env.WEB_APP_URL;
     process.env.WEB_APP_URL = 'https://aru.example';
     require('tsconfig-paths/register');
@@ -269,6 +269,10 @@ async function main() {
         ADD COLUMN "totalReviews" integer NOT NULL DEFAULT 0,
         ADD COLUMN "updatedAt" timestamp NOT NULL DEFAULT now();
       UPDATE "Product" SET slug='fixture-' || "_id"::text;
+      ALTER TABLE "StoreCollection"
+        ADD COLUMN title text NOT NULL DEFAULT 'Fixture collection',
+        ADD COLUMN description text,
+        ADD COLUMN "updatedAt" timestamp NOT NULL DEFAULT now();
     `);
     // Existing fixture's scheduled-at timestamp is relative to the fixed parity
     // clock; put only its disposable future case clearly ahead of real time.
@@ -276,7 +280,8 @@ async function main() {
     const service = new SeoService({
       product: prisma.product,
       user: { findMany: async () => [] },
-      collection: { findMany: async () => [] },
+      collection: { findMany: async () => [], findFirst: async () => null },
+      storeCollection: prisma.storeCollection,
     }, {}, {});
     const productPath = id => '/products/' + id;
     const slugPath = id => '/p/fixture-' + id;
@@ -297,6 +302,20 @@ async function main() {
       process.env.APP_ENV = 'production';
       process.env.SEO_INDEXING_ENABLED = 'true';
       const xml = await service.buildSitemapXml();
+      const collectionRows = await prisma.storeCollection.findMany({ select: { id: true } });
+      for (const { id } of collectionRows) {
+        const collectionPath = '/collections/' + id;
+        const metadata = await service.resolvePageMeta(collectionPath);
+        if (expectedCollections.has(id)) {
+          assert.equal(metadata.httpStatus, 200);
+          assert.equal(metadata.title, 'Fixture collection | ARU');
+          assert(xml.includes(collectionPath));
+        } else {
+          assert.equal(metadata.httpStatus, 404);
+          assert.equal(metadata.title, 'Not Found | ARU');
+          assert(!xml.includes(collectionPath));
+        }
+      }
       assert(xml.includes(slugPath(positive)));
       for (const id of negatives) assert(!xml.includes(id));
       // Product still eligible when the published, store-available collection
