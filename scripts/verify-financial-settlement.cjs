@@ -14,6 +14,8 @@ const { SettlementCalculatorService } = require('../src/finance/settlement-calcu
 const { SettlementPolicyService } = require('../src/finance/settlement-policy.service');
 const { CommissionService } = require('../src/finance/commission.service');
 const { StandardOrderEscrowService } = require('../src/finance/standard-order-escrow.service');
+const { AdminDisputesService } = require('../src/admin/disputes/admin-disputes.service');
+const { AdminFinanceService } = require('../src/admin/finance/admin-finance.service');
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 const { ReconciliationService } = require('../src/finance/reconciliation.service');
 const { RefundProviderClient } = require('../src/finance/refund-provider.client');
@@ -565,6 +567,122 @@ async function main() {
     assert(readOnly.positions.length >= 2);
     assert.deepEqual(after, before, 'read paths change no row in any table');
     evidence.cases.push(`stock report, brand positions and additional-capture reads run inside READ ONLY with ${Object.keys(before).length} table checksums unchanged`);
+
+    // Legacy-policy safety only: use synthetic due fixtures in this disposable DB.
+    // No live order/hold timestamp or policy/snapshot is changed.
+    const legacyDue = async (confirmed = true) => {
+      const row = await prisma.order.create({ data: {
+        ...order(), status: 'DELIVERED', deliveredAt: new Date(Date.now() - 3 * 86400000),
+        buyerConfirmedDeliveryAt: confirmed ? new Date(Date.now() - 3 * 86400000) : null,
+      } });
+      await prisma.$transaction(tx => escrow.ensureHoldsForPaidOrders(tx, [row], 100, 'NGN'));
+      const due = new Date(Date.now() - 86400000);
+      await prisma.escrowHold.update({ where: { orderId: row.id }, data: {
+        secondReleaseEligibleAt: due, secondReleaseCondition: 'BUYER_DELIVERY_CONFIRMED',
+      } });
+      return { row, due, initialHold: await prisma.escrowHold.findUniqueOrThrow({ where: { orderId: row.id } }), snapshot: await prisma.settlementSnapshot.findFirst({ where: { orderId: row.id } }) };
+    };
+    const contested = await legacyDue();
+    const eligible = await legacyDue();
+    const adminDisputes = new AdminDisputesService(prisma);
+    const fixtureAdminRequest = { headers: {} };
+    const adminCaseInput = { type: 'ORDER', reporterId: buyerId, targetType: ' Order ', targetId: eligible.row.id, description: 'Synthetic normalized Admin dispute' };
+    await assert.rejects(adminDisputes.create({ ...adminCaseInput, targetId: randomUUID() }, ownerId, fixtureAdminRequest), /Order not found/);
+    const terminalCase = await adminDisputes.create(adminCaseInput, ownerId, fixtureAdminRequest);
+    assert.equal(terminalCase.targetType, 'ORDER');
+    await prisma.dispute.update({ where: { id: terminalCase.id }, data: { status: 'RESOLVED', resolvedAt: new Date() } });
+    // Two distinct valid objects may have the same UUID across entity tables.
+    await prisma.product.create({ data: { id: eligible.row.id, brandId: eligible.row.brandId, name: 'Synthetic unrelated dispute target', price: new Prisma.Decimal('100.00'), totalStock: 1 } });
+    await prisma.dispute.create({ data: { id: randomUUID(), type: 'PRODUCT', targetType: 'PRODUCT', targetId: eligible.row.id, reporterId: buyerId, description: 'Unrelated valid product dispute', status: 'OPEN' } });
+    const unconfirmed = await legacyDue(false);
+    const finalPosting = (fixture) => prisma.ledgerTransaction.count({ where: { idempotencyKey: 'ledger:order:' + fixture.row.id + ':final_release' } });
+    const currentHold = (fixture) => prisma.escrowHold.findUniqueOrThrow({ where: { orderId: fixture.row.id } });
+    const enteredComplaint = deferred(), commitComplaint = deferred();
+    const complaint = prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'order-dispute-' + contested.row.id}, 0))`;
+      const dispute = await tx.dispute.create({ data: {
+        id: randomUUID(), type: 'ORDER', targetType: ' order ', targetId: contested.row.id,
+        reporterId: buyerId, description: 'Synthetic legacy due complaint', status: 'OPEN',
+      } });
+      enteredComplaint.resolve();
+      await commitComplaint.promise;
+      return dispute;
+    }, { timeout: 30000 });
+    await enteredComplaint.promise;
+    const sweep = escrow.releaseEligibleFinalPortions();
+    try { await waitForBlocked(); } finally { commitComplaint.resolve(); }
+    const dispute = await complaint;
+    await sweep;
+    assert.equal((await currentHold(contested)).status, contested.initialHold.status);
+    assert.equal((await currentHold(contested)).secondReleasedAt, null);
+    assert.equal((await currentHold(contested)).firstReleasedAt?.getTime(), contested.initialHold.firstReleasedAt?.getTime());
+    assert.equal(await finalPosting(contested), 0);
+    assert.equal((await currentHold(contested)).secondReleaseEligibleAt.getTime(), contested.due.getTime());
+    assert.equal((await currentHold(eligible)).status, 'RELEASED');
+    assert.equal(await finalPosting(eligible), 1);
+    assert.equal(await finalPosting(unconfirmed), 0, 'a due timestamp alone is not receipt proof');
+    await prisma.$transaction(tx => escrow.releaseFinalPortionNow(tx, contested.row.id));
+    assert.equal(await finalPosting(contested), 0, 'manual exception cannot supersede an active dispute');
+    assert.equal((await currentHold(contested)).secondReleaseEligibleAt.getTime(), contested.due.getTime());
+    await prisma.dispute.update({ where: { id: dispute.id }, data: { status: 'RESOLVED', resolvedAt: new Date() } });
+    await Promise.all([escrow.releaseEligibleFinalPortions(), escrow.releaseEligibleFinalPortions()]);
+    assert.equal(await finalPosting(contested), 1);
+    assert.equal(await finalPosting(eligible), 1);
+    assert.equal((await currentHold(contested)).secondReleaseEligibleAt.getTime(), contested.due.getTime());
+    assert.deepEqual(await prisma.settlementSnapshot.findFirst({ where: { orderId: contested.row.id } }), contested.snapshot);
+    evidence.cases.push('historical due order remains held during concurrent general-order dispute, manual release blocked without rewriting due date, undisputed confirmed and later-cleared orders post once, forged due without receipt cannot release, snapshot unchanged');
+
+
+    const finance = Object.assign(Object.create(AdminFinanceService.prototype), {
+      prisma, standardOrderEscrowService: escrow,
+    });
+    const adminRace = await legacyDue();
+    const adminId = adminRace.initialHold.id;
+    const contenders = await Promise.allSettled([
+      finance.releaseEscrowHold(adminId, ownerId, fixtureAdminRequest, { holdType: 'STANDARD_ORDER', note: 'synthetic A' }),
+      finance.releaseEscrowHold(adminId, buyerId, fixtureAdminRequest, { holdType: 'STANDARD_ORDER', note: 'synthetic B' }),
+    ]);
+    assert.equal(contenders.filter(entry => entry.status === 'fulfilled').length, 1);
+    const audit = await prisma.adminAuditLog.findMany({ where: { targetId: adminId, action: 'ADMIN_FINANCE_RECONCILIATION_RESOLVE' } });
+    assert.equal(audit.length, 1, 'only the actual winning Admin transition is audited');
+    const winning = contenders[0].status === 'fulfilled' ? 0 : 1;
+    assert.equal(audit[0].actorUserId, winning === 0 ? ownerId : buyerId);
+    assert.equal(audit[0].newState.releasedAt, (await currentHold(adminRace)).secondReleasedAt.toISOString());
+    assert.equal(await finalPosting(adminRace), 1);
+    const rollbackCase = await legacyDue();
+    await assert.rejects(finance.releaseEscrowHold(rollbackCase.initialHold.id, 'invalid-synthetic-uuid', fixtureAdminRequest, { holdType: 'STANDARD_ORDER' }));
+    assert.equal(await finalPosting(rollbackCase), 0, 'audit insert failure rolls back wallet posting');
+    assert.equal((await currentHold(rollbackCase)).secondReleasedAt, null);
+
+    // A batch of old permanently blocked rows cannot starve a later clean
+    // receipt. Seed synthetic blocked holds in bulk; none may be released.
+    const oldDue = new Date(Date.now() - 10 * 86400000);
+    const olderRows = Array.from({ length: 201 }, () => ({
+      ...order(), status: 'DELIVERED', deliveredAt: oldDue,
+      buyerConfirmedDeliveryAt: oldDue,
+    }));
+    await prisma.order.createMany({ data: olderRows });
+    await prisma.escrowHold.createMany({ data: olderRows.map(row => ({
+      orderId: row.id, brandId: row.brandId, buyerId: row.buyerId,
+      totalAmount: 100, commissionRate: 10, commissionAmount: 10, netBrandAmount: 90,
+      currency: 'NGN', status: 'HELD', firstReleaseAmount: 0,
+      firstReleaseCommissionAmount: 0, firstReleaseNetAmount: 0,
+      secondReleaseAmount: 100, secondReleaseCommissionAmount: 10, secondReleaseNetAmount: 90,
+      secondReleaseEligibleAt: oldDue, secondReleaseCondition: 'BUYER_DELIVERY_CONFIRMED',
+    })) });
+    await prisma.dispute.createMany({ data: olderRows.map(row => ({
+      id: randomUUID(), type: 'ORDER', targetType: 'ORDER', targetId: row.id,
+      reporterId: buyerId, description: 'Synthetic blocked due row', status: 'OPEN',
+    })) });
+    const later = await legacyDue();
+    const rotatingSweep = new StandardOrderEscrowService(prisma, config, ledger, calculator, snapshots, brandBalance);
+    await rotatingSweep.releaseEligibleFinalPortions();
+    assert.equal(await finalPosting(later), 0, 'first bounded batch is occupied by older blocked rows');
+    await rotatingSweep.releaseEligibleFinalPortions();
+    assert.equal(await finalPosting(later), 1, 'next keyset reaches the later clean receipt');
+    const remaining = await prisma.escrowHold.count({ where: { orderId: { in: olderRows.map(row => row.id) }, secondReleasedAt: null, secondReleaseEligibleAt: oldDue } });
+    assert.equal(remaining, 201, 'no blocked row or due date was changed');
+    evidence.cases.push('concurrent duplicate Admin release has exactly one audit+wallet posting; audit failure rolls both back; rotating bounded sweeps reach a clean due hold behind 201 permanently blocked rows without rewriting due times');
 
     evidence.passed = true;
   } finally {

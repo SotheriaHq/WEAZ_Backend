@@ -1939,34 +1939,36 @@ export class AdminFinanceService {
         throw new NotFoundException('Escrow hold not found');
       }
 
-      const updated = await withSecurityTransaction(this.prisma, async (tx) => {
+      return withSecurityTransaction(this.prisma, async (tx) => {
         const released =
           await this.standardOrderEscrowService.releaseFinalPortionNow(
             tx,
             hold.orderId!,
             EscrowReleaseCondition.MANUAL_ADMIN,
           );
-        if (!released) {
+        if (!released || released.id !== id || released.status !== 'RELEASED' || !released.secondReleasedAt) {
           throw new BadRequestException('Escrow hold could not be released');
         }
+        // Audit and the actual winning release share the same transaction.
+        // If audit fails, the wallet posting and hold transition roll back.
+        await tx.adminAuditLog.create({
+          data: {
+            id: uuidv4(),
+            actorUserId: actorId,
+            action: AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RESOLVE,
+            targetType: 'Finance',
+            targetId: id,
+            newState: {
+              holdType: params.holdType,
+              releasedAt: released.secondReleasedAt.toISOString(),
+              note: params.note ?? null,
+            },
+            ipAddress: req.socket?.remoteAddress ?? null,
+            userAgent: req.headers['user-agent'] ?? null,
+          },
+        });
         return released;
       });
-
-      await this.recordAudit(
-        req,
-        actorId,
-        AdminAuditAction.ADMIN_FINANCE_RECONCILIATION_RESOLVE,
-        {
-          targetId: id,
-          newState: {
-            holdType: params.holdType,
-            releasedAt: now.toISOString(),
-            note: params.note ?? null,
-          },
-        },
-      );
-
-      return updated;
     }
 
     const updated = await withSecurityTransaction(this.prisma, async (tx) => {
