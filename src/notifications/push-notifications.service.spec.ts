@@ -12,6 +12,7 @@ const makeToken = (overrides: Record<string, unknown> = {}) => ({
   token: 'ExponentPushToken[abcdef1234567890]',
   provider: PushProvider.EXPO,
   isActive: true,
+  registrationVersion: '88888888-8888-4888-8888-888888888888',
   ...overrides,
 });
 
@@ -61,7 +62,7 @@ describe('PushNotificationsService', () => {
     $queryRaw: jest.Mock;
     pushDeviceToken: {
       findMany: jest.Mock;
-      update: jest.Mock;
+      updateMany: jest.Mock;
     };
   };
   let client: {
@@ -75,9 +76,17 @@ describe('PushNotificationsService', () => {
       $queryRaw: jest.fn().mockResolvedValue([{ id: '33333333-3333-4333-8333-333333333333' }]),
       pushDeviceToken: {
         findMany: jest.fn(),
-        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({count:1}),
       },
     };
+    prisma.$queryRaw.mockImplementation(async (sql: TemplateStringsArray | {sql?: string}) => {
+      const statement = Array.isArray(sql) ? sql.join('') : (sql as {sql?:string}).sql ?? '';
+      if (statement.includes('SELECT t."id",t."registrationVersion" FROM "PushDeviceToken"')) {
+        const result = await prisma.pushDeviceToken.findMany.mock.results.at(-1)?.value;
+        return (result ?? []).map((token: ReturnType<typeof makeToken>) => ({id:token.id,registrationVersion:token.registrationVersion}));
+      }
+      return [{ id: '33333333-3333-4333-8333-333333333333' }];
+    });
     client = {
       chunkPushNotifications: jest.fn((messages) => [messages]),
       sendPushNotificationsAsync: jest
@@ -108,6 +117,14 @@ describe('PushNotificationsService', () => {
       deactivated: 0,
       skippedReason: 'no-active-tokens',
     });
+    expect(client.sendPushNotificationsAsync).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch a registration revoked between the initial read and provider admission', async () => {
+    prisma.pushDeviceToken.findMany.mockResolvedValue([makeToken()]);
+    prisma.$queryRaw.mockResolvedValue([]);
+    const result = await service.deliverAfterNotificationCreated({recipientId:'user-1',notification,settings:pushEnabledSettings,notificationTypeEnabled:true,date:now});
+    expect(result.sent).toBe(0);
     expect(client.sendPushNotificationsAsync).not.toHaveBeenCalled();
   });
 
@@ -265,8 +282,8 @@ describe('PushNotificationsService', () => {
 
     expect(result.deactivated).toBe(1);
     expect(client.sendPushNotificationsAsync).not.toHaveBeenCalled();
-    expect(prisma.pushDeviceToken.update).toHaveBeenCalledWith({
-      where: { id: '11111111-1111-4111-8111-111111111111' },
+    expect(prisma.pushDeviceToken.updateMany).toHaveBeenCalledWith({
+      where: { id: '11111111-1111-4111-8111-111111111111', userId:'user-1',registrationVersion:'88888888-8888-4888-8888-888888888888' },
       data: {
         isActive: false,
         lastFailureAt: now,
@@ -296,8 +313,8 @@ describe('PushNotificationsService', () => {
 
     expect(result.failed).toBe(1);
     expect(result.deactivated).toBe(1);
-    expect(prisma.pushDeviceToken.update).toHaveBeenCalledWith({
-      where: { id: '11111111-1111-4111-8111-111111111111' },
+    expect(prisma.pushDeviceToken.updateMany).toHaveBeenCalledWith({
+      where: { id: '11111111-1111-4111-8111-111111111111', userId:'user-1',registrationVersion:'88888888-8888-4888-8888-888888888888' },
       data: {
         isActive: false,
         lastFailureAt: now,
@@ -323,8 +340,8 @@ describe('PushNotificationsService', () => {
       }),
     ).resolves.toMatchObject({ sent: 0, failed: 1, deactivated: 0 });
 
-    expect(prisma.pushDeviceToken.update).toHaveBeenCalledWith({
-      where: { id: '11111111-1111-4111-8111-111111111111' },
+    expect(prisma.pushDeviceToken.updateMany).toHaveBeenCalledWith({
+      where: { id: '11111111-1111-4111-8111-111111111111', userId:'user-1',registrationVersion:'88888888-8888-4888-8888-888888888888' },
       data: {
         lastFailureAt: now,
         failureCount: { increment: 1 },
