@@ -71,9 +71,11 @@ export class AdminDisputesService {
   ) {
     const isOrderTarget = dto.targetType.trim().toUpperCase() === 'ORDER';
     const dispute = await this.prisma.$transaction(async (tx) => {
+      let targetId = dto.targetId;
       if (isOrderTarget) {
         const target = await tx.order.findUnique({ where: { id: dto.targetId }, select: { id: true } });
         if (!target) throw new NotFoundException('Order not found');
+        targetId = target.id;
         await lockForTransaction(tx, `order-dispute-${target.id.toLowerCase()}`);
       }
       const result = await tx.dispute.create({
@@ -82,7 +84,7 @@ export class AdminDisputesService {
           type: dto.type as any,
           reporterId: dto.reporterId,
           targetType: isOrderTarget ? 'ORDER' : dto.targetType,
-          targetId: dto.targetId,
+          targetId,
           description: dto.description,
           status: AdminDisputeStatus.OPEN,
         },

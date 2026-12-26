@@ -1949,8 +1949,6 @@ export class AdminFinanceService {
         if (!released || released.id !== id || released.status !== 'RELEASED' || !released.secondReleasedAt) {
           throw new BadRequestException('Escrow hold could not be released');
         }
-        // Audit and the actual winning release share the same transaction.
-        // If audit fails, the wallet posting and hold transition roll back.
         await tx.adminAuditLog.create({
           data: {
             id: uuidv4(),

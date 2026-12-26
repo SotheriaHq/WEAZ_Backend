@@ -2,8 +2,6 @@ import { ConflictException } from '@nestjs/common';
 import { CustomOrderLedgerAllocationStatus, CustomOrderLedgerAllocationType, Prisma } from '@prisma/client';
 import type { LedgerService } from 'src/finance/ledger.service';
 
-// Ordinary explicit and automatic receipt share this exact transition.
-// Call only while holding the canonical capture/brand/order lifecycle locks.
 export async function releaseFreshCustomFinalAllocation(
   tx: Prisma.TransactionClient,
   ledger: LedgerService,

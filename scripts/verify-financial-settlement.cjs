@@ -568,8 +568,6 @@ async function main() {
     assert.deepEqual(after, before, 'read paths change no row in any table');
     evidence.cases.push(`stock report, brand positions and additional-capture reads run inside READ ONLY with ${Object.keys(before).length} table checksums unchanged`);
 
-    // Legacy-policy safety only: use synthetic due fixtures in this disposable DB.
-    // No live order/hold timestamp or policy/snapshot is changed.
     const legacyDue = async (confirmed = true) => {
       const row = await prisma.order.create({ data: {
         ...order(), status: 'DELIVERED', deliveredAt: new Date(Date.now() - 3 * 86400000),
@@ -591,7 +589,6 @@ async function main() {
     const terminalCase = await adminDisputes.create(adminCaseInput, ownerId, fixtureAdminRequest);
     assert.equal(terminalCase.targetType, 'ORDER');
     await prisma.dispute.update({ where: { id: terminalCase.id }, data: { status: 'RESOLVED', resolvedAt: new Date() } });
-    // Two distinct valid objects may have the same UUID across entity tables.
     await prisma.product.create({ data: { id: eligible.row.id, brandId: eligible.row.brandId, name: 'Synthetic unrelated dispute target', price: new Prisma.Decimal('100.00'), totalStock: 1 } });
     await prisma.dispute.create({ data: { id: randomUUID(), type: 'PRODUCT', targetType: 'PRODUCT', targetId: eligible.row.id, reporterId: buyerId, description: 'Unrelated valid product dispute', status: 'OPEN' } });
     const unconfirmed = await legacyDue(false);
@@ -654,8 +651,6 @@ async function main() {
     assert.equal(await finalPosting(rollbackCase), 0, 'audit insert failure rolls back wallet posting');
     assert.equal((await currentHold(rollbackCase)).secondReleasedAt, null);
 
-    // A batch of old permanently blocked rows cannot starve a later clean
-    // receipt. Seed synthetic blocked holds in bulk; none may be released.
     const oldDue = new Date(Date.now() - 10 * 86400000);
     const olderRows = Array.from({ length: 201 }, () => ({
       ...order(), status: 'DELIVERED', deliveredAt: oldDue,

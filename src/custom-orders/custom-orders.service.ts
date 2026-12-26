@@ -2100,8 +2100,6 @@ export class CustomOrdersService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      // Provider dispute/refund processing locks the capture first. Observe the
-      // committed provider state before acquiring lifecycle/brand locks.
       const lockedCapture = order.paymentReference ? await lockPaymentAttempt(tx, order.paymentReference) : null;
       const confirmedAt = this.queue
         ? await this.queue.lockBrand(tx, order.brandId)

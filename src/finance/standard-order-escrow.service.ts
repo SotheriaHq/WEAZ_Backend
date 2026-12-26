@@ -332,8 +332,6 @@ export class StandardOrderEscrowService {
   }
 
   async releaseEligibleFinalPortions() {
-    // Rotate a bounded keyset across runs. Permanently blocked old holds
-    // must not monopolize every sweep; do not change due dates to skip them.
     const cursor = this.finalReleaseCursor;
     const candidates = await this.prisma.escrowHold.findMany({
       where: {
@@ -374,8 +372,6 @@ export class StandardOrderEscrowService {
   ) {
     await this.lockFinalReleaseContext(tx, orderId);
     const existing = await this.lockHoldByOrderId(tx, orderId);
-    // An already-completed release is a no-op, never evidence that this
-    // caller caused a new financial transition (or its audit event).
     if (existing?.secondReleasedAt) return null;
     if (!existing || !RELEASABLE.includes(existing.status)) return existing;
 
@@ -555,8 +551,6 @@ export class StandardOrderEscrowService {
     );
   }
 
-  // Canonical capture -> order -> shared dispute lock -> escrow lock. Existing
-  // order dispute writers use the same advisory key, including Admin changes.
   private async lockFinalReleaseContext(tx: Prisma.TransactionClient, orderId: string) {
     const head = await tx.order.findUnique({ where: { id: orderId }, select: { paymentReference: true } });
     if (head?.paymentReference) await lockPaymentAttempt(tx, head.paymentReference);
@@ -572,8 +566,6 @@ export class StandardOrderEscrowService {
       brandId: true, buyerId: true, status: true, paymentStatus: true, paymentReference: true, buyerConfirmedDeliveryAt: true,
     } });
     if (!order || order.brandId !== hold.brandId || order.buyerId !== hold.buyerId || order.paymentStatus !== PaymentStatus.PAID) return false;
-    // Preserve documented manual Admin authority, but ordinary scheduled
-    // release must have a real recorded receipt/timeout and remain delivered.
     if (scheduled) {
       const historicalAuthority = hold.secondReleaseCondition === EscrowReleaseCondition.MANUAL_ADMIN ||
         hold.secondReleaseCondition === EscrowReleaseCondition.DISPUTE_RESOLVED;

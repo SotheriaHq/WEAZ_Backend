@@ -266,7 +266,6 @@ integration('owned custom order delivery and consent hold against disposable Pos
     },{timeout:20000});
     await expect(proposal).rejects.toThrow('CUSTOM_ORDER_DISPUTE_NOT_ACTIVE');
     expect((await prisma.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}})).status).toBe('RESOLVED');
-    // Retire only this synthetic order so the next one-slot queue scenario is independent.
     await prisma.customOrder.update({where:{id},data:{status:CustomOrderStatus.COMPLETED,lane:'TERMINAL'}});
   },30000);
 
