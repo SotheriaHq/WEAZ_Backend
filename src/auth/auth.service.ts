@@ -1,3 +1,4 @@
+import { emailAddressReservedByOther, expiredEmailReservation } from './helper/email-reservation';
 import { invalidateMfaRecoveryForEmailChange } from './access/mfa-recovery-state';
 import { retrySignupGeneratedIdentifier } from './helper/signup-identifier-retry';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
@@ -2061,8 +2062,15 @@ export class AuthService {
     }
     void (async () => {
       const nextHash = await this.passwordService.hashPassword(plainPassword);
-      await withSecurityWrite(this.prisma, async (tx) => tx.user.update({
-        where: { id: userId },
+      // Password reset/change can finish while the expensive hash is calculated.
+      // Upgrade only the exact credential that was successfully verified.
+      await withSecurityWrite(this.prisma, async (tx) => tx.user.updateMany({
+        where: {
+          id: userId,
+          password: storedHash,
+          passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+          status: UserStatus.ACTIVE,
+        },
         data: { password: nextHash },
       }));
     })().catch((error) => {
@@ -2831,10 +2839,7 @@ export class AuthService {
     }
 
     const existing = await this.prisma.user.findFirst({
-      where: {
-        OR: [{ email: normalizedEmail }, { pendingEmail: normalizedEmail }],
-        id: { not: userId },
-      },
+      where: emailAddressReservedByOther(normalizedEmail, userId, new Date()),
       select: { id: true },
     } as any);
     if (existing) {
@@ -2853,6 +2858,17 @@ export class AuthService {
     const noticeQueued = await withSecurityTransaction(
       this.prisma,
       async (tx) => {
+        const now = new Date();
+        // Release only this target address's expired, unusable prior claim.
+        // A live claim remains protected by the existing unique constraint.
+        await tx.user.updateMany({
+          where: expiredEmailReservation(normalizedEmail, userId, now),
+          data: { pendingEmail: null, pendingEmailTokenHash: null, pendingEmailExpiresAt: null },
+        });
+        if (await tx.user.findFirst({
+          where: emailAddressReservedByOther(normalizedEmail, userId, now),
+          select: { id: true },
+        })) throw new BadRequestException('That email address is already in use');
         const recorded = await tx.user.updateMany({
           where: {
             id: userId,
@@ -2887,7 +2903,12 @@ export class AuthService {
           tx,
         );
       },
-    );
+    ).catch((error: unknown) => {
+      if ((error as { code?: string })?.code === 'P2002') {
+        throw new ConflictException({ code: 'EMAIL_ALREADY_IN_USE', message: 'That email address is already in use' });
+      }
+      throw error;
+    });
     this.logEmailDispatchOutcome({
       scenarioKey: 'auth.email_change.requested',
       userId,
@@ -2961,12 +2982,23 @@ export class AuthService {
 
     try {
       const applied = await withSecurityTransaction(this.prisma, async (tx) => {
+        await lockSecurityAccount(tx, user.id);
+        // The request already proved a password at this authority revision.
+        // Do not remove the old provider unless the local method still exists.
+        const current = await tx.user.findUnique({
+          where: { id: user.id },
+          select: { password: true, passwordCredentialStatus: true, authVersion: true, status: true },
+        });
+        if (!current || current.status !== UserStatus.ACTIVE || current.authVersion !== boundAuthVersion || !this.hasLocalPassword(current)) {
+          throw invalidLink();
+        }
+        const confirmedAt = new Date();
         const changed = await tx.user.updateMany({
           where: {
             id: user.id,
             pendingEmailTokenHash: tokenHash,
             pendingEmail: nextEmail,
-            pendingEmailExpiresAt: { gt: now },
+            pendingEmailExpiresAt: { gt: confirmedAt },
             authVersion: boundAuthVersion,
             status: UserStatus.ACTIVE,
           },
@@ -2979,9 +3011,27 @@ export class AuthService {
             emailVerificationFallbackCode: null,
             emailVerificationProofAuthVersion: null,
             isEmailVerified: true,
+            authVersion: { increment: 1 },
           },
         } as any);
         if (changed.count === 1) {
+          // A confirmed address change ends every previous session and makes
+          // credentials delivered to the previous address unusable.
+          await tx.authIdentity.deleteMany({
+            where: {
+              userId: user.id,
+              provider: AuthProvider.GOOGLE,
+              OR: [
+                { email: null },
+                { email: { not: nextEmail, mode: 'insensitive' } },
+                { emailVerified: false },
+              ],
+            },
+          });
+          await tx.refreshToken.deleteMany({ where: { userId: user.id } });
+          await tx.studioHandoffCode.deleteMany({ where: { userId: user.id } });
+          await tx.emailLoginCode.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: confirmedAt } });
+          await tx.passwordSetupToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: confirmedAt } });
           await invalidateMfaRecoveryForEmailChange(tx, user.id);
           await tx.passwordResetToken.updateMany({
             where: { userId: user.id, usedAt: null },

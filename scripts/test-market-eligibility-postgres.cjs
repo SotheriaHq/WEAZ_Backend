@@ -249,6 +249,75 @@ async function main() {
     console.log(
       'PASS collection SQL/Prisma policies agree and caller zero-price bounds cannot override eligibility',
     );
+    // Actual SEO routes against the same disposable PostgreSQL rows.
+    // The fixture deliberately models only selected read columns and uses real
+    // Prisma for products; unrelated sitemap collections/brands are empty.
+    const priorWebAppUrl = process.env.WEB_APP_URL;
+    process.env.WEB_APP_URL = 'https://aru.example';
+    require('tsconfig-paths/register');
+    const { resolveCanonicalRedirect } = require('../src/seo/seo-canonical-redirect');
+    const { SeoService } = require('../src/seo/seo.service');
+    await db.query(`
+      ALTER TABLE "User" ADD COLUMN username text NOT NULL DEFAULT 'fixture-seller';
+      ALTER TABLE "Brand" ADD COLUMN name text NOT NULL DEFAULT 'Fixture seller';
+      ALTER TABLE "Product"
+        ADD COLUMN slug text, ADD COLUMN name text NOT NULL DEFAULT 'Fixture product',
+        ADD COLUMN description text, ADD COLUMN "metaTitle" text, ADD COLUMN "metaDescription" text,
+        ADD COLUMN "salePrice" numeric(10,2), ADD COLUMN "saleStartAt" timestamp, ADD COLUMN "saleEndAt" timestamp,
+        ADD COLUMN currency text NOT NULL DEFAULT 'NGN', ADD COLUMN sku text,
+        ADD COLUMN "avgRating" double precision NOT NULL DEFAULT 0,
+        ADD COLUMN "totalReviews" integer NOT NULL DEFAULT 0,
+        ADD COLUMN "updatedAt" timestamp NOT NULL DEFAULT now();
+      UPDATE "Product" SET slug='fixture-' || "_id"::text;
+    `);
+    // Existing fixture's scheduled-at timestamp is relative to the fixed parity
+    // clock; put only its disposable future case clearly ahead of real time.
+    await db.query('UPDATE "Product" SET "publishAt"=now()+interval \'1 day\' WHERE "_id"=$1', [ids[9]]);
+    const service = new SeoService({
+      product: prisma.product,
+      user: { findMany: async () => [] },
+      collection: { findMany: async () => [] },
+    }, {}, {});
+    const productPath = id => '/products/' + id;
+    const slugPath = id => '/p/fixture-' + id;
+    const positive = ids[0];
+    assert((await resolveCanonicalRedirect(prisma, productPath(positive))).location.endsWith(slugPath(positive)));
+    assert.equal((await service.resolvePageMeta(productPath(positive))).httpStatus, 200);
+    assert.equal((await service.resolvePageMeta(slugPath(positive))).httpStatus, 200);
+    // Draft/private-ineligible membership, sunset/revocation, owner suspended,
+    // future, archived, deleted, no cover, and zero-stock standard product.
+    const negatives = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15].map(i=>ids[i]);
+    for (const id of negatives) {
+      assert.equal(await resolveCanonicalRedirect(prisma, productPath(id)), null);
+      assert.equal((await service.resolvePageMeta(productPath(id))).httpStatus, 404);
+      assert.equal((await service.resolvePageMeta(slugPath(id))).httpStatus, 404);
+    }
+    const env = { APP_ENV: process.env.APP_ENV, SEO_INDEXING_ENABLED: process.env.SEO_INDEXING_ENABLED };
+    try {
+      process.env.APP_ENV = 'production';
+      process.env.SEO_INDEXING_ENABLED = 'true';
+      const xml = await service.buildSitemapXml();
+      assert(xml.includes(slugPath(positive)));
+      for (const id of negatives) assert(!xml.includes(id));
+      // Product still eligible when the published, store-available collection
+      // itself is private; this is canonical StoreService behaviour.
+      assert(xml.includes(slugPath(ids[17])));
+      await db.query('UPDATE "Product" SET slug=$1 WHERE "_id"=$2', [' invalid alias ', positive]);
+      assert.equal(await resolveCanonicalRedirect(prisma, productPath(positive)), null);
+      assert.equal((await service.resolvePageMeta(productPath(positive))).httpStatus, 200);
+      const updated = await service.buildSitemapXml();
+      assert(updated.includes(productPath(positive)));
+      assert(!updated.includes('invalid%20alias'));
+    } finally {
+      for (const [key,value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    if (priorWebAppUrl === undefined) delete process.env.WEB_APP_URL;
+    else process.env.WEB_APP_URL = priorWebAppUrl;
+    console.log('PASS SEO public UUID/slug/metadata/sitemap share current canonical eligibility with unusable aliases kept as UUIDs');
+
     const previouslyEligible = wanted[0];
     await db.query(
       'UPDATE "Product" SET "publicationStatus"=\'DRAFT\' WHERE "_id"=$1',

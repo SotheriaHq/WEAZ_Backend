@@ -11,6 +11,7 @@ import { CustomOrderAccessService } from '../custom-order-access.service';
 import { CustomOrderQueueService } from './custom-order-queue.service';
 import { CustomOrderRefundService } from '../custom-order-refund.service';
 import { CustomOrdersService } from '../custom-orders.service';
+import { CustomOrderDisputeService } from '../custom-order-dispute.service';
 import { CustomOrderOpsCronService } from 'src/custom-order-ops/custom-order-ops.cron.service';
 
 const databaseUrl = process.env.QUEUE_TEST_DATABASE_URL;
@@ -21,6 +22,7 @@ integration('owned custom order delivery and consent hold against disposable Pos
   let prisma: PrismaClient;
   let queue: CustomOrderQueueService;
   let service: CustomOrdersService;
+  let disputes: CustomOrderDisputeService;
   let cron: CustomOrderOpsCronService;
   const brandId = randomUUID(), ownerId = randomUUID(), buyerId = randomUUID(), foreignId = randomUUID();
   const externalFetch = global.fetch;
@@ -55,7 +57,8 @@ integration('owned custom order delivery and consent hold against disposable Pos
     queue = new CustomOrderQueueService(db,permissions,finance,ledger,balance);
     service = new CustomOrdersService(db,null as any,{enqueueNotification:notice} as any,
       new CustomOrderRefundService(queue),ledger,new CustomOrderAccessService(db,permissions),null as any,balance,undefined,undefined,queue);
-    cron = new CustomOrderOpsCronService(db, {enqueueNotification:notice} as any, null as any, null as any, null as any, ledger, queue);
+    disputes = new CustomOrderDisputeService(db,new CustomOrderRefundService(queue),{enqueueNotification:notice} as any);
+    cron = new CustomOrderOpsCronService(db,{enqueueNotification:notice} as any,new CustomOrderRefundService(queue),null as any,null as any,ledger,queue);
     await prisma.user.createMany({data:[
       {id:ownerId,username:'owner-'+ownerId,email:ownerId+'@example.invalid',type:'BRAND',status:'ACTIVE'},
       {id:buyerId,username:'buyer-'+buyerId,email:buyerId+'@example.invalid',type:'REGULAR',status:'ACTIVE'},
@@ -185,6 +188,86 @@ integration('owned custom order delivery and consent hold against disposable Pos
     expect(await completeEventCount(id)).toBe(1);
     expect(deniedFetch).not.toHaveBeenCalled();
   },30000);
+
+  async function lockWaiters() {
+    const [row]=await prisma.$queryRaw<Array<{count:bigint}>>`SELECT count(*) AS count FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`;
+    return Number(row.count);
+  }
+
+  async function waitForLockWaiters(expected:number) {
+    const deadline=Date.now()+10000;
+    while(await lockWaiters()<expected){
+      if(Date.now()>deadline) throw new Error('Expected blocked sessions were not observed');
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+  }
+
+  async function whileOrderLocked<T>(id:string,waiters:number,start:()=>Promise<T>,change:(tx:any)=>Promise<unknown>) {
+    let work!:Promise<T>;
+    await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT "id" FROM "CustomOrder" WHERE "id"=${id}::uuid FOR UPDATE`;
+      work=start();
+      work.catch(()=>undefined);
+      await waitForLockWaiters(waiters);
+      await change(tx);
+    },{timeout:20000});
+    return work;
+  }
+
+  it('does not auto-complete when a consent-pending dispute commits between the scan and the order lock',async()=>{
+    const id=await queuePaidOrder();
+    await deliver(id);
+    await prisma.customOrder.update({where:{id},data:{buyerAcceptanceWindowEndsAt:new Date(Date.now()-60000)}});
+    let disputeId='';
+    await whileOrderLocked(id,1,()=>cron.autoCompleteExpiredAcceptanceWindows(),async tx=>{
+      disputeId=(await tx.customOrderDispute.create({data:{
+        customOrderId:id,openedById:buyerId,reasonType:'OTHER',status:'AWAITING_PARTY_CONSENT',buyerStatement:'Synthetic late consent',
+      }})).id;
+    });
+    expect((await current(id)).status).toBe(CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION);
+    expect((await finalAllocation(id)).status).toBe('HELD');
+    expect(await journals(id)).toBe(0);
+    await prisma.customOrderDispute.update({where:{id:disputeId},data:{status:'RESOLVED',resolvedAt:new Date()}});
+    await cron.autoCompleteExpiredAcceptanceWindows();
+    await cron.autoCompleteExpiredAcceptanceWindows();
+    expect((await current(id)).status).toBe(CustomOrderStatus.COMPLETED);
+    expect(await journals(id)).toBe(1);
+    expect(await completeEventCount(id)).toBe(1);
+  },30000);
+
+  it('applies an agreed extension once when the buyer accepts twice at the same time',async()=>{
+    const id=await queuePaidOrder();
+    const dispute=await prisma.customOrderDispute.create({data:{
+      customOrderId:id,openedById:buyerId,reasonType:'OTHER',status:'AWAITING_PARTY_CONSENT',buyerStatement:'Synthetic extension',
+      claimedByAdminId:ownerId,proposedByAdminId:ownerId,proposedAt:new Date(),proposedResolution:'MEDIATED_EXTENSION',
+      proposalConsentBy:'BUYER',proposalExtraDays:2,proposalRespondByAt:new Date(Date.now()+86400000),
+    }});
+    const accept=()=>disputes.recordConsent(dispute.id,'BUYER',true,buyerId);
+    const results=await whileOrderLocked(id,2,()=>Promise.allSettled([accept(),accept()]),async()=>undefined);
+    expect(results.filter(result=>result.status==='fulfilled')).toHaveLength(1);
+    const order=await current(id);
+    expect(order.totalExtensionDaysGranted).toBe(2);
+    expect(order.approvedExtensionCount).toBe(1);
+    expect((await prisma.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}})).status).toBe('RESOLVED');
+    await prisma.customOrder.update({where:{id},data:{status:CustomOrderStatus.COMPLETED,lane:'TERMINAL'}});
+  },30000);
+
+  it('does not reopen a dispute that was resolved while an admin was sending a proposal',async()=>{
+    const id=await queuePaidOrder();
+    const dispute=await prisma.customOrderDispute.create({data:{
+      customOrderId:id,openedById:buyerId,reasonType:'UNREASONABLE_DELAY',status:'ADMIN_REVIEW',buyerStatement:'Synthetic late proposal',claimedByAdminId:ownerId,
+    }});
+    let proposal!:Promise<unknown>;
+    await prisma.$transaction(async tx=>{
+      await tx.customOrderDispute.update({where:{id:dispute.id},data:{status:'RESOLVED',resolvedAt:new Date()}});
+      proposal=disputes.proposeResolution(dispute.id,ownerId,{resolution:'MEDIATED_EXTENSION',extraDays:1},{canRefund:false});
+      proposal.catch(()=>undefined);
+      await waitForLockWaiters(1);
+    },{timeout:20000});
+    await expect(proposal).rejects.toThrow('CUSTOM_ORDER_DISPUTE_NOT_ACTIVE');
+    expect((await prisma.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}})).status).toBe('RESOLVED');
+  },30000);
+
   it.each(['REVERSED', 'FORFEITED', 'PAID_OUT', 'PAYOUT_ELIGIBLE', 'HELD'] as const)(
     'does not originate final wallet credit on explicit receipt for non-fresh %s allocation', async status => {
       const id=await queuePaidOrder();

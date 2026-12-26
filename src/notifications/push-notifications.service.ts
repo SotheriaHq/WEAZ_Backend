@@ -28,6 +28,7 @@ import { getPushCollapseId, getPushPresentation } from './push-presentation';
 import {
   claimPushOutbox,
   loadPendingPushTokens,
+  revalidatePushTokens,
   PendingPushToken,
   reapExhaustedPushOutbox,
 } from './push-outbox-claim-query';
@@ -91,7 +92,7 @@ type PushDeliveryNotification = {
 
 type PushDeliveryToken = Pick<
   PushDeviceToken,
-  'id' | 'token' | 'userId' | 'provider' | 'isActive'
+  'id' | 'token' | 'userId' | 'provider' | 'isActive' | 'registrationVersion'
 >;
 
 type PushDeliveryEntry = {
@@ -161,6 +162,7 @@ export class PushNotificationsService {
         where: {
           userId: args.recipientId,
           isActive: true,
+          sessionId: { not: null },
           provider: PushProvider.EXPO,
         },
         select: {
@@ -169,6 +171,7 @@ export class PushNotificationsService {
           userId: true,
           provider: true,
           isActive: true,
+          registrationVersion: true,
         },
       });
 
@@ -183,7 +186,7 @@ export class PushNotificationsService {
         const isValidToken = await this.isExpoPushToken(token.token);
         if (!isValidToken) {
           await this.markTokenInactive(
-            token.id,
+            token,
             INVALID_EXPO_TOKEN_DISABLED_REASON,
             now,
           );
@@ -218,15 +221,19 @@ export class PushNotificationsService {
       let cursor = 0;
 
       for (const chunk of chunks) {
-        const chunkEntries = validEntries.slice(cursor, cursor + chunk.length);
+        const candidates = validEntries.slice(cursor, cursor + chunk.length);
         cursor += chunk.length;
+        const authorized = await revalidatePushTokens(this.prisma, args.recipientId, candidates.map(entry => entry.token));
+        const stillAuthorized = new Set(authorized.map(token => token.id));
+        const chunkEntries = candidates.filter(entry => stillAuthorized.has(entry.token.id));
+        if (!chunkEntries.length) continue;
 
         try {
-          const tickets = await expo.sendPushNotificationsAsync(chunk);
+          const tickets = await expo.sendPushNotificationsAsync(chunkEntries.map(entry => entry.message));
           for (let index = 0; index < chunkEntries.length; index += 1) {
             const ticket = tickets[index];
             const entry = chunkEntries[index];
-            const result = await this.handleTicket(entry.token.id, ticket, now);
+            const result = await this.handleTicket(entry.token, ticket, now);
             sent += result.sent;
             failed += result.failed;
             deactivated += result.deactivated;
@@ -235,7 +242,7 @@ export class PushNotificationsService {
           failed += chunkEntries.length;
           await Promise.all(
             chunkEntries.map((entry) =>
-              this.markTokenTransientFailure(entry.token.id, now),
+              this.markTokenTransientFailure(entry.token, now),
             ),
           );
           this.logger.warn(
@@ -573,31 +580,31 @@ export class PushNotificationsService {
   }
 
   private async handleTicket(
-    tokenId: string,
+    token: PushDeliveryToken,
     ticket: ExpoPushTicket | undefined,
     now: Date,
   ): Promise<Pick<PushDeliveryResult, 'sent' | 'failed' | 'deactivated'>> {
     if (ticket?.status === 'ok') {
-      await this.markTokenSuccess(tokenId, now);
+      await this.markTokenSuccess(token, now);
       return { sent: 1, failed: 0, deactivated: 0 };
     }
 
     if (ticket?.details?.error === 'DeviceNotRegistered') {
       await this.markTokenInactive(
-        tokenId,
+        token,
         DEVICE_NOT_REGISTERED_DISABLED_REASON,
         now,
       );
       return { sent: 0, failed: 1, deactivated: 1 };
     }
 
-    await this.markTokenTransientFailure(tokenId, now);
+    await this.markTokenTransientFailure(token, now);
     return { sent: 0, failed: 1, deactivated: 0 };
   }
 
-  private async markTokenSuccess(tokenId: string, now: Date) {
-    await this.prisma.pushDeviceToken.update({
-      where: { id: tokenId },
+  private async markTokenSuccess(token: PushDeliveryToken, now: Date) {
+    await this.prisma.pushDeviceToken.updateMany({
+      where: { id: token.id, userId: token.userId, registrationVersion: token.registrationVersion },
       data: {
         lastSuccessAt: now,
         failureCount: 0,
@@ -607,12 +614,12 @@ export class PushNotificationsService {
   }
 
   private async markTokenInactive(
-    tokenId: string,
+    token: PushDeliveryToken,
     disabledReason: string,
     now: Date,
   ) {
-    await this.prisma.pushDeviceToken.update({
-      where: { id: tokenId },
+    await this.prisma.pushDeviceToken.updateMany({
+      where: { id: token.id, userId: token.userId, registrationVersion: token.registrationVersion },
       data: {
         isActive: false,
         lastFailureAt: now,
@@ -622,9 +629,9 @@ export class PushNotificationsService {
     });
   }
 
-  private async markTokenTransientFailure(tokenId: string, now: Date) {
-    await this.prisma.pushDeviceToken.update({
-      where: { id: tokenId },
+  private async markTokenTransientFailure(token: PushDeliveryToken, now: Date) {
+    await this.prisma.pushDeviceToken.updateMany({
+      where: { id: token.id, userId: token.userId, registrationVersion: token.registrationVersion },
       data: {
         lastFailureAt: now,
         failureCount: { increment: 1 },
@@ -830,11 +837,15 @@ export class PushNotificationsService {
       let cursor = 0;
 
       for (const chunk of chunks) {
-        const chunkEntries = validEntries.slice(cursor, cursor + chunk.length);
+        const candidates = validEntries.slice(cursor, cursor + chunk.length);
         cursor += chunk.length;
         if (!(await this.writePushClaim(row, {}))) return 'SKIPPED';
+        const authorized = await revalidatePushTokens(this.prisma, row.recipientId, candidates.map(entry => entry.token));
+        const stillAuthorized = new Set(authorized.map(token => token.id));
+        const chunkEntries = candidates.filter(entry => stillAuthorized.has(entry.token.id));
+        if (!chunkEntries.length) continue;
         const tickets = await this.withPushDeliveryTimeout(
-          expo.sendPushNotificationsAsync(chunk),
+          expo.sendPushNotificationsAsync(chunkEntries.map(entry => entry.message)),
         );
         const receiptRows: Prisma.PushDeliveryReceiptCreateManyInput[] = [];
         const tokenUpdates: Array<{

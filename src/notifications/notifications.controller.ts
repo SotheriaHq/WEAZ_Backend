@@ -71,7 +71,7 @@ export class NotificationsController {
     )
     dto: RegisterPushTokenDto,
   ) {
-    return this.pushTokens.register(req.user.id, dto);
+    return this.pushTokens.register(req.user.id, dto, { sid: req.user.sid, authVersion: req.user.authVersion });
   }
 
   @Get('push-tokens')
@@ -142,4 +142,9 @@ export class NotificationsController {
   async resetEmailSettings(@Req() req: any) {
     return this.service.resetEmailSettings(req.user.id);
   }
+  @Get(':id')
+  async getMine(@Req() req: any, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.service.getMine(req.user.id, id);
+  }
+
 }

@@ -43,7 +43,7 @@ export class UpdateBrandProfileDto {
   @MaxLength(2000)
   brandDescription?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: String, nullable: true })
   @IsOptional()
   @Transform(trimToUndefined)
   @IsString()
@@ -51,9 +51,9 @@ export class UpdateBrandProfileDto {
     message:
       'Country can only contain letters, spaces, apostrophes, dots, or hyphens',
   })
-  brandCountry?: string;
+  brandCountry?: string | null;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: String, nullable: true })
   @IsOptional()
   @Transform(trimToUndefined)
   @IsString()
@@ -61,9 +61,9 @@ export class UpdateBrandProfileDto {
     message:
       'State can only contain letters, spaces, apostrophes, dots, or hyphens',
   })
-  brandState?: string;
+  brandState?: string | null;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: String, nullable: true })
   @IsOptional()
   @Transform(trimToUndefined)
   @IsString()
@@ -71,7 +71,7 @@ export class UpdateBrandProfileDto {
     message:
       'City can only contain letters, spaces, apostrophes, dots, or hyphens',
   })
-  brandCity?: string;
+  brandCity?: string | null;
 
   @ApiPropertyOptional({
     description: 'Exact street address, e.g. "12 Adeola Odeku St, Victoria Island"',

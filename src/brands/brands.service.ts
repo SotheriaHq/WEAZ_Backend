@@ -1,3 +1,4 @@
+import { brandSocialProfileUpdate } from '../common/utils/brand-social-profile-input';
 import {
   Injectable,
   NotFoundException,
@@ -5,6 +6,7 @@ import {
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
+import { resolveBrandLocationPatch } from './brand-location-patch';
 import { PrismaService } from '../prisma/prisma.service';
 import { UploadService } from '../upload/upload.service';
 import {
@@ -769,6 +771,11 @@ export class BrandsService {
   ): Promise<AuthUserResponseDto> {
     const brand = await this.getBrandOrThrow(brandId);
     const ownerId = brand.id;
+    const social = {
+      socialInstagram: brandSocialProfileUpdate('instagram', dto.socialInstagram, brand.brand?.socialInstagram),
+      socialTwitter: brandSocialProfileUpdate('twitter', dto.socialTwitter, brand.brand?.socialTwitter),
+      socialWebsite: brandSocialProfileUpdate('website', dto.socialWebsite, brand.brand?.socialWebsite),
+    };
 
     const trimOrNull = (value: string | undefined): string | null => {
       if (typeof value !== 'string') {
@@ -791,9 +798,7 @@ export class BrandsService {
       );
     }
 
-    const brandCountry = trimOrNull(dto.brandCountry);
-    const brandState = trimOrNull(dto.brandState);
-    const brandCity = trimOrNull(dto.brandCity);
+    const locationPatch = resolveBrandLocationPatch(brand.brand, dto);
 
     const brandStreetAddress = trimOrNull(dto.brandStreetAddress);
     const streetAddressWasProvided = dto.brandStreetAddress !== undefined;
@@ -806,21 +811,19 @@ export class BrandsService {
       ...(dto.brandDescription !== undefined && {
         description: trimOrNull(dto.brandDescription),
       }),
-      ...(dto.brandCountry !== undefined && { country: brandCountry }),
-      ...(dto.brandState !== undefined && { state: brandState }),
-      ...(dto.brandCity !== undefined && { city: brandCity }),
+      ...locationPatch,
       ...(sanitizedTags !== undefined && { tags: sanitizedTags }),
-      ...(dto.socialInstagram !== undefined && {
-        socialInstagram: trimOrNull(dto.socialInstagram),
+      ...(social.socialInstagram !== undefined && {
+        socialInstagram: social.socialInstagram,
       }),
       ...(dto.socialFacebook !== undefined && {
         socialFacebook: trimOrNull(dto.socialFacebook),
       }),
-      ...(dto.socialTwitter !== undefined && {
-        socialTwitter: trimOrNull(dto.socialTwitter),
+      ...(social.socialTwitter !== undefined && {
+        socialTwitter: social.socialTwitter,
       }),
-      ...(dto.socialWebsite !== undefined && {
-        socialWebsite: trimOrNull(dto.socialWebsite),
+      ...(social.socialWebsite !== undefined && {
+        socialWebsite: social.socialWebsite,
       }),
       ...(dto.businessType !== undefined && {
         businessType: trimOrNull(dto.businessType),
@@ -840,10 +843,9 @@ export class BrandsService {
         dto.brandDescription !== undefined
           ? trimOrNull(dto.brandDescription)
           : brand.brand?.description,
-      country:
-        dto.brandCountry !== undefined ? brandCountry : brand.brand?.country,
-      state: dto.brandState !== undefined ? brandState : brand.brand?.state,
-      city: dto.brandCity !== undefined ? brandCity : brand.brand?.city,
+      country: locationPatch.country !== undefined ? locationPatch.country : brand.brand?.country,
+      state: locationPatch.state !== undefined ? locationPatch.state : brand.brand?.state,
+      city: locationPatch.city !== undefined ? locationPatch.city : brand.brand?.city,
       tags:
         sanitizedTags !== undefined ? sanitizedTags : (brand.brand?.tags ?? []),
       businessType:
@@ -851,20 +853,20 @@ export class BrandsService {
           ? trimOrNull(dto.businessType)
           : brand.brand?.businessType,
       socialInstagram:
-        dto.socialInstagram !== undefined
-          ? trimOrNull(dto.socialInstagram)
+        social.socialInstagram !== undefined
+          ? social.socialInstagram
           : brand.brand?.socialInstagram,
       socialFacebook:
         dto.socialFacebook !== undefined
           ? trimOrNull(dto.socialFacebook)
           : brand.brand?.socialFacebook,
       socialTwitter:
-        dto.socialTwitter !== undefined
-          ? trimOrNull(dto.socialTwitter)
+        social.socialTwitter !== undefined
+          ? social.socialTwitter
           : brand.brand?.socialTwitter,
       socialWebsite:
-        dto.socialWebsite !== undefined
-          ? trimOrNull(dto.socialWebsite)
+        social.socialWebsite !== undefined
+          ? social.socialWebsite
           : brand.brand?.socialWebsite,
       companyLocation: streetAddressWasProvided
         ? brandStreetAddress
@@ -914,16 +916,16 @@ export class BrandsService {
               ? trimOrNull(dto.brandDescription)
               : previousAuditState.brandDescription,
           brandCountry:
-            dto.brandCountry !== undefined
-              ? brandCountry
+            locationPatch.country !== undefined
+              ? locationPatch.country
               : previousAuditState.brandCountry,
           brandState:
-            dto.brandState !== undefined
-              ? brandState
+            locationPatch.state !== undefined
+              ? locationPatch.state
               : previousAuditState.brandState,
           brandCity:
-            dto.brandCity !== undefined
-              ? brandCity
+            locationPatch.city !== undefined
+              ? locationPatch.city
               : previousAuditState.brandCity,
           brandTags:
             sanitizedTags !== undefined

@@ -70,8 +70,13 @@ jobs:
         run: npm test -- src/auth/access src/realtime src/upload/file-read-response.spec.ts src/brand-verification/physical-verification.service.spec.ts src/brand-verification/brand-verification.service.spec.ts src/collections/collections.service.spec.ts src/dev-tools/metadata-only-upload.storage.spec.ts src/common/content-audience.spec.ts src/common/read-content-access.spec.ts src/store/store-payment-account-sync.spec.ts src/store/store.service.spec.ts src/store/store.controller.spec.ts src/admin/payouts/payout-outcome-authority.spec.ts --runInBand
       - name: HTTP and realtime transport security headers
         run: npm test -- src/common/middleware/security-headers.spec.ts src/app.controller.spec.ts src/common/config/production-env.validation.spec.ts --runInBand
+      - name: Brand social format and authorized edit regressions
+        run: npm test -- src/common/utils/brand-social-profile-input.spec.ts src/store/store-delegated-authority.spec.ts src/brands/brands.service.spec.ts --runInBand
+
       - name: Brand content, social links, bag price, reserved names and staff reviews (Cycles F and G)
-        run: npm test -- src/seo/seo.config.spec.ts src/seo/seo.service.spec.ts src/seo/cycles-f-g-brand-content.security.spec.ts src/common/decorators/od-fg-1-reserved-names.security.spec.ts src/reviews/od-fg-2-staff-review.security.spec.ts --runInBand
+        run: npm test -- src/seo/seo.config.spec.ts src/seo/seo-canonical-redirect.spec.ts src/seo/seo.service.spec.ts src/seo/cycles-f-g-brand-content.security.spec.ts src/common/decorators/od-fg-1-reserved-names.security.spec.ts src/reviews/od-fg-2-staff-review.security.spec.ts --runInBand
+      - name: Brand dependent location patch consistency
+        run: npm test -- src/brands/brand-location-patch.spec.ts src/brands/brands.service.spec.ts src/brands/dto/update-brand-profile.dto.spec.ts --runInBand
       - name: Studio overview authoritative read-only metrics and priority candidates
         run: npm test -- src/brands/brands-dashboard-overview.service.spec.ts --runInBand
       - name: Origin policy, realtime handshake, email subject and signup limits (Cycle H)
@@ -110,7 +115,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
         run: |
-          npm test -- src/monitoring/monitoring.service.spec.ts src/telegram-monitoring/infra-watchdog.spec.ts src/finance/reconciliation.service.spec.ts src/admin/admin-phase0-permissions.spec.ts src/sponsored-placements/sponsored-placements.spec.ts --runInBand
+          npm test -- src/monitoring/monitoring.service.spec.ts src/telegram-monitoring/infra-watchdog.spec.ts src/finance/reconciliation.service.spec.ts src/admin/admin-phase0-permissions.spec.ts src/admin/dashboard/admin-dashboard.service.spec.ts src/sponsored-placements/sponsored-placements.spec.ts --runInBand
           npm run test:cycle-kl-postgres
           npm test -- src/custom-order-configurations/custom-order-lead-time-clamp.spec.ts src/custom-order-configurations/custom-order-configurations.guardrails.spec.ts src/store/store-lead-time-impact.spec.ts src/store/store-custom-order-capabilities.spec.ts --runInBand
           npm run test:custom-order-lead-time-clamp-postgres
@@ -161,6 +166,7 @@ jobs:
         run: |
           npm run test:market-catalog
           npm run test:market-catalog-postgres
+          node scripts/test-market-pipeline-postgres.cjs
 
       - name: Market Intelligence worker gating, privacy cleanup and ingestion regressions
         env:
@@ -168,7 +174,7 @@ jobs:
         run: npm run test:market-intelligence
 
       - name: Market rail fallback composition regressions
-        run: npm test -- src/market/pipeline/market-pipeline.composer.spec.ts --runInBand
+        run: npm test -- src/market/pipeline/market-pipeline.composer.spec.ts src/market/pipeline/market-pipeline.service.spec.ts src/market/pipeline/market-published-specs.spec.ts --runInBand
 
       - name: Market signal contribution and discovery attribution regressions
         env:
@@ -190,7 +196,7 @@ jobs:
       - name: Sandbox read-only provider fee evidence preview
         run: npm test -- src/payment/paystack-readonly-evidence-preview.spec.ts src/admin/finance/admin-finance.controller.spec.ts --runInBand
       - name: Query batching and payment concurrency regressions
-        run: npm test -- src/auth/auth.service.spec.ts src/subscriptions src/brands/brand-commerce-access.service.spec.ts src/brands/brand-customers.service.spec.ts src/finance/ledger.service.spec.ts src/finance/settlement-snapshot.service.spec.ts src/finance/standard-order-escrow.service.spec.ts src/finance/custom-order-finance-sync.service.spec.ts src/finance/settlement-policy.service.spec.ts src/finance/settlement-backfill.service.spec.ts src/store/collection-price-range.util.spec.ts src/store/bulk-unpublish.spec.ts src/store/bulk-product-taxonomy.spec.ts src/store/product-publication-batching.spec.ts src/content-integrity/content-integrity.service.spec.ts src/content-integrity/content-submission-batching.spec.ts src/collections/collection-membership-query.spec.ts src/collections/category-moderation-batching.spec.ts src/admin/featured/featured-expiry.spec.ts src/brands/permissions/brand-permission-batch.spec.ts src/custom-orders/checkout-bag-batching.spec.ts src/custom-orders/custom-orders.service.spec.ts src/custom-orders/custom-order-side-effects.service.spec.ts src/custom-order-ops/custom-order-ops.cron.service.spec.ts src/custom-orders/queue/intake-batch.spec.ts src/custom-orders/queue/custom-order-queue.service.spec.ts src/custom-orders/queue/custom-order-queue-refunds.service.spec.ts src/custom-orders/queue/paid-capture-admission.spec.ts src/tags/tag-usage-query.spec.ts src/tags/tag-reindex-batching.spec.ts src/collections/finalized-media-query.spec.ts src/payment/checkout-inventory-query.spec.ts src/notifications/notification-batch-query.spec.ts src/notifications/scheduled-notification-batching.spec.ts src/notifications/email-outbox-dispatcher.service.spec.ts src/notifications/push-outbox-batching.spec.ts src/notifications/push-notifications.service.spec.ts src/reviews/review-lifecycle.service.spec.ts src/queue/notification-durable-replay.spec.ts src/messaging/messaging-side-effects.service.spec.ts src/payment/payment.service.spec.ts src/payment/payment-status-notice.spec.ts src/payment/payment-review-sla.service.spec.ts src/payment/payment-history.spec.ts src/payment/subscription-payment-cards.spec.ts src/payment/payment.controller.spec.ts src/custom-orders/custom-orders-payments.service.spec.ts src/payout/payout-source-batching.spec.ts src/payout/payout.controller.spec.ts src/payment/placement-notification-batching.spec.ts src/notifications/notifications.service.spec.ts src/posts/reaction-concurrency.spec.ts src/commentsv2/comment-delete-concurrency.spec.ts --runInBand
+        run: npm test -- src/auth/auth.service.spec.ts src/subscriptions src/brands/brand-commerce-access.service.spec.ts src/brands/brand-customers.service.spec.ts src/finance/ledger.service.spec.ts src/finance/settlement-snapshot.service.spec.ts src/finance/standard-order-escrow.service.spec.ts src/finance/custom-order-finance-sync.service.spec.ts src/finance/settlement-policy.service.spec.ts src/finance/settlement-backfill.service.spec.ts src/store/collection-price-range.util.spec.ts src/store/bulk-unpublish.spec.ts src/store/bulk-product-taxonomy.spec.ts src/store/product-publication-batching.spec.ts src/content-integrity/content-integrity.service.spec.ts src/content-integrity/content-submission-batching.spec.ts src/collections/collection-membership-query.spec.ts src/collections/category-moderation-batching.spec.ts src/admin/featured/featured-expiry.spec.ts src/brands/permissions/brand-permission-batch.spec.ts src/custom-orders/checkout-bag-batching.spec.ts src/custom-orders/custom-orders.service.spec.ts src/custom-orders/custom-order-side-effects.service.spec.ts src/custom-order-ops/custom-order-ops.cron.service.spec.ts src/custom-orders/queue/intake-batch.spec.ts src/custom-orders/queue/custom-order-queue.service.spec.ts src/custom-orders/queue/custom-order-queue-refunds.service.spec.ts src/custom-orders/queue/paid-capture-admission.spec.ts src/tags/tag-usage-query.spec.ts src/tags/tag-reindex-batching.spec.ts src/collections/finalized-media-query.spec.ts src/payment/checkout-inventory-query.spec.ts src/notifications/notification-batch-query.spec.ts src/notifications/scheduled-notification-batching.spec.ts src/notifications/email-outbox-dispatcher.service.spec.ts src/notifications/push-outbox-batching.spec.ts src/notifications/push-device-tokens.service.spec.ts src/notifications/notifications.controller.spec.ts src/notifications/push-notifications.service.spec.ts src/reviews/review-lifecycle.service.spec.ts src/queue/notification-durable-replay.spec.ts src/messaging/messaging-side-effects.service.spec.ts src/payment/payment.service.spec.ts src/payment/payment-status-notice.spec.ts src/payment/payment-review-sla.service.spec.ts src/payment/payment-history.spec.ts src/payment/subscription-payment-cards.spec.ts src/payment/payment.controller.spec.ts src/custom-orders/custom-orders-payments.service.spec.ts src/payout/payout-source-batching.spec.ts src/payout/payout.controller.spec.ts src/payment/placement-notification-batching.spec.ts src/notifications/notifications.service.spec.ts src/posts/reaction-concurrency.spec.ts src/commentsv2/comment-delete-concurrency.spec.ts --runInBand
       - name: PostgreSQL ledger and complaint concurrency
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres

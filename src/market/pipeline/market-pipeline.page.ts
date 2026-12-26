@@ -68,6 +68,7 @@ export async function buildMarketPipelinePage(input: {
   readonly specs: readonly unknown[];
   readonly useDefaultSpecs?: boolean;
   readonly published?: readonly PipelineSpec[];
+  readonly deadline?: number;
   readonly viewer: MarketCatalogViewer;
   readonly surface: PipelineSurface;
   readonly filters: CanonicalMarketFilters;
@@ -83,7 +84,8 @@ export async function buildMarketPipelinePage(input: {
       input.sectionLimit > 8)
   )
     throw new RangeError('Invalid section limit');
-  const deadline = performance.now() + PIPELINE_PAGE_TIMEOUT_MS;
+  const deadline = input.deadline ?? performance.now() + PIPELINE_PAGE_TIMEOUT_MS;
+  assertMarketReadDeadline({ deadline, signal: input.signal });
   createMarketCatalogScope({
     key: 'pipeline',
     version: '1',

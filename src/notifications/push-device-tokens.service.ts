@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
 import {
   Prisma,
   PushDeviceToken,
@@ -7,6 +7,8 @@ import {
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { randomUUID } from 'crypto';
+import { lockSecurityAccount } from 'src/auth/access/lock-security-account';
+import { revalidatePushTokens } from './push-outbox-claim-query';
 import {
   DeactivateCurrentPushTokenDto,
   RegisterPushTokenDto,
@@ -46,7 +48,11 @@ type SafePushDeviceToken = {
 export class PushDeviceTokensService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async register(userId: string, dto: RegisterPushTokenDto) {
+  async register(userId: string, dto: RegisterPushTokenDto, principal: { sid: string; authVersion: number }) {
+    if (!principal || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(principal.sid) ||
+        !Number.isSafeInteger(principal.authVersion) || principal.authVersion < 0) {
+      throw new UnauthorizedException('Session is no longer valid');
+    }
     const token = this.normalizeToken(dto.token);
     const provider = dto.provider ?? PushProvider.EXPO;
     const platform = dto.platform ?? PushPlatform.UNKNOWN;
@@ -55,6 +61,7 @@ export class PushDeviceTokensService {
     const metadata = this.buildMetadataData(dto);
     const createData: Prisma.PushDeviceTokenUncheckedCreateInput = {
       userId,
+      sessionId: principal.sid,
       token,
       provider,
       platform,
@@ -66,6 +73,7 @@ export class PushDeviceTokensService {
     };
     const updateData: Prisma.PushDeviceTokenUncheckedUpdateInput = {
       userId,
+      sessionId: principal.sid,
       provider,
       platform,
       ...metadata.update,
@@ -75,10 +83,27 @@ export class PushDeviceTokensService {
       disabledReason: null,
     };
 
-    const record = await this.prisma.pushDeviceToken.upsert({
-      where: { token },
-      create: createData,
-      update: updateData,
+    const record = await this.prisma.$transaction(async tx => {
+      await lockSecurityAccount(tx, userId);
+      const at = new Date();
+      const valid = await tx.user.findFirst({
+        where: {
+          id: userId,
+          status: 'ACTIVE',
+          authVersion: principal.authVersion,
+          refreshTokens: { some: {
+            id: principal.sid, sessionVersion: 1, issuedAuthVersion: principal.authVersion,
+            riskState: { not: 'REVOKED' }, expiresAt: { gt: at },
+            OR: [{ parentSessionId: null }, { parentSession: {
+              userId, sessionVersion: 1, issuedAuthVersion: principal.authVersion,
+              riskState: { not: 'REVOKED' }, expiresAt: { gt: at },
+            } }],
+          } },
+        },
+        select: { id: true },
+      });
+      if (!valid) throw new UnauthorizedException('Session is no longer valid');
+      return tx.pushDeviceToken.upsert({ where: { token }, create: createData, update: updateData });
     });
 
     return this.toSafeResponse(record);
@@ -110,6 +135,9 @@ export class PushDeviceTokensService {
       orderBy: [{ isActive: 'desc' }, { lastSeenAt: 'desc' }],
       select: {
         id: true,
+        sessionId: true,
+        registrationVersion: true,
+        userId: true,
         token: true,
         provider: true,
         platform: true,
@@ -122,8 +150,10 @@ export class PushDeviceTokensService {
       },
     });
 
+    const live = await revalidatePushTokens(this.prisma, userId, tokens.filter(token => token.isActive && !!token.sessionId));
+    const active = new Set(live.map(token => token.id));
     return {
-      items: tokens.map((token) => this.toSafeResponse(token)),
+      items: tokens.map((token) => this.toSafeResponse({ ...token, isActive: active.has(token.id) })),
     };
   }
 

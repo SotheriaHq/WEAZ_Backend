@@ -31,13 +31,14 @@ export class AdminDashboardService {
       openDisputes,
       pendingPayouts,
       pendingVerifications,
+      verificationQueueCount,
       ordersNeedingAttention,
     ] = await Promise.all([
       this.prisma.customOrder
         .count({ where: adminAttentionActiveWhere() })
-        .catch(() => 0),
+        .catch(() => null),
       this.prisma.dispute.count({
-        where: { status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS'] } },
+        where: { status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] } },
       }),
       (this.prisma as any).payout
         .count({
@@ -53,10 +54,14 @@ export class AdminDashboardService {
             },
           },
         })
-        .catch(() => 0) as Promise<number>,
+        .catch(() => null) as Promise<number | null>,
       this.prisma.brand.count({
         where: { verificationStatus: BrandVerificationStatus.PENDING },
       }),
+      this.prisma.brand.count({ where: { verificationStatus: { in: [
+        BrandVerificationStatus.PENDING, BrandVerificationStatus.IN_REVIEW,
+        BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED,
+      ] } } }),
       this.prisma.order.count({
         where: {
           status: { in: [OrderStatus.PENDING, OrderStatus.PROCESSING] },
@@ -67,10 +72,12 @@ export class AdminDashboardService {
     ]);
 
     return {
+      attentionCountVersion: 2 as const,
       customOrdersNeedingAttention,
       openDisputes,
       pendingPayouts,
       pendingVerifications,
+      verificationQueueCount,
       ordersNeedingAttention,
     };
   }
@@ -88,6 +95,7 @@ export class AdminDashboardService {
       activeUsers30d,
       totalBrands,
       pendingVerifications,
+      verificationQueueCount,
       pendingPayouts,
       openDisputes,
       ordersNeedingAttention,
@@ -111,6 +119,10 @@ export class AdminDashboardService {
       this.prisma.brand.count({
         where: { verificationStatus: BrandVerificationStatus.PENDING },
       }),
+      this.prisma.brand.count({ where: { verificationStatus: { in: [
+        BrandVerificationStatus.PENDING, BrandVerificationStatus.IN_REVIEW,
+        BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED,
+      ] } } }),
       (this.prisma as any).payout
         .count({
           where: {
@@ -125,9 +137,9 @@ export class AdminDashboardService {
             },
           },
         })
-        .catch(() => 0) as Promise<number>,
+        .catch(() => null) as Promise<number | null>,
       this.prisma.dispute.count({
-        where: { status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS'] } },
+        where: { status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] } },
       }),
       this.prisma.order.count({
         where: {
@@ -138,7 +150,7 @@ export class AdminDashboardService {
       }),
       this.prisma.customOrder
         .count({ where: adminAttentionActiveWhere() })
-        .catch(() => 0),
+        .catch(() => null),
       this.prisma.collection.count({
         where: { domain: CollectionDomain.DESIGN, deletedAt: null },
       }),
@@ -187,12 +199,16 @@ export class AdminDashboardService {
     const enriched = await this.enrichRecentLogs(recentLogs);
 
     return {
+      attentionCountVersion: 2 as const,
       totalUsers,
       activeUsers30d,
+      activeUsersMetric: 'USER_RECORD_UPDATED_30D' as const,
       dailySignupCount,
+      signupDayTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       showDailySignupCount,
       totalBrands,
       pendingVerifications,
+      verificationQueueCount,
       pendingPayouts,
       openDisputes,
       ordersNeedingAttention,

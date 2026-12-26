@@ -30,7 +30,10 @@ describe('AuthService account-change security', () => {
         updateMany: jest.fn(),
       },
       userProfile: { update: jest.fn() },
+      authIdentity: { deleteMany: jest.fn() },
       refreshToken: { deleteMany: jest.fn() },
+      studioHandoffCode: { deleteMany: jest.fn() },
+      passwordSetupToken: { updateMany: jest.fn() },
       emailLoginCode: {
         findFirst: jest.fn(),
         updateMany: jest.fn(),
@@ -117,6 +120,29 @@ describe('AuthService account-change security', () => {
       }
     });
 
+    it('releases only expired reservations for the requested address before recording the new claim', async () => {
+      arrange();
+      await service.requestEmailChange('user-1', 'new@example.com', 'pw');
+      expect(prisma.user.findFirst).toHaveBeenCalledWith({
+        where: {id:{not:'user-1'}, OR:[{email:'new@example.com'}, {pendingEmail:'new@example.com',pendingEmailExpiresAt:{gt:expect.any(Date)}}]},
+        select:{id:true},
+      });
+      expect(prisma.user.updateMany).toHaveBeenNthCalledWith(1, {
+        where:{id:{not:'user-1'},pendingEmail:'new@example.com',OR:[{pendingEmailExpiresAt:{lte:expect.any(Date)}},{pendingEmailExpiresAt:null}]},
+        data:{pendingEmail:null,pendingEmailTokenHash:null,pendingEmailExpiresAt:null},
+      });
+      expect(prisma.user.updateMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        data: expect.objectContaining({pendingEmail:'new@example.com'}),
+      }));
+    });
+
+    it('keeps a claim acquired concurrently and sends no email on a unique conflict', async () => {
+      arrange();
+      prisma.user.updateMany.mockResolvedValueOnce({count:0}).mockRejectedValueOnce(Object.assign(new Error('conflict'), {code:'P2002'}));
+      await expect(service.requestEmailChange('user-1','new@example.com','pw')).rejects.toBeInstanceOf(ConflictException);
+      expect(emailService.send).not.toHaveBeenCalled();
+    });
+
     it('records the change only at the account state the password was checked against', async () => {
       arrange();
       await service.requestEmailChange('user-1', 'new@example.com', 'pw');
@@ -199,7 +225,7 @@ describe('AuthService account-change security', () => {
       prisma.user.updateMany.mockResolvedValue({ count: 1 });
       passwordService.verifyPassword.mockResolvedValue(true);
       await service.requestEmailChange('user-1', 'new@example.com', 'pw');
-      const stored = prisma.user.updateMany.mock.calls[0][0].data;
+      const stored = prisma.user.updateMany.mock.calls.find(([arg]) => arg.data.pendingEmail === 'new@example.com')![0].data;
       const confirmation = emailService.send.mock.calls.find(
         (call) => call[0] === 'new@example.com',
       )!;
@@ -232,6 +258,7 @@ describe('AuthService account-change security', () => {
 
     it('looks the link up and applies it only at the bound revision, active, unexpired', async () => {
       const token = `${'a'.repeat(64)}.4`;
+      prisma.user.findUnique.mockResolvedValue(account);
       prisma.user.findFirst.mockResolvedValue({
         id: 'user-1',
         email: 'old@example.com',
@@ -262,10 +289,30 @@ describe('AuthService account-change security', () => {
             pendingEmail: null,
             pendingEmailTokenHash: null,
             emailVerificationCode: null,
+            authVersion: { increment: 1 },
           }),
         }),
       );
+      expect(prisma.authIdentity.deleteMany).toHaveBeenCalledWith({
+        where:{userId:'user-1',provider:'GOOGLE',OR:[
+          {email:null},{email:{not:'new@example.com',mode:'insensitive'}},{emailVerified:false},
+        ]},
+      });
+      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({where: {userId: 'user-1'}});
+      expect(prisma.studioHandoffCode.deleteMany).toHaveBeenCalledWith({where: {userId: 'user-1'}});
+      expect(prisma.emailLoginCode.updateMany).toHaveBeenCalledWith({where: {userId: 'user-1', usedAt: null}, data: {usedAt: expect.any(Date)}});
+      expect(prisma.passwordSetupToken.updateMany).toHaveBeenCalledWith({where: {userId: 'user-1', usedAt: null}, data: {usedAt: expect.any(Date)}});
       expect(emailService.send).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the current email and Google method when no usable local password remains', async () => {
+      prisma.user.findFirst.mockResolvedValue({id:'user-1',email:'old@example.com',pendingEmail:'new@example.com'});
+      prisma.user.findUnique.mockResolvedValue({...account,password:null,passwordCredentialStatus:PasswordCredentialStatus.NOT_SET});
+      await expect(service.confirmEmailChange(`${'a'.repeat(64)}.4`)).rejects.toThrow('Invalid or expired email change link');
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
+      expect(prisma.authIdentity.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+      expect(emailService.send).not.toHaveBeenCalled();
     });
 
     it('a password reset after the request retires the link (no row at the old revision)', async () => {
@@ -278,6 +325,7 @@ describe('AuthService account-change security', () => {
     });
 
     it('a reset that lands between the read and the write still wins', async () => {
+      prisma.user.findUnique.mockResolvedValue(account);
       prisma.user.findFirst.mockResolvedValue({
         id: 'user-1',
         email: 'old@example.com',
@@ -287,6 +335,8 @@ describe('AuthService account-change security', () => {
       await expect(
         service.confirmEmailChange(`${'a'.repeat(64)}.4`),
       ).rejects.toThrow('Invalid or expired email change link');
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.studioHandoffCode.deleteMany).not.toHaveBeenCalled();
       expect(emailService.send).not.toHaveBeenCalled();
     });
 
@@ -310,6 +360,7 @@ describe('AuthService account-change security', () => {
     );
 
     it('reports an address taken meanwhile as a conflict, not a server error', async () => {
+      prisma.user.findUnique.mockResolvedValue(account);
       prisma.user.findFirst.mockResolvedValue({
         id: 'user-1',
         email: 'old@example.com',

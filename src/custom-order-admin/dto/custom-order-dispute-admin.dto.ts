@@ -3,6 +3,7 @@ import {
   CustomOrderDisputeStatus,
 } from '@prisma/client';
 import { Type } from 'class-transformer';
+import { RequestBoolean } from 'src/common/decorators/request-scalar';
 import {
   IsBoolean,
   IsEnum,
@@ -34,6 +35,11 @@ export class QueryDisputeQueueDto {
   @IsOptional()
   @IsEnum(CustomOrderDisputeStatus)
   status?: CustomOrderDisputeStatus;
+
+  @IsOptional()
+  @RequestBoolean()
+  @IsBoolean()
+  activeOnly?: boolean;
 
   @IsOptional()
   @IsEnum(['unclaimed', 'mine', 'others', 'overdue'] as never)
