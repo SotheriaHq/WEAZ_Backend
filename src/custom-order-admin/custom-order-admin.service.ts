@@ -1015,13 +1015,14 @@ export class CustomOrderAdminService {
         },
         select: { brandId: true },
       }),
-      this.prisma.customOrder.count({
+      this.prisma.customOrder.findMany({
         where: {
           ...orderWhere,
           disputes: {
             some: { status: { in: [...ACTIVE_DISPUTE_STATUSES] } },
           },
         },
+        select: { brandId: true },
       }),
     ]);
 
@@ -1042,7 +1043,7 @@ export class CustomOrderAdminService {
         (event) => event.eventType === 'ADMIN_ESCALATED',
       ).length,
       currentStaleOrders: staleEvents.length,
-      currentOpenDisputes: openDisputeOrders,
+      currentOpenDisputes: openDisputeOrders.length,
       currentAcceptanceSlaRisk: acceptanceSlaRiskOrders.length,
       currentAcceptanceTimeouts: acceptanceTimeoutOrders.length,
       rushOrdersWithExceptions: 0,
@@ -1061,6 +1062,7 @@ export class CustomOrderAdminService {
         acceptanceSlaRisk: number;
         acceptanceTimeouts: number;
         rushOrdersWithExceptions: number;
+        currentOpenDisputes: number;
       }
     >();
 
@@ -1081,6 +1083,7 @@ export class CustomOrderAdminService {
         acceptanceSlaRisk: 0,
         acceptanceTimeouts: 0,
         rushOrdersWithExceptions: 0,
+        currentOpenDisputes: 0,
       };
       brandRiskMap.set(brandId, next);
       return next;
@@ -1130,6 +1133,12 @@ export class CustomOrderAdminService {
     }
     for (const order of acceptanceTimeoutOrders) {
       ensureBrandRisk(order.brandId).acceptanceTimeouts += 1;
+    }
+    // Disputes that are open right now, whenever they were opened. The
+    // period's disputesOpened alone read as 0 for a brand whose disputes
+    // were opened before the window.
+    for (const order of openDisputeOrders) {
+      ensureBrandRisk(order.brandId).currentOpenDisputes += 1;
     }
 
     const topBrandIds = [...brandRiskMap.entries()]
