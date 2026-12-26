@@ -2233,4 +2233,170 @@ describe('CustomOrdersService', () => {
       expect(data.chartLock).toBeNull();
     });
   });
+
+  describe('shopper contact before dispatch', () => {
+    const contact = {
+      customerName: 'Dami Ade',
+      email: 'dami.ade@gmail.com',
+      phone: '+2348012345678',
+    };
+    const address = {
+      firstName: 'Dami',
+      street: '12 Allen Avenue',
+      city: 'Lagos',
+      phone: '+2348012345678',
+    };
+    const contactOrder = (overrides: Record<string, unknown> = {}) =>
+      buildOrder({
+        sourcePrimaryMediaUrlSnapshot: 'https://cdn.example.com/jacket.jpg',
+        contactInfoJson: contact,
+        shippingAddressJson: address,
+        lane: 'ACTIVE',
+        deliveredAt: null,
+        completedAt: null,
+        ...overrides,
+      });
+
+    beforeEach(() => {
+      prisma.customOrderCheckoutSession.findFirst = jest
+        .fn()
+        .mockResolvedValue(null);
+    });
+
+    it.each([
+      CustomOrderStatus.PENDING_BRAND_ACCEPTANCE,
+      CustomOrderStatus.ACCEPTED,
+      CustomOrderStatus.IN_PRODUCTION,
+      CustomOrderStatus.READY_FOR_DISPATCH,
+      CustomOrderStatus.REJECTED_BY_BRAND,
+      CustomOrderStatus.REFUND_IN_PROGRESS,
+      CustomOrderStatus.CLOSED,
+    ])(
+      'masks email and phone for the brand while the order is %s',
+      async (status) => {
+        prisma.customOrder.findFirst.mockResolvedValue(
+          contactOrder({ status }),
+        );
+
+        const result = await service.getBrandOrder(
+          'owner_1',
+          'brand_1',
+          'co_1',
+        );
+        const data = result.data as Record<string, any>;
+
+        expect(data.contactInfo).toEqual({
+          customerName: 'Dami Ade',
+          email: 'd\u2022\u2022\u2022@gmail.com',
+          phone: '\u2022\u2022\u2022\u2022 5678',
+        });
+        expect(data.shippingAddress).toEqual({
+          firstName: 'Dami',
+          street: '12 Allen Avenue',
+          city: 'Lagos',
+          phone: '\u2022\u2022\u2022\u2022 5678',
+        });
+        expect(data.contactMasked).toBe(true);
+        expect(data.contactMaskedUntil).toBe('DISPATCH');
+        expect(JSON.stringify(data)).not.toMatch(/dami\.ade|2348012345678/);
+      },
+    );
+
+    it('keeps the contact masked for a dispute opened before dispatch', async () => {
+      prisma.customOrder.findFirst.mockResolvedValue(
+        contactOrder({ status: CustomOrderStatus.DISPUTED, lane: 'ACTIVE' }),
+      );
+
+      const result = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+
+      expect((result.data as Record<string, any>).contactMasked).toBe(true);
+    });
+
+    it.each([
+      { status: CustomOrderStatus.IN_TRANSIT, lane: 'IN_DELIVERY' },
+      {
+        status: CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION,
+        lane: 'IN_DELIVERY',
+        deliveredAt: new Date('2026-03-12T08:00:00.000Z'),
+      },
+      {
+        status: CustomOrderStatus.COMPLETED,
+        lane: 'TERMINAL',
+        completedAt: new Date('2026-03-13T08:00:00.000Z'),
+      },
+      { status: CustomOrderStatus.DISPUTED, lane: 'IN_DELIVERY' },
+      {
+        status: CustomOrderStatus.CLOSED,
+        lane: 'TERMINAL',
+        completedAt: new Date('2026-03-13T08:00:00.000Z'),
+      },
+    ])(
+      'shows the brand the full contact once the order is $status in lane $lane',
+      async (overrides) => {
+        prisma.customOrder.findFirst.mockResolvedValue(contactOrder(overrides));
+
+        const result = await service.getBrandOrder(
+          'owner_1',
+          'brand_1',
+          'co_1',
+        );
+        const data = result.data as Record<string, any>;
+
+        expect(data.contactInfo).toEqual(contact);
+        expect(data.shippingAddress).toEqual(address);
+        expect(data.contactMasked).toBe(false);
+        expect(data.contactMaskedUntil).toBeNull();
+      },
+    );
+
+    it('shows the buyer their own contact in full before dispatch', async () => {
+      prisma.customOrder.findFirst.mockResolvedValue(
+        contactOrder({ status: CustomOrderStatus.ACCEPTED }),
+      );
+
+      const result = await service.getBuyerOrder('buyer_1', 'co_1');
+      const data = result.data as Record<string, any>;
+
+      expect(data.contactInfo).toEqual(contact);
+      expect(data.shippingAddress).toEqual(address);
+      expect(data).not.toHaveProperty('contactMasked');
+    });
+
+    it('masks the buyer row of the brand order list before dispatch only', async () => {
+      prisma.$transaction.mockImplementation(async (arg: any) =>
+        Array.isArray(arg) ? Promise.all(arg) : arg(prisma),
+      );
+      prisma.customOrder.findMany.mockResolvedValue([
+        contactOrder({ id: 'co_1', status: CustomOrderStatus.IN_PRODUCTION }),
+        contactOrder({
+          id: 'co_2',
+          status: CustomOrderStatus.IN_TRANSIT,
+          lane: 'IN_DELIVERY',
+        }),
+      ]);
+      prisma.customOrder.count = jest.fn().mockResolvedValue(2);
+
+      const brand = await service.listBrandOrders('owner_1', 'brand_1', {});
+      const [early, shipped] = (brand.data as any).items;
+
+      expect(early.buyer).toEqual({
+        name: 'Dami Ade',
+        email: 'd\u2022\u2022\u2022@gmail.com',
+        phone: '\u2022\u2022\u2022\u2022 5678',
+      });
+      expect(early.contactMasked).toBe(true);
+      expect(early.contactMaskedUntil).toBe('DISPATCH');
+      expect(shipped.buyer).toEqual({
+        name: 'Dami Ade',
+        email: 'dami.ade@gmail.com',
+        phone: '+2348012345678',
+      });
+      expect(shipped.contactMasked).toBe(false);
+
+      const buyer = await service.listBuyerOrders('buyer_1', {});
+      const [own] = (buyer.data as any).items;
+      expect(own.buyer.email).toBe('dami.ade@gmail.com');
+      expect(own).not.toHaveProperty('contactMasked');
+    });
+  });
 });

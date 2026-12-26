@@ -76,6 +76,44 @@ describe('brand Overview read-only metrics', () => {
     expect((await empty.service.getDashboardOverview(brand.id)).kpis).toMatchObject({ reviewCount: 0, reviewScore: null });
   });
 
+  it('masks the shopper email and phone on recent orders until they are shipped', async () => {
+    const { service, prisma } = fixture();
+    const contactInfo = {
+      email: 'dami.ade@gmail.com',
+      phone: '+2348012345678',
+    };
+    const shippingAddress = { city: 'Lagos', phone: '+2348012345678' };
+    prisma.order.findMany.mockResolvedValue([
+      {
+        id: 'o1',
+        status: 'PROCESSING',
+        deliveredAt: null,
+        contactInfo,
+        shippingAddress,
+      },
+      {
+        id: 'o2',
+        status: 'SHIPPED',
+        deliveredAt: null,
+        contactInfo,
+        shippingAddress,
+      },
+    ]);
+    const [early, shipped] = (await service.getDashboardOverview(brand.id))
+      .recentOrders as any[];
+    expect(early.contactInfo).toEqual({
+      email: 'd\u2022\u2022\u2022@gmail.com',
+      phone: '\u2022\u2022\u2022\u2022 5678',
+    });
+    expect(early.shippingAddress).toEqual({
+      city: 'Lagos',
+      phone: '\u2022\u2022\u2022\u2022 5678',
+    });
+    expect(early.contactMasked).toBe(true);
+    expect(shipped.contactInfo).toEqual(contactInfo);
+    expect(shipped.contactMasked).toBe(false);
+  });
+
   it('rejects unsupported ranges instead of silently reporting another range', async () => {
     const { service, prisma } = fixture();
     await expect(service.getDashboardOverview(brand.id, 'today')).rejects.toThrow('Unsupported dashboard range');

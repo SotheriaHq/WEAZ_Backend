@@ -22,6 +22,10 @@ import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.se
 import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
 import { canonicalUserProfileSelect } from 'src/common/user-profile-source.helper';
 import {
+  STANDARD_ORDER_DISPATCHED_STATUSES,
+  toBrandStandardOrder,
+} from 'src/common/buyer-contact-mask';
+import {
   orderBrandSelect,
   toPublicOrderBrand,
 } from 'src/common/brand-profile-source.helper';
@@ -119,6 +123,9 @@ export class OrderService {
         OR: [
           { customerName: { contains: search, mode: 'insensitive' } },
           {
+            // The brand sees the shopper's email only after dispatch, so an
+            // email search only matches dispatched orders.
+            status: { in: [...STANDARD_ORDER_DISPATCHED_STATUSES] },
             contactInfo: {
               path: ['email'],
               string_contains: search,
@@ -190,34 +197,36 @@ export class OrderService {
       {},
     );
 
-    const normalizedOrders = orders.map((order) => ({
-      ...order,
-      paymentStatus:
-        paymentStatusByOrderId.get(order.id) ?? order.paymentStatus,
-      customerEmail:
-        order.contactInfo && typeof order.contactInfo === 'object'
-          ? ((order.contactInfo as Record<string, any>).email ?? null)
-          : null,
-      customerPhone:
-        order.contactInfo && typeof order.contactInfo === 'object'
-          ? ((order.contactInfo as Record<string, any>).phone ?? null)
-          : null,
-      orderItems: order.orderItems.map((item) => ({
-        id: item.id,
-        orderItemId: item.id,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-        totalPrice: item.totalPrice,
-        selectedSize: item.selectedSize,
-        selectedColor: item.selectedColor,
-        sizingMode: item.sizingMode,
-        requiredMeasurementKeys: item.requiredMeasurementKeys,
-        sizeFitSnapshot: item.sizeFitSnapshot,
-        thumbnail: item.thumbnailAtPurchase,
-        name: item.nameAtPurchase,
-        productName: item.nameAtPurchase,
-      })),
-    }));
+    const normalizedOrders = orders.map((order) =>
+      toBrandStandardOrder({
+        ...order,
+        paymentStatus:
+          paymentStatusByOrderId.get(order.id) ?? order.paymentStatus,
+        customerEmail:
+          order.contactInfo && typeof order.contactInfo === 'object'
+            ? ((order.contactInfo as Record<string, any>).email ?? null)
+            : null,
+        customerPhone:
+          order.contactInfo && typeof order.contactInfo === 'object'
+            ? ((order.contactInfo as Record<string, any>).phone ?? null)
+            : null,
+        orderItems: order.orderItems.map((item) => ({
+          id: item.id,
+          orderItemId: item.id,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          totalPrice: item.totalPrice,
+          selectedSize: item.selectedSize,
+          selectedColor: item.selectedColor,
+          sizingMode: item.sizingMode,
+          requiredMeasurementKeys: item.requiredMeasurementKeys,
+          sizeFitSnapshot: item.sizeFitSnapshot,
+          thumbnail: item.thumbnailAtPurchase,
+          name: item.nameAtPurchase,
+          productName: item.nameAtPurchase,
+        })),
+      }),
+    );
 
     return {
       items: normalizedOrders,
@@ -257,10 +266,10 @@ export class OrderService {
       throw new NotFoundException('Order not found');
     }
     const detail = await this.hydrateOrderDetail(order);
-    return {
+    return toBrandStandardOrder({
       ...detail,
       brand: order.brand ? toPublicOrderBrand(order.brand) : order.brand,
-    };
+    });
   }
 
   async findOneForAdmin(orderId: string) {
@@ -476,7 +485,7 @@ export class OrderService {
     }
 
     if (order.status === status) {
-      return order;
+      return toBrandStandardOrder(order);
     }
 
     if (status === OrderStatus.CANCELLED) {
@@ -498,15 +507,12 @@ export class OrderService {
       status === OrderStatus.RETURNED &&
       order.paymentStatus === PaymentStatus.PAID;
     const updated = await this.prisma.$transaction(async (tx) => {
-
-
       await assertBrandPermissionInTransaction(
         tx,
         actorUserId,
         realBrandId,
         BRAND_PERMISSIONS.ORDERS_UPDATE,
       );
-
 
       const moved = await tx.order.updateMany({
         where: {
@@ -580,7 +586,7 @@ export class OrderService {
       { kind: 'STANDARD', orderId: order.id, status },
     );
 
-    return updated;
+    return toBrandStandardOrder(updated);
   }
 
   async cancelOverdueOrderByAdmin(orderId: string, actorUserId: string) {
