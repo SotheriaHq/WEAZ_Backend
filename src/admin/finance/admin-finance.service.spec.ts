@@ -453,7 +453,7 @@ describe('AdminFinanceService settlement policy management', () => {
       customOrderLedgerAllocation: {
         findUnique: jest
           .fn()
-          .mockResolvedValueOnce({
+          .mockImplementationOnce(async ({ select }: any) => ({
             id: 'alloc_1',
             customOrderId: 'co_1',
             allocationType: CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
@@ -469,9 +469,10 @@ describe('AdminFinanceService settlement policy management', () => {
               paymentStatus: 'PAID',
               paymentReference: 'TH-CO-1',
               cancelledAt: null,
-              disputes: [{ id: 'disp_open_1' }],
+              disputes: select.customOrder.select.disputes.where.status.in.includes('AWAITING_PARTY_CONSENT')
+                ? [{ id: 'disp_consent_pending' }] : [],
             },
-          })
+          }))
           .mockResolvedValueOnce({
             id: 'alloc_1',
             customOrderId: 'co_1',
@@ -543,6 +544,9 @@ describe('AdminFinanceService settlement policy management', () => {
       svc.releaseEscrowHold('alloc_1', 'admin_1', req, { holdType: 'CUSTOM_ORDER' }),
     ).rejects.toThrow('active dispute is open');
     expect(tx.customOrderLedgerAllocation.updateMany).not.toHaveBeenCalled();
+    expect(tx.customOrderLedgerAllocation.findUnique.mock.calls[0][0].select.customOrder.select.disputes.where.status.in).toEqual(
+      expect.arrayContaining(['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW', 'AWAITING_PARTY_CONSENT']),
+    );
 
     expect(String(tx.$queryRaw.mock.calls[0][0])).toContain('FOR UPDATE OF o');
     expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(

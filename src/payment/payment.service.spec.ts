@@ -3086,9 +3086,14 @@ describe('PaymentService', () => {
         },
         customOrder: {
           findMany: jest.fn().mockResolvedValue(overrides?.customOrders ?? []),
-          findUnique: jest
-            .fn()
-            .mockResolvedValue(overrides?.liveCustomOrder ?? null),
+          findUnique: jest.fn(async ({ select }: any) => {
+            const row = overrides?.liveCustomOrder ?? null;
+            const included = select?.disputes?.where?.status?.in;
+            return row && included ? {
+              ...row,
+              disputes: (row.disputes ?? []).filter((dispute: any) => !dispute.status || included.includes(dispute.status)),
+            } : row;
+          }),
         },
         escrowHold: {
           findUnique: jest.fn().mockResolvedValue(overrides?.holdRow ?? null),
@@ -3149,6 +3154,7 @@ describe('PaymentService', () => {
       };
       const ledgerService = {
         postTransaction: jest.fn().mockResolvedValue({ id: 'ledger-rev' }),
+        postCustomOrderImmediateRelease: jest.fn().mockResolvedValue({ id: 'ledger-immediate-rev' }),
         postCustomOrderFinalRelease:
           overrides?.postCustomOrderFinalRelease ??
           jest.fn().mockResolvedValue({ id: 'ledger-final-rev' }),
@@ -3633,7 +3639,7 @@ describe('PaymentService', () => {
           status: CustomOrderStatus.IN_PRODUCTION,
           paymentStatus: 'PAID',
           cancelledAt: null,
-          disputes: [{ id: 'custom-dispute-open' }],
+          disputes: [{ id: 'custom-dispute-open', status: 'AWAITING_PARTY_CONSENT' }],
         },
         customAllocations: [
           {
@@ -3669,6 +3675,11 @@ describe('PaymentService', () => {
       expect(
         blockedByCustomDispute.tx.customOrderLedgerAllocation.updateMany,
       ).not.toHaveBeenCalled();
+      expect(blockedByCustomDispute.tx.customOrder.findUnique.mock.calls[0][0].select.disputes.where.status.in).toEqual(
+        expect.arrayContaining(['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW', 'AWAITING_PARTY_CONSENT']),
+      );
+      expect(blockedByCustomDispute.ledgerService.postCustomOrderFinalRelease).not.toHaveBeenCalled();
+      expect(blockedByCustomDispute.ledgerService.postCustomOrderImmediateRelease).not.toHaveBeenCalled();
     });
   });
 
