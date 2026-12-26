@@ -24,7 +24,7 @@ describe('StoreService.confirmOrderDelivery', () => {
         order: { findFirst: jest.fn().mockResolvedValue(order) },
         $transaction: (work: (client: unknown) => unknown) => work(tx),
       },
-      standardOrderEscrowService: { markBuyerDeliveryConfirmed },
+      standardOrderEscrowService: { markBuyerDeliveryConfirmed, lockProspectiveReceiptContext: jest.fn() },
       notifications: { create: notify, emitOrderUpdated: jest.fn() },
     });
     return { service, tx, markBuyerDeliveryConfirmed, notify };

@@ -30,6 +30,7 @@ const { PayoutService } = require('../src/payout/payout.service');
 const { AdminPayoutsService } = require('../src/admin/payouts/admin-payouts.service');
 const { paymentUnifiedInitLockKey } = require('../src/common/runtime/payment-runtime.keys');
 const { StandardOrderEscrowService } = require('../src/finance/standard-order-escrow.service');
+const { SettlementSnapshotService } = require('../src/finance/settlement-snapshot.service');
 const { BrandBalanceService } = require('../src/finance/brand-balance.service');
 
 Logger.overrideLogger(['error']);
@@ -364,7 +365,7 @@ async function main() {
     }
 
     {
-      const escrow = (client) => new StandardOrderEscrowService(client, {}, new LedgerService(client), {}, {}, new BrandBalanceService(client));
+      const escrow = (client) => new StandardOrderEscrowService(client, {}, new LedgerService(client), {}, new SettlementSnapshotService(client), new BrandBalanceService(client));
       const finalReleases = (orderId) => a.ledgerTransaction.count({ where: { idempotencyKey: `ledger:order:${orderId}:final_release` } });
       const heldOrder = async () => {
         const buyer = await user();

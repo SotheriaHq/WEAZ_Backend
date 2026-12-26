@@ -251,6 +251,25 @@ describe('SettlementPolicyService', () => {
     );
   });
 
+  it('rejects activating an immediate confirmation policy retroactively', async () => {
+    await expect(service.createPolicy('admin_1', {
+      orderType: SettlementOrderType.STANDARD_ORDER,
+      finalReleaseTrigger: SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE,
+      effectiveFrom: new Date(Date.now() - 86400000),
+    })).rejects.toThrow('must start prospectively');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a misleading custom post-confirmation delay on the prospective policy', async () => {
+    await expect(service.createPolicy('admin_1', {
+      orderType: SettlementOrderType.CUSTOM_ORDER,
+      finalReleaseTrigger: SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE,
+      settlementDelayHours: 48,
+      effectiveFrom: new Date(Date.now() + 86400000),
+    })).rejects.toThrow('must record a zero post-confirmation delay');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('resolves the standard default policy', async () => {
     prisma.settlementPolicy.findFirst.mockImplementation(
       async ({ where }: any) => {

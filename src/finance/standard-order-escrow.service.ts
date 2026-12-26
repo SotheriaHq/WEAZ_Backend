@@ -1,11 +1,15 @@
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { ConflictException, Injectable } from '@nestjs/common';
 import {
+  AdminDisputeStatus,
   BrandBalanceAdjustmentType,
   EscrowHoldStatus,
   EscrowHold,
   EscrowReleaseCondition,
+  OrderStatus,
+  PaymentStatus,
   Prisma,
+  SettlementFinalReleaseTrigger,
   SettlementOrderType,
   SettlementReleaseMode,
   SettlementSnapshot,
@@ -20,6 +24,9 @@ import {
 } from './settlement-calculator.service';
 import { SettlementSnapshotService } from './settlement-snapshot.service';
 import { loadDeliverySettlementCandidates } from './standard-order-settlement-query';
+import { lockForTransaction } from 'src/common/transaction-lock.util';
+import { lockPaymentAttempt } from 'src/payment/payment-attempt-query';
+import { hasActiveOrLostPaystackDispute } from './brand-financial-safety';
 
 type OrderSettlementInput = {
   id: string;
@@ -242,18 +249,38 @@ export class StandardOrderEscrowService {
     return updated;
   }
 
+  // Prospective receipts serialize with provider disputes/refund writers: capture,
+  // order, then escrow. Acquire this before the buyer's order update as well.
+  async lockProspectiveReceiptContext(tx: Prisma.TransactionClient, orderId: string) {
+    const snapshot = await this.settlementSnapshotService.getByOrderId(orderId, tx);
+    if (snapshot?.finalReleaseTrigger !== SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE) return false;
+    const order = await tx.order.findUnique({ where: { id: orderId }, select: { paymentReference: true } });
+    if (order?.paymentReference) await lockPaymentAttempt(tx, order.paymentReference);
+    await tx.$queryRaw`SELECT "_id" FROM "Order" WHERE "_id" = ${orderId}::uuid FOR UPDATE`;
+    const lockedOrder = await tx.order.findUnique({ where: { id: orderId }, select: { paymentReference: true } });
+    if (lockedOrder?.paymentReference !== order?.paymentReference) throw new ConflictException('ORDER_PAYMENT_REFERENCE_CHANGED');
+    await lockForTransaction(tx, `order-dispute-${orderId.toLowerCase()}`);
+    return true;
+  }
+
   async markBuyerDeliveryConfirmed(
     tx: Prisma.TransactionClient,
     orderId: string,
     condition: EscrowReleaseCondition = EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED,
   ) {
     const hold = await this.lockHoldByOrderId(tx, orderId);
-    if (!hold || hold.secondReleasedAt || !RELEASABLE.includes(hold.status)) {
-      return hold;
-    }
-
-    const settlementHours = await this.getSettlementHoursForOrder(tx, orderId);
-    return this.markDeliveryEligibility(tx, hold, settlementHours, condition);
+    if (!hold || hold.secondReleasedAt || hold.refundedAt) return hold;
+    const snapshot = await this.settlementSnapshotService.getByOrderId(orderId, tx);
+    const immediate = snapshot?.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE &&
+      condition === EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED;
+    if (!RELEASABLE.includes(hold.status) && !(immediate && hold.status === EscrowHoldStatus.FROZEN)) return hold;
+    const settlementHours = immediate ? 0 : snapshot?.settlementDelayHours ?? await this.getSettlementHours();
+    const scheduled = await this.markDeliveryEligibility(tx, hold, settlementHours, condition);
+    // An eligible, confirmed receipt posts the wallet allocation in this same
+    // transaction. A blocked hold stays due for the guarded background retry.
+    if (immediate && RELEASABLE.includes(scheduled.status))
+      return this.releaseFinalPortionByHoldId(tx, scheduled.id, true);
+    return scheduled;
   }
 
   private async markDeliveryEligibility(
@@ -298,10 +325,24 @@ export class StandardOrderEscrowService {
       }
 
       const confirmed = await withSecurityTransaction(this.prisma, async (tx) => {
+        const prospective = candidate.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE &&
+          await this.lockProspectiveReceiptContext(tx, candidate.orderId!);
+        // A freeze can win after the background candidate scan. Do not mark
+        // a frozen prospective order as confirmed without a release schedule.
+        if (prospective) {
+          const currentHold = await this.lockHoldByOrderId(tx, candidate.orderId!);
+          if (!currentHold || !RELEASABLE.includes(currentHold.status) || currentHold.secondReleaseEligibleAt || currentHold.refundedAt) return false;
+        }
         const updated = await tx.order.updateMany({
-          where: { id: candidate.orderId!, buyerConfirmedDeliveryAt: null },
+          where: {
+            id: candidate.orderId!, buyerConfirmedDeliveryAt: null,
+            status: OrderStatus.DELIVERED, paymentStatus: PaymentStatus.PAID,
+            deliveredAt: candidate.deliveredAt,
+          },
           data: { buyerConfirmedDeliveryAt: new Date() },
         });
+        // A concurrent explicit buyer receipt won; never overwrite its schedule.
+        if (updated.count !== 1) return false;
         const hold = await this.lockHoldByOrderId(tx, candidate.orderId!);
         if (
           hold &&
@@ -331,16 +372,17 @@ export class StandardOrderEscrowService {
         secondReleasedAt: null,
         secondReleaseEligibleAt: { lte: new Date() },
       },
-      select: { id: true },
+      select: { id: true, orderId: true },
       take: 200,
       orderBy: { secondReleaseEligibleAt: 'asc' },
     });
 
     let released = 0;
     for (const candidate of candidates) {
-      const hold = await withSecurityTransaction(this.prisma, async (tx) =>
-        this.releaseFinalPortionByHoldId(tx, candidate.id, true),
-      );
+      const hold = await withSecurityTransaction(this.prisma, async (tx) => {
+        if (candidate.orderId) await this.lockProspectiveReceiptContext(tx, candidate.orderId);
+        return this.releaseFinalPortionByHoldId(tx, candidate.id, true);
+      });
       if (hold?.secondReleasedAt) released += 1;
     }
 
@@ -352,15 +394,18 @@ export class StandardOrderEscrowService {
     orderId: string,
     condition: EscrowReleaseCondition = EscrowReleaseCondition.MANUAL_ADMIN,
   ) {
+    await this.lockProspectiveReceiptContext(tx, orderId);
     const existing = await this.lockHoldByOrderId(tx, orderId);
-    if (
-      !existing ||
-      existing.secondReleasedAt ||
-      !RELEASABLE.includes(existing.status)
-    ) {
-      return existing;
-    }
+    // An already-completed release is a no-op, never evidence that this
+    // caller caused a new financial transition (or its audit event).
+    if (existing?.secondReleasedAt) return null;
+    if (!existing || !RELEASABLE.includes(existing.status)) return existing;
 
+    const snapshot = await this.settlementSnapshotService.getByOrderId(orderId, tx);
+    if (snapshot?.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE) {
+      // A manual action must not bypass recorded buyer/timeout eligibility or reset its clock.
+      return this.releaseFinalPortionByHoldId(tx, existing.id, true);
+    }
     await tx.escrowHold.update({
       where: { id: existing.id },
       data: {
@@ -542,6 +587,7 @@ export class StandardOrderEscrowService {
     requireEligible: boolean,
   ) {
     const hold = await this.lockHoldById(tx, holdId);
+    if (requireEligible && hold?.secondReleasedAt) return null;
     if (
       !hold ||
       hold.secondReleasedAt ||
@@ -553,6 +599,12 @@ export class StandardOrderEscrowService {
       return hold;
     }
 
+    const snapshot = hold.orderId
+      ? await this.settlementSnapshotService.getByOrderId(hold.orderId, tx)
+      : null;
+    const prospective = snapshot?.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION_IMMEDIATE;
+    if (prospective && !(await this.canReleaseProspectiveHold(tx, hold, snapshot))) return hold;
+
     const updated = await tx.escrowHold.update({
       where: { id: hold.id },
       data: {
@@ -561,7 +613,7 @@ export class StandardOrderEscrowService {
       },
     });
 
-    await this.brandBalance.lockBrand(tx, updated.brandId);
+    if (!prospective) await this.brandBalance.lockBrand(tx, updated.brandId);
     if (updated.secondReleaseAmount.greaterThan(0)) {
       await this.ledgerService.postStandardOrderFinalRelease(tx, updated);
     }
@@ -577,18 +629,62 @@ export class StandardOrderEscrowService {
     return updated;
   }
 
-  private async getSettlementHoursForOrder(
-    tx: Prisma.TransactionClient,
-    orderId: string,
-  ) {
-    const snapshot = await this.settlementSnapshotService.getByOrderId(
-      orderId,
-      tx,
-    );
-    if (snapshot) {
-      return snapshot.settlementDelayHours;
-    }
-    return this.getSettlementHours();
+  private async canReleaseProspectiveHold(tx: Prisma.TransactionClient, hold: EscrowHold, snapshot: SettlementSnapshot) {
+    if (!hold.orderId || hold.refundedAt || !hold.buyerId || snapshot.brandId !== hold.brandId ||
+        snapshot.orderId !== hold.orderId || snapshot.currency !== hold.currency ||
+        !snapshot.finalReleaseGrossAmount.equals(hold.secondReleaseAmount) ||
+        !snapshot.finalReleaseCommissionAmount.equals(hold.secondReleaseCommissionAmount) ||
+        !snapshot.finalReleaseNetBrandAmount.equals(hold.secondReleaseNetAmount) ||
+        ![EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED, EscrowReleaseCondition.BUYER_TIMEOUT].includes(hold.secondReleaseCondition as any)) return false;
+    // Matches the Messaging and Admin standard-dispute writers. The escrow
+    // row lock serializes refund/freeze/release; the brand lock serializes wallet safety.
+    await lockForTransaction(tx, `order-dispute-${hold.orderId.toLowerCase()}`);
+    await this.brandBalance.lockBrand(tx, hold.brandId);
+    const order = await tx.order.findUnique({
+      where: { id: hold.orderId },
+      select: {
+        brandId: true,
+        buyerId: true,
+        unifiedCheckoutSessionId: true,
+        status: true,
+        paymentStatus: true,
+        paymentReference: true,
+        buyerConfirmedDeliveryAt: true,
+        brand: { select: { verificationStatus: true, owner: { select: { status: true } } } },
+      },
+    });
+    if (!order || order.brandId !== hold.brandId || order.buyerId !== hold.buyerId || order.status !== OrderStatus.DELIVERED ||
+        order.paymentStatus !== PaymentStatus.PAID || !order.buyerConfirmedDeliveryAt ||
+        !order.paymentReference || order.brand.verificationStatus !== 'APPROVED' ||
+        order.brand.owner.status !== 'ACTIVE') return false;
+    const disputes = await tx.dispute.findMany({
+      where: {
+        targetId: hold.orderId,
+        status: { in: [
+          AdminDisputeStatus.OPEN, AdminDisputeStatus.ASSIGNED,
+          AdminDisputeStatus.IN_PROGRESS, AdminDisputeStatus.REOPENED,
+        ] },
+      },
+      select: { targetType: true },
+    });
+    if (disputes.some(dispute => dispute.targetType.trim().toUpperCase() === 'ORDER')) return false;
+    // Existing item-level sizing disputes also block settlement; new standard
+    // order disputes use the shared advisory lock above.
+    const sizingDispute = await tx.sizingDispute.findFirst({
+      where: { orderItem: { orderId: hold.orderId }, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+      select: { id: true },
+    });
+    if (sizingDispute) return false;
+    const attempt = await tx.paymentAttempt.findUnique({
+      where: { reference: order.paymentReference },
+      select: { buyerId: true, orderIds: true, checkoutSessionId: true, subjectType: true, status: true, settlementCurrency: true, responseSnapshot: true },
+    });
+    return Boolean(attempt && attempt.buyerId === order.buyerId && attempt.orderIds.includes(hold.orderId) && attempt.settlementCurrency === hold.currency &&
+      (order.unifiedCheckoutSessionId
+        ? attempt.subjectType === 'UNIFIED_CHECKOUT' && attempt.checkoutSessionId === order.unifiedCheckoutSessionId
+        : attempt.subjectType === 'STANDARD_ORDER' && !attempt.checkoutSessionId) &&
+      ['PAID', 'PARTIALLY_REFUNDED'].includes(attempt.status) &&
+      !hasActiveOrLostPaystackDispute(attempt.responseSnapshot));
   }
 
   private async getSettlementHours() {
