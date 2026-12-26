@@ -1,3 +1,4 @@
+import { lockSecurityAccount } from 'src/auth/access/lock-security-account';
 import { ADMIN_PERMISSIONS } from 'src/admin/constants/permissions';
 import { canDeliverFollowedBrandLaunch } from './followed-brand-launch';
 import { canDeliverMessageNotification } from 'src/messaging/message-delivery-access';
@@ -17,6 +18,7 @@ import {
   NotificationType,
   Notification,
   PatchStatus,
+  PasswordCredentialStatus,
   Role,
   UserStatus,
   Prisma,
@@ -973,16 +975,17 @@ export class NotificationsService {
     return profile?.globalEnabled ?? true;
   }
 
-  async getEmailSettings(userId: string): Promise<EmailSettingsResponse> {
+  async getEmailSettings(userId: string, tx?: Prisma.TransactionClient): Promise<EmailSettingsResponse> {
+    const client = tx ?? this.prisma;
     const [profile, overrides] = await Promise.all([
-      this.prisma.userEmailPreference.findUnique({
+      client.userEmailPreference.findUnique({
         where: { userId },
         select: {
           globalEnabled: true,
           securityCriticalEnabled: true,
         },
       }),
-      this.prisma.userEmailScenarioPreference.findMany({
+      client.userEmailScenarioPreference.findMany({
         where: { userId },
         select: { scenarioKey: true, enabled: true },
       }),
@@ -1005,10 +1008,11 @@ export class NotificationsService {
   }
 
   async resetEmailSettings(userId: string): Promise<EmailSettingsResponse> {
-    await this.prisma.$transaction([
-      this.prisma.userEmailScenarioPreference.deleteMany({ where: { userId } }),
-      this.prisma.userEmailPreference.deleteMany({ where: { userId } }),
-    ]);
+    await this.prisma.$transaction(async tx => {
+      await lockSecurityAccount(tx, userId);
+      await tx.userEmailScenarioPreference.deleteMany({ where: { userId } });
+      await tx.userEmailPreference.deleteMany({ where: { userId } });
+    });
 
     return this.getEmailSettings(userId);
   }
@@ -1016,112 +1020,84 @@ export class NotificationsService {
   async updateEmailSettings(
     userId: string,
     payload: UpdateEmailSettingsPayload,
+    principal?: { sid: string; authVersion: number },
   ): Promise<EmailSettingsResponse> {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+        (payload.globalEnabled !== undefined && typeof payload.globalEnabled !== 'boolean') ||
+        (payload.securityCriticalEnabled !== undefined && typeof payload.securityCriticalEnabled !== 'boolean') ||
+        (payload.scenarios !== undefined && (!payload.scenarios || typeof payload.scenarios !== 'object' || Array.isArray(payload.scenarios)))) {
       throw new BadRequestException('Invalid email settings payload');
     }
-
-    const current = await this.getEmailSettings(userId);
-    const allowedScenarios = new Set(Object.keys(current.scenarios));
-
-    const nextGlobalEnabled =
-      typeof payload.globalEnabled === 'boolean'
-        ? payload.globalEnabled
-        : current.globalEnabled;
-    const nextSecurityCriticalEnabled =
-      typeof payload.securityCriticalEnabled === 'boolean'
-        ? payload.securityCriticalEnabled
-        : current.securityCriticalEnabled;
-
+    const allowed = new Set(this.getAllEmailScenarioKeys());
     const scenarioPatch = payload.scenarios ?? {};
-    const unknownScenarioKeys = Object.keys(scenarioPatch).filter(
-      (key) => !allowedScenarios.has(key),
-    );
-    if (unknownScenarioKeys.length > 0) {
-      throw new BadRequestException(
-        `Unknown scenario keys: ${unknownScenarioKeys.join(', ')}`,
-      );
+    for (const [key, value] of Object.entries(scenarioPatch)) {
+      if (!allowed.has(key) || typeof value !== 'boolean') throw new BadRequestException('Invalid email scenario preference');
     }
-
-    const criticalScenarios = new Set(getCriticalEmailScenarios());
-    const requiresStepUp =
-      (current.securityCriticalEnabled && !nextSecurityCriticalEnabled) ||
-      Object.entries(scenarioPatch).some(([key, value]) => {
-        if (typeof value !== 'boolean') {
-          throw new BadRequestException(`Invalid value for scenario ${key}`);
-        }
-
-        return criticalScenarios.has(key) && current.scenarios[key] && !value;
-      });
-
+    const critical = new Set(getCriticalEmailScenarios());
+    // Explicitly requesting a disabled security alert always needs fresh proof;
+    // a stale snapshot cannot turn an idempotent patch into a downgrade.
+    const requiresStepUp = payload.securityCriticalEnabled === false ||
+      Object.entries(scenarioPatch).some(([key, value]) => critical.has(key) && value === false);
+    let verifiedHash: string | null = null;
     if (requiresStepUp) {
-      if (!payload.complianceAcknowledged) {
-        throw new ForbiddenException(
-          'Compliance acknowledgement is required for security-critical changes',
-        );
+      if (payload.complianceAcknowledged !== true || typeof payload.stepUpPassword !== 'string' ||
+          payload.stepUpPassword.length < 8 || !principal ||
+          typeof principal.sid !== 'string' || !Number.isSafeInteger(principal.authVersion)) {
+        throw new ForbiddenException('Password and acknowledgement are required for security email changes');
       }
-
-      if (!payload.stepUpPassword || payload.stepUpPassword.length < 8) {
-        throw new ForbiddenException(
-          'Step-up password confirmation is required for security-critical changes',
-        );
-      }
-
-      const user = await this.prisma.user.findUnique({
-        where: { id: userId },
-        select: { password: true },
-      });
-      if (!user) {
-        throw new NotFoundException('User not found');
-      }
-
-      const valid = await argon2.verify(user.password, payload.stepUpPassword);
-      if (!valid) {
+      const user = await this.prisma.user.findUnique({where:{id:userId},select:{
+        password:true,passwordCredentialStatus:true,authVersion:true,status:true,
+      }});
+      if (!user?.password || user.passwordCredentialStatus !== PasswordCredentialStatus.ENABLED ||
+          user.authVersion !== principal.authVersion || user.status !== UserStatus.ACTIVE ||
+          !(await argon2.verify(user.password, payload.stepUpPassword).catch(() => false))) {
         throw new ForbiddenException('Step-up authentication failed');
       }
+      verifiedHash = user.password;
     }
-
-    const auditEntries: Prisma.UserEmailPreferenceAuditCreateManyInput[] = [];
-
-    await this.prisma.$transaction(async (tx) => {
-      await tx.userEmailPreference.upsert({
-        where: { userId },
-        create: {
-          userId,
-          globalEnabled: nextGlobalEnabled,
-          securityCriticalEnabled: nextSecurityCriticalEnabled,
-        },
-        update: {
-          globalEnabled: nextGlobalEnabled,
-          securityCriticalEnabled: nextSecurityCriticalEnabled,
-        },
+    await this.prisma.$transaction(async tx => {
+      await lockSecurityAccount(tx, userId);
+      if (requiresStepUp) {
+        const at = new Date();
+        const currentAuthority = await tx.user.findFirst({where:{
+          id:userId, password:verifiedHash, passwordCredentialStatus:PasswordCredentialStatus.ENABLED,
+          authVersion:principal!.authVersion,status:UserStatus.ACTIVE,
+          refreshTokens:{some:{
+            id:principal!.sid,sessionVersion:1,issuedAuthVersion:principal!.authVersion,
+            riskState:{not:'REVOKED'},expiresAt:{gt:at},
+            OR:[{parentSessionId:null},{parentSession:{
+              userId,sessionVersion:1,issuedAuthVersion:principal!.authVersion,
+              riskState:{not:'REVOKED'},expiresAt:{gt:at},
+            }}],
+          }},
+        },select:{id:true}});
+        if (!currentAuthority) throw new ForbiddenException('Account changed. Confirm again before updating security alerts');
+      }
+      const current = await this.getEmailSettings(userId, tx);
+      const flags: Prisma.UserEmailPreferenceUncheckedUpdateInput = {};
+      if (typeof payload.globalEnabled === 'boolean') flags.globalEnabled = payload.globalEnabled;
+      if (typeof payload.securityCriticalEnabled === 'boolean') flags.securityCriticalEnabled = payload.securityCriticalEnabled;
+      if (Object.keys(flags).length) await tx.userEmailPreference.upsert({
+        where:{userId},
+        create:{userId,globalEnabled:payload.globalEnabled ?? true,securityCriticalEnabled:payload.securityCriticalEnabled ?? true},
+        update:flags,
       });
-
+      const auditEntries: Prisma.UserEmailPreferenceAuditCreateManyInput[] = [];
+      if (typeof payload.securityCriticalEnabled === 'boolean' && current.securityCriticalEnabled !== payload.securityCriticalEnabled) {
+        auditEntries.push({userId,changedById:userId,scenarioKey:'securityCriticalEnabled',previousValue:current.securityCriticalEnabled,
+          newValue:payload.securityCriticalEnabled,complianceAcknowledged:payload.complianceAcknowledged === true,stepUpMethod:requiresStepUp?'PASSWORD':null});
+      }
       for (const [scenarioKey, enabled] of Object.entries(scenarioPatch)) {
         await tx.userEmailScenarioPreference.upsert({
-          where: { userId_scenarioKey: { userId, scenarioKey } },
-          create: { userId, scenarioKey, enabled },
-          update: { enabled },
+          where:{userId_scenarioKey:{userId,scenarioKey}},create:{userId,scenarioKey,enabled},update:{enabled},
         });
-
-        if (current.scenarios[scenarioKey] !== enabled) {
-          auditEntries.push({
-            userId,
-            changedById: userId,
-            scenarioKey,
-            previousValue: current.scenarios[scenarioKey],
-            newValue: enabled,
-            complianceAcknowledged: !!payload.complianceAcknowledged,
-            stepUpMethod: requiresStepUp ? 'PASSWORD' : null,
-          });
-        }
+        if (current.scenarios[scenarioKey] !== enabled) auditEntries.push({
+          userId,changedById:userId,scenarioKey,previousValue:current.scenarios[scenarioKey],
+          newValue:enabled,complianceAcknowledged:payload.complianceAcknowledged === true,stepUpMethod:requiresStepUp?'PASSWORD':null,
+        });
       }
-
-      if (auditEntries.length > 0) {
-        await tx.userEmailPreferenceAudit.createMany({ data: auditEntries });
-      }
+      if (auditEntries.length) await tx.userEmailPreferenceAudit.createMany({data:auditEntries});
     });
-
     return this.getEmailSettings(userId);
   }
 
