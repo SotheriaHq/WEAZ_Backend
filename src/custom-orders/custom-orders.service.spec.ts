@@ -1919,4 +1919,239 @@ describe('CustomOrdersService', () => {
     expect(res.statusCode).toBe(200);
     expect(prisma.customOrder.update).toHaveBeenCalledTimes(1);
   });
+
+  describe('buyer and brand order detail', () => {
+    const disputeRow = {
+      id: 'dispute_1',
+      customOrderId: 'co_1',
+      openedById: 'buyer_1',
+      status: 'AWAITING_PARTY_CONSENT',
+      reasonType: CustomOrderIssueType.UNREASONABLE_DELAY,
+      buyerStatement: 'It is late',
+      brandResponse: 'Fabric arrived late',
+      adminNotes: 'Staff only note',
+      resolution: null,
+      assignedAdminId: 'admin_assigned',
+      openedAt: new Date('2026-03-12T09:00:00.000Z'),
+      brandRespondByAt: new Date('2026-03-13T09:00:00.000Z'),
+      resolvedAt: null,
+      createdAt: new Date('2026-03-12T09:00:00.000Z'),
+      updatedAt: new Date('2026-03-12T10:00:00.000Z'),
+      claimedByAdminId: 'admin_claimed',
+      claimedAt: new Date('2026-03-12T09:30:00.000Z'),
+      claimDueAt: new Date('2026-03-12T13:00:00.000Z'),
+      escalatedAt: null,
+      escalationCount: 0,
+      handoverToAdminId: 'admin_successor',
+      handoverRequestedAt: new Date('2026-03-12T09:40:00.000Z'),
+      handoverReason: 'Going on leave',
+      handoverApprovedById: 'admin_super',
+      handoverApprovedAt: null,
+      handoverRejectedAt: null,
+      handoverRejectReason: null,
+      proposedResolution: 'MEDIATED_EXTENSION',
+      proposedByAdminId: 'admin_claimed',
+      proposedAt: new Date('2026-03-12T09:50:00.000Z'),
+      proposalNote: 'Two more days',
+      proposalExtraDays: 2,
+      proposalRefundAmount: null,
+      proposalConsentBy: 'BUYER',
+      proposalRespondByAt: new Date('2026-03-14T09:00:00.000Z'),
+      buyerConsentAt: null,
+      buyerDeclinedAt: null,
+      brandConsentAt: null,
+      brandDeclinedAt: null,
+      resolvedByAdminId: 'admin_resolver',
+    };
+
+    const staffDisputeKeys = [
+      'adminNotes',
+      'assignedAdminId',
+      'claimedByAdminId',
+      'claimedAt',
+      'claimDueAt',
+      'escalatedAt',
+      'escalationCount',
+      'handoverToAdminId',
+      'handoverRequestedAt',
+      'handoverReason',
+      'handoverApprovedById',
+      'handoverApprovedAt',
+      'handoverRejectedAt',
+      'handoverRejectReason',
+      'proposedByAdminId',
+      'resolvedByAdminId',
+    ];
+
+    const partyDisputeView = {
+      id: 'dispute_1',
+      customOrderId: 'co_1',
+      openedById: 'buyer_1',
+      status: 'AWAITING_PARTY_CONSENT',
+      reasonType: CustomOrderIssueType.UNREASONABLE_DELAY,
+      buyerStatement: 'It is late',
+      brandResponse: 'Fabric arrived late',
+      resolution: null,
+      openedAt: disputeRow.openedAt,
+      brandRespondByAt: disputeRow.brandRespondByAt,
+      resolvedAt: null,
+      createdAt: disputeRow.createdAt,
+      updatedAt: disputeRow.updatedAt,
+      proposedResolution: 'MEDIATED_EXTENSION',
+      proposedAt: disputeRow.proposedAt,
+      proposalNote: 'Two more days',
+      proposalExtraDays: 2,
+      proposalRefundAmount: null,
+      proposalConsentBy: 'BUYER',
+      proposalRespondByAt: disputeRow.proposalRespondByAt,
+      buyerConsentAt: null,
+      buyerDeclinedAt: null,
+      brandConsentAt: null,
+      brandDeclinedAt: null,
+    };
+
+    const chartLock = {
+      computedSize: 'M',
+      resolverPolicy: 'STRICT',
+      displayChartFamily: 'WOMEN_TOPS',
+      pricingChartFamily: 'WOMEN_TOPS',
+      noDirectMatch: false,
+      quoteStatus: 'AUTO_PRICED',
+    };
+
+    const detailOrder = () =>
+      buildOrder({
+        status: CustomOrderStatus.DISPUTED,
+        sourcePrimaryMediaUrlSnapshot: 'https://cdn.example.com/jacket.jpg',
+        retentionHoldType: 'DISPUTE',
+        retentionHoldReason: 'Open dispute',
+        retentionHoldUntil: new Date('2026-06-12T08:00:00.000Z'),
+        retentionHoldSetById: 'admin_hold',
+        retentionHoldSetAt: new Date('2026-03-12T09:00:00.000Z'),
+        internalPriceBreakdownJson: {
+          source: 'UNIFIED_CHECKOUT',
+          checkoutSessionId: 'checkout_session_1',
+          checkoutSessionLineId: 'checkout_line_1',
+          baseProductionCharge: '1000.00',
+          fabricCostPerYard: '100.00',
+          computedYards: '2.00',
+          fabricCharge: 200,
+          rushFee: 0,
+          chartLock,
+          measurementAttachmentMeta: {
+            attachedAt: '2026-03-12T08:00:00.000Z',
+            requiredMeasurementKeys: ['chest'],
+            requiredMeasurementCount: 1,
+          },
+          requiredMeasurementSnapshot: { chest: 102 },
+          exceptionReview: {
+            status: 'REQUEST_MORE_INFO',
+            rationale: 'Send the fabric invoice',
+            updatedAt: '2026-03-12T09:10:00.000Z',
+            updatedById: 'admin_review',
+          },
+          exceptionDecision: {
+            decision: 'APPROVED',
+            rationale: 'Quote matches the invoice',
+            approvedQuoteTotal: 1500,
+            decidedAt: '2026-03-12T09:20:00.000Z',
+            decidedById: 'admin_decider',
+          },
+        },
+        disputes: [disputeRow],
+      });
+
+    it('keeps staff ids, staff notes and checkout ids out of the buyer view', async () => {
+      prisma.customOrder.findFirst.mockResolvedValue(detailOrder());
+
+      const result = await service.getBuyerOrder('buyer_1', 'co_1');
+      const data = result.data as Record<string, any>;
+
+      expect(data).not.toHaveProperty('internalPriceBreakdown');
+      expect(data).not.toHaveProperty('retentionHoldSetById');
+      expect(data.disputes).toEqual([partyDisputeView]);
+      for (const key of staffDisputeKeys) {
+        expect(data.disputes[0]).not.toHaveProperty(key);
+      }
+      expect(data.exceptionDecision).toEqual({
+        decision: 'APPROVED',
+        rationale: 'Quote matches the invoice',
+        approvedQuoteTotal: 1500,
+        decidedAt: '2026-03-12T09:20:00.000Z',
+      });
+      expect(JSON.stringify(data)).not.toMatch(
+        /admin_(assigned|claimed|successor|super|resolver|hold|review|decider)|checkout_session_1|checkout_line_1|Staff only note|Going on leave/,
+      );
+
+      expect(data.chartLock).toEqual(chartLock);
+      expect(data.quoteStatus).toBe('AUTO_PRICED');
+      expect(data.retentionHoldType).toBe('DISPUTE');
+      expect(data.retentionHoldReason).toBe('Open dispute');
+      expect(data.retentionHoldSetAt).toEqual(
+        new Date('2026-03-12T09:00:00.000Z'),
+      );
+      expect(data.delayDispute).toBeDefined();
+    });
+
+    it('gives the brand its pricing breakdown without checkout ids or staff ids', async () => {
+      prisma.customOrder.findFirst.mockResolvedValue(detailOrder());
+
+      const result = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+      const data = result.data as Record<string, any>;
+
+      expect(data.internalPriceBreakdown).toEqual({
+        source: 'UNIFIED_CHECKOUT',
+        baseProductionCharge: '1000.00',
+        fabricCostPerYard: '100.00',
+        computedYards: '2.00',
+        fabricCharge: 200,
+        rushFee: 0,
+        chartLock,
+        measurementAttachmentMeta: {
+          attachedAt: '2026-03-12T08:00:00.000Z',
+          requiredMeasurementKeys: ['chest'],
+          requiredMeasurementCount: 1,
+        },
+        requiredMeasurementSnapshot: { chest: 102 },
+        exceptionReview: {
+          status: 'REQUEST_MORE_INFO',
+          rationale: 'Send the fabric invoice',
+          updatedAt: '2026-03-12T09:10:00.000Z',
+        },
+        exceptionDecision: {
+          decision: 'APPROVED',
+          rationale: 'Quote matches the invoice',
+          approvedQuoteTotal: 1500,
+          decidedAt: '2026-03-12T09:20:00.000Z',
+        },
+      });
+      expect(data).not.toHaveProperty('retentionHoldSetById');
+      expect(data.disputes).toEqual([partyDisputeView]);
+      expect(data.disputes[0].brandRespondByAt).toEqual(
+        disputeRow.brandRespondByAt,
+      );
+      expect(JSON.stringify(data)).not.toMatch(
+        /admin_(assigned|claimed|successor|super|resolver|hold|review|decider)|checkout_session_1|checkout_line_1|Staff only note|Going on leave/,
+      );
+      expect(data.chartLock).toEqual(chartLock);
+    });
+
+    it('leaves a missing breakdown and missing disputes as they were for the brand', async () => {
+      prisma.customOrder.findFirst.mockResolvedValue(
+        buildOrder({
+          sourcePrimaryMediaUrlSnapshot: 'https://cdn.example.com/jacket.jpg',
+          internalPriceBreakdownJson: null,
+          disputes: [],
+        }),
+      );
+
+      const result = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+      const data = result.data as Record<string, any>;
+
+      expect(data.internalPriceBreakdown).toBeNull();
+      expect(data.disputes).toEqual([]);
+      expect(data.exceptionDecision).toBeNull();
+      expect(data.chartLock).toBeNull();
+    });
+  });
 });
