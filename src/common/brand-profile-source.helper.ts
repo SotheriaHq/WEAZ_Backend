@@ -239,6 +239,40 @@ export function resolveBrandVerificationFields(
   };
 }
 
+export const orderBrandSelect = Prisma.validator<Prisma.BrandSelect>()({
+  id: true,
+  name: true,
+  logo: true,
+  currency: true,
+  contactEmail: true,
+  contactEmailPublic: true,
+  owner: { select: { id: true } },
+});
+
+type OrderBrandRow = Prisma.BrandGetPayload<{
+  select: typeof orderBrandSelect;
+}>;
+
+export function resolvePublicBrandContactEmail(
+  brand:
+    | { contactEmail?: string | null; contactEmailPublic?: boolean | null }
+    | null
+    | undefined,
+): string | null {
+  return brand?.contactEmailPublic === true ? filled(brand.contactEmail) : null;
+}
+
+export function toPublicOrderBrand(brand: OrderBrandRow) {
+  return {
+    id: brand.id,
+    name: brand.name,
+    logo: brand.logo,
+    currency: brand.currency,
+    contactEmail: resolvePublicBrandContactEmail(brand),
+    owner: { id: brand.owner?.id ?? null, userProfile: null },
+  };
+}
+
 export function normalizeBrandProfileForAuthResponse(
   user: LegacyBrandProfileSource,
 ) {
@@ -297,6 +331,7 @@ export function normalizeBrandProfileForBrandResponse(
       resolveNullableBrandField(user, 'companyLocation') ||
       filled(user.userProfile?.address) ||
       null,
+    publicLocation: computedLocation || null,
     streetAddress:
       resolveNullableBrandField(user, 'companyLocation') ||
       filled(user.userProfile?.address) ||

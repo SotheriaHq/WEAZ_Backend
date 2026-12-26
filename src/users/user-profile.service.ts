@@ -708,7 +708,6 @@ export class UserProfileService {
                 country: true,
                 state: true,
                 city: true,
-                companyLocation: true,
               },
             },
             _count: {
@@ -727,20 +726,18 @@ export class UserProfileService {
       const target = connection.target;
       const profileImage = resolveProfileImage(target);
       const bannerImage = resolveBannerImage(target);
-      const location =
-        target.brand?.companyLocation ||
-        composeLocationLine({
-          city: target.brand?.city,
-          state: target.brand?.state,
-          country: target.brand?.country,
-        }) ||
-        composeLocationLine({
-          city: resolveNullableProfileField(target, 'city'),
-          state: resolveNullableProfileField(target, 'state'),
-          country: resolveNullableProfileField(target, 'country'),
-        }) ||
-        resolveNullableProfileField(target, 'address') ||
-        null;
+      const location = resolveShowLocation(target)
+        ? composeLocationLine({
+            city: target.brand?.city,
+            state: target.brand?.state,
+            country: target.brand?.country,
+          }) ||
+          composeLocationLine({
+            city: resolveNullableProfileField(target, 'city'),
+            state: resolveNullableProfileField(target, 'state'),
+            country: resolveNullableProfileField(target, 'country'),
+          })
+        : null;
 
       return {
         id: target.id,

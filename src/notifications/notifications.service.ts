@@ -56,6 +56,7 @@ import {
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
 import { publicBrandProfileSelect } from 'src/common/brand-profile-source.helper';
+import { publicMessagingName } from 'src/messaging/public-messaging-identity';
 import {
   PushNotificationsService,
   PushOutboxPayload,
@@ -189,8 +190,12 @@ export class NotificationsService {
     return {
       id: actor.id,
       username: actor.username,
-      firstName: resolveRequiredProfileField(actor, 'firstName'),
-      lastName: resolveRequiredProfileField(actor, 'lastName'),
+      firstName: actor.brand
+        ? publicMessagingName(actor, 'Brand')
+        : resolveRequiredProfileField(actor, 'firstName'),
+      lastName: actor.brand
+        ? ''
+        : resolveRequiredProfileField(actor, 'lastName'),
       profileImage: resolveProfileImage(actor).url,
     };
   }
@@ -315,10 +320,27 @@ export class NotificationsService {
     return this.toNotificationItem(notification);
   }
 
+  private withoutPrivateBuyerContact(
+    type: NotificationType,
+    payload: Record<string, any> | null,
+  ): Record<string, any> | null {
+    if (
+      type !== NotificationType.CUSTOM_ORDER_REVIEW_REQUIRED ||
+      !payload ||
+      !('buyerEmail' in payload)
+    ) {
+      return payload;
+    }
+    return { ...payload, buyerEmail: null };
+  }
+
   private toNotificationItem(n: Prisma.NotificationGetPayload<{
     include: { actor: { select: typeof NOTIFICATION_ACTOR_SELECT } };
   }>) {
-    const payload = n.payload as Record<string, any> | null;
+    const payload = this.withoutPrivateBuyerContact(
+      n.type,
+      n.payload as Record<string, any> | null,
+    );
 
     const target = this.extractTarget(n.type, payload);
     const subTargetId = payload?.subTargetId || payload?.commentId || null;

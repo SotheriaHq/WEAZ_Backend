@@ -184,8 +184,11 @@ import {
   BRAND_PERMISSIONS,
   BrandPermissionCode,
 } from 'src/brands/permissions/brand-permissions';
-import { canonicalUserProfileSelect } from 'src/common/user-profile-source.helper';
-import { PRIVATE_BRAND_IDENTITY_FIELDS } from 'src/common/brand-profile-source.helper';
+import {
+  orderBrandSelect,
+  PRIVATE_BRAND_IDENTITY_FIELDS,
+  toPublicOrderBrand,
+} from 'src/common/brand-profile-source.helper';
 import { BagEligibilityService } from 'src/bagging/bag-eligibility.service';
 import { FittingFreshnessPolicy } from 'src/bagging/fitting-freshness.policy';
 import { SizeComputationService } from 'src/sizing/size-computation.service';
@@ -7437,18 +7440,7 @@ export class StoreService {
       where: { id: orderId, buyerId: userId },
       include: {
         brand: {
-          select: {
-            id: true,
-            name: true,
-            logo: true,
-            currency: true,
-            contactEmail: true,
-            owner: {
-              select: {
-                userProfile: { select: canonicalUserProfileSelect },
-              },
-            },
-          },
+          select: orderBrandSelect,
         },
         orderItems: {
           select: {
@@ -7495,6 +7487,7 @@ export class StoreService {
 
     return {
       ...order,
+      brand: order.brand ? toPublicOrderBrand(order.brand) : order.brand,
       paymentStatus:
         paymentStatusByOrderId.get(order.id) ?? order.paymentStatus,
       paymentBreakdown: financeSnapshot.paymentBreakdown,
