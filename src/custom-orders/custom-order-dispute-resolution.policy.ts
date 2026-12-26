@@ -25,6 +25,7 @@ export const DISPUTE_CLAIM_POLICY = {
   escalationRepeatHours: 4,
   consentWithinHours: 48,
   staleClaimHours: 48,
+  brandRespondWithinHours: 24,
 } as const;
 
 export const ACTIVE_DISPUTE_STATUSES: ReadonlySet<CustomOrderDisputeStatus> =
@@ -259,6 +260,13 @@ export function assertOwnedBy(
 export function resolveClaimDueAt(openedAt: Date): Date {
   return new Date(
     openedAt.getTime() + DISPUTE_CLAIM_POLICY.claimWithinHours * 60 * 60 * 1000,
+  );
+}
+
+export function resolveBrandRespondByAt(openedAt: Date): Date {
+  return new Date(
+    openedAt.getTime() +
+      DISPUTE_CLAIM_POLICY.brandRespondWithinHours * 60 * 60 * 1000,
   );
 }
 

@@ -614,9 +614,17 @@ describe('CustomOrdersService', () => {
         openedById: 'buyer_1',
         reasonType: CustomOrderIssueType.UNREASONABLE_DELAY,
         buyerStatement: 'Buyer rejected brand extension request',
+        brandRespondByAt: expect.any(Date),
         claimDueAt: expect.any(Date),
       },
     });
+    {
+      const disputeData = tx.customOrderDispute.create.mock.calls[0][0].data;
+      expect(
+        disputeData.brandRespondByAt.getTime() -
+          disputeData.claimDueAt.getTime(),
+      ).toBe(19 * 60 * 60 * 1000);
+    }
     expect(tx.customOrder.update).toHaveBeenNthCalledWith(1, {
       where: { id: 'co_1' },
       data: {
@@ -743,9 +751,17 @@ describe('CustomOrdersService', () => {
         openedById: 'buyer_1',
         reasonType: CustomOrderIssueType.MEASUREMENT_NON_COMPLIANCE,
         buyerStatement: 'The jacket sleeves are too short.',
+        brandRespondByAt: expect.any(Date),
         claimDueAt: expect.any(Date),
       },
     });
+    {
+      const disputeData = tx.customOrderDispute.create.mock.calls[0][0].data;
+      expect(
+        disputeData.brandRespondByAt.getTime() -
+          disputeData.claimDueAt.getTime(),
+      ).toBe(19 * 60 * 60 * 1000);
+    }
     expect(tx.customOrderLedgerAllocation.updateMany).toHaveBeenCalledWith({
       where: {
         customOrderId: 'co_1',

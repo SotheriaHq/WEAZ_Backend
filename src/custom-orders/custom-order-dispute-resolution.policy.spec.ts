@@ -16,6 +16,8 @@ import {
   consentPartyFor,
   evaluateConsent,
   remainingExtensionDays,
+  resolveBrandRespondByAt,
+  resolveClaimDueAt,
   resolutionOptionsFor,
   statusAfterPartialRefund,
   type ResolutionContext,
@@ -268,5 +270,17 @@ describe('consent', () => {
         brandDeclinedAt: new Date(),
       }),
     ).toBe('DECLINED');
+  });
+});
+
+describe('deadlines', () => {
+  it('gives the brand 24 hours to reply and admins 5 hours to claim', () => {
+    const openedAt = new Date('2026-12-24T10:18:47.000Z');
+    expect(resolveBrandRespondByAt(openedAt).toISOString()).toBe(
+      '2026-12-25T10:18:47.000Z',
+    );
+    expect(resolveClaimDueAt(openedAt).toISOString()).toBe(
+      '2026-12-24T15:18:47.000Z',
+    );
   });
 });
