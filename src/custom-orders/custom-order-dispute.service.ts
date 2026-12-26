@@ -243,11 +243,47 @@ export class CustomOrderDisputeService {
         }),
       ]);
 
+    // Name the admin who holds each dispute so the queue shows an owner,
+    // not just that someone claimed it.
+    const claimerIds = Array.from(
+      new Set(
+        items
+          .map((dispute) => dispute.claimedByAdminId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const claimers = claimerIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: claimerIds } },
+          select: {
+            id: true,
+            username: true,
+            userProfile: { select: { firstName: true, lastName: true } },
+          },
+        })
+      : [];
+    const claimerNames = new Map(
+      claimers.map((user) => [
+        user.id,
+        [user.userProfile?.firstName, user.userProfile?.lastName]
+          .filter(Boolean)
+          .join(' ')
+          .trim() ||
+          user.username ||
+          null,
+      ]),
+    );
+
     return {
       statusCode: 200,
       message: 'Dispute queue retrieved',
       data: {
-        items: items.map((dispute) => this.mapQueueRow(dispute, now)),
+        items: items.map((dispute) => ({
+          ...this.mapQueueRow(dispute, now),
+          claimedByAdminName: dispute.claimedByAdminId
+            ? (claimerNames.get(dispute.claimedByAdminId) ?? null)
+            : null,
+        })),
         page,
         limit: take,
         total,
