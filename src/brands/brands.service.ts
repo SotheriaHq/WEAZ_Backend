@@ -687,7 +687,11 @@ export class BrandsService {
       country: locationVisible ? canonicalProfile.country : null,
       state: locationVisible ? canonicalProfile.state : null,
       city: locationVisible ? canonicalProfile.city : null,
-      location: locationVisible ? canonicalProfile.location : null,
+      location: isOwnerViewer
+        ? canonicalProfile.location
+        : locationVisible
+          ? canonicalProfile.publicLocation
+          : null,
       streetAddress:
         isOwnerViewer && locationVisible ? canonicalProfile.streetAddress : null,
       bannerImage,

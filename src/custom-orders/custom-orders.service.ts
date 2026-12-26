@@ -39,6 +39,8 @@ import {
   isBrandStoreVerified,
 } from 'src/brand-verification/verification-truth.util';
 import { isPaymentReferencePaystackDisputed } from 'src/finance/brand-financial-safety';
+import { lockPaymentAttempt } from 'src/payment/payment-attempt-query';
+import { releaseFreshCustomFinalAllocation } from './custom-order-final-release';
 import { CustomOrderPricingService } from 'src/custom-order-pricing/custom-order-pricing.service';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
 import { LedgerService } from 'src/finance/ledger.service';
@@ -2098,6 +2100,7 @@ export class CustomOrdersService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      const lockedCapture = order.paymentReference ? await lockPaymentAttempt(tx, order.paymentReference) : null;
       const confirmedAt = this.queue
         ? await this.queue.lockBrand(tx, order.brandId)
         : new Date();
@@ -2115,6 +2118,8 @@ export class CustomOrdersService {
       });
       if (current.buyerId !== userId)
         throw new NotFoundException('Custom order not found');
+      if (current.paymentReference !== order.paymentReference || current.brandId !== order.brandId)
+        throw new ConflictException('CUSTOM_ORDER_CAPTURE_CHANGED');
       if (
         current.status !==
         CustomOrderStatus.DELIVERED_PENDING_BUYER_CONFIRMATION
@@ -2131,7 +2136,7 @@ export class CustomOrdersService {
         current.paymentReference,
       );
       const canRelease =
-        !paystackDisputed &&
+        (!order.paymentReference || Boolean(lockedCapture)) && !paystackDisputed &&
         (!this.queue ||
           (await this.queue.capacity(tx, order.brandId, confirmedAt))
             .safetyAllowed);
@@ -2155,43 +2160,8 @@ export class CustomOrdersService {
         include: this.detailIncludes,
       });
 
-      if (canRelease)
-        await tx.customOrderLedgerAllocation.updateMany({
-          where: {
-            customOrderId,
-            allocationType:
-              CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
-            status: CustomOrderLedgerAllocationStatus.HELD,
-          },
-          data: {
-            status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
-            eligibleAt: confirmedAt,
-          },
-        });
-
-      const finalAllocation = await tx.customOrderLedgerAllocation.findFirst({
-        where: {
-          customOrderId,
-          allocationType:
-            CustomOrderLedgerAllocationType.FINAL_COMPLETION_PORTION,
-        },
-        select: {
-          amount: true,
-          commissionAmount: true,
-          netBrandAmount: true,
-          currency: true,
-        },
-      });
-
-      if (finalAllocation && canRelease) {
-        await this.ledgerService.postCustomOrderFinalRelease(tx, {
-          customOrderId,
-          brandId: order.brandId,
-          currency: finalAllocation.currency,
-          amount: Number(finalAllocation.amount),
-          commissionAmount: Number(finalAllocation.commissionAmount),
-          netBrandAmount: Number(finalAllocation.netBrandAmount),
-        });
+      if (canRelease) {
+        await releaseFreshCustomFinalAllocation(tx, this.ledgerService, customOrderId, order.brandId, confirmedAt);
       }
 
       if (this.queue) await this.queue.drain(tx, order.brandId, confirmedAt);

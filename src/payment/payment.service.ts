@@ -1,4 +1,5 @@
 import { enforceCheckoutPaystackAdmission } from './checkout-paystack-admission';
+import { ACTIVE_DISPUTE_STATUSES } from 'src/custom-orders/custom-order-dispute-resolution.policy';
 import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
 import { adoptRecordedLateCaptureLiability, validateRecordedLateCaptureLiability } from './late-capture-liability-adoption';
 import { classifyStandardRecovery, preserveAcceptedStandardRecovery, type StandardRecoveryTermsV2 } from './standard-capture-recovery-v2';
@@ -14320,7 +14321,7 @@ export class PaymentService implements OnModuleInit {
                   disputes: {
                     where: {
                       status: {
-                        in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW'],
+                        in: [...ACTIVE_DISPUTE_STATUSES],
                       },
                     },
                     select: { id: true },

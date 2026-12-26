@@ -1691,7 +1691,6 @@ export class NotificationRegistry {
         buyerFirstName: Joi.string().optional(),
         buyerLastName: Joi.string().optional(),
         buyerDisplayName: Joi.string().optional(),
-        buyerEmail: Joi.string().email().optional(),
         sourceTitle: Joi.string().optional(),
         sourceBrandName: Joi.string().optional(),
         orderAmount: Joi.number().optional(),
