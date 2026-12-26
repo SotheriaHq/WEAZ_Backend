@@ -115,6 +115,12 @@ import {
 import { BagValidationService } from 'src/bagging/bag-validation.service';
 import { ReviewEligibilityService } from 'src/reviews/review-eligibility.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
+import {
+  CustomOrderDetailAudience,
+  toBrandPriceBreakdown,
+  toPartyDisputes,
+  toPartyExceptionDecision,
+} from './custom-order-party-view';
 
 const BUYER_ACCEPTANCE_WINDOW_HOURS = 72;
 const EXCEPTION_REVIEW_MONTHLY_QUOTA = 2;
@@ -1511,7 +1517,7 @@ export class CustomOrdersService {
       statusCode: 200,
       message: 'Custom order retrieved',
       data: {
-        ...this.mapDetail(hydratedOrder, { sourceMediaUrls }),
+        ...this.mapDetail(hydratedOrder, 'BUYER', { sourceMediaUrls }),
         queue: this.queue
           ? (await this.queue.present([customOrderId]))[customOrderId]
           : undefined,
@@ -2188,7 +2194,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Custom order delivery confirmed',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BUYER'),
     };
   }
 
@@ -2346,7 +2352,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Custom order issue reported',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BUYER'),
     };
   }
 
@@ -2543,7 +2549,7 @@ export class CustomOrdersService {
     return {
       statusCode: 201,
       message: 'Delay dispute opened',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BUYER'),
     };
   }
 
@@ -2630,7 +2636,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Dispute closed',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BUYER'),
     };
   }
 
@@ -2907,7 +2913,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Custom order extension response recorded',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BUYER'),
     };
   }
 
@@ -3090,7 +3096,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Buyer counter response recorded',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BRAND'),
     };
   }
 
@@ -3112,7 +3118,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Admin notices acknowledged',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BUYER'),
     };
   }
 
@@ -3251,7 +3257,7 @@ export class CustomOrdersService {
     return {
       statusCode: 201,
       message: 'Exception review request submitted',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BRAND'),
     };
   }
 
@@ -3298,7 +3304,7 @@ export class CustomOrdersService {
       statusCode: 200,
       message: 'Custom order retrieved',
       data: {
-        ...this.mapDetail(hydratedOrder, { sourceMediaUrls }),
+        ...this.mapDetail(hydratedOrder, 'BRAND', { sourceMediaUrls }),
         queue: this.queue
           ? (await this.queue.present([customOrderId]))[customOrderId]
           : undefined,
@@ -3436,7 +3442,7 @@ export class CustomOrdersService {
       return {
         statusCode: 200,
         message: 'Custom order already accepted',
-        data: this.mapDetail(order),
+        data: this.mapDetail(order, 'BRAND'),
       };
     }
     if (
@@ -3606,7 +3612,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Custom order accepted',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BRAND'),
     };
   }
 
@@ -3721,7 +3727,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Custom order progress stage updated',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BRAND'),
     };
   }
 
@@ -3857,7 +3863,7 @@ export class CustomOrdersService {
     return {
       statusCode: 201,
       message: 'Custom order extension request created',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BRAND'),
     };
   }
 
@@ -3998,7 +4004,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Custom order lifecycle status updated',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BRAND'),
     };
   }
 
@@ -4149,7 +4155,7 @@ export class CustomOrdersService {
     return {
       statusCode: 200,
       message: 'Custom order measurements updated and revalidated',
-      data: this.mapDetail(updated),
+      data: this.mapDetail(updated, 'BUYER'),
     };
   }
 
@@ -6372,7 +6378,11 @@ export class CustomOrdersService {
     };
   }
 
-  private mapDetail(order: any, options?: { sourceMediaUrls?: string[] }) {
+  private mapDetail(
+    order: any,
+    audience: CustomOrderDetailAudience,
+    options?: { sourceMediaUrls?: string[] },
+  ) {
     const detailSchedule = resolveOrderSchedule({
       status: order.status,
       promisedProductionAt: order.promisedProductionAt ?? null,
@@ -6441,14 +6451,17 @@ export class CustomOrdersService {
           currency: order.currency ?? raw.currency ?? 'NGN',
         };
       })(),
-      internalPriceBreakdown: order.internalPriceBreakdownJson,
+      ...(audience === 'BRAND'
+        ? {
+            internalPriceBreakdown: toBrandPriceBreakdown(
+              order.internalPriceBreakdownJson,
+            ),
+          }
+        : {}),
       quoteStatus:
         (chartLock?.quoteStatus as string | undefined) ?? 'AUTO_PRICED',
       chartLock,
-      exceptionDecision: (breakdown.exceptionDecision ?? null) as Record<
-        string,
-        unknown
-      > | null,
+      exceptionDecision: toPartyExceptionDecision(breakdown.exceptionDecision),
       measurementSnapshot: order.measurementSnapshotJson,
       measurementConfirmedAt: order.measurementConfirmedAt,
       shippingAddress: order.shippingAddressJson,
@@ -6466,12 +6479,11 @@ export class CustomOrdersService {
       retentionHoldType: order.retentionHoldType,
       retentionHoldReason: order.retentionHoldReason,
       retentionHoldUntil: order.retentionHoldUntil,
-      retentionHoldSetById: order.retentionHoldSetById,
       retentionHoldSetAt: order.retentionHoldSetAt,
       progressEvents: order.progressEvents,
       extensionRequests: order.extensionRequests,
       issues: order.issues,
-      disputes: order.disputes,
+      disputes: toPartyDisputes(order.disputes),
       timelineEvents: order.timelineEvents,
       brandAdminNoticeAt: order.brandAdminNoticeAt ?? null,
       brandAdminNoticeAckAt: order.brandAdminNoticeAckAt ?? null,
