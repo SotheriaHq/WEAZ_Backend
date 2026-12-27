@@ -1733,6 +1733,98 @@ describe('CustomOrdersService', () => {
     ).rejects.toThrow('CUSTOM_ORDER_PAID_ACTIVE_DUPLICATE');
   });
 
+  describe('Q08 explicit cancelled predecessor preview', () => {
+    const predecessorId='11111111-1111-4111-8111-111111111111';
+    const oldIntentId='22222222-2222-4222-8222-222222222222';
+    const oldSessionId='33333333-3333-4333-8333-333333333333';
+    const freshIntentId='44444444-4444-4444-8444-444444444444';
+    const dto = {configurationId:'configuration_1',configurationVersionId:'configuration_version_1',measurementValues:{WOMEN_WAIST:76},rushSelected:false,shippingAddress:null};
+    function setup() {
+      const linked={id:oldSessionId,buyerId:'buyer_1',checkoutIntentId:oldIntentId,customOrderId:predecessorId,status:'PAID_CONFIRMED',paidConfirmedAt:new Date(0)};
+      const prior={id:predecessorId,lane:'TERMINAL',status:'REFUND_IN_PROGRESS',paymentStatus:'PAID',cancelledAt:new Date(1),activatedAt:null,checkoutIntentId:oldIntentId,checkoutIntent:{id:oldIntentId,buyerId:'buyer_1'},checkoutSession:linked,queueRefunds:[{requestKey:`custom-order:${predecessorId}:cancellation`,kind:'CANCELLATION',breakdownJson:{captureAmount:100,vatAmount:5,deliveryAmount:10,garmentCharge:10,jumpCharge:0,refundAmount:85}}]};
+      prisma.customOrderConfiguration.findUnique.mockResolvedValue({id:'configuration_1',brandId:'brand_1',isActive:true,sourceType:'PRODUCT',sourceId:'product_1',baseProductionCharge:100000,fabricCostPerYard:6000,rushEnabled:false,rushFee:null,requiredMeasurementKeys:['WOMEN_WAIST'],requiredFreeformPointIds:[],rules:[],brand:{currency:'NGN',verificationStatus:BrandVerificationStatus.APPROVED},versions:[{id:'configuration_version_1'}]});
+      prisma.customOrderConfiguration.findMany.mockResolvedValue([{id:'configuration_1'}]);
+      prisma.customOrder.findFirst.mockImplementation(async args=>args.where.id===predecessorId?prior:null);
+      prisma.customOrder.findMany.mockImplementation(async args=>args.where.id?.not===predecessorId?[]:[prior]);
+      prisma.customOrderCheckoutSession.findMany.mockResolvedValue([linked]);
+      prisma.measurementPoint.findMany.mockResolvedValue([]);
+      prisma.userSizeFitProfile.findUnique.mockResolvedValue(null);
+      pricingService.validateConfigurationRules.mockReturnValue([]);
+      pricingService.buildPricePreview.mockReturnValue({computedYards:3.5,matchedRule:{priority:1,isFallback:true},buyerPriceSummary:{grandTotal:121000,currency:'NGN'}});
+      let intent:any=null;
+      prisma.customOrderCheckoutIntent.findUnique.mockImplementation(async()=>intent);
+      prisma.customOrderCheckoutIntent.create=jest.fn(async({data})=>intent={...data,id:freshIntentId,consumedAt:null,checkoutSession:null});
+      prisma.customOrderCheckoutIntent.update.mockImplementation(async({data})=>intent={...intent,...data});
+      return {prior,linked,getIntent:()=>intent};
+    }
+    it('ordinary preview remains blocked, exact resubmit previews share one new independent intent and immutable marker', async()=>{
+      const {getIntent}=setup();
+      await expect(service.createPricePreview('buyer_1',dto as any)).rejects.toThrow('CUSTOM_ORDER_PAID_ACTIVE_DUPLICATE');
+      const result=await service.createPricePreview('buyer_1',{...dto,previousOrderId:predecessorId} as any);
+      expect(result.data.checkoutIntentId).toBe(freshIntentId);
+      expect(getIntent().requestSnapshotJson.resubmissionPredecessorId).toBe(predecessorId);
+      expect(getIntent().id).not.toBe(oldIntentId);
+      await service.createPricePreview('buyer_1',{...dto,previousOrderId:predecessorId,measurementValues:{WOMEN_WAIST:77}} as any);
+      expect(prisma.customOrderCheckoutIntent.create).toHaveBeenCalledTimes(1);
+      expect(prisma.customOrderCheckoutIntent.update).toHaveBeenCalledTimes(1);
+      expect(getIntent().requestSnapshotJson.resubmissionPredecessorId).toBe(predecessorId);
+      expect(prisma.customOrderCheckoutIntent.upsert).not.toHaveBeenCalled();
+    });
+    it('binds submit to preview predecessor and rejects a different or omitted predecessor without writing',async()=>{
+      const {getIntent}=setup();
+      await service.createPricePreview('buyer_1',{...dto,previousOrderId:predecessorId} as any);
+      prisma.customOrderCheckoutIntent.findFirst.mockImplementation(async()=>getIntent());
+      for(const previousOrderId of [undefined,'99999999-9999-4999-8999-999999999999']) {
+        await expect(service.createOrder('buyer_1',{...dto,checkoutIntentId:freshIntentId,previousOrderId,idempotencyKey:'new-key'} as any)).rejects.toThrow('CUSTOM_ORDER_PREDECESSOR_MISMATCH');
+      }
+      expect(prisma.customOrderCheckoutSession.upsert).not.toHaveBeenCalled();
+      expect(prisma.customOrderCheckoutIntent.update).not.toHaveBeenCalled();
+    });
+    it('serializes two new submission keys for one predecessor and admits only one independent bag session', async()=>{
+      const {getIntent,linked}=setup();
+      await service.createPricePreview('buyer_1',{...dto,previousOrderId:predecessorId} as any);
+      prisma.customOrderCheckoutIntent.findFirst.mockImplementation(async()=>getIntent());
+      jest.spyOn(service as any,'getConfigurationVersion').mockResolvedValue({configuration:{id:'configuration_1',brandId:'brand_1',sourceType:'PRODUCT',sourceId:'product_1',title:'Synthetic',brand:{verificationStatus:BrandVerificationStatus.APPROVED}},version:{id:'configuration_version_1'},snapshot:{requiredMeasurementKeys:['WOMEN_WAIST'],requiredFreeformPointIds:[]}});
+      jest.spyOn(service as any,'syncMeasurementsToProfile').mockResolvedValue(undefined);
+      const session={id:'new-session',buyerId:'buyer_1',checkoutIntentId:freshIntentId,customOrderId:null,status:'SUBMITTED',resumeToken:'synthetic-resume'};
+      prisma.customOrderCheckoutSession.upsert.mockImplementation(async()=>{getIntent().checkoutSession=session;prisma.customOrderCheckoutSession.findMany.mockResolvedValue([linked,session]);return session;});
+      // Mock PostgreSQL's predecessor-row serialization; no database or provider.
+      let tail=Promise.resolve();prisma.$transaction.mockImplementation((work:any)=>{const run=tail.then(()=>work(prisma));tail=run.then(()=>undefined,()=>undefined);return run;});
+      const submit=(key:string)=>service.createOrder('buyer_1',{...dto,checkoutIntentId:freshIntentId,previousOrderId:predecessorId,idempotencyKey:key,contactInfo:{},customerName:'Synthetic Buyer',noDirectMatchAcknowledged:true} as any);
+      const results=await Promise.allSettled([submit('new-key-1'),submit('new-key-2')]);
+      expect(results.filter(row=>row.status==='fulfilled')).toHaveLength(1);
+      expect(results.filter(row=>row.status==='rejected')).toHaveLength(1);
+      expect(prisma.customOrderCheckoutSession.upsert).toHaveBeenCalledTimes(1);
+      expect(getIntent().requestSnapshotJson.resubmissionPredecessorId).toBe(predecessorId);
+      expect(getIntent().requestSnapshotJson.previousOrderId).toBe(predecessorId);
+      const retry=await submit(getIntent().requestSnapshotJson.submissionIdempotencyKey);
+      expect(retry.data.checkoutSessionId).toBe('new-session');
+      expect(prisma.customOrderCheckoutSession.upsert).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw).toHaveBeenCalled();
+    });
+    it('never re-locks a marked line that already has payment-attempt evidence',async()=>{
+      const {getIntent}=setup();
+      await service.createPricePreview('buyer_1',{...dto,previousOrderId:predecessorId} as any);
+      const intent=getIntent();intent.requestSnapshotJson.previousOrderId=predecessorId;
+      prisma.customOrderCheckoutSession.findFirst=jest.fn().mockResolvedValue({id:'new-session',customOrderId:null,status:'SUBMITTED',checkoutIntentId:freshIntentId,checkoutIntent:intent,lastAttemptId:'existing-attempt',attemptsCount:1});
+      await expect(service.relockCheckoutBagLine('buyer_1','new-session')).rejects.toThrow('CUSTOM_ORDER_RESUBMISSION_NOT_AVAILABLE');
+      expect(prisma.customOrderCheckoutIntent.update).not.toHaveBeenCalled();
+    });
+    it('rejects consumed marked intent without rewriting it', async()=>{
+      const {getIntent}=setup();
+      await service.createPricePreview('buyer_1',{...dto,previousOrderId:predecessorId} as any);
+      getIntent().consumedAt=new Date(0);
+      await expect(service.createPricePreview('buyer_1',{...dto,previousOrderId:predecessorId} as any)).rejects.toThrow('CUSTOM_ORDER_RESUBMISSION_ALREADY_USED');
+      expect(prisma.customOrderCheckoutIntent.update).not.toHaveBeenCalled();
+      expect(prisma.customOrderCheckoutIntent.create).toHaveBeenCalledTimes(1);
+    });
+    it('rejects post-active cancellation without creating a checkout intent',async()=>{
+      const {prior}=setup();Object.assign(prior.queueRefunds[0].breakdownJson,{refundKind:'POST_ACTIVE_FULL'});
+      await expect(service.createPricePreview('buyer_1',{...dto,previousOrderId:predecessorId} as any)).rejects.toThrow('CUSTOM_ORDER_RESUBMISSION_NOT_AVAILABLE');
+      expect(prisma.customOrderCheckoutIntent.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('allows a new custom preview when the same source has only completed allowed orders', async () => {
     prisma.customOrderConfiguration.findUnique.mockResolvedValue({
       id: 'configuration_1',

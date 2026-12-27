@@ -1,3 +1,4 @@
+import { assertScopedResubmission, lockResubmissionPredecessor, readSubmittedScopedResubmissionMarker } from 'src/custom-orders/scoped-resubmission';
 import { enforceCheckoutPaystackAdmission } from './checkout-paystack-admission';
 import { ACTIVE_DISPUTE_STATUSES } from 'src/custom-orders/custom-order-dispute-resolution.policy';
 import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
@@ -347,6 +348,8 @@ type UnifiedCheckoutStandardLineDraft = {
 };
 
 type UnifiedCheckoutCustomLineDraft = {
+  // Internal-only version fence for the explicitly scoped resubmission line.
+  resubmissionAdmission?: { predecessorId: string; fingerprint: string };
   sessionId: string;
   checkoutIntentId: string;
   sourceTitle: string;
@@ -982,6 +985,12 @@ export class PaymentService implements OnModuleInit {
         }
 
         const created = await this.prisma.$transaction(async (tx) => {
+          // Same predecessor-row lock as preview/submit/reprice; check the
+          // fresh intent before any checkout/payment-attempt writes. Ordinary
+          // line drafts never enter this scoped branch.
+          const scopedLines = customLineDrafts.filter(line => line.resubmissionAdmission).sort((a,b) => a.resubmissionAdmission!.predecessorId.localeCompare(b.resubmissionAdmission!.predecessorId));
+          if (new Set(scopedLines.map(line => line.resubmissionAdmission!.predecessorId)).size !== scopedLines.length) throw new ConflictException('CUSTOM_ORDER_RESUBMISSION_DUPLICATE');
+          for (const line of scopedLines) await this.assertScopedResubmissionAdmission(tx, userId, line);
           await this.consumeCardValidationSessionForInitialize(
             tx,
             userId,
@@ -3009,6 +3018,8 @@ export class PaymentService implements OnModuleInit {
           select: {
             id: true,
             buyerId: true,
+            configurationId: true,
+            requestSnapshotJson: true,
             expiresAt: true,
             consumedAt: true,
           },
@@ -3017,6 +3028,14 @@ export class PaymentService implements OnModuleInit {
         if (attempt.buyerId && intent.buyerId !== attempt.buyerId) return false;
         if (intent.consumedAt) return false;
         if (intent.expiresAt && new Date(intent.expiresAt) <= now) return false;
+        try {
+          const predecessorId = readSubmittedScopedResubmissionMarker(intent.requestSnapshotJson);
+          if (predecessorId) {
+            const configuration = await db.customOrderConfiguration.findUnique({ where:{id:intent.configurationId}, select:{brandId:true,sourceType:true,sourceId:true} });
+            if (!configuration) return false;
+            await assertScopedResubmission(db,{...configuration,buyerId:intent.buyerId,predecessorId,checkoutIntentId:intent.id});
+          }
+        } catch { return false; }
         const existing = await db.customOrder?.findFirst?.({
           where: { checkoutIntentId: intent.id },
           select: { id: true },
@@ -3211,6 +3230,7 @@ export class PaymentService implements OnModuleInit {
           id: true,
           buyerId: true,
           configurationId: true,
+          requestSnapshotJson: true,
           expiresAt: true,
           consumedAt: true,
         },
@@ -3237,15 +3257,25 @@ export class PaymentService implements OnModuleInit {
         const configs: any[] = configIds.length
           ? await db.customOrderConfiguration.findMany({
               where: { id: { in: configIds } },
-              select: { id: true, isActive: true },
+              select: { id: true, isActive: true, brandId: true, sourceType: true, sourceId: true },
             })
           : [];
         if (configs.length !== configIds.length) {
           return false;
         }
-        if (configs.some((cfg) => cfg.isActive === false)) {
-          return false;
+        if (configs.some((cfg) => cfg.isActive === false)) return false;
+        for (const intent of intents) {
+          try {
+            const predecessorId = readSubmittedScopedResubmissionMarker(intent.requestSnapshotJson);
+            if (predecessorId) {
+              const configuration = configs.find(config => config.id === intent.configurationId);
+              if (!configuration) return false;
+              await assertScopedResubmission(db,{...configuration,buyerId:intent.buyerId,predecessorId,checkoutIntentId:intent.id});
+            }
+          } catch { return false; }
         }
+      } else {
+        try { if (intents.some(intent => readSubmittedScopedResubmissionMarker(intent.requestSnapshotJson))) return false; } catch { return false; }
       }
 
       if (db.customOrder?.findMany) {
@@ -10280,6 +10310,27 @@ export class PaymentService implements OnModuleInit {
     });
   }
 
+  private scopedResubmissionIntentFingerprint(intent: { id:string; configurationId:string; requestSnapshotJson:unknown; buyerPriceSummaryJson:unknown; currency:string; expiresAt:Date }) {
+    return createHash('sha256').update(this.stableJsonSerialize({id:intent.id,configurationId:intent.configurationId,requestSnapshotJson:intent.requestSnapshotJson,buyerPriceSummaryJson:intent.buyerPriceSummaryJson,currency:intent.currency,expiresAt:intent.expiresAt.toISOString()})).digest('hex');
+  }
+
+  // A marked draft is admitted only if its authoritative lock and lineage
+  // remain exact. This read-only validation runs under the predecessor lock
+  // before the ordinary checkout transaction creates an attempt.
+  private async assertScopedResubmissionAdmission(tx: Prisma.TransactionClient, buyerId: string, line: UnifiedCheckoutCustomLineDraft) {
+    const admission = line.resubmissionAdmission;
+    if (!admission) return;
+    await lockResubmissionPredecessor(tx, admission.predecessorId);
+    const intent = await tx.customOrderCheckoutIntent.findFirst({where:{id:line.checkoutIntentId,buyerId},include:{checkoutSession:true}});
+    if (!intent || intent.consumedAt || intent.expiresAt <= new Date() || intent.checkoutSession?.id !== line.sessionId || intent.checkoutSession.customOrderId ||
+        readSubmittedScopedResubmissionMarker(intent.requestSnapshotJson) !== admission.predecessorId ||
+        this.scopedResubmissionIntentFingerprint(intent) !== admission.fingerprint)
+      throw new ConflictException('CUSTOM_ORDER_RESUBMISSION_NOT_AVAILABLE');
+    const configuration = await tx.customOrderConfiguration.findUnique({where:{id:intent.configurationId},select:{brandId:true,sourceType:true,sourceId:true,isActive:true}});
+    if (!configuration?.isActive || configuration.sourceId !== line.sourceId || configuration.sourceType !== line.sourceType) throw new ConflictException('CUSTOM_ORDER_RESUBMISSION_NOT_AVAILABLE');
+    await assertScopedResubmission(tx,{...configuration,buyerId,predecessorId:admission.predecessorId,checkoutIntentId:intent.id});
+  }
+
   private async loadUnifiedCustomLineDrafts(userId: string): Promise<{
     lines: UnifiedCheckoutCustomLineDraft[];
     blocked: UnifiedCheckoutBlockedCustomLine[];
@@ -10325,6 +10376,7 @@ export class PaymentService implements OnModuleInit {
       },
       select: {
         id: true,
+        brandId: true,
         sourceType: true,
         sourceId: true,
         title: true,
@@ -10382,9 +10434,18 @@ export class PaymentService implements OnModuleInit {
         continue;
       }
 
-      const requestSnapshot = this.asObject(
-        session.checkoutIntent.requestSnapshotJson,
-      );
+      const requestSnapshot = this.asObject(session.checkoutIntent.requestSnapshotJson);
+      let resubmissionAdmission: UnifiedCheckoutCustomLineDraft['resubmissionAdmission'];
+      try {
+        const predecessorId = readSubmittedScopedResubmissionMarker(requestSnapshot);
+        if (predecessorId) {
+          await assertScopedResubmission(this.prisma, { ...configuration, buyerId:userId, predecessorId, checkoutIntentId: session.checkoutIntent.id });
+          resubmissionAdmission = { predecessorId, fingerprint: this.scopedResubmissionIntentFingerprint(session.checkoutIntent) };
+        }
+      } catch {
+        blocked.push({ type:'CUSTOM_ORDER', sessionId:session.id, checkoutIntentId:session.checkoutIntent.id, sourceTitle, reason:'CUSTOM_ORDER_RESUBMISSION_NOT_AVAILABLE' });
+        continue;
+      }
       const capabilityError = storeCustomOrderCapabilityError(configuration.brand?.policy?.shippingRules, requestSnapshot.rushSelected === true);
       if (capabilityError) {
         blocked.push({ type: 'CUSTOM_ORDER', sessionId: session.id, checkoutIntentId: session.checkoutIntent.id, sourceTitle, reason: capabilityError.code });
@@ -10421,6 +10482,7 @@ export class PaymentService implements OnModuleInit {
       }
 
       lines.push({
+        ...(resubmissionAdmission ? { resubmissionAdmission } : {}),
         sessionId: session.id,
         checkoutIntentId: session.checkoutIntent.id,
         sourceTitle,
@@ -11396,6 +11458,12 @@ export class PaymentService implements OnModuleInit {
           if (!configuration || !version) {
             throw new BadRequestException('Custom checkout configuration is no longer available');
           }
+          const predecessorId = readSubmittedScopedResubmissionMarker(intent.requestSnapshotJson);
+          if (predecessorId) {
+            if (intent.buyerId !== checkoutSession.buyerId) throw new ConflictException('CUSTOM_ORDER_PREDECESSOR_MISMATCH');
+            await lockResubmissionPredecessor(tx, predecessorId);
+            await assertScopedResubmission(tx, { ...configuration, buyerId:checkoutSession.buyerId, predecessorId, checkoutIntentId:intent.id });
+          }
           customOrdersToCreate.push(this.buildUnifiedCustomOrderCreateData({
             checkoutSession, line, attempt, intent, configuration,
             versionSnapshot: this.asObject(version.snapshotJson),
@@ -11858,6 +11926,7 @@ export class PaymentService implements OnModuleInit {
   }): Prisma.CustomOrderCreateManyInput {
     const lineSnapshot = this.asObject(params.line.itemSnapshotJson);
     const requestSnapshot = this.asObject(params.intent.requestSnapshotJson);
+    const predecessorId = readSubmittedScopedResubmissionMarker(requestSnapshot);
     const buyerSummary = this.asObject(params.intent.buyerPriceSummaryJson);
     const contactInfo = this.asObject(requestSnapshot.contactInfo);
     const shippingAddress = this.asObject(
@@ -11920,6 +11989,7 @@ export class PaymentService implements OnModuleInit {
     return {
       brandId: params.configuration.brandId,
       buyerId: params.checkoutSession.buyerId,
+      ...(predecessorId ? { predecessorOrderId: predecessorId } : {}),
       sourceType: params.configuration.sourceType,
       sourceId: params.configuration.sourceId,
       sourceTitleSnapshot:

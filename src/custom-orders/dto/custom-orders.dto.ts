@@ -37,6 +37,9 @@ export type CustomOrderResolverPolicy =
 
 export class CustomOrderPricePreviewDto {
   @IsOptional()
+  @IsUUID()
+  previousOrderId?: string;
+  @IsOptional()
   @Transform(({ obj, key }) => obj[key])
   @IsBoolean()
   queueJumpSelected?: boolean;
