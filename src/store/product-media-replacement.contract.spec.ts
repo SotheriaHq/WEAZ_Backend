@@ -13,7 +13,14 @@ const newFileId = '55555555-5555-4555-8555-555555555555';
 const oldUrl = 'https://media.example.invalid/old-cover.jpg';
 const newUrl = 'https://media.example.invalid/new-cover.jpg';
 const slots = ['FRONT', 'BACK', 'LEFT_SIDE', 'RIGHT_SIDE', 'DETAIL', 'FABRIC_DETAIL'];
-const file = { originalname: 'replacement.jpg' } as Express.Multer.File;
+// Synthetic bytes used only behind the mocked upload boundary. A controller fixture
+// must use valid distinct images and hash the actual validated multipart bytes.
+const file = {
+  originalname: 'replacement.jpg', mimetype: 'image/jpeg',
+  buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), size: 4,
+} as Express.Multer.File;
+const staged = { mimeType: 'image/jpeg', size: file.size, processingLeaseToken: null, id: newFileId, userId: actor, s3Url: newUrl, processingStatus: 'READY', fileType: 'POST_IMAGE' };
+const oldUploader = '77777777-7777-4777-8777-777777777777';
 
 function fixture() {
   const initial = {
@@ -33,9 +40,9 @@ function fixture() {
     '60444444-4444-4444-8444-444444444444', '60555555-5555-4555-8555-555555555555',
   ];
   const rows = slots.map((viewSlot, orderIndex) => ({
-    id: 'row-' + orderIndex, productId, brandId, fileUploadId: fileIds[orderIndex],
+    id: `88888888-8888-4888-8888-${String(orderIndex).padStart(12, '0')}`, productId, brandId, fileUploadId: fileIds[orderIndex],
     viewSlot, orderIndex, mediaPurpose: orderIndex < 4 ? 'REQUIRED_VIEW' : 'OPTIONAL_VIEW', reviewStatus: 'APPROVED',
-    file: { id: fileIds[orderIndex], userId: actor, s3Url: initial.images[orderIndex] },
+    file: { id: fileIds[orderIndex], userId: orderIndex === 1 ? oldUploader : actor, s3Url: initial.images[orderIndex], processingStatus: 'READY', fileType: 'POST_IMAGE' },
   }));
   const product = {
     findFirst: jest.fn().mockResolvedValue(initial),
@@ -55,13 +62,16 @@ function fixture() {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   };
   const tx = {
-    $queryRaw: jest.fn().mockResolvedValue([]),
+    $queryRaw: jest.fn().mockResolvedValue([{ id: productId }]),
     $executeRaw: jest.fn().mockResolvedValue(1),
     product,
     productMedia,
     fileUpload: {
       findFirst: jest.fn().mockImplementation(({ where }) => Promise.resolve(
-        rows.find(row => row.fileUploadId === where.id)?.file ?? null,
+        where.id === newFileId ? staged : rows.find(row => row.fileUploadId === where.id)?.file ?? null,
+      )),
+      findUnique: jest.fn().mockImplementation(({ where }) => Promise.resolve(
+        where.id === newFileId ? staged : rows.find(row => row.fileUploadId === where.id)?.file ?? null,
       )),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
@@ -72,17 +82,17 @@ function fixture() {
   const service = Object.assign(Object.create(StoreService.prototype), {
     prisma, assertBrandOwnsProduct, uploadService: { uploadFile }, maxProductMediaCount: 6,
     contentIntegrity: {
-      normalizeViewSlot: jest.fn().mockReturnValue('BACK'),
+      normalizeViewSlot: jest.fn().mockImplementation((slot: string) => slot),
       mediaPurposeForSlot: jest.fn().mockReturnValue('REQUIRED_VIEW'),
     },
   }) as StoreService;
   // Proposed optional expected old file identity. Keep the existing upload
   // signature compatible for ordinary additions; no separate DELETE command.
-  const replace = (expectedOldFileId: string = oldFileId) =>
+  const replace = (expectedOldFileId: string = oldFileId, isPrimary = true, slot = 'BACK') =>
     (service.uploadProductMedia as (...args: any[]) => Promise<unknown>)(
-      actor, productId, file, true, 'BACK', expectedOldFileId,
+      actor, productId, file, isPrimary, slot, expectedOldFileId,
     );
-  return { initial, rows, tx, uploadFile, assertBrandOwnsProduct, replace };
+  return { initial, rows, tx, prisma, uploadFile, assertBrandOwnsProduct, replace };
 }
 
 describe('draft product occupied-slot replacement contract', () => {
@@ -94,12 +104,58 @@ describe('draft product occupied-slot replacement contract', () => {
       where: { id: productId },
       data: { images: f.initial.images.map(url => url === oldUrl ? newUrl : url), thumbnail: newUrl },
     });
+    // The intended storage shape is an in-place structured compare-and-swap.
+    expect(f.tx.productMedia.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: f.rows[1].id, productId, fileUploadId: oldFileId, viewSlot: 'BACK', orderIndex: 1 }),
+      data: expect.objectContaining({ fileUploadId: newFileId }),
+    });
+    expect(f.tx.productMedia.create).not.toHaveBeenCalled();
+    expect(f.tx.productMedia.deleteMany).not.toHaveBeenCalled();
+    expect(f.tx.productMedia.delete).not.toHaveBeenCalled();
     expect(f.assertBrandOwnsProduct.mock.calls.map(call => call[2]).filter(Boolean))
       .toContain(BRAND_PERMISSIONS.CATALOG_DELETE);
     expect(f.assertBrandOwnsProduct.mock.calls.some(call => call[2] === undefined || call[2] === BRAND_PERMISSIONS.CATALOG_WRITE)).toBe(true);
+    // Authorization must be revalidated under the product lock. This provisional
+    // fixture expects the same existing permission helper for both checks.
+    expect(f.assertBrandOwnsProduct.mock.calls.filter(call => call[2] === BRAND_PERMISSIONS.CATALOG_DELETE).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('rejects a stale or absent expected file identity before creating an upload', async () => {
+  it('does not let isPrimary=true promote a non-cover replacement', async () => {
+    const f = fixture();
+    f.initial.thumbnail = f.initial.images[0];
+    await expect(f.replace()).resolves.toMatchObject({ id: newFileId, url: newUrl });
+    expect(f.tx.product.update).toHaveBeenCalledWith({
+      where: { id: productId },
+      data: { images: f.initial.images.map(url => url === oldUrl ? newUrl : url), thumbnail: f.initial.images[0] },
+    });
+  });
+
+  it.each(['not-a-uuid', ''])('rejects malformed replacement identity %s before staging', async invalid => {
+    const f = fixture();
+    await expect(f.replace(invalid)).rejects.toThrow();
+    expect(f.uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing explicit slot for replacement before staging', async () => {
+    const f = fixture();
+    await expect(f.replace(oldFileId, true, '')).rejects.toThrow();
+    expect(f.uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects a different slot from the expected identity before staging', async () => {
+    const f = fixture();
+    await expect(f.replace(oldFileId, true, 'FRONT')).rejects.toThrow();
+    expect(f.uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects published replacement before staging', async () => {
+    const f = fixture();
+    f.assertBrandOwnsProduct.mockResolvedValue({ ...f.initial, publicationStatus: CollectionStatus.PUBLISHED });
+    await expect(f.replace()).rejects.toThrow();
+    expect(f.uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects a valid but stale expected file identity before creating an upload', async () => {
     const f = fixture();
     await expect(f.replace('99999999-9999-4999-8999-999999999999')).rejects.toThrow();
     expect(f.uploadFile).not.toHaveBeenCalled();
@@ -131,3 +187,7 @@ describe('draft product occupied-slot replacement contract', () => {
     expect(f.tx.product.update).not.toHaveBeenCalled();
   });
 });
+
+// Remaining contract cases require mocked repository interfaces or a real
+// disposable database; see the PR acceptance matrix. These are not represented
+// as passing tests and no runtime implementation is supplied by this draft.
