@@ -6,7 +6,8 @@ import {
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
-import { resolveBrandLocationPatch } from './brand-location-patch';
+import { hasBrandLocationChange, resolveBrandLocationPatch } from './brand-location-patch';
+import { lockForTransaction } from 'src/common/transaction-lock.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { UploadService } from '../upload/upload.service';
 import {
@@ -790,6 +791,11 @@ export class BrandsService {
       return trimmed.length > 0 ? trimmed : null;
     };
 
+    let locationPatch = resolveBrandLocationPatch(brand.brand, dto);
+    const writesLocation = hasBrandLocationChange(brand.brand, locationPatch);
+    // An unchanged historical tuple must not be rewritten or validated anew.
+    if (!writesLocation) locationPatch = {};
+
     const sanitizedTags = Array.isArray(dto.brandTags)
       ? sanitizeTags(dto.brandTags, BRAND_PROFILE_TAG_LIMIT)
       : undefined;
@@ -803,8 +809,6 @@ export class BrandsService {
       );
     }
 
-    const locationPatch = resolveBrandLocationPatch(brand.brand, dto);
-
     const brandStreetAddress = trimOrNull(dto.brandStreetAddress);
     const streetAddressWasProvided = dto.brandStreetAddress !== undefined;
 
@@ -816,7 +820,6 @@ export class BrandsService {
       ...(dto.brandDescription !== undefined && {
         description: trimOrNull(dto.brandDescription),
       }),
-      ...locationPatch,
       ...(sanitizedTags !== undefined && { tags: sanitizedTags }),
       ...(social.socialInstagram !== undefined && {
         socialInstagram: social.socialInstagram,
@@ -895,10 +898,36 @@ export class BrandsService {
       businessType: brand.brand?.businessType ?? null,
     };
     const updatedUser = await this.prisma.$transaction(async (tx) => {
+      let locationBefore: { country?: string | null; state?: string | null; city?: string | null } | null = brand.brand;
+      if (writesLocation) {
+        // Serialize profile edits (including a first brand row) and share the
+        // Brand row lock with verification address writes. Recompute dependent
+        // clearing and the known relationship guard on the fresh tuple.
+        await lockForTransaction(tx, `brand-location-${ownerId}`);
+        await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "ownerId" = ${ownerId}::uuid FOR UPDATE`;
+        const currentLocation = await tx.brand.findUnique({
+          where: { ownerId },
+          select: { country: true, state: true, city: true },
+        });
+        locationBefore = currentLocation;
+        locationPatch = resolveBrandLocationPatch(currentLocation, dto);
+        if (!hasBrandLocationChange(currentLocation, locationPatch)) locationPatch = {};
+      }
+      const currentAuditState = {
+        ...previousAuditState,
+        brandCountry: locationBefore?.country ?? null,
+        brandState: locationBefore?.state ?? null,
+        brandCity: locationBefore?.city ?? null,
+      };
       await tx.brand.upsert({
         where: { ownerId },
-        create: brandCreateData,
-        update: brandData,
+        create: {
+          ...brandCreateData,
+          country: locationPatch.country !== undefined ? locationPatch.country : locationBefore?.country,
+          state: locationPatch.state !== undefined ? locationPatch.state : locationBefore?.state,
+          city: locationPatch.city !== undefined ? locationPatch.city : locationBefore?.city,
+        },
+        update: { ...brandData, ...locationPatch },
       });
 
       await this.adminAuditService?.safeLogInTransaction(tx, {
@@ -910,7 +939,7 @@ export class BrandsService {
           ownerId,
           fields: Object.keys(dto),
         },
-        previousState: previousAuditState,
+        previousState: currentAuditState,
         newState: {
           brandFullName:
             dto.brandFullName !== undefined
@@ -923,15 +952,15 @@ export class BrandsService {
           brandCountry:
             locationPatch.country !== undefined
               ? locationPatch.country
-              : previousAuditState.brandCountry,
+              : currentAuditState.brandCountry,
           brandState:
             locationPatch.state !== undefined
               ? locationPatch.state
-              : previousAuditState.brandState,
+              : currentAuditState.brandState,
           brandCity:
             locationPatch.city !== undefined
               ? locationPatch.city
-              : previousAuditState.brandCity,
+              : currentAuditState.brandCity,
           brandTags:
             sanitizedTags !== undefined
               ? sanitizedTags

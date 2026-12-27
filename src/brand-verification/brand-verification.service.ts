@@ -1,3 +1,5 @@
+import { assertKnownBrandLocation } from '../locations/known-brand-location';
+import { hasBrandLocationChange } from '../brands/brand-location-patch';
 import { identityHistory, requestIdentityReverification } from './identity-review';
 import { guardIdentityApproval } from './identity-approval';
 import { projectDraft } from './identity-privacy';
@@ -461,6 +463,7 @@ export class BrandVerificationService {
       });
     }
 
+    assertKnownBrandLocation(dto.businessAddress);
     await this.ensureNinNotApprovedElsewhere(dto.ownerNin, brand.id);
     const resolvedOwnerPhoneNumber =
       this.normalizePhoneNumber(dto.ownerPhoneNumber) ||
@@ -743,7 +746,18 @@ export class BrandVerificationService {
     }
 
     await this.prisma.$transaction(async (tx) => {
-      await this.lockVerificationBrand(tx, brand);
+      const current = await this.lockVerificationBrand(tx, brand);
+      const identityData = { ...brandIdentityData };
+      if (dto.businessAddress) {
+        if (hasBrandLocationChange(current, dto.businessAddress)) {
+          assertKnownBrandLocation(dto.businessAddress);
+        } else {
+          // No-op resubmissions must not rewrite a historical location tuple.
+          delete identityData.country;
+          delete identityData.state;
+          delete identityData.city;
+        }
+      }
       const latestAttempt = await tx.brandVerificationAttempt.findFirst({
         where: { brandId: brand.id },
         orderBy: [{ attemptNumber: 'desc' }],
@@ -796,7 +810,7 @@ export class BrandVerificationService {
           verificationInfoRequestedItems: null,
           verificationInfoRequestMessage: null,
           verificationInfoRespondedAt: now,
-          ...brandIdentityData,
+          ...identityData,
         },
       });
 
