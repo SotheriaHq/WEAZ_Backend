@@ -6202,6 +6202,14 @@ export class CollectionsService {
       filters: appliedFilters,
       filterValueIds,
       filterSelection,
+      // The visible product projection omits archived/deleted links. Only
+      // the owner may reconcile the full stored membership identity/order;
+      // expose no hidden product names, media, prices, or commercial data.
+      ...(isOwner ? {
+        membershipLinks: collection.products.map(({ productId, orderIndex, isPrimary }) => ({
+          productId, orderIndex, isPrimary,
+        })),
+      } : {}),
       products: products.map((link) =>
         this.storeCollectionProductProjection(link, isOwner),
       ),

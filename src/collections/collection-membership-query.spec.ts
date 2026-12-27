@@ -113,6 +113,90 @@ describe('Collection membership bulk reads', () => {
     expect(tx.$executeRaw).not.toHaveBeenCalled();
   });
 
+  it('treats an already attached third membership as idempotent, without counting itself as a new link', async () => {
+    const id = randomUUID();
+    const target = randomUUID();
+    const { service, tx, ownerId, rows } = create([id], [
+      { productId: id, collectionId: target, isPrimary: true },
+      { productId: id, collectionId: randomUUID(), isPrimary: false },
+      { productId: id, collectionId: randomUUID(), isPrimary: false },
+    ]);
+    await expect(service.addProductsToCollection(target, ownerId, [id])).resolves.toEqual({ success: true });
+    expect(rows).toHaveLength(3);
+    expect(tx.storeCollectionProduct.createMany).not.toHaveBeenCalled();
+    expect(tx.storeCollectionProduct.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a mixed two-product attachment atomically when one has three retained memberships', async () => {
+    const eligible = randomUUID();
+    const capped = randomUUID();
+    const target = randomUUID();
+    const conflictingCollectionIds = Array.from({ length: 3 }, () => randomUUID());
+    const { service, tx, ownerId, rows } = create([eligible, capped], [
+      { productId: eligible, collectionId: randomUUID(), isPrimary: true },
+      ...conflictingCollectionIds.map(collectionId => ({ productId: capped, collectionId, isPrimary: false })),
+    ]);
+    const before = [...rows];
+    await expect(service.addProductsToCollection(target, ownerId, [eligible, capped])).rejects.toMatchObject({
+      response: { code: 'COLLECTION_MAX_MEMBERSHIP', message: 'Product already belongs to maximum 3 collections.', conflictingCollectionIds },
+    });
+    expect(rows).toEqual(before);
+    expect(rows.filter(row => row.collectionId === target)).toEqual([]);
+    expect(tx.storeCollectionProduct.createMany).not.toHaveBeenCalled();
+    expect(tx.storeCollectionProduct.deleteMany).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('does not delete or reattach an already existing link when another requested link is capped', async () => {
+    const existing = randomUUID(), capped = randomUUID(), target = randomUUID();
+    const { service, tx, ownerId, rows } = create([existing, capped], [
+      { productId: existing, collectionId: target, isPrimary: true },
+      ...Array.from({ length: 3 }, () => ({ productId: capped, collectionId: randomUUID(), isPrimary: false })),
+    ]);
+    const before = [...rows];
+    await expect(service.addProductsToCollection(target, ownerId, [existing, capped])).rejects.toMatchObject({
+      response: { code: 'COLLECTION_MAX_MEMBERSHIP' },
+    });
+    expect(rows).toEqual(before);
+    expect(rows.filter(row => row.collectionId === target)).toHaveLength(1);
+    expect(tx.storeCollectionProduct.createMany).not.toHaveBeenCalled();
+    expect(tx.storeCollectionProduct.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('a metadata-only initialization does not claim attached products after a rejected membership request', async () => {
+    const eligible = randomUUID(), capped = randomUUID();
+    const { service, tx, ownerId, rows } = create([eligible, capped], [
+      ...Array.from({ length: 3 }, () => ({ productId: capped, collectionId: randomUUID(), isPrimary: false })),
+    ]);
+    let current: any;
+    Object.assign(tx.storeCollection, {
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn().mockImplementation(async ({ data }) => {
+        current = { ...data, deletedAt: null, updatedAt: new Date(0) };
+        return current;
+      }),
+    });
+    const subject = service as any;
+    subject.resolveCatalogOwnerContext = jest.fn().mockResolvedValue({ ownerId });
+    subject.mapCollectionOwner = jest.fn().mockReturnValue(null);
+    subject.canViewStoreCollection = jest.fn().mockResolvedValue(true);
+    subject.prisma.storeCollection = {
+      findFirst: jest.fn().mockImplementation(async ({ where }) => {
+        expect(where.id).toBe(current.id);
+        return { ...current, products: rows.filter(row => row.collectionId === current.id) };
+      }),
+    };
+    const initiated = await service.initializeCollection(ownerId, { mode: 'existing', title: 'Synthetic capsule' } as any) as any;
+    expect(initiated.sessionId).toBe(current.id);
+    expect(current).toMatchObject({ status: 'DRAFT', visibility: 'PRIVATE' });
+    expect(rows.filter(row => row.collectionId === current.id)).toEqual([]);
+    await expect(service.addProductsToCollection(current.id, ownerId, [eligible, capped])).rejects.toMatchObject({
+      response: { code: 'COLLECTION_MAX_MEMBERSHIP' },
+    });
+    const fresh = await service.getCollection(current.id, ownerId, 'store');
+    expect(fresh).toMatchObject({ id: current.id, status: 'DRAFT', storedStatus: 'DRAFT', publicationBlockedReason: 'NO_PRODUCTS', products: [], membershipLinks: [], coverImageUrl: null });
+  });
+
   it('preserves brand ownership checks before membership reads or writes', async () => {
     const id = randomUUID();
     const { service, tx, ownerId } = create([id]);
