@@ -974,6 +974,7 @@ describe('design draft identity at publication', () => {
     });
     const updateMany = jest.fn();
     const tx = {
+      adminAuditLog: { findMany: jest.fn().mockResolvedValue([]) },
       collection: { update, updateMany },
       collectionCategory: { findUnique: jest.fn().mockResolvedValue({ isActive: true }) },
       collectionCategoryType: { findUnique: jest.fn().mockResolvedValue({
@@ -984,6 +985,7 @@ describe('design draft identity at publication', () => {
     };
     const service = Object.assign(Object.create(CollectionsService.prototype), {
       prisma: {
+        adminAuditLog: { findMany: jest.fn().mockResolvedValue([]) },
         collection: { findUnique: jest.fn().mockResolvedValue(draft) },
         $transaction: jest.fn().mockImplementation((work) => work(tx)),
       },

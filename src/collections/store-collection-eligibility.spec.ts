@@ -171,6 +171,30 @@ describe('public Store Collection eligibility', () => {
     expect(result.products).toHaveLength(2);
   });
 
+  it('returns exact owner-only persisted membership identities including hidden trailing links', async () => {
+    const { service, collection } = fixture();
+    const visible = { collectionId: 'collection', productId: 'PUBLISHED', orderIndex: 0, isPrimary: true, product: product() };
+    const archived = { collectionId: 'collection', productId: 'ARCHIVED-HIDDEN', orderIndex: 1, isPrimary: false, product: { ...product('ARCHIVED'), id: 'ARCHIVED-HIDDEN', archivedAt: new Date(0), name: 'Hidden archive name', images: ['https://media.example/hidden.webp'] } };
+    const deleted = { collectionId: 'collection', productId: 'DELETED-HIDDEN', orderIndex: 2, isPrimary: false, product: { ...product('DRAFT'), id: 'DELETED-HIDDEN', deletedAt: new Date(0), name: 'Hidden delete name' } };
+    collection.products = [visible, archived, deleted] as any;
+    const owner = await service.getStoreCollection('collection', 'owner');
+    expect(owner.products.map(link => link.productId)).toEqual(['PUBLISHED']);
+    expect(owner.membershipLinks).toEqual([
+      { productId: 'PUBLISHED', orderIndex: 0, isPrimary: true },
+      { productId: 'ARCHIVED-HIDDEN', orderIndex: 1, isPrimary: false },
+      { productId: 'DELETED-HIDDEN', orderIndex: 2, isPrimary: false },
+    ]);
+    expect(JSON.stringify(owner)).not.toContain('Hidden archive name');
+    expect(JSON.stringify(owner)).not.toContain('Hidden delete name');
+    expect(JSON.stringify(owner)).not.toContain('hidden.webp');
+    for (const requester of [undefined, 'shopper']) {
+      const publicDetail = await service.getStoreCollection('collection', requester);
+      expect(publicDetail.membershipLinks).toBeUndefined();
+      expect(JSON.stringify(publicDetail)).not.toContain('ARCHIVED-HIDDEN');
+      expect(JSON.stringify(publicDetail)).not.toContain('DELETED-HIDDEN');
+    }
+  });
+
   it('public lists count and return eligible children only', async () => {
     const { service } = fixture();
     const result = await service.listPublicStoreCollections();

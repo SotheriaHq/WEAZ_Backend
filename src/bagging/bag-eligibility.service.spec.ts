@@ -1,5 +1,6 @@
 import {
   BrandVerificationStatus,
+  CollectionStatus,
   CustomOrderCheckoutStatus,
   CustomOrderSourceType,
   CustomOrderStatus,
@@ -46,6 +47,7 @@ describe('BagEligibilityService', () => {
     name: 'Dress',
     deletedAt: null,
     archivedAt: null,
+    publicationStatus: CollectionStatus.PUBLISHED,
     isActive: true,
     standardCheckoutEnabled: true,
     customOrderEnabled: false,
@@ -95,6 +97,116 @@ describe('BagEligibilityService', () => {
     ]);
     prisma.storeCollection.findFirst.mockResolvedValue(null);
     prisma.user.findUnique.mockResolvedValue({ type: 'REGULAR' });
+  });
+
+  const disabledCustomPolicy = { shippingRules: { customOrderSettings: { customOrdersEnabled: false } } };
+  const disabledCustomBrand = { ...baseProduct.brand, policy: disabledCustomPolicy };
+  const publicDesign = {
+    id: 'design_1', ownerId: 'brand_owner', domain: 'DESIGN',
+    status: CollectionStatus.PUBLISHED, visibility: 'PUBLIC', customOrderEnabled: true, deletedAt: null,
+  };
+  function designConfig() {
+    return { ...activeConfig, id: 'design_config_1', sourceType: CustomOrderSourceType.DESIGN, sourceId: 'design_1',
+      requiredFreeformPointIds: ['synthetic-private-point'] };
+  }
+  function mockDesign(row: any = publicDesign, brand: any = baseProduct.brand) {
+    prisma.collection.findFirst.mockResolvedValue(row);
+    prisma.brand.findUnique.mockResolvedValue(brand);
+    prisma.customOrderConfiguration.findFirst.mockResolvedValue(designConfig());
+  }
+  it.each([{ status: CollectionStatus.DRAFT }, { status: CollectionStatus.IN_REVIEW }, { visibility: 'PRIVATE' }, { domain: 'STORE' }])(
+    'does not disclose configuration metadata for an unavailable design to a nonowner (%s)', async patch => {
+      mockDesign({ ...publicDesign, ...patch });
+      const result = await service.getSourceBagStatus('DESIGN', 'design_1', 'buyer_1') as any;
+      expect(result).toMatchObject({ canBag: false, stockState: 'UNAVAILABLE', custom: { configurationId: null, requiredMeasurementKeys: [], requiredFreeformPointIds: [] }, ui: { defaultAction: 'DISABLED' } });
+      expect(prisma.customOrderConfiguration.findFirst).not.toHaveBeenCalled();
+      expect(prisma.userSizeFitProfile.findUnique).not.toHaveBeenCalled();
+      prisma.collection.findFirst.mockResolvedValue(null);
+      expect(result).toEqual(await service.getSourceBagStatus('DESIGN', 'design_1', 'buyer_1'));
+    });
+  it('gives guests the same generic unavailable result for private and missing design IDs', async () => {
+    mockDesign({ ...publicDesign, visibility: 'PRIVATE' });
+    const result = await service.getSourceBagStatus('DESIGN', 'design_1');
+    prisma.collection.findFirst.mockResolvedValue(null);
+    expect(result).toEqual(await service.getSourceBagStatus('DESIGN', 'design_1'));
+    expect(prisma.customOrderConfiguration.findFirst).not.toHaveBeenCalled();
+  });
+  it('preserves owner access for their own private design but blocks ordering', async () => {
+    mockDesign({ ...publicDesign, visibility: 'PRIVATE', status: CollectionStatus.DRAFT });
+    const result = await service.getSourceBagStatus('DESIGN', 'design_1', 'brand_owner') as any;
+    expect(result).toMatchObject({ canBag: false, userState: { isOwner: true }, custom: { configurationId: 'design_config_1' } });
+  });
+  it.each([
+    { policy: disabledCustomPolicy },
+    { isStoreOpen: false },
+    { verificationStatus: BrandVerificationStatus.NOT_SUBMITTED },
+  ])('does not advertise a custom configuration for a currently unavailable public design (%s)', async patch => {
+    mockDesign(publicDesign, { ...baseProduct.brand, ...patch });
+    const result = await service.getSourceBagStatus('DESIGN', 'design_1', 'buyer_1') as any;
+    expect(result).toMatchObject({ canBag: false, custom: { configurationId: null, requiredMeasurementKeys: [], requiredFreeformPointIds: [] }, ui: { defaultAction: 'DISABLED' } });
+  });
+  it('keeps intentional custom design fitting branches for eligible buyers', async () => {
+    mockDesign();
+    const missing = await service.getSourceBagStatus('DESIGN', 'design_1', 'buyer_1') as any;
+    expect(missing).toMatchObject({ canBag: true, custom: { configurationId: 'design_config_1' }, ui: { defaultAction: 'OPEN_FITTINGS' } });
+    prisma.userSizeFitProfile.findUnique.mockResolvedValue({ measurements: { WAIST: 32 }, lastUpdatedAt: new Date(), requireUpdateEveryDays: 14 });
+    const complete = await service.getSourceBagStatus('DESIGN', 'design_1', 'buyer_1') as any;
+    expect(complete).toMatchObject({ canBag: true, custom: { configurationId: 'design_config_1' }, ui: { defaultAction: 'OPEN_CUSTOM_FLOW' } });
+  });
+  it('explicitly disabled Store custom orders do not disable existing in-stock standard product readiness', async () => {
+    prisma.product.findFirst.mockResolvedValue({ ...baseProduct, brand: disabledCustomBrand, customOrderEnabled: true });
+    prisma.customOrderConfiguration.findFirst.mockResolvedValue(activeConfig);
+    const result = await service.getProductBagStatus('product_1', 'buyer_1');
+    expect(result).toMatchObject({ canBag: true, bagMode: 'STANDARD', standard: { enabled: true, stock: 5 }, custom: { available: false, configurationId: null, requiredMeasurementKeys: [] }, ui: { defaultAction: 'ADD_STANDARD' } });
+  });
+  it('preserves independent standard RTW-plus fitting requirements while Store custom orders are disabled', async () => {
+    prisma.product.findFirst.mockResolvedValue({ ...baseProduct, brand: disabledCustomBrand, customOrderEnabled: true, sizingMode: 'RTW_PLUS_FITTINGS', customMeasurementKeys: ['CHEST'] });
+    prisma.customOrderConfiguration.findFirst.mockResolvedValue(activeConfig);
+    const result = await service.getProductBagStatus('product_1', 'buyer_1');
+    expect(result).toMatchObject({ canBag: true, standard: { enabled: true }, custom: { available: false, configurationId: null, requiredMeasurementKeys: ['CHEST'], missingMeasurementKeys: ['CHEST'] }, ui: { defaultAction: 'OPEN_FITTINGS' } });
+  });
+  it('blocks custom-only public stock-zero readiness when Store custom orders are disabled, and retains public stock values', async () => {
+    prisma.product.findFirst.mockResolvedValue({ ...baseProduct, brand: disabledCustomBrand, customOrderEnabled: true, totalStock: 0, colors: ['Blue'] });
+    prisma.customOrderConfiguration.findFirst.mockResolvedValue(activeConfig);
+    const result = await service.getProductBagStatus('product_1', 'buyer_1');
+    expect(result).toMatchObject({ canBag: false, standard: { colors: ['Blue'], stock: 0 }, custom: { configurationId: null, requiredMeasurementKeys: [] }, ui: { defaultAction: 'DISABLED' } });
+  });
+  it.each([
+    { publicationStatus: CollectionStatus.DRAFT },
+    { publicationStatus: CollectionStatus.IN_REVIEW },
+    { archivedAt: new Date() },
+    { isActive: false },
+    { publishAt: new Date(Date.now() + 60_000) },
+  ])('does not disclose a truly hidden product status to a nonowner (%s)', async patch => {
+    prisma.product.findFirst.mockResolvedValue({ ...baseProduct, ...patch, customOrderEnabled: true, sizes: ['private-size'], totalStock: 7 });
+    prisma.customOrderConfiguration.findFirst.mockResolvedValue(activeConfig);
+    await expect(service.getProductBagStatus('product_1', 'buyer_1')).rejects.toThrow('Product not found');
+    expect(prisma.customOrderConfiguration.findFirst).not.toHaveBeenCalled();
+    expect(prisma.userSizeFitProfile.findUnique).not.toHaveBeenCalled();
+    prisma.product.findFirst.mockResolvedValue(null);
+    await expect(service.getProductBagStatus('product_1','buyer_1')).rejects.toThrow('Product not found');
+  });
+  it('does not disclose an unpublished product to a guest', async () => {
+    prisma.product.findFirst.mockResolvedValue({ ...baseProduct, publicationStatus: CollectionStatus.DRAFT });
+    await expect(service.getProductBagStatus('product_1')).rejects.toThrow('Product not found');
+    expect(prisma.customOrderConfiguration.findFirst).not.toHaveBeenCalled();
+  });
+  it('preserves the requesting buyer’s own duplicate classification under a disabled Store custom capability', async () => {
+    mockDesign(publicDesign, disabledCustomBrand);
+    prisma.customOrderConfiguration.findMany.mockResolvedValue([{ id: 'design_config_1' }]);
+    prisma.customOrder.findMany.mockResolvedValue([{ id: 'own-order', status: CustomOrderStatus.IN_PRODUCTION, paymentStatus: PaymentStatus.PAID }]);
+    const result = await service.getSourceBagStatus('DESIGN', 'design_1', 'buyer_1') as any;
+    expect(result).toMatchObject({ canBag: false, custom: { configurationId: null, requiredMeasurementKeys: [] }, duplicateState: { paidActive: true } });
+    expect(result.duplicateState.classifications).toContain('PAID_ACTIVE');
+  });
+  it('preserves owner access and existing public closed-store metadata without enabling purchases', async () => {
+    prisma.product.findFirst.mockResolvedValue({ ...baseProduct, publicationStatus: CollectionStatus.DRAFT, customOrderEnabled: true, sizes: ['S'] });
+    prisma.customOrderConfiguration.findFirst.mockResolvedValue(activeConfig);
+    const own = await service.getProductBagStatus('product_1', 'brand_owner');
+    expect(own).toMatchObject({ canBag: false, userState: { isOwner: true }, standard: { sizes: ['S'] }, custom: { configurationId: 'config_1' } });
+    prisma.product.findFirst.mockResolvedValue({ ...baseProduct, brand: { ...baseProduct.brand, isStoreOpen: false }, sizes: ['M'], customOrderEnabled: true });
+    const publicClosed = await service.getProductBagStatus('product_1', 'buyer_1');
+    expect(publicClosed).toMatchObject({ canBag: false, standard: { sizes: ['M'], stock: 5 }, custom: { configurationId: null, requiredMeasurementKeys: [] } });
   });
 
   it('returns ADD_STANDARD for an in-stock product with no options', async () => {
@@ -358,6 +470,7 @@ describe('BagEligibilityService', () => {
     prisma.collection.findFirst.mockResolvedValue({
       id: 'design_1',
       ownerId: 'brand_owner',
+      domain: 'DESIGN',
       status: 'PUBLISHED',
       visibility: 'PUBLIC',
       customOrderEnabled: true,
@@ -482,6 +595,21 @@ describe('BagEligibilityService', () => {
       },
     },
     products: products.map((product) => ({ product })),
+  });
+  it('applies the same Store custom-order disable to the existing batched collection readiness without extra config queries', async () => {
+    prisma.storeCollection.findFirst.mockResolvedValue(collectionWith([{ ...baseProduct, customOrderEnabled: true, brand: disabledCustomBrand, totalStock: 0, price: 200, currency: 'NGN' }]));
+    prisma.$queryRaw.mockResolvedValue([{ productId: 'product_1', cartItem: null, customConfiguration: activeConfig, previousStandardOrder: null, previousCustomOrder: null, checkoutSessions: [], customOrders: [] }]);
+    const result = await service.getCollectionBagStatus('collection_1', 'buyer_1');
+    expect(result.products).toHaveLength(1);
+    expect(result.products[0]).toMatchObject({ canBag: false, defaultAction: 'DISABLED', price: 200, sourceStatus: { standard: { stock: 0 }, custom: { configurationId: null, requiredMeasurementKeys: [] } } });
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.customOrderConfiguration.findFirst).not.toHaveBeenCalled();
+  });
+  it('does not emit truly hidden linked products in a public collection status', async () => {
+    prisma.storeCollection.findFirst.mockResolvedValue(collectionWith([{ ...baseProduct, publicationStatus: CollectionStatus.DRAFT, price: 200, currency: 'NGN' }]));
+    const result = await service.getCollectionBagStatus('collection_1', 'buyer_1');
+    expect(result.products).toEqual([]);
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
   });
   it('reads readiness once for a fifty-product collection and preserves buyer-specific blockers', async () => {
     const products = Array.from({ length: 50 }, (_, index) => ({
