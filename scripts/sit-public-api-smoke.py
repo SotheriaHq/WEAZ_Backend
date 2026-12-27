@@ -22,13 +22,22 @@ The private design fixture is optional. All other entries are required.
 import argparse
 import json
 import math
+import re
 import sys
+from datetime import datetime
+from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from uuid import UUID
+from uuid import UUID, uuid4
 
 SIT_ORIGIN = "https://api.weaz.me"
 MAX_JSON_BYTES = 2 * 1024 * 1024
+MAX_FIXTURE_BYTES = 32 * 1024
+DENIAL_MESSAGES = {
+    'products': {'Product not found', 'Product not available', 'Store is closed'},
+    'designs': {'Collection not found'},
+    'store-collections': {'Collection not found'},
+}
 ENDPOINTS = (
     ("publicProduct", "products", True),
     ("publicDesign", "designs", True),
@@ -64,22 +73,42 @@ def canonical_uuid(value):
 
 
 def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and (not isinstance(value, float) or math.isfinite(value))
 
 
 def count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def parse_json(raw, message):
+    def strict_object(pairs):
+        item = {}
+        for key, value in pairs:
+            if key in item:
+                raise ValueError("Duplicate key")
+            item[key] = value
+        return item
+
+    def reject_constant(_):
+        raise ValueError("Non-finite value")
+
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object, parse_constant=reject_constant)
+    except (ValueError, UnicodeError, RecursionError):
+        raise SmokeError(message) from None
+
+
 def read_fixture(file):
     try:
         if file == "-":
-            fixture = json.load(sys.stdin)
+            raw = sys.stdin.buffer.read(MAX_FIXTURE_BYTES + 1)
         else:
-            with open(file, encoding="utf-8") as handle:
-                fixture = json.load(handle)
-    except (ValueError, OSError):
+            with open(file, "rb") as handle:
+                raw = handle.read(MAX_FIXTURE_BYTES + 1)
+    except OSError:
         raise SmokeError("Unable to read fixture JSON") from None
+    require(len(raw) <= MAX_FIXTURE_BYTES, "Fixture exceeded safety limit")
+    fixture = parse_json(raw, "Invalid fixture JSON")
     require(isinstance(fixture, dict), "Fixture must be an object")
     known = {x[0] for x in ENDPOINTS}
     require(set(fixture).issubset(known), "Unexpected fixture key")
@@ -95,7 +124,7 @@ def read_fixture(file):
         entry["id"] = fixture_id
         if not public:
             require(set(entry) == {"id", "title"}, label + ": unexpected/missing fields")
-            require(isinstance(entry["title"], str) and len(entry["title"].strip()) >= 8, label + ": exact synthetic title required")
+            require(isinstance(entry["title"], str) and 8 <= len(entry["title"].strip()) <= 300, label + ": exact synthetic title required")
             continue
         required = {
             "products": {"price", "mediaCount", "variantCount"},
@@ -109,28 +138,29 @@ def read_fixture(file):
     return fixture
 
 
-def get_json(opener, path):
+def get_json(opener, path, request_id=None):
     # Path segments come only from fixed resources and validated UUIDs.
     request = Request(SIT_ORIGIN + path, method="GET", headers={
         "Accept": "application/json",
         "Cache-Control": "no-cache",
+        "X-Request-Id": request_id or str(uuid4()),
     })
     try:
         response = opener.open(request, timeout=15)
     except HTTPError as error:
         response = error
-    except (OSError, ValueError):
+    except (OSError, HTTPException, ValueError):
         raise SmokeError("Network request failed") from None
-    with response:
-        status = response.getcode()
-        require(response.geturl() == SIT_ORIGIN + path, "Unexpected redirect")
-        require("application/json" in response.headers.get("Content-Type", "").lower(), "Unexpected response content type")
-        raw = response.read(MAX_JSON_BYTES + 1)
-        require(len(raw) <= MAX_JSON_BYTES, "Response exceeded safety limit")
-        try:
-            return status, json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
-            raise SmokeError("Invalid JSON response") from None
+    try:
+        with response:
+            status = response.getcode()
+            require(not 300 <= status < 400 and response.geturl() == SIT_ORIGIN + path, "Unexpected redirect")
+            require(response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() == "application/json", "Unexpected response content type")
+            raw = response.read(MAX_JSON_BYTES + 1)
+            require(len(raw) <= MAX_JSON_BYTES, "Response exceeded safety limit")
+            return status, parse_json(raw, "Invalid JSON response")
+    except (OSError, HTTPException, ValueError):
+        raise SmokeError("Network response failed") from None
 
 
 def verify_public(label, resource, entry, status, payload):
@@ -155,15 +185,33 @@ def verify_public(label, resource, entry, status, payload):
             require(isinstance(data.get("products"), list) and len(data["products"]) == entry["productCount"], label + ": product count mismatch")
 
 
-def verify_private(label, entry, status, payload):
+def verify_private(label, resource, entry, status, payload, request_id):
     require(status == 404, label + ": expected HTTP 404")
     require(isinstance(payload, dict), label + ": expected generic error envelope")
-    require(payload.get("statusCode") == 404 and isinstance(payload.get("message"), str), label + ": generic 404 required")
-    require(set(payload).issubset({"statusCode", "path", "message", "code", "timestamp", "reference"}), label + ": unexpected fields in denial")
-    require(all(isinstance(value, (str, int)) for value in payload.values()), label + ": non-generic denial field")
-    # The path may include the supplied ID. It must not disclose content metadata.
+    require(type(payload.get("statusCode")) is int and payload["statusCode"] == 404, label + ": generic 404 required")
+    message = payload.get("message")
+    require(isinstance(message, str) and message in DENIAL_MESSAGES[resource], label + ": unexpected denial message")
+    require(set(payload).issubset({"statusCode", "path", "message", "timestamp", "reference"}), label + ": unexpected fields in denial")
+    if "path" in payload:
+        require(payload["path"] == "/" + resource + "/" + entry["id"], label + ": unexpected denial path")
+    if "timestamp" in payload:
+        stamp = payload["timestamp"]
+        require(isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", stamp) is not None, label + ": unexpected denial timestamp")
+        try:
+            datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            raise SmokeError(label + ": invalid denial timestamp") from None
+    if "reference" in payload:
+        # Request logger accepts a supplied UUID and the exception filter echoes it.
+        # An arbitrary reference string must never be treated as safe metadata.
+        require(payload["reference"] == request_id, label + ": unexpected denial reference")
+    # A title must not appear even accidentally in allowed fields.
     encoded = json.dumps(payload, ensure_ascii=False).casefold()
     require(entry["title"].strip().casefold() not in encoded, label + ": private title disclosed")
+
+
+def verify_ready(status, payload):
+    require(status == 200 and isinstance(payload, dict) and payload.get("status") == "ready", "SIT readiness failed")
 
 
 def main():
@@ -174,19 +222,20 @@ def main():
     try:
         fixtures = read_fixture(args.fixture_file)
         opener = build_opener(RejectRedirects())
-        status, _ = get_json(opener, "/ready")
-        require(status == 200, "SIT readiness failed")
+        status, payload = get_json(opener, "/ready")
+        verify_ready(status, payload)
         print("readiness: PASS", flush=True)
         for label, resource, public in ENDPOINTS:
             if label not in fixtures:
                 print(label + ": SKIPPED (no synthetic fixture)", flush=True)
                 continue
             entry = fixtures[label]
-            status, payload = get_json(opener, "/" + resource + "/" + entry["id"])
+            request_id = str(uuid4())
+            status, payload = get_json(opener, "/" + resource + "/" + entry["id"], request_id)
             if public:
                 verify_public(label, resource, entry, status, payload)
             else:
-                verify_private(label, entry, status, payload)
+                verify_private(label, resource, entry, status, payload, request_id)
             print(label + ": PASS", flush=True)
         print("Public API smoke completed; no authenticated requests or mutations.", flush=True)
         return 0
