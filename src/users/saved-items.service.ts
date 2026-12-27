@@ -309,6 +309,17 @@ export class SavedItemsService {
           const storeCollection = storeCollectionsById.get(item.targetId);
           const collection = collectionsById.get(item.targetId);
 
+          if (canonicalStoreIds.has(item.targetId)) {
+            // Preserve the actor's ability to remove a saved reference after
+            // it becomes unavailable, without routing it as a legacy design
+            // or returning any inaccessible collection metadata.
+            additionalData = {
+              collectionId: item.targetId,
+              entityType: 'COLLECTION',
+              domain: 'STORE',
+              isAvailableInStore: false,
+            };
+          }
           if (storeCollection) {
             const products = storeCollection.products
               .map(({ product }) => product)
