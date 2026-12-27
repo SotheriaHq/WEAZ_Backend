@@ -203,7 +203,14 @@ describe('SavedItemsService canonical store collection clips', () => {
       domain: 'STORE', entityType: 'COLLECTION', isAvailableInStore: true,
       minPrice: 80000, maxPrice: 95000, brand: { id: 'brand-owner', username: '' },
     });
-    expect(result[1]).toEqual(privateRow);
+    expect(result[1]).toEqual({
+      ...privateRow, collectionId: privateId, entityType: 'COLLECTION',
+      domain: 'STORE', isAvailableInStore: false,
+    });
+    expect(result[1]).not.toHaveProperty('title');
+    expect(result[1]).not.toHaveProperty('thumbnail');
+    expect(result[1]).not.toHaveProperty('price');
+    expect(result[1]).not.toHaveProperty('brand');
     expect(result[2]).toMatchObject({ title: 'Legacy design' });
     expect(prisma.collection.findMany.mock.calls[0][0].where.id.in).toEqual([legacyId]);
     expect(prisma.storeCollection.findMany.mock.calls[1][0].where).toMatchObject({
