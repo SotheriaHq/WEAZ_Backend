@@ -441,6 +441,45 @@ export class ContentIntegrityService {
     return this.validatePublishableMediaRows(rows, 'A product');
   }
 
+  /** A moderation restore is not a first approval or a new submission. */
+  async assertApprovedDesignRepublish(tx: Prisma.TransactionClient, collectionId: string) {
+    const latest = await tx.contentSubmission.findFirst({
+      where: {
+        entityType: ContentEntityType.DESIGN,
+        OR: [{ legacyCollectionId: collectionId }, { designId: collectionId }],
+      },
+      orderBy: [{ submittedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        status: true, targetStatus: true, submittedById: true,
+        reviewedById: true, reviewedAt: true, contentFingerprint: true,
+      },
+    });
+    if (
+      latest?.status !== ContentSubmissionStatus.APPROVED ||
+      latest.targetStatus !== CollectionStatus.PUBLISHED ||
+      !latest.reviewedById || !latest.reviewedAt ||
+      latest.reviewedById === latest.submittedById ||
+      !latest.contentFingerprint
+    ) {
+      throw new ConflictException(
+        'The current design approval cannot be verified. Keep it archived for content review.',
+      );
+    }
+    const snapshot = await this.buildReviewableSnapshot(tx, { legacyCollectionId: collectionId });
+    if (!snapshot || fingerprintSnapshot(snapshot) !== latest.contentFingerprint) {
+      throw new ConflictException(
+        'This design changed after approval. Keep it archived for content review.',
+      );
+    }
+    await this.assertCollectionHasPublishableMedia(tx, collectionId);
+    const unapprovedMedia = await tx.collectionMedia.count({
+      where: { collectionId, reviewStatus: { not: ContentMediaReviewStatus.APPROVED } },
+    });
+    if (unapprovedMedia > 0) {
+      throw new ConflictException('Current design media approval cannot be verified. Keep it archived for content review.');
+    }
+  }
+
   async assertCollectionHasPublishableMedia(
     tx: Prisma.TransactionClient,
     collectionId: string,
@@ -752,7 +791,7 @@ export class ContentIntegrityService {
 
   private async buildReviewableSnapshot(
     tx: Prisma.TransactionClient,
-    target: SubmissionTarget,
+    target: Pick<SubmissionTarget, 'productId' | 'legacyCollectionId' | 'designId'>,
   ): Promise<ReviewableSnapshot | null> {
     if (target.productId) {
       const [product, media] = await Promise.all([

@@ -103,6 +103,10 @@ jobs:
           node --test scripts/test-upload-content-security.cjs infrastructure/media-gateway/worker.test.cjs
       - name: Telemetry privacy regressions
         run: npm test -- src/common/observability/sentry-scrub.spec.ts --runInBand
+      - name: Design moderation and owner archive authority
+        run: |
+          npm test -- src/admin/designs/admin-designs.service.spec.ts --runInBand
+          npm test -- src/collections/design-moderation-policy.spec.ts --runInBand
       - name: Design upload preflight regression
         run: npm test -- src/collections/design-upload-preflight.spec.ts src/collections/design-custom-by-default.spec.ts src/content-integrity/review-outcome-message.spec.ts src/admin/system-config/system-config.service.spec.ts --runInBand
       - name: Sign-in and email-link security

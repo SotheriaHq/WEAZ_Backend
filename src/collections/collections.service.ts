@@ -5491,32 +5491,30 @@ export class CollectionsService {
       return { success: true, status: restoreStatus };
     }
 
-    await this.assertOwner(
+    const observed = await this.assertOwner(
       collectionId,
       ownerId,
       expectedDomain ?? undefined,
       BRAND_PERMISSIONS.CATALOG_DELETE,
     );
-    await this.ensureAdminRepublishUnlocked('Collection', collectionId);
-    const collection = await this.prisma.collection.findUnique({
-      where: { id: collectionId },
-      select: {
-        status: true,
-        archivedFromStatus: true,
-        visibility: true,
-        deletedAt: true,
-        tags: true,
-      },
-    });
-    if (!collection) throw new NotFoundException('Collection not found');
-    if (collection.status !== 'ARCHIVED') {
-      throw new BadRequestException('Collection is not archived');
-    }
-
-    const restoreStatus = collection.archivedFromStatus ?? 'DRAFT';
-    await this.prisma.collection.update({
-      where: { id: collectionId },
-      data: { status: restoreStatus, archivedFromStatus: null },
+    const { collection, restoreStatus } = await this.prisma.$transaction(async (tx) => {
+      await lockContentReviewTarget(tx, { legacyCollectionId: collectionId });
+      await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
+      const collection = await tx.collection.findUnique({
+        where: { id: collectionId },
+        select: { ownerId: true, domain: true, status: true, archivedFromStatus: true, visibility: true, deletedAt: true, tags: true },
+      });
+      if (!collection || collection.deletedAt || collection.ownerId !== observed.ownerId || collection.domain !== observed.domain)
+        throw new NotFoundException('Collection not found');
+      if (collection.status !== 'ARCHIVED') {
+        throw new BadRequestException('Collection is not archived');
+      }
+      const restoreStatus = collection.archivedFromStatus ?? 'DRAFT';
+      await tx.collection.update({
+        where: { id: collectionId },
+        data: { status: restoreStatus, archivedFromStatus: null },
+      });
+      return { collection, restoreStatus };
     });
 
     const previousIndexedTags = this.getIndexedCollectionTags(
@@ -5653,11 +5651,13 @@ export class CollectionsService {
   private async ensureAdminRepublishUnlocked(
     targetType: 'Collection' | 'StoreCollection',
     targetId: string,
+    client: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
-    const logs = await (this.prisma as any).adminAuditLog.findMany({
+    const logs = await client.adminAuditLog.findMany({
       where: {
         action: 'ADMIN_COLLECTION_MODERATE',
-        targetType,
+        // Admin design moderation and older collection moderation share the legacy design row.
+        targetType: targetType === 'Collection' ? { in: ['Collection', 'Design'] } : targetType,
         targetId,
       },
       orderBy: { createdAt: 'desc' },
@@ -10646,6 +10646,9 @@ export class CollectionsService {
     if (!collection || collection.deletedAt) {
       throw new NotFoundException('Design not found');
     }
+    if (collection.status === CollectionStatus.ARCHIVED) {
+      await this.ensureAdminRepublishUnlocked('Collection', collectionId);
+    }
     if (!collection.title?.trim()) {
       throw new BadRequestException('Title is required to publish');
     }
@@ -10674,6 +10677,11 @@ export class CollectionsService {
         collectionId,
         collection,
       );
+      if (current.status === CollectionStatus.ARCHIVED) {
+        // Neither direct submission nor an existing auto-publish entitlement
+        // can clear an active admin moderation hold.
+        await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
+      }
       const taxonomy = await resolveDesignTaxonomy(
         tx,
         {},
