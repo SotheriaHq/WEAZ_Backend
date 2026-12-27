@@ -4,6 +4,37 @@ import { AdminAuditAction, Prisma } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
 
+// These are the human labels rendered by the Web Audit Log. Keep aliases
+// alongside the normal enum wording so an administrator can search what is
+// actually visible, without searching private audit JSON.
+const auditActionLabels: Record<string, string> = {
+  ADMIN_BRAND_VERIFY: 'Brand Verified',
+  ADMIN_BRAND_REJECT: 'Brand Rejected',
+  ADMIN_BRAND_SUSPEND: 'Brand Suspended',
+  ADMIN_BRAND_UNSUSPEND: 'Brand Unsuspended',
+  ADMIN_BRAND_STORE_OVERRIDE: 'Store Override Applied',
+  ADMIN_USER_SUSPEND: 'User Suspended',
+  ADMIN_USER_UNSUSPEND: 'User Unsuspended',
+  ADMIN_USER_DEACTIVATE: 'User Deactivated',
+  ADMIN_USER_NOTIFY: 'User Notified',
+  ADMIN_USER_DATA_WIPE: 'User Data Wiped',
+  ADMIN_PRODUCT_MODERATE: 'Product Moderated',
+  ADMIN_COLLECTION_MODERATE: 'Content Moderated',
+  ADMIN_VERIFICATION_CLAIM: 'Verification Claimed',
+  ADMIN_VERIFICATION_NOTE_CREATE: 'Verification Note Added',
+  ADMIN_VERIFICATION_NOTE_UPDATE: 'Verification Note Updated',
+  ADMIN_VERIFICATION_NOTE_DELETE: 'Verification Note Deleted',
+  ADMIN_PAYOUT_PROCESS: 'Payout Processed',
+  ADMIN_DISPUTE_RESOLVE: 'Dispute Resolved',
+  ADMIN_TAG_BAN: 'Tag Banned',
+  ADMIN_TAG_UNBAN: 'Tag Unbanned',
+  ADMIN_TAG_ALIAS: 'Tag Aliased',
+  ADMIN_FEATURED_ADD: 'Item Featured',
+  ADMIN_FEATURED_REMOVE: 'Item Unfeatured',
+};
+const normalizeActionSearch = (value: string) => value.toUpperCase().replace(/[\s_-]+/g, '_');
+const visibleAuditActionLabel = (action: AdminAuditAction) => auditActionLabels[action] ?? action.replace(/^ADMIN_/, '').replace(/_/g, ' ');
+
 export interface AuditLogEntry {
   actorUserId: string;
   action: AdminAuditAction;
@@ -137,8 +168,10 @@ export class AdminAuditService {
     // Never search sensitive audit metadata or actor identity fields.
     const query = params.q?.trim();
     if (query) {
-      const enumTerm = query.toUpperCase().replace(/[\s_-]+/g, '_');
-      const actions = Object.values(AdminAuditAction).filter(action => action.includes(enumTerm));
+      const enumTerm = normalizeActionSearch(query);
+      const actions = /[A-Z0-9]/.test(enumTerm)
+        ? Object.values(AdminAuditAction).filter(action => action.includes(enumTerm) || normalizeActionSearch(visibleAuditActionLabel(action)).includes(enumTerm))
+        : [];
       const literal = query.replace(/[\\%_]/g, '\\$&');
       where.OR = [
         ...(actions.length ? [{ action: { in: actions } }] : []),

@@ -20,6 +20,21 @@ describe('Admin audit free text search', () => {
     await controller.list(undefined,'30',undefined,undefined,undefined,undefined,'67789266');
     expect(findMany.mock.calls[1][0].where).toEqual({OR:[{targetType:{contains:'67789266',mode:'insensitive'}},{targetId:{contains:'67789266',mode:'insensitive'}}]});
   });
+  it.each([
+    ['Brand Verified',AdminAuditAction.ADMIN_BRAND_VERIFY],
+    ['Dispute Resolved',AdminAuditAction.ADMIN_DISPUTE_RESOLVE],
+    ['Content Moderated',AdminAuditAction.ADMIN_COLLECTION_MODERATE],
+    ['Product Moderated',AdminAuditAction.ADMIN_PRODUCT_MODERATE],
+    ['Store Override Applied',AdminAuditAction.ADMIN_BRAND_STORE_OVERRIDE],
+    ['Verification Note Added',AdminAuditAction.ADMIN_VERIFICATION_NOTE_CREATE],
+    ['Item Unfeatured',AdminAuditAction.ADMIN_FEATURED_REMOVE],
+    ['User Role Update',AdminAuditAction.ADMIN_USER_ROLE_UPDATE],
+    ['ADMIN_DISPUTE_RESOLVE',AdminAuditAction.ADMIN_DISPUTE_RESOLVE],
+  ])('finds the displayed label or raw enum %s', async (q,action) => {
+    const {findMany,controller}=fixture();
+    await controller.list(undefined,'30',undefined,undefined,undefined,undefined,q);
+    expect(findMany.mock.calls[0][0].where.OR).toContainEqual({action:{in:expect.arrayContaining([action])}});
+  });
   it('retains exact filters, bounded pagination and stable cursor order', async () => {
     const {findMany,controller}=fixture();
     await controller.list(cursor,'30',undefined,AdminAuditAction.ADMIN_DISPUTE_RESOLVE,'Dispute',undefined,'resolve');
@@ -39,5 +54,7 @@ describe('Admin audit free text search', () => {
     const {findMany,controller}=fixture();
     await controller.list(undefined,'30',undefined,undefined,undefined,undefined,'a%_b');
     expect(findMany.mock.calls[0][0].where.OR).toEqual([{targetType:{contains:'a\\%\\_b',mode:'insensitive'}},{targetId:{contains:'a\\%\\_b',mode:'insensitive'}}]);
+    await controller.list(undefined,'30',undefined,undefined,undefined,undefined,'_');
+    expect(findMany.mock.calls[1][0].where.OR).toEqual([{targetType:{contains:'\\_',mode:'insensitive'}},{targetId:{contains:'\\_',mode:'insensitive'}}]);
   });
 });
