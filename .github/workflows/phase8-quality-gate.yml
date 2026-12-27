@@ -145,6 +145,8 @@ jobs:
 
       - name: Focused upload and design mapper tests
         run: npm test -- src/upload/upload.service.spec.ts src/upload/upload.controller.spec.ts src/upload/multipart-upload-budget.spec.ts src/upload/storage-provider.config.spec.ts src/upload/file-deletion-query.spec.ts src/collections/collection-cleanup-concurrency.spec.ts src/queue/image-processing.processor.spec.ts src/media-processing/media-processing.service.spec.ts src/designs/mappers/design-response.mapper.spec.ts --runInBand
+      - name: Bag readiness visibility and Store capability regressions
+        run: npm test -- src/bagging/bag-eligibility.service.spec.ts --runInBand
       - name: Canonical Market eligibility and leak regressions
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
