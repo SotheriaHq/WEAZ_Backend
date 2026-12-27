@@ -1,3 +1,4 @@
+import { assertScopedResubmission, lockResubmissionPredecessor, readScopedResubmissionMarker, readSubmittedScopedResubmissionMarker, scopedResubmissionPreviewHash } from './scoped-resubmission';
 import { assertStoreCustomOrderCapability } from 'src/store/store-custom-order-capabilities';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
 import {
@@ -420,6 +421,7 @@ function stableStringify(value: unknown): string {
 }
 
 type CustomOrderRequestSnapshot = {
+  resubmissionPredecessorId?: string;
   queueJumpSelected: boolean;
   measurementValues: Record<string, number>;
   rushSelected: boolean;
@@ -685,14 +687,17 @@ export class CustomOrdersService {
       this.nudgeBrandUnverifiedOrderAttempt(configuration.brandId);
       throw new ForbiddenException(BRAND_ORDER_VERIFICATION_MESSAGE);
     }
-    const duplicateContext = await this.resolveCustomOrderDuplicateContext(
-      userId,
-      {
-        sourceType: configuration.sourceType,
-        sourceId: configuration.sourceId,
-      },
-    );
-    this.assertCustomOrderDuplicateAllowsNewCustomFlow(duplicateContext);
+    const resubmissionPredecessorId = dto.previousOrderId;
+    const scopedHash = resubmissionPredecessorId ? scopedResubmissionPreviewHash(userId, resubmissionPredecessorId) : null;
+    if (resubmissionPredecessorId) {
+      const candidate = await this.prisma.customOrderCheckoutIntent.findUnique({ where: { previewHash: scopedHash! } });
+      if (candidate && (candidate.buyerId !== userId || candidate.consumedAt || readScopedResubmissionMarker(candidate.requestSnapshotJson) !== resubmissionPredecessorId))
+        throw new ConflictException('CUSTOM_ORDER_RESUBMISSION_ALREADY_USED');
+      await assertScopedResubmission(this.prisma, { ...configuration, buyerId: userId, predecessorId: resubmissionPredecessorId, checkoutIntentId: candidate?.id });
+    } else {
+      const duplicateContext = await this.resolveCustomOrderDuplicateContext(userId, { sourceType: configuration.sourceType, sourceId: configuration.sourceId });
+      this.assertCustomOrderDuplicateAllowsNewCustomFlow(duplicateContext);
+    }
 
     if (this.queue)
       await this.queue.assertIntake(userId, configuration.brandId);
@@ -796,8 +801,9 @@ export class CustomOrdersService {
       matchedRuleRecord?.id ?? null,
       chartEvaluation,
       Boolean(dto.queueJumpSelected),
+      resubmissionPredecessorId,
     );
-    const previewHash = createHash('sha256')
+    const previewHash = scopedHash ?? createHash('sha256')
       .update(
         stableStringify({
           userId,
@@ -809,12 +815,26 @@ export class CustomOrdersService {
       .digest('hex');
 
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
-    const existing = await this.prisma.customOrderCheckoutIntent.findUnique({
-      where: { previewHash },
-    });
+    const existing = !resubmissionPredecessorId ? await this.prisma.customOrderCheckoutIntent.findUnique({ where: { previewHash } }) : null;
 
-    const checkoutIntent =
-      existing && existing.expiresAt > new Date() && !existing.consumedAt
+    const checkoutIntent = resubmissionPredecessorId
+      ? await this.prisma.$transaction(async tx => {
+          await lockResubmissionPredecessor(tx, resubmissionPredecessorId);
+          const current = await tx.customOrderCheckoutIntent.findUnique({ where: { previewHash }, include: { checkoutSession: true } });
+          if (current && (current.buyerId !== userId || current.consumedAt || readScopedResubmissionMarker(current.requestSnapshotJson) !== resubmissionPredecessorId))
+            throw new ConflictException('CUSTOM_ORDER_RESUBMISSION_ALREADY_USED');
+          await assertScopedResubmission(tx, { ...configuration, buyerId: userId, predecessorId: resubmissionPredecessorId, checkoutIntentId: current?.id });
+          const same = current && stableStringify(this.normalizeCheckoutIntentRequestSnapshot(current.requestSnapshotJson)) === stableStringify(requestSnapshot) && current.configurationId === configuration.id && current.configurationVersionId === configuration.version.id;
+          if (current?.checkoutSession) {
+            // A submitted explicit intent is never overwritten by another preview.
+            if (!same || current.expiresAt <= new Date()) throw new ConflictException('CUSTOM_ORDER_DUPLICATE_IN_BAG');
+            return current;
+          }
+          if (current && same && current.expiresAt > new Date()) return current;
+          const data = { configurationId: configuration.id, configurationVersionId: configuration.version.id, requestSnapshotJson: requestSnapshot as Prisma.InputJsonValue, buyerPriceSummaryJson: preview.buyerPriceSummary as unknown as Prisma.InputJsonValue, expiresAt };
+          return current ? tx.customOrderCheckoutIntent.update({ where: { id: current.id }, data }) : tx.customOrderCheckoutIntent.create({ data: { ...data, buyerId: userId, previewHash } });
+        })
+      : existing && existing.expiresAt > new Date() && !existing.consumedAt
         ? existing
         : await this.prisma.customOrderCheckoutIntent.upsert({
             where: { previewHash },
@@ -897,6 +917,8 @@ export class CustomOrdersService {
       },
     });
     if (existingOrder) {
+      if (dto.previousOrderId && existingOrder.checkoutIntentId !== dto.checkoutIntentId)
+        throw new ConflictException('CUSTOM_ORDER_PREDECESSOR_MISMATCH');
       return {
         statusCode: 200,
         message: 'Custom order already placed for this checkout intent',
@@ -940,6 +962,9 @@ export class CustomOrdersService {
     const intentSnapshot = this.normalizeCheckoutIntentRequestSnapshot(
       intent.requestSnapshotJson,
     );
+    const resubmissionPredecessorId = intentSnapshot.resubmissionPredecessorId;
+    if (resubmissionPredecessorId && resubmissionPredecessorId !== dto.previousOrderId)
+      throw new BadRequestException('CUSTOM_ORDER_PREDECESSOR_MISMATCH');
     const submittedSnapshot = this.buildCheckoutIntentRequestSnapshot(
       submittedMeasurementValues,
       dto.rushSelected,
@@ -947,6 +972,7 @@ export class CustomOrdersService {
       intentSnapshot.matchedFabricRuleId,
       intentSnapshot.chartLock,
       Boolean(dto.queueJumpSelected),
+      resubmissionPredecessorId,
     );
     if (
       stableStringify(intentSnapshot) !== stableStringify(submittedSnapshot)
@@ -986,7 +1012,9 @@ export class CustomOrdersService {
         userId,
         configuration.configuration.brandId,
       );
-    if (dto.previousOrderId)
+    if (resubmissionPredecessorId)
+      await assertScopedResubmission(this.prisma, { ...configuration.configuration, buyerId: userId, predecessorId: resubmissionPredecessorId, checkoutIntentId: intent.id });
+    else if (dto.previousOrderId)
       await this.assertOrderPredecessor(
         userId,
         dto.previousOrderId,
@@ -1000,7 +1028,7 @@ export class CustomOrdersService {
     ) {
       throw new ForbiddenException(BRAND_ORDER_VERIFICATION_MESSAGE);
     }
-    if (!alreadySubmitted) {
+    if (!alreadySubmitted && !resubmissionPredecessorId) {
       const sourceConfigIds = (
         await this.prisma.customOrderConfiguration.findMany({
           where: {
@@ -1054,8 +1082,9 @@ export class CustomOrdersService {
 
     await this.syncMeasurementsToProfile(userId, submittedMeasurementValues);
 
-    if (!alreadySubmitted) {
-      await this.prisma.customOrderCheckoutIntent.update({
+    const persistSession = async (db: Prisma.TransactionClient | PrismaService, submitted: boolean, meta: CustomOrderSubmissionMeta) => {
+    if (!submitted) {
+      await db.customOrderCheckoutIntent.update({
         where: { id: intent.id },
         data: {
           requestSnapshotJson: this.buildCheckoutIntentSubmissionSnapshot(
@@ -1072,11 +1101,8 @@ export class CustomOrdersService {
       });
     }
 
-    const submittedAt =
-      alreadySubmitted && submissionMeta.submittedAt
-        ? new Date(submissionMeta.submittedAt)
-        : new Date();
-    const session = await this.prisma.customOrderCheckoutSession.upsert({
+    const submittedAt = submitted && meta.submittedAt ? new Date(meta.submittedAt) : new Date();
+    return db.customOrderCheckoutSession.upsert({
       where: { checkoutIntentId: intent.id },
       update: {
         status: CustomOrderCheckoutStatus.SUBMITTED,
@@ -1116,7 +1142,23 @@ export class CustomOrdersService {
       },
     });
 
-    if (alreadySubmitted) {
+    };
+    const saved = resubmissionPredecessorId ? await this.prisma.$transaction(async tx => {
+      await lockResubmissionPredecessor(tx, resubmissionPredecessorId);
+      const fresh = await tx.customOrderCheckoutIntent.findFirst({ where: { id: intent.id, buyerId: userId }, include: { checkoutSession: true } });
+      if (!fresh || fresh.consumedAt || fresh.expiresAt <= new Date() || fresh.configurationId !== intent.configurationId || fresh.configurationVersionId !== intent.configurationVersionId || stableStringify(this.normalizeCheckoutIntentRequestSnapshot(fresh.requestSnapshotJson)) !== stableStringify(intentSnapshot))
+        throw new ConflictException('CUSTOM_ORDER_RESUBMISSION_NOT_AVAILABLE');
+      await assertScopedResubmission(tx, { ...configuration.configuration, buyerId: userId, predecessorId: resubmissionPredecessorId, checkoutIntentId: intent.id });
+      const meta = this.extractCheckoutIntentSubmissionMeta(fresh.requestSnapshotJson);
+      if (fresh.checkoutSession || meta.submissionIdempotencyKey) {
+        if (meta.submissionIdempotencyKey !== dto.idempotencyKey || meta.previousOrderId !== resubmissionPredecessorId || !fresh.checkoutSession || fresh.checkoutSession.customOrderId)
+          throw new ConflictException('CUSTOM_ORDER_DUPLICATE_IN_BAG');
+        return { session: fresh.checkoutSession, alreadySubmitted: true };
+      }
+      return { session: await persistSession(tx, false, meta), alreadySubmitted: false };
+    }) : { session: await persistSession(this.prisma, alreadySubmitted, submissionMeta), alreadySubmitted };
+    const session = saved.session;
+    if (saved.alreadySubmitted) {
       return {
         statusCode: 200,
         message: 'Custom order checkout already submitted',
@@ -1161,6 +1203,7 @@ export class CustomOrdersService {
       select: {
         id: true,
         paymentStatus: true,
+        cancelledAt: true,
         checkoutIntentId: true,
         checkoutSession: {
           select: {
@@ -1178,6 +1221,7 @@ export class CustomOrdersService {
     if (order.paymentStatus === PaymentStatus.PAID) {
       throw new BadRequestException('Custom order has already been paid');
     }
+    if (order.cancelledAt || order.paymentStatus === PaymentStatus.REFUNDED) throw new BadRequestException('CUSTOM_ORDER_RESUBMISSION_NOT_AVAILABLE');
 
     const checkoutIntentId = String(order.checkoutIntentId ?? '').trim();
     if (!checkoutIntentId) {
@@ -1330,7 +1374,10 @@ export class CustomOrdersService {
       params.intent.configurationId,
       params.intent.configurationVersionId,
     );
-    if (submissionMeta.previousOrderId)
+    const resubmissionPredecessorId = readSubmittedScopedResubmissionMarker(params.intent.requestSnapshotJson);
+    if (resubmissionPredecessorId)
+      await assertScopedResubmission(this.prisma, { ...configuration.configuration, buyerId: params.buyerId, predecessorId: resubmissionPredecessorId, checkoutIntentId: params.intent.id });
+    else if (submissionMeta.previousOrderId)
       await this.assertOrderPredecessor(
         params.buyerId,
         submissionMeta.previousOrderId,
@@ -1845,9 +1892,10 @@ export class CustomOrdersService {
       throw new BadRequestException('MANUAL_QUOTE_REQUIRED');
     }
 
-    const submissionMeta = this.extractCheckoutIntentSubmissionMeta(
-      existingIntent.requestSnapshotJson,
-    );
+    const submissionMeta = this.extractCheckoutIntentSubmissionMeta(existingIntent.requestSnapshotJson);
+    const resubmissionPredecessorId = readSubmittedScopedResubmissionMarker(existingIntent.requestSnapshotJson);
+    if (resubmissionPredecessorId && (session.status !== CustomOrderCheckoutStatus.SUBMITTED || session.paymentInitiatedAt || session.lastAttemptId || session.lastAttemptReference || session.lastAttemptStatus || session.attemptsCount !== 0))
+      throw new ConflictException('CUSTOM_ORDER_RESUBMISSION_NOT_AVAILABLE');
     const configuration = await this.getConfigurationVersion(
       existingIntent.configurationId,
       existingIntent.configurationVersionId,
@@ -1864,7 +1912,9 @@ export class CustomOrdersService {
       })
     ).map((item) => item.id);
 
-    if (sourceConfigIds.length > 0) {
+    if (resubmissionPredecessorId) {
+      await assertScopedResubmission(this.prisma, { ...configuration.configuration, buyerId: userId, predecessorId: resubmissionPredecessorId, checkoutIntentId: existingIntent.id });
+    } else if (sourceConfigIds.length > 0) {
       const duplicateContext = await this.resolveCustomOrderDuplicateContext(
         userId,
         {
@@ -1956,6 +2006,7 @@ export class CustomOrdersService {
         quoteStatus: intentSnapshot.chartLock.quoteStatus,
       },
       intentSnapshot.queueJumpSelected,
+      resubmissionPredecessorId ?? undefined,
     );
 
     const finalSnapshot =
@@ -1969,7 +2020,7 @@ export class CustomOrdersService {
           })
         : requestSnapshot;
 
-    const previewHash = createHash('sha256')
+    const previewHash = resubmissionPredecessorId ? scopedResubmissionPreviewHash(userId, resubmissionPredecessorId) : createHash('sha256')
       .update(
         stableStringify({
           userId,
@@ -2002,14 +2053,16 @@ export class CustomOrdersService {
       throw new BadRequestException('CUSTOM_ORDER_DUPLICATE_IN_BAG');
     }
 
-    const nextIntent =
-      reusableIntent &&
+    const reprice = async (db: Prisma.TransactionClient | PrismaService) => {
+    const nextIntent = resubmissionPredecessorId
+      ? await db.customOrderCheckoutIntent.update({ where: { id: existingIntent.id }, data: { requestSnapshotJson: finalSnapshot as Prisma.InputJsonValue, buyerPriceSummaryJson: { queueJumpFee:jumpFee, vatAmount:0, fabricCharge:Number(preview.buyerPriceSummary.fabricCharge), subtotal:Number(preview.buyerPriceSummary.outfitTotal), shippingFee:Number(preview.buyerPriceSummary.delivery), rushFee:Number(preview.buyerPriceSummary.rush), grandTotal:Number(preview.buyerPriceSummary.grandTotal) } as Prisma.InputJsonValue, expiresAt } })
+      : reusableIntent &&
       reusableIntent.expiresAt > now &&
       !reusableIntent.consumedAt
-        ? await this.prisma.customOrderCheckoutIntent.findUniqueOrThrow({
+        ? await db.customOrderCheckoutIntent.findUniqueOrThrow({
             where: { id: reusableIntent.id },
           })
-        : await this.prisma.customOrderCheckoutIntent.upsert({
+        : await db.customOrderCheckoutIntent.upsert({
             where: { previewHash },
             update: {
               configurationId: configuration.configuration.id,
@@ -2047,9 +2100,9 @@ export class CustomOrdersService {
             },
           });
 
-    const updatedSession = await this.prisma.customOrderCheckoutSession.update({
+    return db.customOrderCheckoutSession.update({
       where: { id: session.id },
-      data: {
+      data: resubmissionPredecessorId ? { submittedAt: now } : {
         checkoutIntentId: nextIntent.id,
         status: CustomOrderCheckoutStatus.SUBMITTED,
         submittedAt: now,
@@ -2076,6 +2129,16 @@ export class CustomOrdersService {
         },
       },
     });
+
+    };
+    const updatedSession = resubmissionPredecessorId ? await this.prisma.$transaction(async tx => {
+      await lockResubmissionPredecessor(tx, resubmissionPredecessorId);
+      const fresh = await tx.customOrderCheckoutSession.findFirst({ where:{id:session.id,buyerId:userId}, include:{checkoutIntent:true} });
+      if (!fresh || fresh.customOrderId || fresh.status !== CustomOrderCheckoutStatus.SUBMITTED || fresh.paymentInitiatedAt || fresh.lastAttemptId || fresh.lastAttemptReference || fresh.lastAttemptStatus || fresh.attemptsCount !== 0 || fresh.checkoutIntentId !== existingIntent.id || fresh.checkoutIntent.consumedAt || fresh.checkoutIntent.previewHash !== previewHash || stableStringify(fresh.checkoutIntent.requestSnapshotJson) !== stableStringify(existingIntent.requestSnapshotJson) || reusableIntent?.id !== existingIntent.id)
+        throw new ConflictException('CUSTOM_ORDER_RESUBMISSION_NOT_AVAILABLE');
+      await assertScopedResubmission(tx, { ...configuration.configuration, buyerId:userId, predecessorId:resubmissionPredecessorId, checkoutIntentId:existingIntent.id });
+      return reprice(tx);
+    }) : await reprice(this.prisma);
 
     const configMap = new Map([
       [
@@ -4868,8 +4931,10 @@ export class CustomOrdersService {
     matchedFabricRuleId: string | null,
     chartLock?: CustomOrderRequestSnapshot['chartLock'],
     queueJumpSelected = false,
+    resubmissionPredecessorId?: string,
   ): CustomOrderRequestSnapshot {
     return {
+      ...(resubmissionPredecessorId ? { resubmissionPredecessorId } : {}),
       queueJumpSelected,
       measurementValues,
       rushSelected: Boolean(rushSelected),
@@ -4982,6 +5047,7 @@ export class CustomOrdersService {
         : null,
       this.normalizeChartLock(value.chartLock),
       Boolean(value.queueJumpSelected),
+      readScopedResubmissionMarker(value) ?? undefined,
     );
   }
 
