@@ -16,7 +16,9 @@ import {
   isBrandStoreVerified,
 } from 'src/brand-verification/verification-truth.util';
 
-export type BrandStoreStatus = 'OPEN' | 'CLOSED' | 'LIMITED';
+/** Legacy storefront status retained for clients predating the availability codec. */
+export type BrandStoreStatus = 'OPEN' | 'CLOSED' | 'PENDING_VERIFICATION';
+export type BrandStoreAvailability = 'OPEN' | 'CLOSED' | 'LIMITED';
 
 type BrandMetricSource = {
   id?: string | null;
@@ -49,6 +51,7 @@ export type BrandProfileMetrics = {
   emailVerified: boolean;
   isStoreOpen: boolean;
   storeStatus: BrandStoreStatus;
+  storeAvailability: BrandStoreAvailability;
   verificationStatus: BrandVerificationStatus;
   verificationBadgeVisible: boolean;
   verified: boolean;
@@ -85,10 +88,26 @@ export class BrandMetricsService {
     isStoreOpen?: boolean | null;
     verificationStatus?: BrandVerificationStatus | null;
   }): BrandStoreStatus {
-    if (!input.isStoreOpen) return 'CLOSED';
+    const verificationStatus =
+      input.verificationStatus ?? BrandVerificationStatus.NOT_SUBMITTED;
 
-    // Setup/open state and order eligibility are separate. Keep the raw setup
-    // flag in the response; this is only a storefront availability projection.
+    if (
+      verificationStatus === BrandVerificationStatus.PENDING ||
+      verificationStatus === BrandVerificationStatus.IN_REVIEW ||
+      verificationStatus === BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED
+    ) {
+      return 'PENDING_VERIFICATION';
+    }
+
+    return input.isStoreOpen ? 'OPEN' : 'CLOSED';
+  }
+
+  /** Canonical display availability, separate from the raw setup/open flag. */
+  getStoreAvailability(input: {
+    isStoreOpen?: boolean | null;
+    verificationStatus?: BrandVerificationStatus | null;
+  }): BrandStoreAvailability {
+    if (!input.isStoreOpen) return 'CLOSED';
     return isBrandStoreVerified(input.verificationStatus) ? 'OPEN' : 'LIMITED';
   }
 
@@ -161,6 +180,10 @@ export class BrandMetricsService {
       emailVerified: Boolean(input.emailVerified),
       isStoreOpen: Boolean(brand?.isStoreOpen),
       storeStatus: this.getStoreStatus({
+        isStoreOpen: brand?.isStoreOpen,
+        verificationStatus: brand?.verificationStatus,
+      }),
+      storeAvailability: this.getStoreAvailability({
         isStoreOpen: brand?.isStoreOpen,
         verificationStatus: brand?.verificationStatus,
       }),

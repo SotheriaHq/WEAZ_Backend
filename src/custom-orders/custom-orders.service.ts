@@ -120,6 +120,8 @@ import {
   toBrandPriceBreakdown,
   toPartyDisputes,
   toPartyExceptionDecision,
+  toPartyProgressEvents,
+  toPartyTimelineEvents,
 } from './custom-order-party-view';
 import {
   buyerContactVisibility,
@@ -6515,11 +6517,11 @@ export class CustomOrdersService {
       retentionHoldReason: order.retentionHoldReason,
       retentionHoldUntil: order.retentionHoldUntil,
       retentionHoldSetAt: order.retentionHoldSetAt,
-      progressEvents: order.progressEvents,
+      progressEvents: toPartyProgressEvents(order.progressEvents),
       extensionRequests: order.extensionRequests,
       issues: order.issues,
       disputes: toPartyDisputes(order.disputes),
-      timelineEvents: order.timelineEvents,
+      timelineEvents: toPartyTimelineEvents(order.timelineEvents),
       brandAdminNoticeAt: order.brandAdminNoticeAt ?? null,
       brandAdminNoticeAckAt: order.brandAdminNoticeAckAt ?? null,
       hasUnreadAdminNotice: hasUnreadBrandAdminNotice(order),

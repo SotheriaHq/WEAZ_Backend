@@ -502,9 +502,11 @@ describe('CustomOrderAdminService', () => {
           country: 'Nigeria',
         },
       },
-      progressEvents: [],
+      progressEvents: [{ id: 'progress_1', changedById: 'staff_stage' }],
       extensionRequests: [],
-      timelineEvents: [],
+      timelineEvents: [
+        { id: 'event_1', actorType: 'ADMIN', actorId: 'staff_admin' },
+      ],
       issues: [],
       disputes: [],
       ledgerAllocations: [],
@@ -537,6 +539,13 @@ describe('CustomOrderAdminService', () => {
     ]);
 
     const result = await service.getOrder('co_1');
+
+    expect(result.data.progressEvents).toEqual([
+      { id: 'progress_1', changedById: 'staff_stage' },
+    ]);
+    expect(result.data.timelineEvents).toEqual([
+      { id: 'event_1', actorType: 'ADMIN', actorId: 'staff_admin' },
+    ]);
 
     expect(result.data.buyer).toEqual(
       expect.objectContaining({

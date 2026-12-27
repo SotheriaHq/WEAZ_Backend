@@ -144,19 +144,19 @@ describe('BrandMetricsService', () => {
     });
   });
 
-  it.each(
-    Object.values(BrandVerificationStatus).flatMap((verificationStatus) => [
-      [verificationStatus, false, 'CLOSED'],
-      [
-        verificationStatus,
-        true,
-        verificationStatus === BrandVerificationStatus.APPROVED
-          ? 'OPEN'
-          : 'LIMITED',
-      ],
-    ] as const),
-  )(
-    'resolves storefront availability for verification=%s and open=%s',
+  it.each([
+    [BrandVerificationStatus.PENDING, true, 'PENDING_VERIFICATION'],
+    [BrandVerificationStatus.IN_REVIEW, true, 'PENDING_VERIFICATION'],
+    [
+      BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED,
+      false,
+      'PENDING_VERIFICATION',
+    ],
+    [BrandVerificationStatus.APPROVED, true, 'OPEN'],
+    [BrandVerificationStatus.APPROVED, false, 'CLOSED'],
+    [BrandVerificationStatus.NOT_SUBMITTED, false, 'CLOSED'],
+  ] as const)(
+    'resolves store status for verification=%s and open=%s',
     async (verificationStatus, isStoreOpen, expectedStoreStatus) => {
       const metrics = await service.getPublicProfileMetrics({
         ownerId: 'owner-1',
@@ -169,20 +169,35 @@ describe('BrandMetricsService', () => {
       });
 
       expect(metrics.storeStatus).toBe(expectedStoreStatus);
-      expect(metrics.isStoreOpen).toBe(isStoreOpen);
-      expect(metrics.verificationStatus).toBe(verificationStatus);
-      expect(metrics.verificationBadgeVisible).toBe(
-        isStoreOpen && verificationStatus === BrandVerificationStatus.APPROVED,
-      );
     },
   );
 
-  it('never advertises an open storefront as order-ready with unknown verification', () => {
-    expect(service.getStoreStatus({ isStoreOpen: true })).toBe('LIMITED');
-    expect(
-      service.getStoreStatus({ isStoreOpen: true, verificationStatus: null }),
-    ).toBe('LIMITED');
-    expect(service.getStoreStatus({})).toBe('CLOSED');
+  it.each(
+    Object.values(BrandVerificationStatus).flatMap((verificationStatus) =>
+      [false, true].map((isStoreOpen) => ({ verificationStatus, isStoreOpen })),
+    ),
+  )('provides canonical availability without changing the legacy wire for $verificationStatus, open=$isStoreOpen', async ({ verificationStatus, isStoreOpen }) => {
+    const metrics = await service.getPublicProfileMetrics({
+      ownerId: 'owner-1',
+      brand: { id: 'brand-1', isStoreOpen, verificationStatus },
+      ownerStatus: UserStatus.ACTIVE,
+    });
+    const previousStatus = [BrandVerificationStatus.PENDING, BrandVerificationStatus.IN_REVIEW, BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED].some((status) => status === verificationStatus)
+      ? 'PENDING_VERIFICATION'
+      : isStoreOpen ? 'OPEN' : 'CLOSED';
+    const expected = !isStoreOpen ? 'CLOSED' : verificationStatus === BrandVerificationStatus.APPROVED ? 'OPEN' : 'LIMITED';
+    expect(metrics.storeStatus).toBe(previousStatus);
+    expect(metrics.storeAvailability).toBe(expected);
+    expect(metrics.isStoreOpen).toBe(isStoreOpen);
+    expect(metrics.verificationStatus).toBe(verificationStatus);
+    expect(metrics.verificationBadgeVisible).toBe(isStoreOpen && verificationStatus === BrandVerificationStatus.APPROVED);
+  });
+
+  it('fails closed for unknown setup and limits an open store with unknown verification', () => {
+    expect(service.getStoreAvailability({})).toBe('CLOSED');
+    expect(service.getStoreAvailability({ isStoreOpen: true })).toBe('LIMITED');
+    expect(service.getStoreAvailability({ isStoreOpen: true, verificationStatus: null })).toBe('LIMITED');
+    expect(service.getStoreStatus({ isStoreOpen: true })).toBe('OPEN');
   });
 
   it('does not count products when the brand record is missing', async () => {

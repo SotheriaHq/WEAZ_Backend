@@ -354,12 +354,14 @@ describe('BrandsService', () => {
 
   describe('getBrandProfile', () => {
     it.each([
-      ['APPROVED', true, 'OPEN'],
-      ['NOT_SUBMITTED', true, 'LIMITED'],
-      ['PHYSICAL_PENDING', true, 'LIMITED'],
-      ['REJECTED', true, 'LIMITED'],
-      ['PENDING', false, 'CLOSED'],
-    ] as const)('returns canonical media and truthful store availability for %s and open=%s', async (verificationStatus, isStoreOpen, expectedStoreStatus) => {
+      ['APPROVED', true, 'OPEN', 'OPEN'],
+      ['NOT_SUBMITTED', true, 'OPEN', 'LIMITED'],
+      ['PHYSICAL_PENDING', true, 'OPEN', 'LIMITED'],
+      ['REJECTED', true, 'OPEN', 'LIMITED'],
+      ['CANCELLED', true, 'OPEN', 'LIMITED'],
+      ['PENDING', true, 'PENDING_VERIFICATION', 'LIMITED'],
+      ['PENDING', false, 'PENDING_VERIFICATION', 'CLOSED'],
+    ] as const)('returns canonical profile media and compatible store projection for %s and open=%s', async (verificationStatus, isStoreOpen, legacyStatus, availability) => {
       const createdAt = new Date('2026-05-01T00:00:00.000Z');
       const updatedAt = new Date('2026-05-02T00:00:00.000Z');
       mockPrisma.user.findUnique.mockResolvedValue({
@@ -472,7 +474,8 @@ describe('BrandsService', () => {
       expect(response.totalLikes).toBe(25);
       expect(response.designsCount).toBe(3);
       expect(response.productsCount).toBe(7);
-      expect(response.storeStatus).toBe(expectedStoreStatus);
+      expect(response.storeStatus).toBe(legacyStatus);
+      expect(response.storeAvailability).toBe(availability);
       expect(response.isStoreOpen).toBe(isStoreOpen);
       expect(response.verificationStatus).toBe(verificationStatus);
       expect(response.emailVerified).toBe(true);
