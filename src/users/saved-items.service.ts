@@ -1,4 +1,5 @@
 import { loadByIds } from '../common/bulk-read.util';
+import { eligibleProductWhere, eligibleStoreCollectionWhere, usableProductImage } from '../market/eligibility/market-eligibility';
 import {
   Injectable,
   NotFoundException,
@@ -55,16 +56,50 @@ export class SavedItemsService {
       },
     });
 
+    // COLLECTION is also the legacy clip type for designs, but actual store
+    // collections now live in StoreCollection. Resolve that table first.
+    const storeCollection =
+      createSavedItemDto.targetType === SavedItemTypeDto.COLLECTION
+        ? await this.prisma.storeCollection.findUnique({
+            where: { id: createSavedItemDto.targetId },
+            select: { id: true, ownerId: true },
+          })
+        : null;
+
+    if (storeCollection) {
+      if (storeCollection.ownerId === userId) {
+        throw new ForbiddenException('You cannot save your own collection');
+      }
+      const now = new Date();
+      const eligible = await this.prisma.storeCollection.findFirst({
+        where: { id: storeCollection.id, ...eligibleStoreCollectionWhere(now) },
+        select: {
+          id: true,
+          products: {
+            where: { product: eligibleProductWhere(now) },
+            select: { product: { select: { thumbnail: true, images: true } } },
+          },
+        },
+      });
+      if (!eligible?.products.some(({ product }) => usableProductImage(product))) {
+        // Never fall back to a legacy record with the same ID when the
+        // canonical store collection is not public/catalog eligible.
+        throw new NotFoundException('COLLECTION not found');
+      }
+    }
+
     if (existingSavedItem) {
       return existingSavedItem;
     }
 
     let targetExists = false;
     if (createSavedItemDto.targetType === SavedItemTypeDto.COLLECTION) {
-      const collection = await this.prisma.collection.findUnique({
-        where: { id: createSavedItemDto.targetId },
-        select: { id: true, ownerId: true },
-      });
+      const collection =
+        storeCollection ??
+        (await this.prisma.collection.findUnique({
+          where: { id: createSavedItemDto.targetId },
+          select: { id: true, ownerId: true },
+        }));
       targetExists = !!collection;
       if (collection?.ownerId === userId) {
         throw new ForbiddenException('You cannot save your own collection');
@@ -154,8 +189,41 @@ export class SavedItemsService {
     });
 
     const targetIds = (type: string) => savedItems.filter((item) => item.targetType === type).map((item) => item.targetId);
-    const [collectionsById, mediasById, designsById, productsById] = await Promise.all([
-      loadByIds(targetIds(SavedItemTypeDto.COLLECTION), (ids) => this.prisma.collection.findMany({
+    const collectionIds = targetIds(SavedItemTypeDto.COLLECTION);
+    // Resolve canonical store IDs, including currently unavailable rows, with
+    // an ID-only read. Such rows must not hydrate from the legacy design table.
+    const canonicalStoreIds = await loadByIds(collectionIds, (ids) =>
+      this.prisma.storeCollection.findMany({
+        where: { id: { in: ids } },
+        select: { id: true },
+      }),
+    );
+    const now = new Date();
+    const [storeCollectionsById, collectionsById, mediasById, designsById, productsById] = await Promise.all([
+      loadByIds([...canonicalStoreIds.keys()], (ids) => this.prisma.storeCollection.findMany({
+        where: { id: { in: ids }, ...eligibleStoreCollectionWhere(now) },
+        select: {
+          id: true,
+          title: true,
+          owner: {
+            select: {
+              id: true,
+              username: true,
+              type: true,
+              userProfile: { select: canonicalUserProfileSelect },
+              brand: { select: publicBrandProfileSelect },
+            },
+          },
+          products: {
+            where: { product: eligibleProductWhere(now) },
+            orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }],
+            select: {
+              product: { select: { thumbnail: true, images: true, price: true, salePrice: true } },
+            },
+          },
+        },
+      })),
+      loadByIds(collectionIds.filter((id) => !canonicalStoreIds.has(id)), (ids) => this.prisma.collection.findMany({
         where: { id: { in: ids } },
         include: {
               owner: {
@@ -238,9 +306,35 @@ export class SavedItemsService {
         let additionalData: any = {};
 
         if (item.targetType === SavedItemTypeDto.COLLECTION) {
+          const storeCollection = storeCollectionsById.get(item.targetId);
           const collection = collectionsById.get(item.targetId);
 
-          if (collection) {
+          if (storeCollection) {
+            const products = storeCollection.products
+              .map(({ product }) => product)
+              .filter((product) => usableProductImage(product));
+            const thumbnail = products.map(usableProductImage).find(Boolean);
+            const prices = products
+              .map((product) => Number(product.salePrice ?? product.price))
+              .filter((price) => Number.isFinite(price) && price > 0);
+
+            if (thumbnail) {
+              const minPrice = prices.length ? Math.min(...prices) : null;
+              const maxPrice = prices.length ? Math.max(...prices) : null;
+              additionalData = {
+                title: storeCollection.title,
+                thumbnail,
+                collectionId: storeCollection.id,
+                entityType: 'COLLECTION',
+                domain: 'STORE',
+                isAvailableInStore: true,
+                minPrice,
+                maxPrice,
+                price: minPrice,
+                brand: this.mapSavedBrand(storeCollection.owner),
+              };
+            }
+          } else if (collection) {
             additionalData = {
               title: collection.title,
               thumbnail: collection.medias[0]?.file.s3Url,
