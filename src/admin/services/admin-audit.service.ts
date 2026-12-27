@@ -123,18 +123,33 @@ export class AdminAuditService {
     action?: AdminAuditAction;
     targetType?: string;
     targetId?: string;
+    q?: string;
   }) {
-    const take = Math.min(params.limit ?? 50, 100);
-    const where: Record<string, unknown> = {};
+    const take = Math.min(Math.max(params.limit ?? 50, 1), 100);
+    const where: Prisma.AdminAuditLogWhereInput = {};
 
     if (params.actorUserId) where.actorUserId = params.actorUserId;
     if (params.action) where.action = params.action;
     if (params.targetType) where.targetType = params.targetType;
     if (params.targetId) where.targetId = params.targetId;
 
+    // Free text searches only the existing visible action and target identity.
+    // Never search sensitive audit metadata or actor identity fields.
+    const query = params.q?.trim();
+    if (query) {
+      const enumTerm = query.toUpperCase().replace(/[\s_-]+/g, '_');
+      const actions = Object.values(AdminAuditAction).filter(action => action.includes(enumTerm));
+      const literal = query.replace(/[\\%_]/g, '\\$&');
+      where.OR = [
+        ...(actions.length ? [{ action: { in: actions } }] : []),
+        { targetType: { contains: literal, mode: 'insensitive' } },
+        { targetId: { contains: literal, mode: 'insensitive' } },
+      ];
+    }
+
     const items = await this.prisma.adminAuditLog.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: take + 1,
       ...(params.cursor ? { cursor: { id: params.cursor }, skip: 1 } : {}),
     });
