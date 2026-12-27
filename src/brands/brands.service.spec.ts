@@ -59,6 +59,8 @@ describe('BrandsService', () => {
       update: jest.fn(),
     },
     $transaction: jest.fn((callback) => callback(mockPrisma)),
+    $executeRaw: jest.fn(async () => 0),
+    $queryRaw: jest.fn(async () => []),
   };
 
   beforeEach(async () => {
@@ -271,6 +273,7 @@ describe('BrandsService', () => {
           userProfile: null,
         });
       mockPrisma.brand.upsert.mockResolvedValue({});
+      mockPrisma.brand.findUnique.mockResolvedValueOnce({ country: null, state: null, city: null });
       mockPrisma.user.update.mockResolvedValue({});
 
       const response = await service.updateBrandProfile('owner-1', {
@@ -319,6 +322,7 @@ describe('BrandsService', () => {
         ...owner, brand: { ...owner.brand, ...expected },
       });
       mockPrisma.brand.upsert.mockResolvedValue({});
+      mockPrisma.brand.findUnique.mockResolvedValueOnce(stored);
       const result = await service.updateBrandProfile('owner-1', input);
       expect(mockPrisma.brand.upsert).toHaveBeenCalledWith(expect.objectContaining({
         update: expected, create: expect.objectContaining({ ...stored, ...expected }),
@@ -342,6 +346,37 @@ describe('BrandsService', () => {
       expect(mockPrisma.brand.upsert).toHaveBeenCalledWith(expect.objectContaining({
         update: { description: 'Updated description' },
       }));
+    });
+
+    it('skips location writes and row locks for an unchanged historical mismatch', async () => {
+      const stored = { country: 'American Samoa', state: 'Lagos State', city: 'Eti-Osa' };
+      const owner = { id: 'owner-1', username: 'brand-owner', type: UserType.BRAND, role: 'User', status: 'ACTIVE', createdAt: new Date(), updatedAt: new Date(), brand: { id: 'brand-1', name: 'Brand', ...stored, tags: [] }, userProfile: null };
+      mockPrisma.user.findUnique.mockReset();
+      mockPrisma.user.findUnique.mockResolvedValue(owner);
+      mockPrisma.brand.upsert.mockResolvedValue({});
+      await service.updateBrandProfile('owner-1', { brandDescription: 'Updated description', brandCountry: stored.country, brandState: stored.state, brandCity: stored.city });
+      expect(mockPrisma.brand.upsert).toHaveBeenCalledWith(expect.objectContaining({ update: { description: 'Updated description' } }));
+      expect(mockPrisma.$executeRaw).not.toHaveBeenCalled();
+      expect(mockPrisma.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('rejects a known inconsistent explicit location before writing the profile', async () => {
+      mockPrisma.user.findUnique.mockReset().mockResolvedValue({ id: 'owner-1', type: UserType.BRAND, brand: { id: 'brand-1', country: 'Nigeria', state: 'Lagos State', city: 'Eti-Osa', tags: [] } });
+      await expect(service.updateBrandProfile('owner-1', { brandCountry: 'American Samoa', brandState: 'Lagos State', brandCity: 'Eti-Osa' })).rejects.toMatchObject({ response: expect.objectContaining({ code: 'BRAND_LOCATION_RELATION_MISMATCH' }) });
+      expect(mockPrisma.brand.upsert).not.toHaveBeenCalled();
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rechecks a partial city edit against the newer location read under the row lock', async () => {
+      const stored = { country: 'Nigeria', state: 'Lagos State', city: 'Eti-Osa' };
+      mockPrisma.user.findUnique.mockReset().mockResolvedValue({ id: 'owner-1', type: UserType.BRAND, brand: { id: 'brand-1', ...stored, tags: [] } });
+      mockPrisma.brand.findUnique.mockResolvedValueOnce({ country: 'Nigeria', state: 'Ogun State', city: 'Abeokuta North' });
+      // Valid on the original Lagos snapshot, contradictory after another edit changed the parent.
+      await expect(service.updateBrandProfile('owner-1', { brandCity: 'Ikeja' })).rejects.toMatchObject({ response: expect.objectContaining({ code: 'BRAND_LOCATION_RELATION_MISMATCH' }) });
+      expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.brand.findUnique).toHaveBeenCalledWith({ where: { ownerId: 'owner-1' }, select: { country: true, state: true, city: true } });
+      expect(mockPrisma.brand.upsert).not.toHaveBeenCalled();
     });
 
     it('rejects a foreign-platform link before the brand write', async () => {

@@ -109,6 +109,24 @@ describe('BrandVerificationService', () => {
     expect(JSON.stringify(status)).not.toMatch(/private-photo-key|private-cac-key|private-letter-key|ownerPhotoKey/);
   });
 
+  it('rejects a known contradictory location before initializing verification', async () => {
+    prisma.brand.findFirst.mockResolvedValue({
+      id: 'brand-1', ownerId: 'owner-1', name: 'Synthetic',
+      verificationStatus: BrandVerificationStatus.NOT_SUBMITTED,
+      verificationAttemptNumber: 0, verificationCooldownExpiresAt: null,
+      owner: { id: 'owner-1', status: 'ACTIVE', deactivatedAt: null },
+    });
+    prisma.brand.findUnique.mockResolvedValue(storeReadyBrand);
+    prisma.storePaymentAccount.findUnique.mockResolvedValue({ status: 'ACTIVE' });
+    await expect(service.submit('owner-1', {
+      businessAddress: { street: 'Synthetic Street', city: 'Eti-Osa', state: 'Lagos State', country: 'American Samoa' },
+    } as any)).rejects.toMatchObject({ response: { code: 'BRAND_LOCATION_RELATION_MISMATCH' } });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.brand.update).not.toHaveBeenCalled();
+    expect(prisma.brandVerificationAttempt.create).not.toHaveBeenCalled();
+    expect(emailService.send).not.toHaveBeenCalled();
+  });
+
   it('writes verification identity fields to Brand and updates owner UserProfile phone only', async () => {
     prisma.brand.findFirst.mockResolvedValue({
       id: 'brand-1',
@@ -538,6 +556,45 @@ describe('BrandVerificationService', () => {
       authorityType: VerificationAuthorityType.LEGAL_OWNER,
       idDocumentType: VerificationIdDocumentType.INTERNATIONAL_PASSPORT,
     };
+    function resubmissionBrand(country: string) {
+      return {
+        id: 'brand-1', name: 'Synthetic', ownerId: 'owner-1',
+        verificationStatus: BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED,
+        verificationAttemptNumber: 1, verificationReviewedById: null,
+        country, state: 'Lagos State', city: 'Eti-Osa',
+        owner: { id: 'owner-1', email: 'synthetic@example.com', status: 'ACTIVE', deactivatedAt: null },
+      };
+    }
+
+    it('rejects a known contradictory corrected address under the existing brand lock', async () => {
+      prisma.brand.findFirst.mockResolvedValue(resubmissionBrand('Nigeria'));
+      await expect(service.resubmitInfo('owner-1', {
+        businessAddress: { street: 'Synthetic Street', city: 'Eti-Osa', state: 'Lagos State', country: 'American Samoa' },
+      })).rejects.toMatchObject({ response: { code: 'BRAND_LOCATION_RELATION_MISMATCH' } });
+      expect(prisma.$queryRaw).toHaveBeenCalled();
+      expect(prisma.brandVerificationAttempt.create).not.toHaveBeenCalled();
+      expect(prisma.brand.update).not.toHaveBeenCalled();
+      expect(emailService.send).not.toHaveBeenCalled();
+    });
+
+    it('does not rewrite an unchanged historical location during a street correction', async () => {
+      prisma.brand.findFirst.mockResolvedValue(resubmissionBrand('American Samoa'));
+      prisma.brandVerificationAttempt.findFirst.mockResolvedValue({
+        id: 'attempt-1', attemptNumber: 1, reviewedById: 'admin-1',
+        ...correctionEvidence,
+      });
+      prisma.brandVerificationAttempt.create.mockResolvedValue({});
+      prisma.brand.update.mockResolvedValue({});
+      await service.resubmitInfo('owner-1', {
+        businessAddress: { street: 'New Synthetic Street', city: 'Eti-Osa', state: 'Lagos State', country: 'American Samoa' },
+      });
+      const data = prisma.brand.update.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('country');
+      expect(data).not.toHaveProperty('state');
+      expect(data).not.toHaveProperty('city');
+      expect(data.companyLocation).toContain('New Synthetic Street');
+    });
+
     it('maps letterKey onto its attempt column instead of handing the client name to Prisma', async () => {
       prisma.brand.findFirst.mockResolvedValue({
         id: 'brand-1',
