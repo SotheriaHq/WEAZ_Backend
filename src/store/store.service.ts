@@ -2838,6 +2838,8 @@ export class StoreService {
 
     let submissionId: string | null = null;
     const updated = await withSecurityTransaction(this.prisma, async (tx) => {
+      await lockContentReviewTarget(tx, { productId });
+      await this.assertProductRepublishUnlocked(productId, tx);
       const mediaValidation = this.contentIntegrity
         ? await this.contentIntegrity.assertProductHasPublishableMedia(
             tx,
@@ -3704,8 +3706,11 @@ export class StoreService {
     };
   }
 
-  private async assertProductRepublishUnlocked(productId: string) {
-    const logs = await (this.prisma as any).adminAuditLog.findMany({
+  private async isProductRepublishLocked(
+    productId: string,
+    client: Pick<Prisma.TransactionClient, 'adminAuditLog'> = this.prisma,
+  ): Promise<boolean> {
+    const logs = await client.adminAuditLog.findMany({
       where: {
         action: 'ADMIN_PRODUCT_MODERATE',
         targetType: 'Product',
@@ -3728,15 +3733,20 @@ export class StoreService {
       const action = String(state.action ?? '').toUpperCase();
       const isActive = state.isActive;
 
-      if (action === 'REPUBLISH' || isActive === true) {
-        return;
-      }
+      if (action === 'REPUBLISH' || isActive === true) return false;
+      if (action === 'UNPUBLISH' || isActive === false) return true;
+    }
+    return false;
+  }
 
-      if (action === 'UNPUBLISH' || isActive === false) {
-        throw new ForbiddenException(
-          'This product was unpublished by admin and can only be republished by admin.',
-        );
-      }
+  private async assertProductRepublishUnlocked(
+    productId: string,
+    client: Pick<Prisma.TransactionClient, 'adminAuditLog'> = this.prisma,
+  ) {
+    if (await this.isProductRepublishLocked(productId, client)) {
+      throw new ForbiddenException(
+        'This product was unpublished by admin and can only be republished by admin.',
+      );
     }
   }
 
@@ -4170,7 +4180,7 @@ export class StoreService {
       product.tags ?? [],
     );
 
-    const restored = await withSecurityTransaction(this.prisma, async (tx) => {
+    const { product: restored, moderationLocked } = await withSecurityTransaction(this.prisma, async (tx) => {
       // Serialize against content-review decisions so restoring cannot reopen
       // an old submission or convert a newly moderated product into a draft.
       await lockContentReviewTarget(tx, { productId });
@@ -4190,7 +4200,10 @@ export class StoreService {
         CollectionStatus.REJECTED,
         CollectionStatus.REMOVED,
       ]);
-      const publicationStatus = restricted.has(current.publicationStatus)
+      const moderationLocked = await this.isProductRepublishLocked(productId, tx);
+      // Admin's UNPUBLISH audit lock intentionally retains PUBLISHED/inactive;
+      // only an authorized admin can republish that state. Do not convert it.
+      const publicationStatus = moderationLocked || restricted.has(current.publicationStatus)
         ? current.publicationStatus
         : CollectionStatus.DRAFT;
       const now = new Date();
@@ -4222,7 +4235,7 @@ export class StoreService {
           variants: true,
         },
       });
-      if (publicationStatus === CollectionStatus.DRAFT) {
+      if (publicationStatus === CollectionStatus.DRAFT && !moderationLocked) {
         await tx.contentSubmission.updateMany({
           where: {
             productId,
@@ -4232,7 +4245,7 @@ export class StoreService {
           data: { status: ContentSubmissionStatus.CANCELLED },
         });
       }
-      return updated;
+      return { product: updated, moderationLocked };
     });
 
     const restoredCollectionIds = Array.isArray(restored.collections)
@@ -4286,7 +4299,8 @@ export class StoreService {
         console.warn('Failed to send wishlist available notifications:', err);
       }
     }
-    return this.attachProductMedia(restored, { includeOwnerFinancials: true });
+    const response = await this.attachProductMedia(restored, { includeOwnerFinancials: true });
+    return { ...response, moderationLocked };
   }
 
 

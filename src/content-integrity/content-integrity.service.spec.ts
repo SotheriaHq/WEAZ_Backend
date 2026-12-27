@@ -273,6 +273,8 @@ describe('ContentIntegrityService', () => {
         categoryTypeId: '00000000-0000-4000-8000-000000000002',
       };
       const { prisma, service } = createService({
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'product-1' }]),
+        adminAuditLog: { findMany: jest.fn().mockResolvedValue([]) },
         product: {
           count: jest.fn().mockResolvedValue(5),
           findFirst: jest.fn().mockResolvedValue({

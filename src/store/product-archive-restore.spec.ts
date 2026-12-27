@@ -30,6 +30,7 @@ function setup(patch: Record<string, unknown> = {}) {
       updateMany: jest.fn(async () => ({ count: 0 })),
     },
     contentSubmission: { updateMany: jest.fn(async () => ({ count: 1 })) },
+    adminAuditLog: { findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(async work => work(prisma)),
   };
   const service: any = Object.assign(Object.create(StoreService.prototype), {
@@ -90,6 +91,31 @@ describe('archive and restore product lifecycle', () => {
       expect(f.prisma.contentSubmission.updateMany).not.toHaveBeenCalled();
     },
   );
+
+  it('preserves admin-unpublish locked inactive Published state, without staff information or auto-publication', async () => {
+    const f = setup();
+    f.prisma.adminAuditLog.findMany.mockResolvedValue([{ newState: { action: 'UNPUBLISH', isActive: false } }]);
+    const restored = await f.service.unarchiveProduct('owner-1', f.row.id);
+    expect(restored).toMatchObject({ publicationStatus: CollectionStatus.PUBLISHED, isActive: false, archivedAt: null, publishAt: null, moderationLocked: true });
+    expect(isEligibleProduct(restored)).toBe(false);
+    expect(f.prisma.contentSubmission.updateMany).not.toHaveBeenCalled();
+    expect(f.prisma.adminAuditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { action: 'ADMIN_PRODUCT_MODERATE', targetType: 'Product', targetId: f.row.id } }));
+  });
+
+  it('honors a newer explicit admin republish decision rather than an older unpublish log', async () => {
+    const f = setup();
+    f.prisma.adminAuditLog.findMany.mockResolvedValue([{ newState: { action: 'REPUBLISH', isActive: true } }, { newState: { action: 'UNPUBLISH', isActive: false } }]);
+    await expect(f.service.unarchiveProduct('owner-1', f.row.id)).resolves.toMatchObject({ publicationStatus: CollectionStatus.DRAFT, isActive: false, moderationLocked: false });
+  });
+
+  it('direct submit-for-review honors the existing admin unpublish lock before any publication', async () => {
+    const f = setup({ archivedAt: null });
+    f.prisma.adminAuditLog.findMany.mockResolvedValue([{ newState: { action: 'UNPUBLISH', isActive: false } }]);
+    f.service.assertProductPublishReady = jest.fn();
+    await expect(f.service.submitProductForReview('owner-1', f.row.id)).rejects.toThrow('only be republished by admin');
+    expect(f.prisma.product.update).not.toHaveBeenCalled();
+    expect(f.service.assertProductPublishReady).not.toHaveBeenCalled();
+  });
 
   it('rejects restoration by a different owner before any mutation', async () => {
     const f = setup();
