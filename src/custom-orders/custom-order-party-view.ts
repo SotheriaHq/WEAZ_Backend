@@ -128,6 +128,27 @@ export function toPartyDisputes(disputes: unknown): unknown {
 }
 
 /**
+ * Party activity shows the actor's role, action and timestamp, not the account
+ * that performed it. Admin detail reads the original audit record separately.
+ */
+export function toPartyTimelineEvents(events: unknown): unknown {
+  return Array.isArray(events)
+    ? events.map((event) =>
+        isRecord(event) ? withoutKeys(event, ['actorId']) : event,
+      )
+    : events;
+}
+
+/** Stage history identifies the stage, note and time, not the staff account. */
+export function toPartyProgressEvents(events: unknown): unknown {
+  return Array.isArray(events)
+    ? events.map((event) =>
+        isRecord(event) ? withoutKeys(event, ['changedById']) : event,
+      )
+    : events;
+}
+
+/**
  * The exception decision without the id of the admin who made it.
  */
 export function toPartyExceptionDecision(

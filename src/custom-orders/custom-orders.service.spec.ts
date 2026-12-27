@@ -2105,6 +2105,56 @@ describe('CustomOrdersService', () => {
       expect(data.delayDispute).toBeDefined();
     });
 
+    it('keeps activity attribution ids out of buyer and brand details without changing event data', async () => {
+      const changedAt = new Date('2026-03-12T10:00:00.000Z');
+      const progress = {
+        id: 'progress_1',
+        customOrderId: 'co_1',
+        stage: 'IN_PRODUCTION',
+        note: 'Cutting started',
+        changedAt,
+        buyerNotifiedAt: changedAt,
+        staleThresholdAt: null,
+        staleBuyerWarnedAt: null,
+        adminEscalatedAt: null,
+      };
+      const timeline = ['ADMIN', 'BRAND', 'BUYER', 'SYSTEM'].map(
+        (actorType, index) => ({
+          id: `event_${index}`,
+          customOrderId: 'co_1',
+          actorType,
+          eventType: 'ADMIN_NOTICE_SENT',
+          payloadJson: { audience: 'BUYER', note: 'Order update' },
+          createdAt: changedAt,
+        }),
+      );
+      const actorIds = ['staff_admin', 'staff_brand', 'buyer_1', null];
+      const originalProgress = { ...progress, changedById: 'staff_stage' };
+      const originalTimeline = timeline.map((event, index) => ({
+        ...event,
+        actorId: actorIds[index],
+      }));
+      prisma.customOrder.findFirst.mockResolvedValue(
+        buildOrder({
+          sourcePrimaryMediaUrlSnapshot: 'https://cdn.example.com/jacket.jpg',
+          progressEvents: [originalProgress],
+          timelineEvents: originalTimeline,
+        }),
+      );
+
+      const buyer = await service.getBuyerOrder('buyer_1', 'co_1');
+      const brand = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+      for (const result of [buyer, brand]) {
+        expect(result.data.progressEvents).toEqual([progress]);
+        expect(result.data.timelineEvents).toEqual(timeline);
+        expect(JSON.stringify(result.data)).not.toMatch(
+          /staff_admin|staff_brand|staff_stage/,
+        );
+      }
+      expect(originalProgress.changedById).toBe('staff_stage');
+      expect(originalTimeline.map((event) => event.actorId)).toEqual(actorIds);
+    });
+
     it('gives the buyer the settlement as a nested proposal the order screen reads', async () => {
       prisma.customOrder.findFirst.mockResolvedValue(detailOrder());
 
