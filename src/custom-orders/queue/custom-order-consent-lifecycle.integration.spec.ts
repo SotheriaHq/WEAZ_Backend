@@ -242,7 +242,7 @@ integration('owned custom order delivery and consent hold against disposable Pos
       claimedByAdminId:ownerId,proposedByAdminId:ownerId,proposedAt:new Date(),proposedResolution:'MEDIATED_EXTENSION',
       proposalConsentBy:'BUYER',proposalExtraDays:2,proposalRespondByAt:new Date(Date.now()+86400000),
     }});
-    const accept=()=>disputes.recordConsent(dispute.id,'BUYER',true,buyerId);
+    const accept=()=>disputes.recordConsent(dispute.id,'BUYER',true,buyerId,id);
     const results=await whileOrderLocked(id,2,()=>Promise.allSettled([accept(),accept()]),async()=>undefined);
     expect(results.filter(result=>result.status==='fulfilled')).toHaveLength(1);
     const order=await current(id);
