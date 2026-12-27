@@ -98,9 +98,20 @@ class SmokeSafetyTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(error):
                 smoke["verify_private"]("privateProduct", "products", entry, 404, payload, request_id)
 
-    def test_ready_requires_exact_status(self):
-        smoke["verify_ready"](200, {"status": "ready"})
-        for status, payload in ((503, {"status":"ready"}), (200, {}), (200, {"status":"not_ready"}), (200, [])):
+    def test_ready_accepts_normal_success_wrapper(self):
+        smoke["verify_ready"](200, {"statusCode": 200, "message": "Success", "data": {"status": "ready"}})
+
+    def test_ready_rejects_raw_wrong_nested_or_extra_internal_detail(self):
+        valid = {"statusCode": 200, "message": "Success", "data": {"status": "ready"}}
+        for status, payload in (
+            (503, valid), (200, {}), (200, []),
+            (200, {"status": "ready"}),  # A bypassed/failed transform is not the contract.
+            (200, {**valid, "statusCode": 503}),
+            (200, {**valid, "message": "Internal status detail"}),
+            (200, {**valid, "data": {"status": "degraded"}}),
+            (200, {**valid, "data": {"status": "ready", "checks": {"internal": True}}}),
+            (200, {**valid, "internal": True}),
+        ):
             with self.subTest(status=status, payload=payload), self.assertRaises(error):
                 smoke["verify_ready"](status, payload)
 

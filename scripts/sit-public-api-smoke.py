@@ -211,7 +211,18 @@ def verify_private(label, resource, entry, status, payload, request_id):
 
 
 def verify_ready(status, payload):
-    require(status == 200 and isinstance(payload, dict) and payload.get("status") == "ready", "SIT readiness failed")
+    # /ready uses the normal successful JSON TransformInterceptor contract.
+    # Reject extra fields (including accidental internal readiness detail).
+    require(
+        status == 200
+        and isinstance(payload, dict)
+        and set(payload) == {"statusCode", "message", "data"}
+        and type(payload["statusCode"]) is int
+        and payload["statusCode"] == 200
+        and payload["message"] == "Success"
+        and payload["data"] == {"status": "ready"},
+        "SIT readiness failed",
+    )
 
 
 def main():
