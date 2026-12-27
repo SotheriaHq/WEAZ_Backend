@@ -11,9 +11,12 @@ import {
 } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
-import { getBrandVerificationTruth } from 'src/brand-verification/verification-truth.util';
+import {
+  getBrandVerificationTruth,
+  isBrandStoreVerified,
+} from 'src/brand-verification/verification-truth.util';
 
-export type BrandStoreStatus = 'OPEN' | 'CLOSED' | 'PENDING_VERIFICATION';
+export type BrandStoreStatus = 'OPEN' | 'CLOSED' | 'LIMITED';
 
 type BrandMetricSource = {
   id?: string | null;
@@ -82,18 +85,11 @@ export class BrandMetricsService {
     isStoreOpen?: boolean | null;
     verificationStatus?: BrandVerificationStatus | null;
   }): BrandStoreStatus {
-    const verificationStatus =
-      input.verificationStatus ?? BrandVerificationStatus.NOT_SUBMITTED;
+    if (!input.isStoreOpen) return 'CLOSED';
 
-    if (
-      verificationStatus === BrandVerificationStatus.PENDING ||
-      verificationStatus === BrandVerificationStatus.IN_REVIEW ||
-      verificationStatus === BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED
-    ) {
-      return 'PENDING_VERIFICATION';
-    }
-
-    return input.isStoreOpen ? 'OPEN' : 'CLOSED';
+    // Setup/open state and order eligibility are separate. Keep the raw setup
+    // flag in the response; this is only a storefront availability projection.
+    return isBrandStoreVerified(input.verificationStatus) ? 'OPEN' : 'LIMITED';
   }
 
   async getPublicProfileMetrics(

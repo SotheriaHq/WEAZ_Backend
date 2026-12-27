@@ -144,19 +144,19 @@ describe('BrandMetricsService', () => {
     });
   });
 
-  it.each([
-    [BrandVerificationStatus.PENDING, true, 'PENDING_VERIFICATION'],
-    [BrandVerificationStatus.IN_REVIEW, true, 'PENDING_VERIFICATION'],
-    [
-      BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED,
-      false,
-      'PENDING_VERIFICATION',
-    ],
-    [BrandVerificationStatus.APPROVED, true, 'OPEN'],
-    [BrandVerificationStatus.APPROVED, false, 'CLOSED'],
-    [BrandVerificationStatus.NOT_SUBMITTED, false, 'CLOSED'],
-  ] as const)(
-    'resolves store status for verification=%s and open=%s',
+  it.each(
+    Object.values(BrandVerificationStatus).flatMap((verificationStatus) => [
+      [verificationStatus, false, 'CLOSED'],
+      [
+        verificationStatus,
+        true,
+        verificationStatus === BrandVerificationStatus.APPROVED
+          ? 'OPEN'
+          : 'LIMITED',
+      ],
+    ] as const),
+  )(
+    'resolves storefront availability for verification=%s and open=%s',
     async (verificationStatus, isStoreOpen, expectedStoreStatus) => {
       const metrics = await service.getPublicProfileMetrics({
         ownerId: 'owner-1',
@@ -169,8 +169,21 @@ describe('BrandMetricsService', () => {
       });
 
       expect(metrics.storeStatus).toBe(expectedStoreStatus);
+      expect(metrics.isStoreOpen).toBe(isStoreOpen);
+      expect(metrics.verificationStatus).toBe(verificationStatus);
+      expect(metrics.verificationBadgeVisible).toBe(
+        isStoreOpen && verificationStatus === BrandVerificationStatus.APPROVED,
+      );
     },
   );
+
+  it('never advertises an open storefront as order-ready with unknown verification', () => {
+    expect(service.getStoreStatus({ isStoreOpen: true })).toBe('LIMITED');
+    expect(
+      service.getStoreStatus({ isStoreOpen: true, verificationStatus: null }),
+    ).toBe('LIMITED');
+    expect(service.getStoreStatus({})).toBe('CLOSED');
+  });
 
   it('does not count products when the brand record is missing', async () => {
     const metrics = await service.getPublicProfileMetrics({
