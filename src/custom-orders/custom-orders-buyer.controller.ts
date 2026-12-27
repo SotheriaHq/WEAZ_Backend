@@ -317,11 +317,15 @@ export class CustomOrdersBuyerController {
     )
     dto: RespondToDisputeProposalDto,
   ) {
-    return this.disputes.recordConsent(
+    await this.disputes.recordConsent(
       disputeId,
       'BUYER',
       dto.accept,
       req.user.id,
+      id,
     );
+    // Shopper mutations must return the same party-safe order projection as
+    // GET detail, not staff dispute-queue fields or a differently shaped row.
+    return this.ordersService.getBuyerOrder(req.user.id, id);
   }
 }

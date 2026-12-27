@@ -627,7 +627,8 @@ export class CustomOrderDisputeService {
     const now = new Date();
 
     if (!consentBy) {
-      return this.applyResolution(disputeId, adminId, dto, now);
+      await this.applyResolution(disputeId, adminId, dto, now);
+      return this.getDispute(disputeId);
     }
 
     const proposed = await this.prisma.customOrderDispute.updateMany({
@@ -694,19 +695,22 @@ export class CustomOrderDisputeService {
     party: 'BUYER' | 'BRAND',
     accept: boolean,
     actorId: string,
-  ) {
+    expectedOrderId: string,
+  ): Promise<void> {
     const dispute = await this.prisma.customOrderDispute.findUnique({
       where: { id: disputeId },
       include: this.disputeInclude,
     });
-    if (!dispute) throw new NotFoundException('Dispute not found');
-
-    if (dispute.status !== CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT) {
-      throw new BadRequestException('CUSTOM_ORDER_DISPUTE_NO_OPEN_PROPOSAL');
+    if (!dispute || dispute.customOrderId !== expectedOrderId) {
+      throw new NotFoundException('Dispute not found');
     }
 
     if (party === 'BUYER' && dispute.customOrder.buyerId !== actorId) {
       throw new ForbiddenException('CUSTOM_ORDER_DISPUTE_NOT_YOUR_ORDER');
+    }
+
+    if (dispute.status !== CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT) {
+      throw new BadRequestException('CUSTOM_ORDER_DISPUTE_NO_OPEN_PROPOSAL');
     }
 
     const required = dispute.proposalConsentBy;
@@ -734,6 +738,7 @@ export class CustomOrderDisputeService {
 
     const openProposal = {
       id: disputeId,
+      customOrderId: expectedOrderId,
       status: CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT,
       proposedAt: dispute.proposedAt,
     };
@@ -757,7 +762,7 @@ export class CustomOrderDisputeService {
     });
 
     if (verdict === 'ACCEPTED') {
-      return this.applyResolution(
+      await this.applyResolution(
         disputeId,
         dispute.proposedByAdminId ?? dispute.claimedByAdminId ?? actorId,
         {
@@ -771,6 +776,7 @@ export class CustomOrderDisputeService {
         now,
         dispute.proposedAt,
       );
+      return;
     }
 
     if (verdict === 'DECLINED') {
@@ -780,7 +786,6 @@ export class CustomOrderDisputeService {
       });
     }
 
-    return this.getDispute(disputeId);
   }
 
   private async applyResolution(
@@ -916,7 +921,6 @@ export class CustomOrderDisputeService {
       });
     }
 
-    return this.getDispute(disputeId);
   }
 
   private async applyMediatedExtension(
