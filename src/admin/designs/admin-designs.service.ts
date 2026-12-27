@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   AdminAuditAction,
   CollectionStatus,
@@ -8,6 +8,8 @@ import { Request } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
+import { ContentIntegrityService } from 'src/content-integrity/content-integrity.service';
+import { lockContentReviewTarget } from 'src/content-integrity/content-review-lock';
 import {
   adminUserDisplaySelect,
   mapAdminUserDisplay,
@@ -21,6 +23,7 @@ import {
 export class AdminDesignsService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly contentIntegrity: ContentIntegrityService,
     private readonly notifications?: NotificationsService,
   ) {}
 
@@ -72,6 +75,7 @@ export class AdminDesignsService {
         title: true,
         description: true,
         status: true,
+        archivedFromStatus: true,
         visibility: true,
         categoryId: true,
         categoryTypeId: true,
@@ -174,33 +178,70 @@ export class AdminDesignsService {
     actorId: string,
     req: Request,
   ) {
-    const existing = await this.prisma.collection.findFirst({
-      where: { id: designId, domain: 'DESIGN' as any, deletedAt: null },
-      select: { id: true, title: true, ownerId: true, status: true },
-    });
-    if (!existing) {
-      throw new NotFoundException('Design not found');
+    const legacyAction =
+      dto.status === CollectionStatus.ARCHIVED ? 'UNPUBLISH'
+        : dto.status === CollectionStatus.PUBLISHED ? 'REPUBLISH' : undefined;
+    const action = dto.action ?? legacyAction;
+    if (!action || (dto.status !== undefined && legacyAction !== action)) {
+      throw new BadRequestException(
+        'Choose unpublish, republish or delete. First publication uses content review.',
+      );
     }
 
-    const action =
-      dto.action ??
-      (dto.status === 'ARCHIVED'
-        ? 'UNPUBLISH'
-        : dto.status === 'PUBLISHED'
-          ? 'REPUBLISH'
-          : undefined);
-    const updateData: Record<string, unknown> = {};
-    if (action === 'UNPUBLISH') {
-      updateData.status = 'ARCHIVED';
-      updateData.archivedFromStatus = existing.status;
-    }
-    if (action === 'REPUBLISH') {
-      updateData.status = 'PUBLISHED';
-      updateData.archivedFromStatus = null;
-    }
-    if (!action && dto.status !== undefined) updateData.status = dto.status;
+    const { existing, updated } = await this.prisma.$transaction(async (tx) => {
+      // Serialize transition with ordinary submission, review and media writes.
+      await lockContentReviewTarget(tx, { legacyCollectionId: designId });
+      const existing = await tx.collection.findFirst({
+        where: { id: designId, domain: 'DESIGN', deletedAt: null },
+        select: { id: true, title: true, ownerId: true, status: true, archivedFromStatus: true, draftVersion: true },
+      });
+      if (!existing) throw new NotFoundException('Design not found');
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+      // The database default now() is transaction-start time, not lock
+      // acquisition time. Keep this target's new audit events strictly
+      // chronological in the serialized moderation order.
+      const previousModeration = await tx.adminAuditLog.findFirst({
+        where: {
+          action: AdminAuditAction.ADMIN_COLLECTION_MODERATE,
+          targetType: { in: ['Design', 'Collection'] },
+          targetId: designId,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { newState: true, previousState: true, createdAt: true },
+      });
+      const moderationAt = new Date(Math.max(
+        Date.now(),
+        (previousModeration?.createdAt?.getTime() ?? -1) + 1,
+      ));
+
+      const updateData: Record<string, unknown> = {};
+      if (action === 'UNPUBLISH') {
+        if (existing.status !== CollectionStatus.PUBLISHED) {
+          throw new ConflictException('Only a published design can be unpublished.');
+        }
+        updateData.status = CollectionStatus.ARCHIVED;
+        updateData.archivedFromStatus = existing.status;
+      }
+      if (action === 'REPUBLISH') {
+        if (existing.status !== CollectionStatus.ARCHIVED ||
+            existing.archivedFromStatus !== CollectionStatus.PUBLISHED) {
+          throw new ConflictException('Only a previously published archived design can be republished.');
+        }
+        // New moderation archives retain a version fence in their audit row.
+        // Older archives still require independent review fingerprint proof.
+        const recorded = previousModeration?.previousState;
+        const archiveAction = previousModeration?.newState;
+        if (archiveAction && typeof archiveAction === 'object' && !Array.isArray(archiveAction) &&
+            archiveAction.action === 'UNPUBLISH' &&
+            recorded && typeof recorded === 'object' && !Array.isArray(recorded) &&
+            typeof recorded.draftVersion === 'number' &&
+            recorded.draftVersion !== existing.draftVersion) {
+          throw new ConflictException('This design changed after it was unpublished. Keep it archived for content review.');
+        }
+        await this.contentIntegrity.assertApprovedDesignRepublish(tx, designId);
+        updateData.status = CollectionStatus.PUBLISHED;
+        updateData.archivedFromStatus = null;
+      }
       if (action === 'HARD_DELETE') {
         const deleted: { id: string; title: string | null } = {
           id: existing.id,
@@ -215,6 +256,7 @@ export class AdminDesignsService {
           data: {
             id: uuidv4(),
             actorUserId: actorId,
+            createdAt: moderationAt,
             action: AdminAuditAction.ADMIN_COLLECTION_MODERATE,
             targetType: 'Design',
             targetId: designId,
@@ -233,11 +275,7 @@ export class AdminDesignsService {
           },
         });
 
-        return {
-          ...deleted,
-          deleted: true,
-          updatedAt: new Date(),
-        };
+        return { existing, updated: { ...deleted, deleted: true, updatedAt: new Date() } };
       }
 
       let design: {
@@ -266,11 +304,13 @@ export class AdminDesignsService {
         data: {
           id: uuidv4(),
           actorUserId: actorId,
+          createdAt: moderationAt,
           action: AdminAuditAction.ADMIN_COLLECTION_MODERATE,
           targetType: 'Design',
           targetId: designId,
           previousState: {
             status: existing.status,
+            draftVersion: existing.draftVersion,
           },
           newState: {
             ...updateData,
@@ -285,7 +325,7 @@ export class AdminDesignsService {
         },
       });
 
-      return design;
+      return { existing, updated: design };
     });
 
     if (

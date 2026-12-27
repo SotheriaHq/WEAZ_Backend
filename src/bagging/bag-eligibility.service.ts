@@ -6,6 +6,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { resolveProductPrice } from 'src/common/pricing/product-price';
+import { resolveStoreCustomOrderCapabilities } from 'src/store/store-custom-order-capabilities';
 import {
   BRAND_ORDER_VERIFICATION_MESSAGE,
   isBrandStoreVerified,
@@ -53,6 +54,7 @@ export class BagEligibilityService {
               ownerId: true,
               isStoreOpen: true,
               verificationStatus: true,
+              policy: { select: { shippingRules: true } },
             },
           },
           collection: {
@@ -77,7 +79,9 @@ export class BagEligibilityService {
         },
       });
 
-      if (!product) {
+      if (!product || (
+        !(userId && userId === product.brand?.ownerId) && !this.isProductPublicationVisible(product)
+      )) {
         throw new NotFoundException('Product not found');
       }
 
@@ -152,6 +156,7 @@ export class BagEligibilityService {
                       currency: true,
                       isStoreOpen: true,
                       verificationStatus: true,
+                      policy: { select: { shippingRules: true } },
                     },
                   },
                   collection: {
@@ -225,8 +230,7 @@ export class BagEligibilityService {
           product.isActive === false
         )
           return false;
-        if (!isOwner && product.publishAt && product.publishAt > new Date())
-          return false;
+        if (!isOwner && !this.isProductPublicationVisible(product)) return false;
         return true;
       });
 
@@ -400,11 +404,10 @@ export class BagEligibilityService {
       product.brand?.verificationStatus,
     );
     const publicProduct =
-      !product.deletedAt &&
-      !product.archivedAt &&
-      product.isActive !== false &&
+      this.isProductPublicationVisible(product) &&
       Boolean(product.brand?.isStoreOpen) &&
       this.hasPublicStoreAccess(product);
+    const customOrdersAllowed = resolveStoreCustomOrderCapabilities(product.brand?.policy?.shippingRules).customOrdersAllowed;
     const variants = Array.isArray(product.variants) ? product.variants : [];
     const inStock =
       !product.trackInventory ||
@@ -530,6 +533,7 @@ export class BagEligibilityService {
       brandOrderVerified;
     const customEnabled =
       product.customOrderEnabled === true &&
+      customOrdersAllowed &&
       Boolean(customConfiguration) &&
       publicProduct &&
       !isOwner &&
@@ -539,8 +543,11 @@ export class BagEligibilityService {
       standardEnabled && this.isStandardFittingRequired(product)
         ? this.normalizeKeys(product.customMeasurementKeys)
         : [];
+    // Only a buyer-eligible configuration (or the authorized owner) may
+    // expose its requirements. Standard fittings are an independent contract.
+    const visibleCustomConfiguration = customEnabled || isOwner ? customConfiguration : null;
     const fittingConfiguration =
-      customConfiguration ??
+      visibleCustomConfiguration ??
       (standardMeasurementKeys.length > 0
         ? {
             id: null,
@@ -591,6 +598,8 @@ export class BagEligibilityService {
         ? 'Brand accounts cannot bag items. Use a buyer account to shop.'
         : !isOwner && publicProduct && !brandOrderVerified
           ? BRAND_ORDER_VERIFICATION_MESSAGE
+          : !isOwner && publicProduct && !standardEnabled && product.customOrderEnabled === true && !customOrdersAllowed
+            ? 'This store is not accepting custom orders.'
           : !standardEnabled &&
               !customEnabled &&
               product.customOrderEnabled === true &&
@@ -604,21 +613,26 @@ export class BagEligibilityService {
     sourceId: string,
     userId?: string,
   ): Promise<BagReadinessContract> {
-    let design = await this.prisma.collection.findFirst({
+    const design = await this.prisma.collection.findFirst({
       where: {
         id: sourceId,
+        domain: 'DESIGN',
         deletedAt: null,
       },
       select: {
         id: true,
         ownerId: true,
+        domain: true,
         status: true,
         visibility: true,
         customOrderEnabled: true,
       },
     });
 
-    if (!design) {
+    if (!design || design.domain !== 'DESIGN' || (
+      !(userId && userId === design.ownerId) &&
+      (design.status !== CollectionStatus.PUBLISHED || design.visibility !== CollectionVisibility.PUBLIC)
+    )) {
       return this.unavailableSourceStatus({
         sourceType: 'DESIGN',
         sourceId,
@@ -649,6 +663,7 @@ export class BagEligibilityService {
           sourceType: CustomOrderSourceType.DESIGN,
           sourceId: { in: configSourceIds },
           isActive: true,
+          brand: { ownerId: design.ownerId },
         },
         select: {
           id: true,
@@ -660,7 +675,7 @@ export class BagEligibilityService {
       }),
       this.prisma.brand.findUnique({
         where: { ownerId: design.ownerId },
-        select: { isStoreOpen: true, verificationStatus: true },
+        select: { isStoreOpen: true, verificationStatus: true, policy: { select: { shippingRules: true } } },
       }),
       userId
         ? this.prisma.userSizeFitProfile.findUnique({
@@ -699,17 +714,17 @@ export class BagEligibilityService {
         sourceId: bagSourceId,
         activeConfigurationId: customConfiguration?.id ?? null,
       });
-    const fittingFreshness = this.resolveFittingFreshness(
-      customConfiguration,
-      sizeFitProfile,
-    );
+    const customOrdersAllowed = resolveStoreCustomOrderCapabilities(brand?.policy?.shippingRules).customOrdersAllowed;
     const customEnabled =
       design.customOrderEnabled === true &&
+      customOrdersAllowed &&
       Boolean(customConfiguration) &&
       publicDesign &&
       !isOwner &&
       !isBrandAccount &&
       brandOrderVerified;
+    const visibleCustomConfiguration = customEnabled || isOwner ? customConfiguration : null;
+    const fittingFreshness = this.resolveFittingFreshness(visibleCustomConfiguration, sizeFitProfile);
 
     return this.readinessPresenter.present({
       productId: bagSourceId,
@@ -729,7 +744,7 @@ export class BagEligibilityService {
       colors: [],
       cartItem: null,
       customBagLine,
-      customConfiguration,
+      customConfiguration: visibleCustomConfiguration,
       fittingFreshness,
       duplicateState,
       previousCustomOrder,
@@ -737,6 +752,8 @@ export class BagEligibilityService {
         ? 'Brand accounts cannot bag items. Use a buyer account to shop.'
         : !isOwner && publicDesign && !brandOrderVerified
           ? BRAND_ORDER_VERIFICATION_MESSAGE
+          : !isOwner && publicDesign && design.customOrderEnabled === true && !customOrdersAllowed
+            ? 'This store is not accepting custom orders.'
           : design.customOrderEnabled === true && !customConfiguration
             ? 'This design needs an active custom-order configuration before it can be bagged.'
             : null,
@@ -1102,6 +1119,16 @@ export class BagEligibilityService {
       return normalized;
     }
     return 'COLLECTION';
+  }
+
+  /** A hidden publication must not disclose readiness metadata to a visitor. */
+  private isProductPublicationVisible(product: {
+    deletedAt?: Date | null; archivedAt?: Date | null; isActive?: boolean;
+    publicationStatus?: CollectionStatus; publishAt?: Date | null;
+  }) {
+    return !product.deletedAt && !product.archivedAt && product.isActive !== false &&
+      product.publicationStatus === CollectionStatus.PUBLISHED &&
+      (!product.publishAt || product.publishAt <= new Date());
   }
 
   private hasPublicStoreAccess(

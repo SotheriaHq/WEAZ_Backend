@@ -3880,6 +3880,10 @@ export class CollectionsService {
       }
     }
 
+    if (requestedAction === 'publish') {
+      await this.ensureAdminRepublishUnlocked('Collection', collectionId);
+    }
+
     await this.assertDraftVersionUnchanged({
       collectionId,
       ownerId: collection.ownerId,
@@ -3992,6 +3996,9 @@ export class CollectionsService {
             collectionId,
             collection,
           );
+          if (action === 'publish') {
+            await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
+          }
           const taxonomy = await resolveDesignTaxonomy(
             tx,
             metadata,
@@ -4488,6 +4495,9 @@ export class CollectionsService {
         collectionId,
         collection,
       );
+      if (completionAction === 'publish') {
+        await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
+      }
       const taxonomy = await resolveDesignTaxonomy(
         tx,
         completionMetadata,
@@ -5491,32 +5501,30 @@ export class CollectionsService {
       return { success: true, status: restoreStatus };
     }
 
-    await this.assertOwner(
+    const observed = await this.assertOwner(
       collectionId,
       ownerId,
       expectedDomain ?? undefined,
       BRAND_PERMISSIONS.CATALOG_DELETE,
     );
-    await this.ensureAdminRepublishUnlocked('Collection', collectionId);
-    const collection = await this.prisma.collection.findUnique({
-      where: { id: collectionId },
-      select: {
-        status: true,
-        archivedFromStatus: true,
-        visibility: true,
-        deletedAt: true,
-        tags: true,
-      },
-    });
-    if (!collection) throw new NotFoundException('Collection not found');
-    if (collection.status !== 'ARCHIVED') {
-      throw new BadRequestException('Collection is not archived');
-    }
-
-    const restoreStatus = collection.archivedFromStatus ?? 'DRAFT';
-    await this.prisma.collection.update({
-      where: { id: collectionId },
-      data: { status: restoreStatus, archivedFromStatus: null },
+    const { collection, restoreStatus } = await this.prisma.$transaction(async (tx) => {
+      await lockContentReviewTarget(tx, { legacyCollectionId: collectionId });
+      await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
+      const collection = await tx.collection.findUnique({
+        where: { id: collectionId },
+        select: { ownerId: true, domain: true, status: true, archivedFromStatus: true, visibility: true, deletedAt: true, tags: true },
+      });
+      if (!collection || collection.deletedAt || collection.ownerId !== observed.ownerId || collection.domain !== observed.domain)
+        throw new NotFoundException('Collection not found');
+      if (collection.status !== 'ARCHIVED') {
+        throw new BadRequestException('Collection is not archived');
+      }
+      const restoreStatus = collection.archivedFromStatus ?? 'DRAFT';
+      await tx.collection.update({
+        where: { id: collectionId },
+        data: { status: restoreStatus, archivedFromStatus: null },
+      });
+      return { collection, restoreStatus };
     });
 
     const previousIndexedTags = this.getIndexedCollectionTags(
@@ -5653,11 +5661,13 @@ export class CollectionsService {
   private async ensureAdminRepublishUnlocked(
     targetType: 'Collection' | 'StoreCollection',
     targetId: string,
+    client: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
-    const logs = await (this.prisma as any).adminAuditLog.findMany({
+    const logs = await client.adminAuditLog.findMany({
       where: {
         action: 'ADMIN_COLLECTION_MODERATE',
-        targetType,
+        // Admin design moderation and older collection moderation share the legacy design row.
+        targetType: targetType === 'Collection' ? { in: ['Collection', 'Design'] } : targetType,
         targetId,
       },
       orderBy: { createdAt: 'desc' },
@@ -6202,6 +6212,14 @@ export class CollectionsService {
       filters: appliedFilters,
       filterValueIds,
       filterSelection,
+      // The visible product projection omits archived/deleted links. Only
+      // the owner may reconcile the full stored membership identity/order;
+      // expose no hidden product names, media, prices, or commercial data.
+      ...(isOwner ? {
+        membershipLinks: collection.products.map(({ productId, orderIndex, isPrimary }) => ({
+          productId, orderIndex, isPrimary,
+        })),
+      } : {}),
       products: products.map((link) =>
         this.storeCollectionProductProjection(link, isOwner),
       ),
@@ -10646,6 +10664,7 @@ export class CollectionsService {
     if (!collection || collection.deletedAt) {
       throw new NotFoundException('Design not found');
     }
+    await this.ensureAdminRepublishUnlocked('Collection', collectionId);
     if (!collection.title?.trim()) {
       throw new BadRequestException('Title is required to publish');
     }
@@ -10674,6 +10693,8 @@ export class CollectionsService {
         collectionId,
         collection,
       );
+      // A stale historical draft status cannot erase an active moderation hold.
+      await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
       const taxonomy = await resolveDesignTaxonomy(
         tx,
         {},
@@ -10753,7 +10774,7 @@ export class CollectionsService {
 
     const collection = await this.prisma.collection.findUnique({
       where: { id: collectionId },
-      select: { id: true, status: true, deletedAt: true },
+      select: { id: true, status: true, deletedAt: true, ownerId: true, domain: true, draftVersion: true },
     });
     if (!collection || collection.deletedAt) {
       throw new NotFoundException('Design not found');
@@ -10763,6 +10784,10 @@ export class CollectionsService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      // Share the design row lock with review and admin moderation. A stale
+      // withdrawal must not overwrite a reviewed or subsequently archived row.
+      await this.lockDesignMutation(tx, collectionId, collection);
+      await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
       await tx.collection.update({
         where: { id: collectionId },
         data: { status: CollectionStatus.DRAFT },
@@ -10770,7 +10795,7 @@ export class CollectionsService {
 
       await (tx as any).contentSubmission.updateMany({
         where: {
-          legacyCollectionId: collectionId,
+          OR: [{ legacyCollectionId: collectionId }, { designId: collectionId }],
           entityType: ContentEntityType.DESIGN,
           status: ContentSubmissionStatus.IN_REVIEW,
         },
