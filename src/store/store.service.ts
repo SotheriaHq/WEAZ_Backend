@@ -133,6 +133,7 @@ import {
   CollectionType,
   CollectionStatus,
   ContentEntityType,
+  ContentSubmissionStatus,
   CustomOrderSourceType,
   LegalAcceptanceSource,
   LegalDocumentKey,
@@ -2085,12 +2086,20 @@ export class StoreService {
   }
 
   private expiredProductDraftWhere(): Prisma.ProductWhereInput {
+    const cutoff = new Date(Date.now() - 90 * 86400000);
     return {
       isActive: false,
       publicationStatus: CollectionStatus.DRAFT,
       archivedAt: null,
       deletedAt: null,
-      createdAt: { lt: new Date(Date.now() - 90 * 86400000) },
+      createdAt: { lt: cutoff },
+      // A historical listing restored to Draft must not disappear immediately
+      // merely because its original creation date predates the draft window.
+      // Preserve the existing creation-based lifetime of never-published drafts.
+      OR: [
+        { firstPublishedAt: null, publishNotifiedAt: null },
+        { updatedAt: { lt: cutoff } },
+      ],
     };
   }
 
@@ -4161,20 +4170,70 @@ export class StoreService {
       product.tags ?? [],
     );
 
-    const restored = await withSecurityWrite(this.prisma, async (tx) => tx.product.update({
-      where: { id: productId },
-      data: {
-        archivedAt: null,
-        archiveExpiresAt: null,
-        archiveLastReminder: null,
-        isActive: false,
-      },
-      include: {
-        collections: { select: { collectionId: true, orderIndex: true } },
-        brand: { select: { id: true, name: true, logo: true, currency: true } },
-        variants: true,
-      },
-    }));
+    const restored = await withSecurityTransaction(this.prisma, async (tx) => {
+      // Serialize against content-review decisions so restoring cannot reopen
+      // an old submission or convert a newly moderated product into a draft.
+      await lockContentReviewTarget(tx, { productId });
+      const current = await tx.product.findFirst({
+        where: { id: productId, deletedAt: null, archivedAt: { not: null } },
+        select: {
+          publicationStatus: true,
+          createdAt: true,
+          firstPublishedAt: true,
+          publishNotifiedAt: true,
+        },
+      });
+      if (!current) throw new ConflictException('Product changed while restoring. Refresh and retry.');
+      // Retain moderation outcomes and unresolved changes requirements.
+      const restricted = new Set<CollectionStatus>([
+        CollectionStatus.CHANGES_REQUESTED,
+        CollectionStatus.REJECTED,
+        CollectionStatus.REMOVED,
+      ]);
+      const publicationStatus = restricted.has(current.publicationStatus)
+        ? current.publicationStatus
+        : CollectionStatus.DRAFT;
+      const now = new Date();
+      const wasPublished =
+        !!current.publishNotifiedAt ||
+        (!!current.firstPublishedAt && current.firstPublishedAt <= now);
+      if (
+        publicationStatus === CollectionStatus.DRAFT &&
+        !wasPublished &&
+        current.createdAt < new Date(now.getTime() - 90 * 86400000)
+      ) {
+        // Do not make an old, never-published archive instantly eligible for
+        // deletion under the existing draft lifetime. Preserve the archive.
+        throw new ConflictException('This archived draft has passed its original draft lifetime and cannot be safely restored.');
+      }
+      const updated = await tx.product.update({
+        where: { id: productId, deletedAt: null, archivedAt: { not: null } },
+        data: {
+          archivedAt: null,
+          archiveExpiresAt: null,
+          archiveLastReminder: null,
+          isActive: false,
+          publicationStatus,
+          publishAt: null,
+        },
+        include: {
+          collections: { select: { collectionId: true, orderIndex: true } },
+          brand: { select: { id: true, name: true, logo: true, currency: true } },
+          variants: true,
+        },
+      });
+      if (publicationStatus === CollectionStatus.DRAFT) {
+        await tx.contentSubmission.updateMany({
+          where: {
+            productId,
+            entityType: ContentEntityType.PRODUCT,
+            status: ContentSubmissionStatus.IN_REVIEW,
+          },
+          data: { status: ContentSubmissionStatus.CANCELLED },
+        });
+      }
+      return updated;
+    });
 
     const restoredCollectionIds = Array.isArray(restored.collections)
       ? restored.collections.map((c) => c.collectionId)
