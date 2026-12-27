@@ -197,6 +197,23 @@ export class AdminDesignsService {
       });
       if (!existing) throw new NotFoundException('Design not found');
 
+      // The database default now() is transaction-start time, not lock
+      // acquisition time. Keep this target's new audit events strictly
+      // chronological in the serialized moderation order.
+      const previousModeration = await tx.adminAuditLog.findFirst({
+        where: {
+          action: AdminAuditAction.ADMIN_COLLECTION_MODERATE,
+          targetType: { in: ['Design', 'Collection'] },
+          targetId: designId,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { newState: true, previousState: true, createdAt: true },
+      });
+      const moderationAt = new Date(Math.max(
+        Date.now(),
+        (previousModeration?.createdAt?.getTime() ?? -1) + 1,
+      ));
+
       const updateData: Record<string, unknown> = {};
       if (action === 'UNPUBLISH') {
         if (existing.status !== CollectionStatus.PUBLISHED) {
@@ -212,17 +229,8 @@ export class AdminDesignsService {
         }
         // New moderation archives retain a version fence in their audit row.
         // Older archives still require independent review fingerprint proof.
-        const archive = await tx.adminAuditLog.findFirst({
-          where: {
-            action: AdminAuditAction.ADMIN_COLLECTION_MODERATE,
-            targetType: { in: ['Design', 'Collection'] },
-            targetId: designId,
-          },
-          orderBy: { createdAt: 'desc' },
-          select: { newState: true, previousState: true },
-        });
-        const recorded = archive?.previousState;
-        const archiveAction = archive?.newState;
+        const recorded = previousModeration?.previousState;
+        const archiveAction = previousModeration?.newState;
         if (archiveAction && typeof archiveAction === 'object' && !Array.isArray(archiveAction) &&
             archiveAction.action === 'UNPUBLISH' &&
             recorded && typeof recorded === 'object' && !Array.isArray(recorded) &&
@@ -248,6 +256,7 @@ export class AdminDesignsService {
           data: {
             id: uuidv4(),
             actorUserId: actorId,
+            createdAt: moderationAt,
             action: AdminAuditAction.ADMIN_COLLECTION_MODERATE,
             targetType: 'Design',
             targetId: designId,
@@ -295,6 +304,7 @@ export class AdminDesignsService {
         data: {
           id: uuidv4(),
           actorUserId: actorId,
+          createdAt: moderationAt,
           action: AdminAuditAction.ADMIN_COLLECTION_MODERATE,
           targetType: 'Design',
           targetId: designId,

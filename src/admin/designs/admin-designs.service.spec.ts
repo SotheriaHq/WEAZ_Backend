@@ -110,3 +110,25 @@ describe('Admin design moderation requires an existing approved, unchanged desig
     expect(prisma.collection.update).not.toHaveBeenCalled();
   });
 });
+
+
+describe('moderation audits follow locked transition order', () => {
+  it('keeps each audit strictly after the prior locked moderation even with an earlier clock', async () => {
+    const {service,prisma}=fixture(CollectionStatus.PUBLISHED);
+    const fixed=Date.parse('2026-12-26T12:00:00Z');
+    const clock=jest.spyOn(Date,'now').mockReturnValue(fixed);
+    try {
+      const prior={newState:{action:'REPUBLISH'},createdAt:new Date(fixed+100)};
+      prisma.adminAuditLog.findFirst.mockResolvedValue(prior);
+      await service.moderate(id,{action:'UNPUBLISH'},actor,req);
+      const first=prisma.adminAuditLog.create.mock.calls[0][0].data;
+      expect(first.createdAt.getTime()).toBe(prior.createdAt.getTime()+1);
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.adminAuditLog.findFirst.mock.invocationCallOrder[0]);
+      prisma.adminAuditLog.findFirst.mockResolvedValue(first);
+      await service.moderate(id,{action:'REPUBLISH'},actor,req);
+      const second=prisma.adminAuditLog.create.mock.calls[1][0].data;
+      expect(second.createdAt.getTime()).toBe(first.createdAt.getTime()+1);
+      expect(prisma.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(prisma.adminAuditLog.findFirst.mock.invocationCallOrder[1]);
+    } finally { clock.mockRestore(); }
+  });
+});

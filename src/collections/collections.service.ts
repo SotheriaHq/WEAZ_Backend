@@ -3880,6 +3880,10 @@ export class CollectionsService {
       }
     }
 
+    if (requestedAction === 'publish') {
+      await this.ensureAdminRepublishUnlocked('Collection', collectionId);
+    }
+
     await this.assertDraftVersionUnchanged({
       collectionId,
       ownerId: collection.ownerId,
@@ -3992,6 +3996,9 @@ export class CollectionsService {
             collectionId,
             collection,
           );
+          if (action === 'publish') {
+            await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
+          }
           const taxonomy = await resolveDesignTaxonomy(
             tx,
             metadata,
@@ -4488,6 +4495,9 @@ export class CollectionsService {
         collectionId,
         collection,
       );
+      if (completionAction === 'publish') {
+        await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
+      }
       const taxonomy = await resolveDesignTaxonomy(
         tx,
         completionMetadata,
@@ -10646,9 +10656,7 @@ export class CollectionsService {
     if (!collection || collection.deletedAt) {
       throw new NotFoundException('Design not found');
     }
-    if (collection.status === CollectionStatus.ARCHIVED) {
-      await this.ensureAdminRepublishUnlocked('Collection', collectionId);
-    }
+    await this.ensureAdminRepublishUnlocked('Collection', collectionId);
     if (!collection.title?.trim()) {
       throw new BadRequestException('Title is required to publish');
     }
@@ -10677,11 +10685,8 @@ export class CollectionsService {
         collectionId,
         collection,
       );
-      if (current.status === CollectionStatus.ARCHIVED) {
-        // Neither direct submission nor an existing auto-publish entitlement
-        // can clear an active admin moderation hold.
-        await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
-      }
+      // A stale historical draft status cannot erase an active moderation hold.
+      await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
       const taxonomy = await resolveDesignTaxonomy(
         tx,
         {},
@@ -10761,7 +10766,7 @@ export class CollectionsService {
 
     const collection = await this.prisma.collection.findUnique({
       where: { id: collectionId },
-      select: { id: true, status: true, deletedAt: true },
+      select: { id: true, status: true, deletedAt: true, ownerId: true, domain: true, draftVersion: true },
     });
     if (!collection || collection.deletedAt) {
       throw new NotFoundException('Design not found');
@@ -10771,6 +10776,10 @@ export class CollectionsService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      // Share the design row lock with review and admin moderation. A stale
+      // withdrawal must not overwrite a reviewed or subsequently archived row.
+      await this.lockDesignMutation(tx, collectionId, collection);
+      await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
       await tx.collection.update({
         where: { id: collectionId },
         data: { status: CollectionStatus.DRAFT },
@@ -10778,7 +10787,7 @@ export class CollectionsService {
 
       await (tx as any).contentSubmission.updateMany({
         where: {
-          legacyCollectionId: collectionId,
+          OR: [{ legacyCollectionId: collectionId }, { designId: collectionId }],
           entityType: ContentEntityType.DESIGN,
           status: ContentSubmissionStatus.IN_REVIEW,
         },
