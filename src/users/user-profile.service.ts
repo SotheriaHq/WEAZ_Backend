@@ -601,7 +601,7 @@ export class UserProfileService {
         .trim()
         .slice(0, max);
 
-    return items
+    const addresses = items
       .map((entry) => {
         const record =
           entry && typeof entry === 'object'
@@ -638,8 +638,22 @@ export class UserProfileService {
         );
         return isValid ? address : null;
       })
-      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
-      .slice(0, UserProfileService.MAX_DELIVERY_ADDRESSES);
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+
+    // IDs and timestamps describe saved records, not the actual delivery destination.
+    // Keep the first canonical address, and apply the cap only after duplicates are removed.
+    const seenIds = new Set<string>();
+    const seenAddresses = new Set<string>();
+    return addresses.filter(address => {
+      const identity = JSON.stringify([
+        address.customerName, address.contactEmail, address.phone, address.street,
+        address.apartment, address.city, address.state, address.postalCode, address.country,
+      ].map(value => value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase()));
+      if (seenIds.has(address.id) || seenAddresses.has(identity)) return false;
+      seenIds.add(address.id);
+      seenAddresses.add(identity);
+      return true;
+    }).slice(0, UserProfileService.MAX_DELIVERY_ADDRESSES);
   }
 
   async getDeliveryAddresses(userId: string) {

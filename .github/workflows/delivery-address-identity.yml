@@ -1,0 +1,24 @@
+name: Delivery address identity regression
+on:
+  pull_request:
+    paths:
+      - 'src/users/user-profile.service.ts'
+      - 'src/users/user-profile.service.spec.ts'
+      - '.github/workflows/delivery-address-identity.yml'
+permissions:
+  contents: read
+jobs:
+  delivery-address-identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npx prisma generate
+      - name: Shared address normalization and non-mutating reads
+        run: npm test -- src/users/user-profile.service.spec.ts --runInBand
