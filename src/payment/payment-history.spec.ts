@@ -44,6 +44,21 @@ describe('buyer payment history', () => {
     expect(presentPaymentHistory({...proof,status:'PROCESSING'} as any)).not.toHaveProperty('processingFee');
     expect(presentPaymentHistory({...proof,responseSnapshot:{}} as any)).not.toHaveProperty('totalCharged');
   });
+  it('says which orders are being refunded, and how far each refund is, without its internals', () => {
+    const paid = { ...base, checkoutSession: { status: 'COMPLETED', lines: [{ orderId: 'o' }, { customOrderId: 'co' }] } };
+    expect(presentPaymentHistory(paid as any).refunds).toEqual([]);
+    const result = presentPaymentHistory({
+      ...paid,
+      standardOrderRefunds: [{ orderId: 'o', status: 'SETTLED', amount: 97500, currency: 'NGN', updatedAt: new Date('2026-01-04'), lastError: 'private' }],
+      queueRefunds: [{ customOrderId: 'co', status: 'PROCESSING', amount: '109238.58', currency: 'NGN', updatedAt: new Date('2026-01-03'), leaseToken: 'private' }],
+    } as any);
+    expect(result).toMatchObject({ state: 'ORDER_READY', orderCount: 2 });
+    expect(result.refunds).toEqual([
+      { orderType: 'STANDARD', orderId: 'o', status: 'SETTLED', amount: 97500, currency: 'NGN', updatedAt: '2026-01-04T00:00:00.000Z' },
+      { orderType: 'CUSTOM', orderId: 'co', status: 'PROCESSING', amount: 109238.58, currency: 'NGN', updatedAt: '2026-01-03T00:00:00.000Z' },
+    ]);
+    expect(JSON.stringify(result)).not.toContain('private');
+  });
   it('reads a single exact reference with the same safe owner projection', async () => {
     const findFirst = jest.fn().mockResolvedValueOnce(base).mockResolvedValueOnce(null);
     const prisma = { paymentAttempt: { findFirst } } as any;
