@@ -328,6 +328,31 @@ describe('SearchService', () => {
     expect(searchTagsPage).toHaveBeenCalledWith('summer', ['summer'], 6, 0);
   });
 
+  it('gives store collection results the picture of their first public product', async () => {
+    const { service, prisma } = createService();
+    prisma.storeCollectionProduct = { findMany: jest.fn().mockResolvedValue([
+      { collectionId: 'c1', product: { thumbnail: '  ', images: [] } },
+      { collectionId: 'c1', product: { thumbnail: null, images: ['https://cdn.test/c1.jpg'] } },
+      { collectionId: 'c1', product: { thumbnail: 'https://cdn.test/later.jpg', images: [] } },
+    ]) };
+    prisma.$queryRaw
+      .mockResolvedValueOnce([
+        { id: 'c1', ownerId: 'o1', title: 'Ceremony set', description: null, viewsCount: 0 },
+        { id: 'c2', ownerId: 'o1', title: 'Ceremony empty', description: null, viewsCount: 0 },
+      ])
+      .mockResolvedValueOnce([{ total: 2 }]);
+
+    const page = await (service as any).searchCollectionsPage('ceremony', ['ceremony'], 10, 0);
+
+    expect(page.items.map((item: any) => [item.id, item.imageUrl])).toEqual([
+      ['c1', 'https://cdn.test/c1.jpg'],
+      ['c2', null],
+    ]);
+    const args = prisma.storeCollectionProduct.findMany.mock.calls[0][0];
+    expect(args.where.collectionId).toEqual({ in: ['c1', 'c2'] });
+    expect(args.where.product).toMatchObject({ isActive: true, publicationStatus: 'PUBLISHED' });
+  });
+
   it('keeps product search restricted to public published products', async () => {
     const { service, prisma } = createService();
     prisma.$queryRaw
