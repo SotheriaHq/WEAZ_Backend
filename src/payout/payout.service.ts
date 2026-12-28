@@ -1277,7 +1277,9 @@ export class PayoutService {
       select: {
         id: true,
         amount: true,
+        balanceAfter: true,
         createdAt: true,
+        account: { select: { code: true, currency: true, type: true } },
         transaction: {
           select: {
             id: true,
@@ -1319,7 +1321,7 @@ export class PayoutService {
     );
 
     const refundAdjusted = await refundAdjustedPayoutSources(
-      tx, brandId, currency, creditEntries, frozenOrderIds, requestedAmount,
+      tx, brandId, currency, payoutId, creditEntries, frozenOrderIds, requestedAmount,
     );
 
     let remaining = this.roundMoney(requestedAmount);
@@ -1349,7 +1351,7 @@ export class PayoutService {
         ),
       );
       const available = this.roundMoney(
-        refundAdjusted ? Number(refundAdjusted.get(entry.id) ?? 0) : Number(entry.amount ?? 0) - alreadyReserved,
+        refundAdjusted ? Number(refundAdjusted.get(entry.id)?.available ?? 0) : Number(entry.amount ?? 0) - alreadyReserved,
       );
       if (available <= 0) {
         continue;
@@ -1388,11 +1390,12 @@ export class PayoutService {
       return holds.map((hold) => ({ ...hold, id: hold.orderId, escrowHoldId: hold.id }));
     });
     for (const { entry, amount } of selectedEntries) {
-      const metadata = this.resolveEscrowSourceForLedgerEntry({
+      const metadata = refundAdjusted ? refundAdjusted.get(entry.id) : this.resolveEscrowSourceForLedgerEntry({
         referenceType: entry.transaction?.referenceType,
         referenceId: entry.transaction?.referenceId,
         description: entry.transaction?.description,
       }, holdsByOrderId);
+      if (!metadata) throw new BadRequestException('Payout source attribution requires reconciliation. No payout was reserved.');
       rows.push({ payoutId, ledgerEntryId: entry.id, amount: new Prisma.Decimal(amount.toFixed(2)),
         currency, escrowHoldId: metadata.escrowHoldId, releaseStage: metadata.releaseStage });
     }

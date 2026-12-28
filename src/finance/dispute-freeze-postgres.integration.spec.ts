@@ -19,7 +19,7 @@ import {
 
 /**
  * Runs the frozen-for-dispute SQL against a local, fully migrated PostgreSQL
- * database. Every write happens inside one transaction that is rolled back.
+ * database. Existing fixtures roll back; the final contention test commits synthetic rows only to this disposable database for cross-transaction visibility.
  * Enable only with RUN_DISPUTE_FREEZE_PG_TESTS=1 and the dedicated loopback
  * database `wiez_dispute_freeze_validation_<run>_<attempt>` created by CI.
  */
@@ -284,6 +284,8 @@ integration('dispute freeze on local PostgreSQL', () => {
       const pending = async (amount: number) => tx.payout.create({ data: {
         id: randomUUID(), brandId: brand.id, amount, currency: 'NGN', status: 'PENDING_APPROVAL',
       } });
+      // Legacy display copy is not authoritative release-stage metadata.
+      await tx.ledgerTransaction.update({ where: { idempotencyKey: `ledger:order:${final.order.id}:final_release` }, data: { description: 'Shipment wording in a final-release fixture' } });
       const first = await pending(60);
       await (payoutSources as any).reserveLedgerSources(tx, brand.id, first.id, 60, 'NGN');
       const second = await pending(50);
@@ -515,4 +517,111 @@ integration('dispute freeze on local PostgreSQL', () => {
       await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT duplicate_release');
     });
   });
+  // The dedicated CI database is dropped by the mandatory workflow trap.
+  // This one fixture deliberately commits synthetic seed rows: independent
+  // PostgreSQL transactions cannot observe an outer uncommitted fixture.
+  it('serializes competing payout sources and a subsequent refund under the actual brand row lock', async () => {
+    const ledger = new LedgerService(prisma as any);
+    const debts = new BrandBalanceService(prisma as any);
+    const escrow = new StandardOrderEscrowService(prisma as any, {} as any, ledger, {} as any, {} as any, debts);
+    const payoutSources = new PayoutService(prisma as any, {} as any, {} as any, {} as any, {} as any, {} as any, debts);
+    const seed = await prisma.$transaction(async tx => {
+      const suffix = randomUUID();
+      const owner = await tx.user.create({ data: { id: randomUUID(), username: 'source-race-owner-'+suffix, email: suffix+'-owner@example.invalid', type:'BRAND' } });
+      const buyer = await tx.user.create({ data: { id: randomUUID(), username: 'source-race-buyer-'+suffix, email: suffix+'-buyer@example.invalid' } });
+      const brand = await tx.brand.create({data:{id:randomUUID(),name:'Synthetic source serialization',ownerId:owner.id}});
+      const released = async (gross: number) => {
+        const id=randomUUID(), reference='synthetic-source-'+id;
+        const order=await tx.order.create({data:{id,brandId:brand.id,buyerId:buyer.id,customerName:'Synthetic buyer',
+          items:[],totalAmount:gross,status:'DELIVERED',paymentStatus:'PAID',paymentMethod:'PAYSTACK',paymentReference:reference,paidAt:new Date()}});
+        const attempt=await tx.paymentAttempt.create({data:{buyerId:buyer.id,orderIds:[id],reference,provider:'PAYSTACK',
+          providerMode:'test',paystackEnvironment:'test',paystackMerchantId:'synthetic-fixture',paymentMethod:'PAYSTACK',status:'PAID',
+          amount:gross,settlementAmount:gross,currency:'NGN',providerReference:reference,providerTransactionId:'synthetic-capture-'+id}});
+        const hold=await tx.escrowHold.create({data:{orderId:id,brandId:brand.id,buyerId:buyer.id,totalAmount:gross,commissionRate:10,
+          commissionAmount:gross*.1,netBrandAmount:gross*.9,firstReleaseAmount:0,firstReleaseCommissionAmount:0,firstReleaseNetAmount:0,
+          secondReleaseAmount:gross,secondReleaseCommissionAmount:gross*.1,secondReleaseNetAmount:gross*.9,
+          status:'RELEASED',secondReleasedAt:new Date(),currency:'NGN'}});
+        await ledger.postStandardOrderPaymentReceived(tx,hold);
+        await ledger.postStandardOrderFinalRelease(tx,hold);
+        await debts.reconcileRecoveries(tx,brand.id,'NGN',{orderId:id});
+        return {order,attempt,hold};
+      };
+      const original=await released(1000);
+      const paid=await tx.payout.create({data:{id:randomUUID(),brandId:brand.id,amount:700,currency:'NGN',status:'PAID',
+        provider:'PAYSTACK',providerTransferId:'synthetic-paid-'+suffix,providerTransferReference:'synthetic-paid-'+suffix,paidAt:new Date()}});
+      await (payoutSources as any).reserveLedgerSources(tx,brand.id,paid.id,700,'NGN');
+      await ledger.postPayoutDisbursed(tx,paid);
+      const refundFor=async (row: typeof original)=>tx.standardOrderRefund.create({data:{requestKey:'synthetic-refund-'+row.order.id,
+        orderId:row.order.id,paymentAttemptId:row.attempt.id,escrowHoldId:row.hold.id,provider:'PAYSTACK',trigger:'RETURN',
+        reason:'Synthetic lock fixture',amount:row.hold.totalAmount,currency:'NGN',settlementAmount:row.hold.totalAmount,
+        settlementCurrency:'NGN',breakdownJson:{},status:'REQUESTED',nextAttemptAt:new Date()}});
+      const oldRefund=await refundFor(original);
+      await escrow.reserveRefund(tx,{orderId:original.order.id,refundId:oldRefund.id,reason:oldRefund.reason});
+      const newOrder=await released(900);
+      const newRefund=await refundFor(newOrder);
+      expect((await loadBrandPosition(tx,brand.id,'NGN')).position.toFixed(2)).toBe('110.00');
+      return {brandId:brand.id,paidId:paid.id,newOrder,newRefund};
+    },{timeout:30000});
+
+    // Same locking SQL as writePayoutRow; use the real allocator and real
+    // PostgreSQL locks, without the bank destination/OTP/provider paths.
+    const lock = (tx:Prisma.TransactionClient)=>tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id" = ${seed.brandId}::uuid FOR UPDATE`;
+    const pid = async (tx:Prisma.TransactionClient)=>(await tx.$queryRaw<Array<{pid:number}>>`SELECT pg_backend_pid() AS pid`)[0].pid;
+    const pending = async (tx:Prisma.TransactionClient,id:string,amount:number)=>{
+      await tx.payout.create({data:{id,brandId:seed.brandId,amount,currency:'NGN',status:'PENDING_APPROVAL'}});
+      await (payoutSources as any).reserveLedgerSources(tx,seed.brandId,id,amount,'NGN');
+    };
+    async function compete(firstWork:(tx:Prisma.TransactionClient)=>Promise<unknown>, secondWork:(tx:Prisma.TransactionClient)=>Promise<unknown>) {
+      let firstPid!: (pid:number)=>void, secondPid!: (pid:number)=>void, releaseFirst!:()=>void;
+      const firstLocked=new Promise<number>(resolve=>{firstPid=resolve;});
+      const secondStarted=new Promise<number>(resolve=>{secondPid=resolve;});
+      const gate=new Promise<void>(resolve=>{releaseFirst=resolve;});
+      const first=prisma.$transaction(async tx=>{
+        const firstBackend=await pid(tx);
+        await lock(tx);
+        firstPid(firstBackend);
+        await gate;
+        return firstWork(tx);
+      },{timeout:20000});
+      const settledFirst=Promise.allSettled([first]);
+      const firstBackend=await firstLocked;
+      const second=prisma.$transaction(async tx=>{
+        secondPid(await pid(tx));
+        await lock(tx);
+        return secondWork(tx);
+      },{timeout:20000});
+      const settledSecond=Promise.allSettled([second]);
+      const secondBackend=await secondStarted;
+      let observedBlocked=false;
+      try {
+        for(let attempt=0;attempt<100;attempt++){
+          const [row]=await prisma.$queryRaw<Array<{blocked:boolean}>>`SELECT ${firstBackend}::integer = ANY(pg_blocking_pids(${secondBackend}::integer)) AS blocked`;
+          if(row.blocked){observedBlocked=true;break;}
+          await new Promise(resolve=>setTimeout(resolve,25));
+        }
+      } finally { releaseFirst(); }
+      const [one]=await settledFirst, [two]=await settledSecond;
+      expect(observedBlocked).toBe(true);
+      expect(one.status).toBe('fulfilled');
+      expect(two.status).toBe('rejected');
+      if(two.status==='rejected')expect(String(two.reason)).toContain('Payout source attribution requires reconciliation');
+    }
+    const firstId=randomUUID(), staleId=randomUUID();
+    await compete(tx=>pending(tx,firstId,80),tx=>pending(tx,staleId,80));
+    expect(await prisma.payout.findUnique({where:{id:staleId}})).toBeNull();
+    const winner=await prisma.payoutLedgerSourceAllocation.findMany({where:{payoutId:firstId},include:{ledgerEntry:{include:{transaction:true}}}});
+    expect(winner).toHaveLength(1);
+    expect(winner[0].amount.toFixed(2)).toBe('80.00');
+    expect(winner[0].ledgerEntry.transaction.referenceId).toBe(seed.newOrder.order.id);
+    const refundRaceId=randomUUID();
+    await compete(
+      tx=>escrow.reserveRefund(tx,{orderId:seed.newOrder.order.id,refundId:seed.newRefund.id,reason:seed.newRefund.reason}),
+      tx=>pending(tx,refundRaceId,1),
+    );
+    expect(await prisma.payout.findUnique({where:{id:refundRaceId}})).toBeNull();
+    expect((await prisma.escrowHold.findUniqueOrThrow({where:{id:seed.newOrder.hold.id}})).status).toBe('REFUND_PENDING');
+    expect(await prisma.payoutLedgerSourceAllocation.count({where:{payoutId:firstId}})).toBe(1);
+    expect((await loadBrandPosition(prisma,seed.brandId,'NGN')).position.toFixed(2)).toBe('-780.00');
+  },60000);
+
 });
