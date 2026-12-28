@@ -190,6 +190,73 @@ describe('PayoutService', () => {
     );
   });
 
+
+  it('attributes post-refund recovery payout only to the earning credit left after debt recovery', async () => {
+    // Synthetic counterpart of a fully reversed released order:
+    // 900 released, 700 previously paid out, 900 clawed back; subsequent
+    // earnings of 450 and 360 first recover 700 debt, leaving 110.
+    jest.spyOn(service as any, 'reserveLedgerSources').mockRestore();
+    const oldCredit = {
+      id: 'refunded-credit',
+      amount: '900.00',
+      transaction: { id: 'old-release', type: 'RELEASE', referenceType: 'Order', referenceId: 'refunded-order', description: 'Final release' },
+      payoutSourceAllocations: [{ amount: '700.00' }],
+    };
+    const recoveryCredit = {
+      id: 'recovery-credit',
+      amount: '450.00',
+      transaction: { id: 'recovery-release', type: 'RELEASE', referenceType: 'Order', referenceId: 'recovery-order', description: 'Final release' },
+      payoutSourceAllocations: [],
+    };
+    const remainingCredit = {
+      id: 'remaining-credit',
+      amount: '360.00',
+      transaction: { id: 'remaining-release', type: 'RELEASE', referenceType: 'Order', referenceId: 'remaining-order', description: 'Final release' },
+      payoutSourceAllocations: [],
+    };
+    const refundDebit = {
+      id: 'refund-debit',
+      amount: '900.00',
+      direction: 'DEBIT',
+      transaction: { id: 'refund-reversal', type: 'REVERSAL', referenceType: 'StandardOrderRefund', referenceId: 'refund-1' },
+    };
+    const tx = {
+      ledgerEntry: {
+        findMany: jest.fn(async (args: any) => {
+          if (args.where.direction === 'CREDIT') {
+            return [oldCredit, recoveryCredit, remainingCredit];
+          }
+          if (args.where.direction === 'DEBIT') return [refundDebit];
+          return [oldCredit, refundDebit, recoveryCredit, remainingCredit];
+        }),
+      },
+      standardOrderRefund: {
+        findMany: jest.fn().mockResolvedValue([{ id: 'refund-1', orderId: 'refunded-order' }]),
+      },
+      escrowHold: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 'refunded-hold', orderId: 'refunded-order', firstReleasedAt: null, status: 'REFUNDED' },
+          { id: 'recovery-hold', orderId: 'recovery-order', firstReleasedAt: null, status: 'RELEASED' },
+          { id: 'remaining-hold', orderId: 'remaining-order', firstReleasedAt: null, status: 'RELEASED' },
+        ]),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      payoutLedgerSourceAllocation: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    await (service as any).reserveLedgerSources(tx, BRAND_ID, 'synthetic-payout', 110, 'NGN');
+    expect(tx.payoutLedgerSourceAllocation.createMany).toHaveBeenCalledTimes(1);
+    const sources = tx.payoutLedgerSourceAllocation.createMany.mock.calls[0][0].data;
+    expect(sources.map((row: any) => ({
+      ledgerEntryId: row.ledgerEntryId,
+      escrowHoldId: row.escrowHoldId,
+      amount: Number(row.amount),
+    }))).toEqual([
+      { ledgerEntryId: 'remaining-credit', escrowHoldId: 'remaining-hold', amount: 110 },
+    ]);
+    expect(emailService.send).not.toHaveBeenCalled();
+    expect(prisma.payout.create).not.toHaveBeenCalled();
+  });
+
   describe('requestPayout', () => {
     it('emails a code and creates NO payout', async () => {
       verifiedUser();
