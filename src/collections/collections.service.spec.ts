@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
-import { CollectionStatus } from '@prisma/client';
+import { CollectionStatus, CollectionVisibility } from '@prisma/client';
 import { CollectionsService } from './collections.service';
 
 describe('CollectionsService brand catalog access', () => {
@@ -435,6 +435,42 @@ describe('CollectionsService brand catalog access', () => {
       status: CollectionStatus.PUBLISHED,
       visibility: CollectionVisibility.PUBLIC,
     });
+  });
+
+  it('preserves the owner private collection filter and review statuses', async () => {
+    const previous = process.env.FEATURE_PRIVATE_COLLECTIONS;
+    process.env.FEATURE_PRIVATE_COLLECTIONS = 'true';
+    try {
+      const prisma = {
+        user: { findUnique: jest.fn().mockResolvedValue({ id: 'owner_1' }) },
+        collection: { findMany: jest.fn().mockResolvedValue([]) },
+        collectionReaction: { findMany: jest.fn().mockResolvedValue([]) },
+      };
+      const service = createService(prisma);
+      await service.getUserCollections('owner_1', 'owner_1', {
+        visibility: 'private',
+        scope: 'design',
+      });
+      const where = prisma.collection.findMany.mock.calls[0][0].where;
+      expect(where).toMatchObject({
+        ownerId: 'owner_1',
+        visibility: CollectionVisibility.PRIVATE,
+        status: {
+          in: expect.arrayContaining([
+            CollectionStatus.PUBLISHED,
+            CollectionStatus.IN_REVIEW,
+            CollectionStatus.CHANGES_REQUESTED,
+          ]),
+        },
+      });
+      expect(where).not.toHaveProperty('accesses');
+    } finally {
+      if (previous === undefined) {
+        delete process.env.FEATURE_PRIVATE_COLLECTIONS;
+      } else {
+        process.env.FEATURE_PRIVATE_COLLECTIONS = previous;
+      }
+    }
   });
 
   describe('taxonomy metadata validation', () => {
