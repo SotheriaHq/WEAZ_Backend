@@ -388,7 +388,15 @@ describe('BrandsService', () => {
   });
 
   describe('getBrandProfile', () => {
-    it('returns canonical profile banner media over stale legacy brand banner', async () => {
+    it.each([
+      ['APPROVED', true, 'OPEN', 'OPEN'],
+      ['NOT_SUBMITTED', true, 'OPEN', 'LIMITED'],
+      ['PHYSICAL_PENDING', true, 'OPEN', 'LIMITED'],
+      ['REJECTED', true, 'OPEN', 'LIMITED'],
+      ['CANCELLED', true, 'OPEN', 'LIMITED'],
+      ['PENDING', true, 'PENDING_VERIFICATION', 'LIMITED'],
+      ['PENDING', false, 'PENDING_VERIFICATION', 'CLOSED'],
+    ] as const)('returns canonical profile media and compatible store projection for %s and open=%s', async (verificationStatus, isStoreOpen, legacyStatus, availability) => {
       const createdAt = new Date('2026-05-01T00:00:00.000Z');
       const updatedAt = new Date('2026-05-02T00:00:00.000Z');
       mockPrisma.user.findUnique.mockResolvedValue({
@@ -449,8 +457,8 @@ describe('BrandsService', () => {
           ceoFirstName: null,
           ceoLastName: null,
           industriNumber: null,
-          isStoreOpen: true,
-          verificationStatus: 'APPROVED',
+          isStoreOpen,
+          verificationStatus,
           avgRating: 4.8,
           totalReviews: 12,
         },
@@ -501,7 +509,10 @@ describe('BrandsService', () => {
       expect(response.totalLikes).toBe(25);
       expect(response.designsCount).toBe(3);
       expect(response.productsCount).toBe(7);
-      expect(response.storeStatus).toBe('OPEN');
+      expect(response.storeStatus).toBe(legacyStatus);
+      expect(response.storeAvailability).toBe(availability);
+      expect(response.isStoreOpen).toBe(isStoreOpen);
+      expect(response.verificationStatus).toBe(verificationStatus);
       expect(response.emailVerified).toBe(true);
       expect(response.totalShares).toBeNull();
       expect(mockBrandProfileLinks.getBrandProfileLinks).toHaveBeenCalledWith({

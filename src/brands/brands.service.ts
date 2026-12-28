@@ -54,6 +54,7 @@ import {
 import { AdminAuditService } from 'src/admin/services/admin-audit.service';
 import {
   BrandMetricsService,
+  type BrandStoreAvailability,
   type BrandStoreStatus,
 } from './brand-metrics.service';
 import { BrandProfileLinkService } from './brand-profile-link.service';
@@ -114,6 +115,7 @@ export interface BrandProfileResponse {
   emailVerified: boolean;
   isStoreOpen: boolean;
   storeStatus: BrandStoreStatus;
+  storeAvailability: BrandStoreAvailability;
   averageRating: number;
   totalReviews: number;
   collectionsCount: number;
@@ -735,6 +737,7 @@ export class BrandsService {
       emailVerified: metrics.emailVerified,
       isStoreOpen: metrics.isStoreOpen,
       storeStatus: metrics.storeStatus,
+      storeAvailability: metrics.storeAvailability,
       averageRating: metrics.averageRating,
       totalReviews: metrics.totalReviews,
       collectionsCount: metrics.collectionsCount,
