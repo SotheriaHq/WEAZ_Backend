@@ -29,6 +29,8 @@ describe('Admin audit free text search', () => {
     ['Verification Note Added',AdminAuditAction.ADMIN_VERIFICATION_NOTE_CREATE],
     ['Item Unfeatured',AdminAuditAction.ADMIN_FEATURED_REMOVE],
     ['User Role Update',AdminAuditAction.ADMIN_USER_ROLE_UPDATE],
+    ['Alert Acknowledged',AdminAuditAction.ADMIN_ALERT_ACKNOWLEDGE],
+    ['alert',AdminAuditAction.ADMIN_ALERT_RESOLVE],
     ['ADMIN_DISPUTE_RESOLVE',AdminAuditAction.ADMIN_DISPUTE_RESOLVE],
   ])('finds the displayed label or raw enum %s', async (q,action) => {
     const {findMany,controller}=fixture();
