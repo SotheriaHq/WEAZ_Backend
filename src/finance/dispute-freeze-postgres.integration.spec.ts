@@ -53,16 +53,21 @@ integration('dispute freeze on local PostgreSQL', () => {
     work: (tx: Prisma.TransactionClient) => Promise<void>,
     skipUnrelatedForeignKeys = true,
   ) {
-    await expect(
-      prisma.$transaction(async (tx) => {
+    try {
+      await prisma.$transaction(async (tx) => {
         // Seed only the columns this query reads; skip unrelated foreign keys.
         if (skipUnrelatedForeignKeys) {
           await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = replica`);
         }
         await work(tx);
         throw new Rollback();
-      }, { timeout: 30_000 }),
-    ).rejects.toBeInstanceOf(Rollback);
+      }, { timeout: 30_000 });
+      throw new Error('Disposable test transaction did not roll back');
+    } catch (error) {
+      // Only our intentional rollback is success; retain the original error
+      // and assertion stack for unexpected schema or accounting failures.
+      if (!(error instanceof Rollback)) throw error;
+    }
   }
 
   async function seedOrder(
