@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import {
   BrandVerificationStatus,
   CustomOrderActorType,
@@ -2488,6 +2489,52 @@ describe('CustomOrdersService', () => {
         expect(JSON.stringify(data)).not.toMatch(/dami\.ade/);
       },
     );
+
+    it('reveals ready-stage phone only to the order brand through the actual access boundary', async () => {
+      prisma.customOrder.findUnique = jest.fn().mockResolvedValue({
+        brandId: 'brand_1',
+      });
+      prisma.brand.findFirst = jest.fn(async ({ where }: any) => ({
+        id: where.OR[0].id,
+      }));
+      const permissions = {
+        assertPermission: jest.fn(async (userId: string, brandId: string) => {
+          if (userId !== 'owner_1' || brandId !== 'brand_1') {
+            throw new ForbiddenException('Synthetic unauthorized brand');
+          }
+        }),
+      };
+      const realAccess = new CustomOrderAccessService(prisma, permissions as any);
+      (service as any).customOrderAccessService = realAccess;
+      prisma.customOrder.findFirst.mockResolvedValue(contactOrder({
+        status: CustomOrderStatus.READY_FOR_DISPATCH,
+        currentProgressStage: 'READY_FOR_DELIVERY',
+      }));
+
+      const authorized = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+      const detail = authorized.data as Record<string, any>;
+      expect(detail.contactInfo.phone).toBe(contact.phone);
+      expect(detail.contactInfo.email).toBe(maskedContact.email);
+      expect(detail.phoneMasked).toBe(false);
+      expect(detail.emailMasked).toBe(true);
+      expect(prisma.customOrder.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'co_1', brandId: 'brand_1' } }),
+      );
+
+      prisma.customOrder.findFirst.mockClear();
+      await expect(service.getBrandOrder('owner_2', 'brand_2', 'co_1'))
+        .rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.getBrandOrder('owner_2', 'brand_1', 'co_1'))
+        .rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.customOrder.findFirst).not.toHaveBeenCalled();
+
+      prisma.customOrder.findMany.mockClear();
+      await expect(service.listBrandOrders('owner_2', 'brand_1', {}))
+        .rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.customOrder.findMany).not.toHaveBeenCalled();
+      expect(prisma.customOrder.update).not.toHaveBeenCalled();
+      expect(prisma.customOrder.updateMany).not.toHaveBeenCalled();
+    });
 
     it('keeps the phone shown for a dispute opened after READY_FOR_DISPATCH', async () => {
       prisma.customOrder.findFirst.mockResolvedValue(
