@@ -1,3 +1,4 @@
+import { PayoutService } from 'src/payout/payout.service';
 import { randomUUID } from 'crypto';
 import { LedgerService } from './ledger.service';
 import { BrandBalanceService } from './brand-balance.service';
@@ -146,6 +147,7 @@ integration('dispute freeze on local PostgreSQL', () => {
       const brand = await tx.brand.create({ data: { id: randomUUID(), name: 'Synthetic negative balance brand', ownerId: owner.id } });
       const ledger = new LedgerService(prisma as any);
       const debts = new BrandBalanceService(prisma as any);
+      const payoutSources = new PayoutService(prisma as any, {} as any, {} as any, {} as any, {} as any, {} as any, debts);
       const escrow = new StandardOrderEscrowService(prisma as any, {} as any, ledger, {} as any, {} as any, debts);
       const reconciliation = new ReconciliationService(prisma as any);
       // Reuse the single outer rollback transaction; production service still
@@ -205,6 +207,9 @@ integration('dispute freeze on local PostgreSQL', () => {
       const payout = await tx.payout.create({ data: { id: randomUUID(), brandId: brand.id, amount: 700,
         currency: 'NGN', status: 'PAID', provider: 'PAYSTACK', providerTransferId: `synthetic-transfer-${suffix}`,
         providerTransferReference: `synthetic-payout-${suffix}`, providerTransferStatus: 'success', paidAt: new Date() } });
+      await (payoutSources as any).reserveLedgerSources(tx, brand.id, payout.id, 700, 'NGN');
+      const priorSources = await tx.payoutLedgerSourceAllocation.findMany({ where: { payoutId: payout.id }, orderBy: { id: 'asc' } });
+      expect(priorSources.reduce((sum, source) => sum.plus(source.amount), d(0)).toFixed(2)).toBe('700.00');
       await ledger.postPayoutDisbursed(tx, payout);
       await ledger.postPayoutDisbursed(tx, payout);
       await assertPosition('200.00');
@@ -273,6 +278,32 @@ integration('dispute freeze on local PostgreSQL', () => {
       expect(exactPayments.find((row: any) => row.referenceId === next.attempt.id).detailsJson.fee).toMatchObject({ status: 'POSTED', buyerFeeClearingStatus: 'MATCHED' });
       const payouts = await (reconciliation as any).pagePayouts(tx, run, null);
       expect(payouts.items.find((row: any) => row.referenceId === payout.id)).toMatchObject({ status: 'MATCHED', expectedAmount: d(700), actualAmount: d(700) });
+      // Actual allocator under the same rollback-only database, without
+      // provider, admission, OTP, or transfer execution. New reservations must
+      // be attributed to the residual final earning, never the old refund.
+      const pending = async (amount: number) => tx.payout.create({ data: {
+        id: randomUUID(), brandId: brand.id, amount, currency: 'NGN', status: 'PENDING_APPROVAL',
+      } });
+      const first = await pending(60);
+      await (payoutSources as any).reserveLedgerSources(tx, brand.id, first.id, 60, 'NGN');
+      const second = await pending(50);
+      await (payoutSources as any).reserveLedgerSources(tx, brand.id, second.id, 50, 'NGN');
+      const allocations = await tx.payoutLedgerSourceAllocation.findMany({
+        where: { payoutId: { in: [first.id, second.id] } },
+        include: { ledgerEntry: { include: { transaction: true } } },
+      });
+      expect(allocations).toHaveLength(2);
+      expect(allocations.map(row => row.amount.toFixed(2)).sort()).toEqual(['50.00', '60.00']);
+      expect(allocations.every(row => row.escrowHoldId === final.hold.id &&
+        row.releaseStage === 'FINAL_PORTION' &&
+        row.ledgerEntry.transaction.referenceId === final.order.id)).toBe(true);
+      expect(new Set(allocations.map(row => row.ledgerEntryId)).size).toBe(1);
+      expect(await tx.payoutLedgerSourceAllocation.findMany({ where: { payoutId: payout.id }, orderBy: { id: 'asc' } })).toEqual(priorSources);
+      expect((await loadBrandPosition(tx, brand.id, 'NGN')).position.toFixed(2)).toBe('0.00');
+      const stale = await pending(1);
+      await expect((payoutSources as any).reserveLedgerSources(tx, brand.id, stale.id, 1, 'NGN')).rejects.toThrow('Payout source attribution requires reconciliation');
+      expect(await tx.payoutLedgerSourceAllocation.count({ where: { payoutId: stale.id } })).toBe(0);
+
     }, false);
   });
 

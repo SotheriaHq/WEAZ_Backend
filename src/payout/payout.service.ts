@@ -54,6 +54,8 @@ import {
   resolveRequiredProfileField,
 } from 'src/common/user-profile-source.helper';
 
+import { refundAdjustedPayoutSources } from './refund-source-attribution';
+
 const PAYOUT_CODE_TTL_MS = 10 * 60 * 1000;
 const REFUND_REVERSAL_REFERENCE_TYPES = [
   'CustomOrderQueueRefund',
@@ -1279,6 +1281,7 @@ export class PayoutService {
         transaction: {
           select: {
             id: true,
+            idempotencyKey: true,
             type: true,
             referenceType: true,
             referenceId: true,
@@ -1315,6 +1318,10 @@ export class PayoutService {
         .filter(Boolean),
     );
 
+    const refundAdjusted = await refundAdjustedPayoutSources(
+      tx, brandId, currency, creditEntries, frozenOrderIds, requestedAmount,
+    );
+
     let remaining = this.roundMoney(requestedAmount);
     const selectedEntries: Array<{ entry: (typeof creditEntries)[number]; amount: number }> = [];
     const rows: Array<{
@@ -1342,7 +1349,7 @@ export class PayoutService {
         ),
       );
       const available = this.roundMoney(
-        Number(entry.amount ?? 0) - alreadyReserved,
+        refundAdjusted ? Number(refundAdjusted.get(entry.id) ?? 0) : Number(entry.amount ?? 0) - alreadyReserved,
       );
       if (available <= 0) {
         continue;
