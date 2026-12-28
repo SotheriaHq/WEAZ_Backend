@@ -26,4 +26,21 @@ describe('custom checkout bag source batching', () => {
     expect(line.sourcePrimaryMediaUrl).toBeNull();
     expect(resolve).not.toHaveBeenCalled();
   });
+
+  it('says where the locked price delivers to, without the street or contact details', async () => {
+    const service = Object.assign(Object.create(CustomOrdersService.prototype), {
+      resolveSourceSnapshot: jest.fn(),
+      normalizeCheckoutIntentRequestSnapshot: () => ({
+        chartLock: {}, measurementValues: {},
+        shippingAddress: { street: '12 Admiralty Way', city: ' Lekki ', state: 'Lagos', country: 'Nigeria', phone: '0800' },
+      }),
+    });
+    const now = new Date();
+    const session = { id: 'session', submittedAt: now, updatedAt: now, checkoutIntent: {
+      configurationId: 'config', expiresAt: new Date(+now + 1000), buyerPriceSummaryJson: {},
+    } };
+    const config = new Map([['config', { sourceType: 'PRODUCT', sourceId: 'gone', title: 'Saved title' }]]);
+    const line = await service.mapCheckoutBagLine(session, config, new Map());
+    expect(line.deliveryPlace).toEqual({ city: 'Lekki', state: 'Lagos', country: 'Nigeria' });
+  });
 });
