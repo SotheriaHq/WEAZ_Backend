@@ -21,6 +21,10 @@ import {
   MARKET_SIGNAL_MAX_TARGET_ID_LENGTH,
   MarketSuppressionQueryDto,
 } from './dto/market-signal.dto';
+import {
+  eligibleBrandWhere,
+  eligibleProductWhere,
+} from './eligibility/market-eligibility';
 import { MarketSignalAggregationService } from './market-signal-aggregation.service';
 import { MarketSignalIdentity } from './market-signal.service';
 
@@ -31,6 +35,16 @@ export interface MarketSuppressionScope {
   sectionKeys: Set<string>;
   suggestionBlockKeys: Set<string>;
 }
+
+/** What a hidden item is called, for the list a shopper restores it from. */
+export type MarketSuppressionTarget = {
+  name: string;
+  brandName: string | null;
+  image: string | null;
+};
+
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type NormalizedMarketSuppression = {
   targetId: string | null;
@@ -132,13 +146,70 @@ export class MarketSuppressionService {
       );
     }
 
-    return this.prisma.userContentSuppression.findMany({
+    const suppressions = await this.prisma.userContentSuppression.findMany({
       where: {
         AND: [{ OR: where }, this.activeWhere()],
       },
       orderBy: [{ createdAt: 'desc' }],
       take: 100,
     });
+    const targets = await this.describeTargets(suppressions);
+    return suppressions.map((suppression) => ({
+      ...suppression,
+      target: targets.get(this.targetKey(suppression.targetType, suppression.targetId ?? '')) ?? null,
+    }));
+  }
+
+  /** Names only what any shopper can still see; everything else stays without a name. */
+  private async describeTargets(
+    rows: Array<Pick<UserContentSuppression, 'targetType' | 'targetId'>>,
+  ) {
+    const idsOf = (type: MarketSignalTargetType) => [
+      ...new Set(
+        rows
+          .filter((row) => row.targetType === type)
+          .map((row) => row.targetId)
+          .filter((id): id is string => Boolean(id && UUID.test(id))),
+      ),
+    ];
+    const productIds = idsOf(MarketSignalTargetType.PRODUCT);
+    const brandIds = idsOf(MarketSignalTargetType.BRAND);
+    const [products, brands] = await Promise.all([
+      productIds.length
+        ? this.prisma.product.findMany({
+            where: { AND: [{ id: { in: productIds } }, eligibleProductWhere()] },
+            select: {
+              id: true,
+              name: true,
+              thumbnail: true,
+              images: true,
+              brand: { select: { name: true } },
+            },
+          })
+        : [],
+      brandIds.length
+        ? this.prisma.brand.findMany({
+            where: { AND: [{ id: { in: brandIds } }, eligibleBrandWhere()] },
+            select: { id: true, name: true, logo: true },
+          })
+        : [],
+    ]);
+    const targets = new Map<string, MarketSuppressionTarget>();
+    for (const product of products) {
+      targets.set(`${MarketSignalTargetType.PRODUCT}:${product.id}`, {
+        name: product.name,
+        brandName: product.brand?.name ?? null,
+        image: product.thumbnail ?? product.images[0] ?? null,
+      });
+    }
+    for (const brand of brands) {
+      targets.set(`${MarketSignalTargetType.BRAND}:${brand.id}`, {
+        name: brand.name,
+        brandName: null,
+        image: brand.logo ?? null,
+      });
+    }
+    return targets;
   }
 
   async deleteSuppression(
