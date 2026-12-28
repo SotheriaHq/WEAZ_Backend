@@ -144,7 +144,7 @@ describe('AuthService password reset hardening', () => {
       ['is unknown, used or expired', null],
       ['was issued before the account changed', boundProof({ ...activeResetUser, authVersion: 8 })],
       ['went to an old email address', boundProof({ ...activeResetUser, email: 'new@example.com' })],
-      ['belongs to an account that cannot reset', boundProof({ ...activeResetUser, status: UserStatus.DEACTIVATED })],
+      ['belongs to an account that cannot reset', { ...boundProof(), user: { ...activeResetUser, status: UserStatus.DEACTIVATED } }],
     ])('gives the same bare no when the link %s', async (_reason, proof) => {
       const issued = boundProof();
       mockPrisma.passwordResetToken.findFirst.mockResolvedValue(proof && {
