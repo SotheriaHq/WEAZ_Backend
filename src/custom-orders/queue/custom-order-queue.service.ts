@@ -128,9 +128,14 @@ export class CustomOrderQueueService {
             0,
             plan.maxActive + (entitled ? context.deltaActive : 0),
           ));
-    const safetyAllowed =
-      brand.verificationStatus === 'APPROVED' &&
-      ownerInGoodStanding(brand.owner);
+    const ownerAllowed = ownerInGoodStanding(brand.owner);
+    const verificationAllowed = brand.verificationStatus === 'APPROVED';
+    const safetyAllowed = verificationAllowed && ownerAllowed;
+    const intakeUnavailableReason = !ownerAllowed
+      ? 'OWNER_RESTRICTED'
+      : !verificationAllowed
+        ? 'VERIFICATION_REQUIRED'
+        : brand.customOrderIntakeBlockedAt ? 'MANUAL_PAUSE' : null;
     return {
       brand,
       agreement,
@@ -138,7 +143,8 @@ export class CustomOrderQueueService {
       active,
       inDelivery: plan.maxInDelivery,
       queueJumpAllowed: plan.queueJumpAllowed,
-      intakeAllowed: safetyAllowed && !brand.customOrderIntakeBlockedAt,
+      intakeAllowed: intakeUnavailableReason === null,
+      intakeUnavailableReason,
       safetyAllowed,
     };
   }
@@ -251,6 +257,7 @@ export class CustomOrderQueueService {
         ? {}
         : {
             intakeBlockReason: cap.brand.customOrderIntakeBlockReason,
+            intakeUnavailableReason: cap.intakeUnavailableReason,
             activeOrderCapOverride: cap.brand.activeOrderCapOverride,
             activeOrderCapOverrideUntil: cap.brand.activeOrderCapOverrideUntil,
             massCancelAttentionAt: cap.brand.massCancelAttentionAt,

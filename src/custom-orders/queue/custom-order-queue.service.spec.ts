@@ -796,3 +796,46 @@ describe('CustomOrderQueueService shared capture ceiling (CYCLE-B-B07-01)', () =
     ).rejects.toThrow('CUSTOM_ORDER_REFUND_EXCEEDS_CAPTURE');
   });
 });
+
+describe('queue intake after owner suspension and reactivation', () => {
+  const ownerId = 'owner';
+  const brandId = 'brand';
+  const build = () => {
+    const row = {
+      id: brandId, ownerId, ownerStatus: 'ACTIVE', ownerSuspendedReason: null,
+      verificationStatus: 'APPROVED', tierKey: 'THREAD', isStoreOpen: false,
+      customOrderIntakeBlockedAt: null as Date | null, customOrderIntakeBlockReason: null,
+    };
+    const prisma = {
+      $queryRaw: jest.fn(async () => [row]),
+      customOrder: { groupBy: jest.fn().mockResolvedValue([{ lane: 'ACTIVE', _count: 1 }]), count: jest.fn().mockResolvedValue(0) },
+    };
+    const service = new CustomOrderQueueService(prisma as never, {} as never, {} as never, {} as never);
+    return { row, service };
+  };
+
+  it('distinguishes owner suspension from a manual pause and restores an unpaused queue without changing counts', async () => {
+    const { row, service } = build();
+    row.ownerStatus = 'SUSPENDED';
+    await expect(service.summary(brandId)).resolves.toMatchObject({
+      intakeAllowed: false, intakeBlocked: false, intakeUnavailableReason: 'OWNER_RESTRICTED', counts: { ACTIVE: 1 },
+    });
+    await expect(service.summary(brandId, 'shopper')).resolves.not.toHaveProperty('intakeUnavailableReason');
+    row.ownerStatus = 'ACTIVE';
+    await expect(service.summary(brandId)).resolves.toMatchObject({
+      intakeAllowed: true, intakeBlocked: false, intakeUnavailableReason: null, counts: { ACTIVE: 1 },
+    });
+    expect(row.isStoreOpen).toBe(false);
+  });
+
+  it('preserves a separately applied manual pause through owner reactivation', async () => {
+    const { row, service } = build();
+    row.customOrderIntakeBlockedAt = NOW;
+    row.ownerStatus = 'SUSPENDED';
+    await expect(service.summary(brandId)).resolves.toMatchObject({ intakeAllowed: false, intakeBlocked: true });
+    row.ownerStatus = 'ACTIVE';
+    await expect(service.summary(brandId)).resolves.toMatchObject({
+      intakeAllowed: false, intakeBlocked: true, intakeUnavailableReason: 'MANUAL_PAUSE',
+    });
+  });
+});
