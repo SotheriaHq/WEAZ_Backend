@@ -2130,10 +2130,37 @@ describe('CustomOrdersService', () => {
       );
       const actorIds = ['staff_admin', 'staff_brand', 'buyer_1', null];
       const originalProgress = { ...progress, changedById: 'staff_stage' };
-      const originalTimeline = timeline.map((event, index) => ({
-        ...event,
-        actorId: actorIds[index],
-      }));
+      const reviewPayload = {
+        kind: 'EXCEPTION_REVIEW_REQUEST',
+        status: 'APPROVED',
+        decidedAt: changedAt.toISOString(),
+        rationale: 'Quote matches the invoice',
+        approvedQuoteTotal: 1500,
+      };
+      const reviewEvent = {
+        id: 'event_review',
+        customOrderId: 'co_1',
+        actorType: 'ADMIN',
+        eventType: 'ADMIN_ESCALATED',
+        payloadJson: reviewPayload,
+        createdAt: changedAt,
+      };
+      const originalReviewPayload = {
+        ...reviewPayload,
+        decidedById: 'staff_decider',
+        updatedById: 'staff_reviewer',
+      };
+      const originalTimeline = [
+        ...timeline.map((event, index) => ({
+          ...event,
+          actorId: actorIds[index],
+        })),
+        {
+          ...reviewEvent,
+          actorId: 'staff_admin',
+          payloadJson: originalReviewPayload,
+        },
+      ];
       prisma.customOrder.findFirst.mockResolvedValue(
         buildOrder({
           sourcePrimaryMediaUrlSnapshot: 'https://cdn.example.com/jacket.jpg',
@@ -2146,13 +2173,21 @@ describe('CustomOrdersService', () => {
       const brand = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
       for (const result of [buyer, brand]) {
         expect(result.data.progressEvents).toEqual([progress]);
-        expect(result.data.timelineEvents).toEqual(timeline);
+        expect(result.data.timelineEvents).toEqual([...timeline, reviewEvent]);
         expect(JSON.stringify(result.data)).not.toMatch(
-          /staff_admin|staff_brand|staff_stage/,
+          /staff_admin|staff_brand|staff_stage|staff_decider|staff_reviewer/,
         );
       }
       expect(originalProgress.changedById).toBe('staff_stage');
-      expect(originalTimeline.map((event) => event.actorId)).toEqual(actorIds);
+      expect(originalTimeline.map((event) => event.actorId)).toEqual([
+        ...actorIds,
+        'staff_admin',
+      ]);
+      expect(originalTimeline[4].payloadJson).toEqual({
+        ...reviewPayload,
+        decidedById: 'staff_decider',
+        updatedById: 'staff_reviewer',
+      });
     });
 
     it('gives the buyer the settlement as a nested proposal the order screen reads', async () => {
