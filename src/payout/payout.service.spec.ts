@@ -190,7 +190,52 @@ describe('PayoutService', () => {
     );
   });
 
+  // Scaled synthetic positions from the refund-after-payout financial
+  // regression; use actual balance calculation, not the available mock.
+  const debtPosition = (released: string) => {
+    (service as any).calculateAvailableBalance.mockRestore();
+    prisma.$queryRaw.mockResolvedValue([{
+      released, reserved: '0.00', paidOut: '70000.00',
+      manualNetDebit: '0.00', frozenForDispute: '0.00',
+    }]);
+  };
+
   describe('requestPayout', () => {
+    it.each([['0.00', -70000], ['45000.00', -25000]])(
+      'does not request a payout challenge while released earnings %s leave debt',
+      async (released, available) => {
+        verifiedUser();
+        debtPosition(released);
+        expect(await (service as any).calculateBalanceSnapshot(BRAND_ID)).toMatchObject({
+          availableBalance: available, ledgerBalance: available,
+        });
+        await expect(service.requestPayout(BRAND_ID, 5000, USER_ID))
+          .rejects.toThrow(`Insufficient balance. Available: ${available}`);
+        expect(emailService.send).not.toHaveBeenCalled();
+        expect(prisma.emailLoginCode.create).not.toHaveBeenCalled();
+        expect(prisma.emailLoginCode.updateMany).not.toHaveBeenCalled();
+        expect(prisma.payout.create).not.toHaveBeenCalled();
+        expect((service as any).reserveLedgerSources).not.toHaveBeenCalled();
+      },
+    );
+
+    it('allows only a mock payout challenge from excess earnings after the synthetic debt is recovered', async () => {
+      verifiedUser();
+      debtPosition('81000.00');
+      expect(await (service as any).calculateBalanceSnapshot(BRAND_ID)).toMatchObject({
+        availableBalance: 11000, ledgerBalance: 11000,
+      });
+      prisma.emailLoginCode.findFirst.mockResolvedValue(null);
+      prisma.brand.findUnique.mockResolvedValue({ name: 'Synthetic brand' });
+      await expect(service.requestPayout(BRAND_ID, 5000, USER_ID)).resolves.toMatchObject({
+        challengeRequired: true, amount: 5000,
+      });
+      expect(emailService.send).toHaveBeenCalledTimes(1);
+      expect(prisma.payout.create).not.toHaveBeenCalled();
+      expect((service as any).reserveLedgerSources).not.toHaveBeenCalled();
+    });
+
+
     it('emails a code and creates NO payout', async () => {
       verifiedUser();
       prisma.emailLoginCode.findFirst.mockResolvedValue(null);
@@ -384,6 +429,28 @@ describe('PayoutService', () => {
         data: { usedAt: expect.any(Date) },
       });
     });
+
+    it.each([['0.00', -70000], ['45000.00', -25000]])(
+      'rejects an otherwise valid pre-clawback payout challenge when released earnings %s leave debt',
+      async (released, available) => {
+        debtPosition(released);
+        prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode());
+        await expect(service.confirmPayoutRequest(BRAND_ID, '123456', USER_ID))
+          .rejects.toThrow(`Insufficient balance. Available: ${available}`);
+        expect(passwordService.verifyPassword).toHaveBeenCalledTimes(1);
+        // Count the security attempt normally, but never consume the challenge
+        // as a successful payout or enter the financial write transaction.
+        expect(prisma.emailLoginCode.updateMany).toHaveBeenCalledTimes(1);
+        expect(prisma.emailLoginCode.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+          data: { attempts: { increment: 1 } },
+        }));
+        expect(prisma.emailLoginCode.update).not.toHaveBeenCalled();
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(prisma.payout.create).not.toHaveBeenCalled();
+        expect((service as any).reserveLedgerSources).not.toHaveBeenCalled();
+        expect(emailService.send).not.toHaveBeenCalled();
+      },
+    );
 
     it('re-checks the balance at confirmation, not just at request', async () => {
       prisma.emailLoginCode.findFirst.mockResolvedValue(liveCode());
