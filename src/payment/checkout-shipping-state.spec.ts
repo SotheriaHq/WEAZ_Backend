@@ -30,3 +30,13 @@ describe('checkout destination match', () => {
     expect(matches({ city: 'Eti-Osa', state: 'Lagos' }, { city: 'Ikeja', state: 'Lagos' })).toBe(false);
   });
 });
+
+describe('custom order shipping', () => {
+  const { calculateShipping } = jest.requireActual('./payment.types');
+
+  it('charges the Lagos rate for Lagos State, as standard checkout does', () => {
+    expect(calculateShipping('Lagos State')).toBe(calculateShipping('Lagos'));
+    expect(calculateShipping('Lagos State')).toBe(2500);
+    expect(calculateShipping('Somewhere')).toBe(4000);
+  });
+});

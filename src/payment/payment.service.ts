@@ -9,6 +9,7 @@ import { bindSellerRatedStandardRecovery } from './seller-rated-standard-recover
 import { parseSellerDeliveryRules, rateSellerDelivery } from 'src/store/standard-delivery-terms';
 import { acceptDurableStandardDeliveryQuote, saveStandardDeliveryQuote } from './standard-delivery-quote-ledger';
 import type { StandardDeliverySelectionDto, StandardDeliveryAddressDto } from './payment.types';
+import { normalizeCheckoutShippingState } from './payment.types';
 import { deliveryRequote, readAcceptedStandardDeliveryAllocation, retireCompletedStandardDeliveryQuote } from './standard-delivery-quote-ledger';
 import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-capabilities';
 import { captureStandardCheckoutSelectionV1, firstReleasedCaptureMismatch, RELEASED_CAPTURE_FULFILLMENT_REASONS } from './released-capture-fulfillment-evidence';
@@ -433,18 +434,7 @@ const CHECKOUT_SHIPPING_RATES: Record<string, number> = {
 
 const CHECKOUT_DEFAULT_SHIPPING_RATE = 4000;
 
-/** Reads a saved state the way shoppers write it: "Lagos", "lagos state" and "Lagos State" are the same state. */
-export function normalizeCheckoutShippingState(state: unknown): string {
-  const key = String(state ?? '')
-    .trim()
-    .toUpperCase()
-    .replace(/[.,]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/ STATE$/, '');
-  if (key === 'FEDERAL CAPITAL TERRITORY' || key === 'FCT ABUJA' || key === 'ABUJA FCT') return 'FCT';
-  return key;
-}
+export { normalizeCheckoutShippingState };
 
 @Injectable()
 export class PaymentService implements OnModuleInit {
