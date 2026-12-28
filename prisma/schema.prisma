@@ -3656,6 +3656,8 @@ model Order {
   unifiedCheckoutSessionId String?                  @db.Uuid
   unifiedCheckoutSession   CheckoutSession?         @relation(fields: [unifiedCheckoutSessionId], references: [id], onDelete: SetNull)
   paidAt                   DateTime?
+  /// The brand's cancellation window when the order was placed: none, 1h, 6h or 24h. Null reads as none.
+  cancellationWindow       String?
   deliveredAt              DateTime?
   buyerConfirmedDeliveryAt DateTime?
   escrowHold               EscrowHold?
