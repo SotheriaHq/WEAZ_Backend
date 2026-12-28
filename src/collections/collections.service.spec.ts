@@ -351,6 +351,92 @@ describe('CollectionsService brand catalog access', () => {
     );
   });
 
+  it.each(['public', 'private', 'all', 'invalid', undefined])(
+    'uses only public published design collections for an anonymous %s request',
+    async (visibility) => {
+      const prisma = {
+        user: { findUnique: jest.fn().mockResolvedValue({ id: 'owner_1' }) },
+        collection: { findMany: jest.fn().mockResolvedValue([]) },
+        collectionReaction: { findMany: jest.fn().mockResolvedValue([]) },
+      };
+      const service = createService(prisma);
+      await service.getUserCollections('owner_1', undefined, {
+        visibility: visibility as 'public' | 'private' | 'all' | undefined,
+        scope: 'design',
+      });
+      const where = prisma.collection.findMany.mock.calls[0][0].where;
+      expect(where).toMatchObject({
+        ownerId: 'owner_1',
+        status: CollectionStatus.PUBLISHED,
+        visibility: CollectionVisibility.PUBLIC,
+        deletedAt: null,
+      });
+      expect(where).not.toHaveProperty('accesses');
+      expect(where).not.toHaveProperty('OR');
+    },
+  );
+
+  it.each(['private', 'all'] as const)(
+    'requires the exact signed-in viewer approval for %s collections',
+    async (visibility) => {
+      const previous = process.env.FEATURE_PRIVATE_COLLECTIONS;
+      process.env.FEATURE_PRIVATE_COLLECTIONS = 'true';
+      try {
+        const prisma = {
+          user: { findUnique: jest.fn().mockResolvedValue({ id: 'owner_1' }) },
+          collection: { findMany: jest.fn().mockResolvedValue([]) },
+          collectionReaction: { findMany: jest.fn().mockResolvedValue([]) },
+        };
+        const service = createService(prisma);
+        await service.getUserCollections('owner_1', 'viewer_1', {
+          visibility,
+          scope: 'design',
+        });
+        const where = prisma.collection.findMany.mock.calls[0][0].where;
+        expect(where).toMatchObject({
+          ownerId: 'owner_1',
+          status: CollectionStatus.PUBLISHED,
+          deletedAt: null,
+        });
+        const privateClause = {
+          visibility: CollectionVisibility.PRIVATE,
+          accesses: { some: { viewerId: 'viewer_1', state: 'APPROVED' } },
+        };
+        if (visibility === 'private') {
+          expect(where).toMatchObject(privateClause);
+        } else {
+          expect(where.OR).toEqual([
+            { visibility: CollectionVisibility.PUBLIC },
+            privateClause,
+          ]);
+        }
+      } finally {
+        if (previous === undefined) {
+          delete process.env.FEATURE_PRIVATE_COLLECTIONS;
+        } else {
+          process.env.FEATURE_PRIVATE_COLLECTIONS = previous;
+        }
+      }
+    },
+  );
+
+  it('treats an invalid non-owner visibility as public only', async () => {
+    const prisma = {
+      user: { findUnique: jest.fn().mockResolvedValue({ id: 'owner_1' }) },
+      collection: { findMany: jest.fn().mockResolvedValue([]) },
+      collectionReaction: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = createService(prisma);
+    await service.getUserCollections('owner_1', 'viewer_1', {
+      visibility: 'invalid' as 'public',
+      scope: 'design',
+    });
+    expect(prisma.collection.findMany.mock.calls[0][0].where).toMatchObject({
+      status: CollectionStatus.PUBLISHED,
+      visibility: CollectionVisibility.PUBLIC,
+    });
+  });
+
   describe('taxonomy metadata validation', () => {
     const categoryId = '11111111-1111-4111-8111-111111111111';
     const otherCategoryId = '22222222-2222-4222-8222-222222222222';
