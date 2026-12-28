@@ -59,6 +59,7 @@ jobs:
         run: |
           npm test -- src/admin/designs/admin-designs.service.spec.ts --runInBand
           npm test -- src/collections/design-moderation-policy.spec.ts --runInBand
+          npm test -- src/content-integrity/live-design-revision.spec.ts --runInBand
       - name: Design upload preflight regression
         run: npm test -- src/collections/design-upload-preflight.spec.ts src/collections/collection-public-profile-fields.spec.ts src/store/product-owner-financials.spec.ts src/market/catalog/market-catalog-cards.spec.ts src/collections/design-custom-by-default.spec.ts src/content-integrity/review-outcome-message.spec.ts src/admin/products/admin-products.service.spec.ts src/admin/system-config/system-config.service.spec.ts --runInBand
       - name: Sign-in and email-link security
