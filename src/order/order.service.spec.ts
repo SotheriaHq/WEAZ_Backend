@@ -195,8 +195,19 @@ describe('OrderService', () => {
         }],
       }]),
     };
+    const shopperFinanceSync = { syncPaidOrdersByOrderIds: jest.fn() };
     const shopperService = new StoreService(
-      prisma, {} as any, {} as any, {} as any,
+      prisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      escrowService as StandardOrderEscrowService,
+      shopperFinanceSync as unknown as StandardOrderFinanceSyncService,
     );
     const brand: any = await service.findOne('brand_1', 'order_1');
     const shopper: any = await shopperService.getMyOrder('buyer_1', 'order_1');
@@ -214,6 +225,7 @@ describe('OrderService', () => {
       id: 'order_1', buyerId: 'buyer_1',
     });
     expect(financeSyncService.syncPaidOrdersByOrderIds).not.toHaveBeenCalled();
+    expect(shopperFinanceSync.syncPaidOrdersByOrderIds).not.toHaveBeenCalled();
     expect(prisma.order.update).not.toHaveBeenCalled();
     expect(prisma.order.updateMany).not.toHaveBeenCalled();
     expect(escrowService.releaseShipmentPortion).not.toHaveBeenCalled();
