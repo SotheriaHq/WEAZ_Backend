@@ -18,6 +18,7 @@ describe('AuthController rate-limit identity per route', () => {
     'admin/reset-password/confirm',
     'admin/reset-password/first-login',
     'password-reset/request',
+    'password-reset/check',
     'password-reset/confirm',
     'verify-email-code',
     'logout/deferred',

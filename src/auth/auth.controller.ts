@@ -56,6 +56,7 @@ import { ConfirmAdminPasswordResetDto } from './dto/confirm-admin-password-reset
 import { ChangeAuthenticatedPasswordDto } from './dto/change-authenticated-password.dto';
 import { CompleteAdminFirstLoginResetDto } from './dto/complete-admin-first-login-reset.dto';
 import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
+import { CheckPasswordResetDto } from './dto/check-password-reset.dto';
 import { ConfirmPasswordResetDto } from './dto/confirm-password-reset.dto';
 import { RequestEmailChangeDto } from './dto/request-email-change.dto';
 import { ConfirmEmailChangeDto } from './dto/confirm-email-change.dto';
@@ -320,6 +321,18 @@ export class AuthController {
       protocol: req.protocol,
       forwardedProto: req.headers['x-forwarded-proto'] as string | undefined,
     });
+  }
+
+  @IsPublic()
+  @ThrottleByClientAddress()
+  @Post('password-reset/check')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Say whether a password reset link can still be used',
+  })
+  @Throttle({ default: { limit: 10, ttl: 900000 } })
+  async checkPasswordReset(@Body(ValidationPipe) body: CheckPasswordResetDto) {
+    return this.authService.checkPasswordReset(body.token);
   }
 
   @IsPublic()
