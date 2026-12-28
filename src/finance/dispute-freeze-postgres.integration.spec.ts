@@ -203,7 +203,7 @@ integration('dispute freeze on local PostgreSQL', () => {
       await assertPosition('200.00');
       const refund = await tx.standardOrderRefund.create({ data: { requestKey: `synthetic-refund-${suffix}`,
         orderId: original.order.id, paymentAttemptId: original.attempt.id, escrowHoldId: original.hold.id,
-        provider: 'PAYSTACK', trigger: 'SYNTHETIC_ESTABLISHED_LIABILITY', reason: 'Synthetic liability fixture',
+        provider: 'PAYSTACK', trigger: 'RETURN', reason: 'Synthetic liability fixture',
         amount: 1000, currency: 'NGN', settlementAmount: 1000, settlementCurrency: 'NGN', breakdownJson: {},
         status: 'REQUESTED' } });
       for (let i = 0; i < 2; i++) await escrow.reserveRefund(tx, { orderId: original.order.id, refundId: refund.id, reason: refund.reason });
