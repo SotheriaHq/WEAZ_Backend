@@ -49,7 +49,8 @@ export type StandardRefundTrigger =
   | 'SLA_TIMEOUT'
   | 'ADMIN_SLA_CANCEL'
   | 'PRODUCT_REMOVAL'
-  | 'ADMIN';
+  | 'ADMIN'
+  | 'SHOPPER_CANCEL';
 
 const POLL_MS = 5 * 60_000;
 const MAX_ATTEMPTS = 5;
