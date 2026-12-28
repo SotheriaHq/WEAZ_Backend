@@ -198,8 +198,8 @@ describe('OrderService', () => {
     const shopperService = new StoreService(
       prisma, {} as any, {} as any, {} as any,
     );
-    const brand = await service.findOne('brand_1', 'order_1');
-    const shopper = await shopperService.getMyOrder('buyer_1', 'order_1');
+    const brand: any = await service.findOne('brand_1', 'order_1');
+    const shopper: any = await shopperService.getMyOrder('buyer_1', 'order_1');
     for (const detail of [brand, shopper]) {
       expect(detail).not.toHaveProperty('timelineEvents');
       expect(detail).not.toHaveProperty('progressEvents');
