@@ -74,6 +74,7 @@ import {
   resolveOutgoingDeliveryStatus,
   type OutgoingDeliveryStatus,
 } from './message-delivery-status';
+import { orderPlacedTextForBuyer } from './order-placed-wording';
 
 type InboxLastMessageState = {
   id: string;
@@ -1132,7 +1133,10 @@ export class MessagingService {
                 : `Custom #${String(thread.customOrderId || thread.id)
                     .slice(0, 8)
                     .toUpperCase()}`,
-          subtitle: thread.lastMessagePreview || 'No messages yet',
+          subtitle:
+            (actorRole === MessageParticipantRole.BUYER
+              ? orderPlacedTextForBuyer(thread.lastMessagePreview)
+              : thread.lastMessagePreview) || 'No messages yet',
           participant: counterpart?.user
             ? this.mapUserDisplay(counterpart.user, counterpart.role)
             : null,

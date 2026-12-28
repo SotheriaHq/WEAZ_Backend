@@ -27,6 +27,7 @@ import {
   PipelineSourceRequest,
   PipelineSpec,
 } from './market-pipeline.types';
+import { applyRequestedPipelineSort } from './market-pipeline.requested-sort';
 
 export const PIPELINE_MAX_SECTIONS = 8;
 export const PIPELINE_MAX_PORT_CALLS = 96;
@@ -383,10 +384,14 @@ export class MarketPipelineComposer {
               validCandidates(candidates, spec, spec.params.candidateLimit);
             }
             const scored = scorePipelineCandidates(candidates, spec, context);
-            const ranked = rerankPipelineCandidates(scored, spec, context, {
-              placed,
-              repeats,
-            });
+            const ranked = applyRequestedPipelineSort(
+              rerankPipelineCandidates(scored, spec, context, {
+                placed,
+                repeats,
+              }),
+              spec,
+              context,
+            );
             if (ranked.length >= spec.capacity.minItems) {
               let hydratedById: Map<string, PipelineHydrated> | null = null;
               if (!planning) {

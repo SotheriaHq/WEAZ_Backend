@@ -23,6 +23,7 @@ import {
 } from './market-pipeline.delivery';
 import {
   PipelineContext,
+  PipelineSort,
   PipelineSpec,
   PipelineSurface,
   PipelinePorts,
@@ -72,6 +73,7 @@ export async function buildMarketPipelinePage(input: {
   readonly viewer: MarketCatalogViewer;
   readonly surface: PipelineSurface;
   readonly filters: CanonicalMarketFilters;
+  readonly sort?: PipelineSort;
   readonly productId?: string;
   readonly signal?: AbortSignal;
   readonly sectionLimit?: number;
@@ -107,6 +109,7 @@ export async function buildMarketPipelinePage(input: {
         surface: input.surface,
         signedIn: Boolean(input.viewer.userId),
         filters: input.filters,
+        ...(input.sort ? { sort: input.sort } : {}),
         ...(input.productId ? { productId: input.productId } : {}),
         signal: input.signal,
         ...(await readPipelinePersonalState(tx, input.viewer)),

@@ -188,6 +188,8 @@ export interface PipelineContext {
   readonly signedIn: boolean;
   readonly productId?: string;
   readonly filters: CanonicalMarketFilters;
+  /** The order the shopper chose for their filtered list, if any. */
+  readonly sort?: PipelineSort;
   readonly suppression: PipelineSuppression;
   readonly retentionHours: number;
   readonly personalEnabled: boolean;

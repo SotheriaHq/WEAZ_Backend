@@ -3159,6 +3159,18 @@ export class CustomOrdersService {
     };
   }
 
+  /** The preference for an account that has never saved one. */
+  defaultDisplayChartPreference() {
+    return {
+      statusCode: 200,
+      message: 'Display chart preference retrieved',
+      data: {
+        displayChartFamily: this.normalizeChartFamily(undefined),
+        updatedAtMs: 0,
+      },
+    };
+  }
+
   async updateDisplayChartPreference(
     userId: string,
     dto: UpdateDisplayChartPreferenceDto,

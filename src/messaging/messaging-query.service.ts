@@ -11,6 +11,20 @@ import {
 } from 'src/common/user-profile-source.helper';
 import { publicMessagingName, publicMessagingParticipant } from './public-messaging-identity';
 import { resolveOutgoingDeliveryStatus } from './message-delivery-status';
+import { orderPlacedTextForBuyer } from './order-placed-wording';
+
+const ORDER_PLACED_EVENTS = new Set([
+  'STANDARD_ORDER_PLACED',
+  'CUSTOM_ORDER_PLACED',
+]);
+const isOrderPlacedNotice = (message: {
+  kind: string;
+  metadataJson?: unknown;
+}) =>
+  message.kind === MessageKind.SYSTEM &&
+  ORDER_PLACED_EVENTS.has(
+    String((message.metadataJson as any)?.eventType ?? ''),
+  );
 
 @Injectable()
 export class MessagingQueryService {
@@ -130,6 +144,11 @@ export class MessagingQueryService {
     const rawItems = hasNextPage ? messages.slice(0, -1) : messages;
 
     const participantIds = await this.getThreadParticipantIds(threadId);
+    const viewerIsBuyer = await this.isThreadBuyerViewingPlacedNotice(
+      threadId,
+      actorId,
+      rawItems,
+    );
     const privacyMap = actorId
       ? await this.getMessagingPrivacy(participantIds)
       : new Map<string, { readReceipts: boolean; deliveryReceipts: boolean }>();
@@ -179,6 +198,10 @@ export class MessagingQueryService {
 
       return {
         ...message,
+        bodyText:
+          viewerIsBuyer && isOrderPlacedNotice(message)
+            ? orderPlacedTextForBuyer(message.bodyText)
+            : message.bodyText,
         sender: publicMessagingParticipant(message.sender, message.senderRole),
         replyTo: replyToRaw ? { ...replyToRaw, sender: publicMessagingParticipant(replyToRaw.sender, replyToRaw.senderRole) } : null,
         quotedMessage: replyToRaw
@@ -266,6 +289,25 @@ export class MessagingQueryService {
         SET "readAt"=COALESCE("MessageDeliveryReceipt"."readAt",EXCLUDED."readAt"),
             "deliveredAt"=CASE WHEN ${recipientPrivacy.deliveryReceipts} THEN COALESCE("MessageDeliveryReceipt"."deliveredAt",EXCLUDED."deliveredAt") ELSE "MessageDeliveryReceipt"."deliveredAt" END
     `;
+  }
+
+  /**
+   * True when the viewer is the shopper of this thread and the page holds an
+   * "order placed" notice, whose stored text is the brand's wording.
+   */
+  private async isThreadBuyerViewingPlacedNotice(
+    threadId: string,
+    actorId: string | undefined,
+    messages: Array<{ kind: string; metadataJson?: unknown }>,
+  ): Promise<boolean> {
+    if (!actorId || !messages.some(isOrderPlacedNotice)) return false;
+    const thread = await this.prisma.messageThread.findUnique({
+      where: { id: threadId },
+      select: { buyerUserId: true, buyerId: true },
+    });
+    return Boolean(
+      thread && (thread.buyerUserId ?? thread.buyerId) === actorId,
+    );
   }
 
   private async getThreadParticipantIds(threadId: string): Promise<string[]> {
