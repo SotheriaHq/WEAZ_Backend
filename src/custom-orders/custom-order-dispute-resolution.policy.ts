@@ -8,6 +8,7 @@ import {
   DisputeConsentParty,
 } from '@prisma/client';
 
+import type { Prisma } from '@prisma/client';
 import { addBusinessDays } from '../common/business-days';
 import { EXTENSION_POLICY } from './custom-order-extension.policy';
 
@@ -304,6 +305,47 @@ export function disputeDecisionDeadline(
     ACTIVE_DISPUTE_STATUSES.has(dispute.status as CustomOrderDisputeStatus) &&
     decisionDueAt.getTime() < now.getTime();
   return { decisionDueAt, decisionOverdue };
+}
+
+/**
+ * Exact inverse of the existing Lagos decision deadline for legacy rows.
+ * Weekend claim days can map to the same business due day; a single backwards
+ * business-day cutoff would misclassify times on those days. Lagos has UTC+1
+ * and no DST. Each local calendar day's due offset is constant, so intersect
+ * that day's half-open claim interval with the strict due < now boundary.
+ */
+export function legacyDecisionOverdueClaimRanges(now: Date): Array<{ gte?: Date; lt: Date }> {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const lagosOffsetMs = 60 * 60 * 1000;
+  const currentDay = Math.floor((now.getTime() + lagosOffsetMs) / dayMs) * dayMs - lagosOffsetMs;
+  // Seven business days always fit inside this conservative calendar span.
+  const horizon = 7 * Math.ceil(DISPUTE_DECISION_POLICY.decideWithinBusinessDays / 5) + 2;
+  const firstDay = currentDay - horizon * dayMs;
+  const ranges: Array<{ gte?: Date; lt: Date }> = [{ lt: new Date(firstDay) }];
+  for (let start = firstDay; start <= currentDay; start += dayMs) {
+    const dueOffset = resolveDecisionDueAt(new Date(start)).getTime() - start;
+    const end = Math.min(start + dayMs, now.getTime() - dueOffset);
+    if (end > start) {
+      ranges.push({ gte: new Date(start), lt: new Date(end) });
+    }
+  }
+  return ranges;
+}
+
+/** One authoritative predicate for the overdue list, its total and SLA count. */
+export function disputeOverdueWhere(now: Date): Prisma.CustomOrderDisputeWhereInput {
+  return {
+    status: { in: [...ACTIVE_DISPUTE_STATUSES] },
+    OR: [
+      { claimedByAdminId: null, claimDueAt: { lt: now } },
+      { claimedByAdminId: { not: null }, decisionDueAt: { lt: now } },
+      {
+        claimedByAdminId: { not: null },
+        decisionDueAt: null,
+        OR: legacyDecisionOverdueClaimRanges(now).map(claimedAt => ({ claimedAt })),
+      },
+    ],
+  };
 }
 
 export function resolveBrandRespondByAt(openedAt: Date): Date {
