@@ -217,7 +217,6 @@ export class AdminFinanceService {
     const [
       paidAttempts,
       paidPayouts,
-      refundTransactions,
       commissionEntries,
       activeRules,
       unresolvedItems,
@@ -237,10 +236,6 @@ export class AdminFinanceService {
       this.prisma.payout.aggregate({
         where: { status: 'PAID' },
         _sum: { amount: true },
-      }),
-      this.prisma.ledgerTransaction.aggregate({
-        where: { type: 'REFUND_ISSUED' },
-        _sum: { totalAmount: true },
       }),
       this.prisma.ledgerEntry.findMany({
         where: {
@@ -317,9 +312,9 @@ export class AdminFinanceService {
       gmv,
       totalCommissions,
       totalPayouts: this.roundMoney(Number(paidPayouts._sum.amount ?? 0)),
-      totalRefunds: this.roundMoney(
-        Number(refundTransactions._sum.totalAmount ?? 0),
-      ),
+      // Same figure as settlementState.refundedFunds: money a gateway
+      // confirmed as returned to the payer.
+      totalRefunds: settlementState.refundedFunds,
       activeCommissionRules: activeRules,
       unresolvedReconciliationItems: unresolvedItems,
       pendingPayouts,
@@ -1548,6 +1543,7 @@ export class AdminFinanceService {
       pendingPayouts,
       paidPayouts,
       disputeFrozen,
+      confirmedRefunds,
     ] = await Promise.all([
       this.prisma.escrowHold.findMany({
         select: {
@@ -1593,6 +1589,15 @@ export class AdminFinanceService {
         _sum: { amount: true },
       }),
       loadDisputeFrozenTotal(this.prisma, 'NGN'),
+      // Refunds count only once the gateway confirms them (REFUND_ISSUED is
+      // posted on settlement for every refund path). Reversed custom-order
+      // allocations are not refunds: a placement capture is reversed when it
+      // is reallocated to an active order, and cancellation reversals happen
+      // before any money has gone back.
+      this.prisma.ledgerTransaction.aggregate({
+        where: { type: 'REFUND_ISSUED' },
+        _sum: { totalAmount: true },
+      }),
     ]);
     const customDisputeFrozen = Number(disputeFrozen.toFixed(2));
 
@@ -1601,12 +1606,10 @@ export class AdminFinanceService {
     let standardFinalPending = 0;
     let standardFinalEligible = 0;
     let standardFrozen = 0;
-    let standardRefunded = 0;
 
     for (const hold of standardHolds) {
       const firstAmount = Number(hold.firstReleaseAmount ?? 0);
       const secondAmount = Number(hold.secondReleaseAmount ?? 0);
-      const totalAmount = Number(hold.totalAmount ?? 0);
       const firstUnreleased = hold.firstReleasedAt ? 0 : firstAmount;
       const secondUnreleased = hold.secondReleasedAt ? 0 : secondAmount;
 
@@ -1614,7 +1617,6 @@ export class AdminFinanceService {
         standardUpfrontReleased += firstAmount;
       }
       if (hold.status === EscrowHoldStatus.REFUNDED) {
-        standardRefunded += totalAmount;
         continue;
       }
       if (hold.status === EscrowHoldStatus.FROZEN) {
@@ -1643,7 +1645,6 @@ export class AdminFinanceService {
     let customUpfrontReleased = 0;
     let customFinalPending = 0;
     let customFinalEligible = 0;
-    let customRefunded = 0;
 
     for (const allocation of customAllocations) {
       const amount = Number(allocation.amount ?? 0);
@@ -1674,9 +1675,6 @@ export class AdminFinanceService {
               : 0;
         }
       }
-      if (allocation.status === CustomOrderLedgerAllocationStatus.REVERSED) {
-        customRefunded += amount;
-      }
     }
 
     const availableBrandWalletFunds = brandWalletEntries.reduce(
@@ -1703,8 +1701,16 @@ export class AdminFinanceService {
       frozenFunds: this.roundMoney(standardFrozen + customDisputeFrozen),
       standardFrozenFunds: this.roundMoney(standardFrozen),
       disputeFrozenFunds: this.roundMoney(customDisputeFrozen),
-      refundedFunds: this.roundMoney(standardRefunded + customRefunded),
-      availableBrandWalletFunds: this.roundMoney(availableBrandWalletFunds),
+      refundedFunds: this.roundMoney(
+        Number(confirmedRefunds._sum.totalAmount ?? 0),
+      ),
+      // Matches the brand Finance balance: open-dispute holds come off.
+      availableBrandWalletFunds: this.roundMoney(
+        availableBrandWalletFunds - customDisputeFrozen,
+      ),
+      brandWalletBeforeDisputeHoldsFunds: this.roundMoney(
+        availableBrandWalletFunds,
+      ),
       payoutPendingFunds: this.roundMoney(
         Number(pendingPayouts._sum.amount ?? 0),
       ),

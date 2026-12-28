@@ -430,9 +430,67 @@ describe('AdminFinanceService settlement policy management', () => {
         frozenFunds: 55940,
         standardFrozenFunds: 500,
         disputeFrozenFunds: 55440,
-        availableBrandWalletFunds: 800,
+        availableBrandWalletFunds: -54640,
+        brandWalletBeforeDisputeHoldsFunds: 800,
         payoutPendingFunds: 120,
         paidOutFunds: 80,
+      }),
+    );
+  });
+
+  it('reports one refund figure: only gateway-confirmed refunds, never reversed allocations', async () => {
+    prisma.escrowHold.findMany.mockResolvedValue([
+      {
+        status: EscrowHoldStatus.REFUNDED,
+        totalAmount: 40000,
+        firstReleaseAmount: 0,
+        secondReleaseAmount: 40000,
+        firstReleasedAt: null,
+        secondReleasedAt: null,
+        secondReleaseEligibleAt: null,
+      },
+    ]);
+    prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
+      // Placement capture reallocated to an active order: not a refund.
+      {
+        allocationType: CustomOrderLedgerAllocationType.PLACEMENT_CAPTURE,
+        amount: 546500,
+        status: CustomOrderLedgerAllocationStatus.REVERSED,
+      },
+      // Cancelled order whose refund still needs attention: not returned yet.
+      {
+        allocationType: CustomOrderLedgerAllocationType.PLACEMENT_CAPTURE,
+        amount: 107500,
+        status: CustomOrderLedgerAllocationStatus.REVERSED,
+      },
+    ]);
+    prisma.ledgerTransaction.aggregate.mockResolvedValue({
+      _sum: { totalAmount: 40000 },
+    });
+
+    const overview = await service.getOverview();
+
+    expect(prisma.ledgerTransaction.aggregate).toHaveBeenCalledWith({
+      where: { type: 'REFUND_ISSUED' },
+      _sum: { totalAmount: true },
+    });
+    expect(overview.settlementState.refundedFunds).toBe(40000);
+    expect(overview.totalRefunds).toBe(overview.settlementState.refundedFunds);
+  });
+
+  it('takes open-dispute holds off the brand wallet figure like brand Finance does', async () => {
+    prisma.ledgerEntry.findMany.mockResolvedValue([
+      { direction: LedgerEntryDirection.CREDIT, amount: 490540 },
+    ]);
+    prisma.$queryRaw.mockResolvedValue([{ amount: '106920.00' }]);
+
+    const { settlementState } = await service.getOverview();
+
+    expect(settlementState).toEqual(
+      expect.objectContaining({
+        brandWalletBeforeDisputeHoldsFunds: 490540,
+        disputeFrozenFunds: 106920,
+        availableBrandWalletFunds: 383620,
       }),
     );
   });
