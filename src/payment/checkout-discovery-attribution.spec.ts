@@ -140,6 +140,14 @@ describe('checkout discovery attribution', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       customOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      storePolicy: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            brandId: 'brand-1',
+            shippingRules: { orderSettings: { orderCancellationWindow: '6h' } },
+          },
+        ]),
+      },
       order: { create: jest.fn().mockResolvedValue({ id: 'order-1' }) },
       orderItem: {
         createMany: jest.fn(async ({ data }: any) => {
@@ -169,5 +177,6 @@ describe('checkout discovery attribution', () => {
     expect(orderItems[0]).toMatchObject({ quantity: 2 });
     const orderData = tx.order.create.mock.calls[0][0].data;
     expect(JSON.stringify(orderData.items)).not.toContain('sourceSection');
+    expect(orderData.cancellationWindow).toBe('6h');
   });
 });
