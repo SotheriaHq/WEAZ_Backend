@@ -77,6 +77,7 @@ import {
   InternalServerErrorException,
   Logger,
   Optional,
+  ServiceUnavailableException,
   UnprocessableEntityException,
   HttpException,
   HttpStatus,
@@ -175,6 +176,12 @@ import { CategoriesService } from 'src/categories/categories.service';
 import { reconcileStandardOrderPaymentStatuses } from 'src/common/payments/order-payment-reconciliation.util';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
 import { StandardOrderRefundsService } from 'src/finance/standard-order-refunds.service';
+import {
+  SHOPPER_CANCELLABLE_STATUSES,
+  cancellableUntil,
+  normalizeCancellationWindow,
+  readCancellationWindow,
+} from 'src/order/order-cancellation-window';
 import { assertCatalogueCurrency } from 'src/payment/currency-policy';
 import { StandardOrderFinanceSyncService } from 'src/finance/standard-order-finance-sync.service';
 import { buildPayoutSourceBreakdown } from 'src/payout/payout-detail.presenter';
@@ -6472,6 +6479,7 @@ export class StoreService {
                 isStoreOpen: true,
                 ownerId: true,
                 owner: { select: { ...OWNER_STANDING_SELECT, deactivatedAt: true } },
+                policy: { select: { shippingRules: true } },
               },
             },
             collections: {
@@ -6618,7 +6626,8 @@ export class StoreService {
           })),
         },
         brand: { id: product.brand.id, name: product.brand.name, currency: product.brand.currency,
-          isStoreOpen: product.brand.isStoreOpen, ownerId: product.brand.ownerId },
+          isStoreOpen: product.brand.isStoreOpen, ownerId: product.brand.ownerId,
+          orderCancellationWindow: readCancellationWindow(product.brand.policy?.shippingRules) },
         itemTotal: effectivePrice * item.quantity,
       };
     });
@@ -7656,6 +7665,13 @@ export class StoreService {
       brand: order.brand ? toPublicOrderBrand(order.brand) : order.brand,
       paymentStatus:
         paymentStatusByOrderId.get(order.id) ?? order.paymentStatus,
+      cancellationWindow: normalizeCancellationWindow(order.cancellationWindow),
+      cancellableUntil:
+        cancellableUntil({
+          ...order,
+          paymentStatus:
+            paymentStatusByOrderId.get(order.id) ?? order.paymentStatus,
+        })?.toISOString() ?? null,
       paymentBreakdown: financeSnapshot.paymentBreakdown,
       financeBreakdown: financeSnapshot.breakdown,
       buyerReceipt: financeSnapshot.receipt,
@@ -8038,14 +8054,92 @@ export class StoreService {
       where: { id: orderId, buyerId: userId },
       select: {
         id: true,
+        status: true,
+        paymentStatus: true,
+        cancellationWindow: true,
+        createdAt: true,
+        brand: { select: { ownerId: true } },
       },
     });
 
     if (!order) {
       throw new NotFoundException('Order not found');
     }
+    if (order.status === OrderStatus.CANCELLED) {
+      return this.getMyOrder(userId, orderId);
+    }
+    if (!cancellableUntil(order)) {
+      throw new ConflictException({
+        code: 'CANCEL_WINDOW_CLOSED',
+        message:
+          'This order can no longer be cancelled. Message the brand if something is wrong.',
+      });
+    }
+    if (!this.standardOrderRefunds) {
+      throw new ServiceUnavailableException(
+        'Cancelling is not available right now. Please try again.',
+      );
+    }
+    const refunds = this.standardOrderRefunds;
 
-    throw new BadRequestException('ORDER_CANCEL_BLOCKED_SUPER_ADMIN_ONLY');
+    // The refund is requested in the same transaction: an order is never
+    // cancelled without its refund, or refunded without being cancelled.
+    await withSecurityTransaction(this.prisma, async (tx) => {
+      const moved = await tx.order.updateMany({
+        where: {
+          id: orderId,
+          buyerId: userId,
+          status: { in: SHOPPER_CANCELLABLE_STATUSES },
+          paymentStatus: PaymentStatus.PAID,
+        },
+        data: { status: OrderStatus.CANCELLED },
+      });
+      if (moved.count !== 1) {
+        throw new ConflictException('ORDER_STATUS_CHANGED');
+      }
+      await refunds.requestInTransaction(tx, {
+        orderId,
+        reason: 'SHOPPER_CANCELLED_IN_WINDOW',
+        trigger: 'SHOPPER_CANCEL',
+        actorId: userId,
+      });
+      // The request above holds the lock on this money. If a dispute or a bank
+      // claim has it frozen, ARU decides, so everything here is undone.
+      const hold = await tx.escrowHold.findUnique({
+        where: { orderId },
+        select: { frozenAt: true },
+      });
+      if (hold?.frozenAt) {
+        throw new ConflictException({
+          code: 'ORDER_UNDER_REVIEW',
+          message:
+            "ARU is looking into this order, so it can't be cancelled here.",
+        });
+      }
+    });
+
+    if (this.notifications && order.brand?.ownerId) {
+      await this.notifications
+        .create(order.brand.ownerId, NotificationType.ORDER_STATUS_UPDATED, {
+          actorId: userId,
+          payload: {
+            orderId,
+            status: 'CANCELLED',
+            previousStatus: order.status,
+            cancelledByShopper: true,
+            message:
+              'The shopper cancelled this order inside your cancellation window. ARU refunds them in full; please do not send it.',
+            targetUrl: `/studio?tab=orders&orderId=${orderId}`,
+          },
+        })
+        .catch(() => undefined);
+      await this.notifications.emitOrderUpdated(
+        [userId, order.brand.ownerId],
+        { kind: 'STANDARD', orderId, status: OrderStatus.CANCELLED },
+      );
+    }
+
+    return this.getMyOrder(userId, orderId);
   }
 
   private async getReviewStateByOrderItemId(

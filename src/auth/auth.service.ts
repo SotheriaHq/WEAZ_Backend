@@ -3,6 +3,7 @@ import { invalidateMfaRecoveryForEmailChange } from './access/mfa-recovery-state
 import { retrySignupGeneratedIdentifier } from './helper/signup-identifier-retry';
 import { withSecurityWrite, withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { lockSecurityAccount } from './access/lock-security-account';
+import { describeAccountDeletionBlockers, findAccountDeletionBlockers } from './access/account-deletion-blockers';
 import { getLiveSecurityContext } from './access/security-request-context';
 import { assertCurrentSelfCommand } from './access/current-self-command';
 import {
@@ -3099,6 +3100,7 @@ export class AuthService {
         password: true,
         passwordCredentialStatus: true,
         role: true,
+        brand: { select: { id: true } },
       },
     });
     if (!user) {
@@ -3147,6 +3149,27 @@ export class AuthService {
 
     await withSecurityTransaction(this.prisma, async (tx) => {
         await lockSecurityAccount(tx, userId);
+      const brandId = user.brand?.id ?? null;
+      const blockers = await findAccountDeletionBlockers(tx, { userId, brandId }, deletedAt);
+      if (blockers.length) {
+        throw new ConflictException({
+          code: 'ACCOUNT_DELETION_BLOCKED',
+          message: describeAccountDeletionBlockers(blockers),
+          blockers,
+        });
+      }
+      if (brandId) {
+        await tx.brand.update({ where: { id: brandId }, data: { isStoreOpen: false } });
+        // Nobody is left to approve the next plan charge.
+        await tx.brandSubscription.updateMany({
+          where: { brandId, status: { in: ['ACTIVE', 'PAST_DUE'] }, cancelAtPeriodEnd: false },
+          data: { cancelAtPeriodEnd: true, cancelRequestedAt: deletedAt, scheduledTierKey: null, scheduledPriceSnapshotNgn: null },
+        });
+      }
+      await tx.pushDeviceToken.updateMany({
+        where: { userId, isActive: true },
+        data: { isActive: false, disabledReason: 'ACCOUNT_DELETED' },
+      });
       await tx.refreshToken.deleteMany({ where: { userId } });
       await tx.user.update({
         where: { id: userId },

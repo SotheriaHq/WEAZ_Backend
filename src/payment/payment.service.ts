@@ -11,6 +11,7 @@ import { acceptDurableStandardDeliveryQuote, saveStandardDeliveryQuote } from '.
 import type { StandardDeliverySelectionDto, StandardDeliveryAddressDto } from './payment.types';
 import { normalizeCheckoutShippingState } from './payment.types';
 import { deliveryRequote, readAcceptedStandardDeliveryAllocation, retireCompletedStandardDeliveryQuote } from './standard-delivery-quote-ledger';
+import { readCancellationWindow } from 'src/order/order-cancellation-window';
 import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-capabilities';
 import { captureStandardCheckoutSelectionV1, firstReleasedCaptureMismatch, RELEASED_CAPTURE_FULFILLMENT_REASONS } from './released-capture-fulfillment-evidence';
 import { identityEvent, recordIdentityEvent } from '../brand-verification/identity-inbox';
@@ -11172,6 +11173,18 @@ export class PaymentService implements OnModuleInit {
         }
 
         const createdOrderIds: string[] = [];
+        const cancellationWindowByBrand = new Map(
+          (standardLinesByBrand.size
+            ? await tx.storePolicy.findMany({
+                where: { brandId: { in: [...standardLinesByBrand.keys()] } },
+                select: { brandId: true, shippingRules: true },
+              })
+            : []
+          ).map((policy) => [
+            policy.brandId,
+            readCancellationWindow(policy.shippingRules),
+          ]),
+        );
 
         for (const [brandId, brandLines] of standardLinesByBrand.entries()) {
           const subtotal = this.roundMoney(
@@ -11227,6 +11240,8 @@ export class PaymentService implements OnModuleInit {
               shippingCost: new Prisma.Decimal(shippingCost.toFixed(2)),
               discountAmount: new Prisma.Decimal('0.00'),
               currency: checkoutSession.currency,
+              cancellationWindow:
+                cancellationWindowByBrand.get(brandId) ?? 'none',
               status: 'PENDING',
               paymentStatus: PaymentStatus.PAID,
               paymentMethod: attempt.paymentMethod,
