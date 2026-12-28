@@ -37,7 +37,10 @@ import {
 } from 'src/finance/settlement-policy.service';
 import { StandardOrderEscrowService } from 'src/finance/standard-order-escrow.service';
 import { BrandBalanceService } from 'src/finance/brand-balance.service';
-import { loadDisputeFrozenTotal } from 'src/finance/brand-position-query';
+import {
+  loadDisputeFrozenByOrder,
+  loadDisputeFrozenTotal,
+} from 'src/finance/brand-position-query';
 import { LateCaptureRecoveryService } from 'src/finance/late-capture-recovery.service';
 import { ExcessCaptureRefundsService } from 'src/finance/excess-capture-refunds.service';
 import { PaymentService } from 'src/payment/payment.service';
@@ -88,6 +91,27 @@ type FinanceBuyerSummary = {
   lastName: string;
   username: string;
 };
+
+type EscrowCustomOrder = {
+  status?: string | null;
+  cancelledAt?: Date | null;
+  disputes?: Array<{ id: string }>;
+} | null;
+
+/** The same test the release itself makes before it refuses. */
+const hasOpenCustomOrderDispute = (order: EscrowCustomOrder): boolean =>
+  ['DISPUTED', 'DELIVERY_ISSUE_REPORTED'].includes(
+    String(order?.status || '').toUpperCase(),
+  ) || (order?.disputes?.length ?? 0) > 0;
+
+const isClosedCustomOrder = (order: EscrowCustomOrder): boolean =>
+  Boolean(order?.cancelledAt) ||
+  [
+    'CANCELLED',
+    'REFUND_IN_PROGRESS',
+    'REFUNDED',
+    'REFUNDED_AND_CLOSED',
+  ].includes(String(order?.status || '').toUpperCase());
 
 @Injectable()
 export class AdminFinanceService {
@@ -1789,6 +1813,14 @@ export class AdminFinanceService {
               id: true,
               sourceTitleSnapshot: true,
               buyerId: true,
+              status: true,
+              paymentStatus: true,
+              cancelledAt: true,
+              disputes: {
+                where: { status: { in: [...ACTIVE_DISPUTE_STATUSES] } },
+                select: { id: true },
+                take: 1,
+              },
               brand: { select: { id: true, name: true } },
               ledgerAllocations: {
                 where: {
@@ -1829,6 +1861,101 @@ export class AdminFinanceService {
       }),
     );
 
+    const disputedOrderIds = customHeldAllocations
+      .filter((allocation) => hasOpenCustomOrderDispute(allocation.customOrder))
+      .map((allocation) => allocation.customOrderId);
+    const frozenByOrder = await loadDisputeFrozenByOrder(
+      this.prisma,
+      disputedOrderIds,
+    );
+
+    const customItems = customHeldAllocations.map((allocation) => {
+      const buyer = allocation.customOrder?.buyerId
+        ? (buyersById.get(allocation.customOrder.buyerId) ?? null)
+        : null;
+      const acceptanceAllocation =
+        allocation.customOrder?.ledgerAllocations?.[0] ?? null;
+      const acceptanceStatus = acceptanceAllocation?.status ?? null;
+      const acceptanceGrossAmount = Number(acceptanceAllocation?.amount ?? 0);
+      const acceptanceCommissionAmount = Number(
+        acceptanceAllocation?.commissionAmount ?? 0,
+      );
+      const acceptanceNetAmount = Number(
+        acceptanceAllocation?.netBrandAmount ?? 0,
+      );
+      const isDisputed = hasOpenCustomOrderDispute(allocation.customOrder);
+      // The same rule as the dispute page: money already released to the brand
+      // but not yet paid out goes back to held while the dispute is open.
+      const acceptanceIsFrozen =
+        acceptanceStatus ===
+          CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE &&
+        (frozenByOrder.get(allocation.customOrderId)?.greaterThan(0) ?? false);
+      const acceptanceIsReleased =
+        !acceptanceIsFrozen &&
+        (acceptanceStatus ===
+          CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE ||
+          acceptanceStatus === CustomOrderLedgerAllocationStatus.PAID_OUT);
+      const acceptanceIsHeld =
+        acceptanceIsFrozen ||
+        acceptanceStatus === CustomOrderLedgerAllocationStatus.HELD;
+      const finalGrossAmount = Number(allocation.amount ?? 0);
+      const finalCommissionAmount = Number(allocation.commissionAmount ?? 0);
+      const finalNetAmount = Number(allocation.netBrandAmount ?? 0);
+      const releasedGrossAmount = acceptanceIsReleased
+        ? acceptanceGrossAmount
+        : 0;
+      const releasedNetAmount = acceptanceIsReleased
+        ? acceptanceNetAmount
+        : 0;
+      const heldGrossAmount =
+        finalGrossAmount + (acceptanceIsHeld ? acceptanceGrossAmount : 0);
+      const heldNetAmount =
+        finalNetAmount + (acceptanceIsHeld ? acceptanceNetAmount : 0);
+      const grossAmount = acceptanceGrossAmount + finalGrossAmount;
+      const commissionAmount =
+        acceptanceCommissionAmount + finalCommissionAmount;
+      const netBrandAmount = this.roundMoney(
+        releasedNetAmount + heldNetAmount,
+      );
+
+      return {
+        id: allocation.id,
+        holdType: 'CUSTOM_ORDER',
+        referenceId: allocation.customOrderId,
+        title: this.formatCustomOrderTitle(
+          allocation.customOrder
+            ? {
+                id: allocation.customOrder.id,
+                sourceTitleSnapshot:
+                  allocation.customOrder.sourceTitleSnapshot,
+              }
+            : {
+                id: allocation.customOrderId,
+                sourceTitleSnapshot: null,
+              },
+        ),
+        brand: allocation.customOrder?.brand ?? null,
+        buyerName: this.formatBuyerName(buyer),
+        currency: allocation.currency,
+        grossAmount: this.roundMoney(grossAmount),
+        commissionAmount: this.roundMoney(commissionAmount),
+        netBrandAmount,
+        releasedGrossAmount: this.roundMoney(releasedGrossAmount),
+        releasedNetAmount: this.roundMoney(releasedNetAmount),
+        heldGrossAmount: this.roundMoney(heldGrossAmount),
+        heldNetAmount: this.roundMoney(heldNetAmount),
+        status: isDisputed ? 'FROZEN' : 'HELD',
+        nextReleaseAt: null,
+        releaseCondition: 'BUYER_DELIVERY_CONFIRMED',
+        frozenReason: isDisputed ? 'A dispute is open on this order.' : null,
+        canManualRelease:
+          !isDisputed &&
+          allocation.customOrder?.paymentStatus === 'PAID' &&
+          !isClosedCustomOrder(allocation.customOrder),
+        createdAt: allocation.createdAt,
+      };
+    });
+
     const items = [
       ...standardHolds.map((hold) => ({
         id: hold.id,
@@ -1861,80 +1988,9 @@ export class AdminFinanceService {
           Boolean(hold.orderId),
         createdAt: hold.createdAt,
       })),
-      ...customHeldAllocations.map((allocation) => {
-        const buyer = allocation.customOrder?.buyerId
-          ? (buyersById.get(allocation.customOrder.buyerId) ?? null)
-          : null;
-        const acceptanceAllocation =
-          allocation.customOrder?.ledgerAllocations?.[0] ?? null;
-        const acceptanceStatus = acceptanceAllocation?.status ?? null;
-        const acceptanceGrossAmount = Number(acceptanceAllocation?.amount ?? 0);
-        const acceptanceCommissionAmount = Number(
-          acceptanceAllocation?.commissionAmount ?? 0,
-        );
-        const acceptanceNetAmount = Number(
-          acceptanceAllocation?.netBrandAmount ?? 0,
-        );
-        const acceptanceIsReleased =
-          acceptanceStatus ===
-            CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE ||
-          acceptanceStatus === CustomOrderLedgerAllocationStatus.PAID_OUT;
-        const acceptanceIsHeld =
-          acceptanceStatus === CustomOrderLedgerAllocationStatus.HELD;
-        const finalGrossAmount = Number(allocation.amount ?? 0);
-        const finalCommissionAmount = Number(allocation.commissionAmount ?? 0);
-        const finalNetAmount = Number(allocation.netBrandAmount ?? 0);
-        const releasedGrossAmount = acceptanceIsReleased
-          ? acceptanceGrossAmount
-          : 0;
-        const releasedNetAmount = acceptanceIsReleased
-          ? acceptanceNetAmount
-          : 0;
-        const heldGrossAmount =
-          finalGrossAmount + (acceptanceIsHeld ? acceptanceGrossAmount : 0);
-        const heldNetAmount =
-          finalNetAmount + (acceptanceIsHeld ? acceptanceNetAmount : 0);
-        const grossAmount = acceptanceGrossAmount + finalGrossAmount;
-        const commissionAmount =
-          acceptanceCommissionAmount + finalCommissionAmount;
-        const netBrandAmount = this.roundMoney(
-          releasedNetAmount + heldNetAmount,
-        );
-
-        return {
-          id: allocation.id,
-          holdType: 'CUSTOM_ORDER',
-          referenceId: allocation.customOrderId,
-          title: this.formatCustomOrderTitle(
-            allocation.customOrder
-              ? {
-                  id: allocation.customOrder.id,
-                  sourceTitleSnapshot:
-                    allocation.customOrder.sourceTitleSnapshot,
-                }
-              : {
-                  id: allocation.customOrderId,
-                  sourceTitleSnapshot: null,
-                },
-          ),
-          brand: allocation.customOrder?.brand ?? null,
-          buyerName: this.formatBuyerName(buyer),
-          currency: allocation.currency,
-          grossAmount: this.roundMoney(grossAmount),
-          commissionAmount: this.roundMoney(commissionAmount),
-          netBrandAmount,
-          releasedGrossAmount: this.roundMoney(releasedGrossAmount),
-          releasedNetAmount: this.roundMoney(releasedNetAmount),
-          heldGrossAmount: this.roundMoney(heldGrossAmount),
-          heldNetAmount: this.roundMoney(heldNetAmount),
-          status: 'HELD',
-          nextReleaseAt: null,
-          releaseCondition: 'BUYER_DELIVERY_CONFIRMED',
-          frozenReason: null,
-          canManualRelease: true,
-          createdAt: allocation.createdAt,
-        };
-      }),
+      ...customItems.filter(
+        (item) => !params?.status || item.status === params.status,
+      ),
     ].sort(
       (a, b) =>
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
