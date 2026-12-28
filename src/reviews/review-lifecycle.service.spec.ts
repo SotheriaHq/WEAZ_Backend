@@ -253,6 +253,72 @@ describe('completed-order review lifecycle', () => {
     },
   );
 
+  it('excludes old built-in collection-holder prompts without hiding ordinary review prompts', async () => {
+    prisma.reviewPrompt.findMany.mockResolvedValue([]);
+    await expect(
+      service.getReviewPrompts('buyer-fixture', { orderId: 'standard-fixture' }),
+    ).resolves.toEqual([]);
+    expect(prisma.reviewPrompt.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          buyerId: 'buyer-fixture',
+          orderId: 'standard-fixture',
+          status: { in: [ReviewPromptStatus.PENDING, ReviewPromptStatus.SHOWN] },
+          NOT: {
+            targetType: ReviewTargetType.COLLECTION,
+            collection: { is: { isSystemGenerated: true } },
+          },
+        }),
+      }),
+    );
+    expect(prisma.reviewPrompt.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { systemGenerated: true, expected: [ReviewTargetType.PRODUCT, ReviewTargetType.BRAND] },
+    { systemGenerated: false, expected: [ReviewTargetType.PRODUCT, ReviewTargetType.COLLECTION, ReviewTargetType.BRAND] },
+  ])('keeps only genuine collection review targets for a completed order (%j)', async ({ systemGenerated, expected }) => {
+    prisma.order.findFirst.mockResolvedValue({
+      id: 'order_1',
+      status: OrderStatus.DELIVERED,
+      paymentStatus: PaymentStatus.PAID,
+      buyerId: 'buyer_1',
+      brandId: 'brand_1',
+      brand: { ownerId: 'brand_owner_1' },
+      orderItems: [{
+        id: 'order_item_1',
+        productId: 'product_1',
+        brandId: 'brand_1',
+        product: {
+          id: 'product_1',
+          collectionId: 'collection_1',
+          collection: { isSystemGenerated: systemGenerated },
+          brand: { ownerId: 'brand_owner_1' },
+        },
+      }],
+    });
+    prisma.review.findMany.mockResolvedValue([]);
+    const result = await eligibility.getEligibilityForOrder('buyer_1', 'order_1');
+    expect(result.targets.map(({ targetType }) => targetType)).toEqual(expected);
+    expect(result.targets.every(({ eligible }) => eligible)).toBe(true);
+    expect(prisma.order.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'order_1', buyerId: 'buyer_1' },
+        select: expect.objectContaining({
+          orderItems: expect.objectContaining({
+            select: expect.objectContaining({
+              product: expect.objectContaining({
+                select: expect.objectContaining({
+                  collection: { select: { isSystemGenerated: true } },
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    );
+  });
+
   it('rejects ambiguous and empty prompt filters before any query', async () => {
     await expect(service.getReviewPrompts('buyer-fixture', { orderId: '', customOrderId: 'custom' })).rejects.toThrow();
     await expect(service.getReviewPrompts('buyer-fixture', { orderId: '' })).rejects.toThrow();
