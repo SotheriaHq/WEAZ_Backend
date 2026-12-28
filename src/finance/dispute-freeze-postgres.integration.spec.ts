@@ -1,4 +1,9 @@
 import { randomUUID } from 'crypto';
+import { LedgerService } from './ledger.service';
+import { BrandBalanceService } from './brand-balance.service';
+import { StandardOrderEscrowService } from './standard-order-escrow.service';
+import { ReconciliationService } from './reconciliation.service';
+import { estimatePaystackLocalCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from 'src/payment/paystack-customer-fee';
 import { PrismaClient, Prisma, AdminAuditAction } from '@prisma/client';
 import { CustomOrderAdminService } from 'src/custom-order-admin/custom-order-admin.service';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -124,6 +129,128 @@ integration('dispute freeze on local PostgreSQL', () => {
       randomUUID(),
     );
   }
+
+  it('FIN-01/02: a settled prior payout, later refund and new earnings reconcile the negative brand position exactly once', async () => {
+    await inRolledBackTransaction(async (tx) => {
+      // No provider or live account: all records and outcomes are explicitly synthetic.
+      const suffix = randomUUID();
+      const owner = await tx.user.create({ data: { id: randomUUID(), username: `fin-brand-${suffix}`, email: `fin-brand-${suffix}@example.invalid`, type: 'BRAND' } });
+      const buyer = await tx.user.create({ data: { id: randomUUID(), username: `fin-buyer-${suffix}`, email: `fin-buyer-${suffix}@example.invalid` } });
+      const brand = await tx.brand.create({ data: { id: randomUUID(), name: 'Synthetic negative balance brand', ownerId: owner.id } });
+      const ledger = new LedgerService(prisma as any);
+      const debts = new BrandBalanceService(prisma as any);
+      const escrow = new StandardOrderEscrowService(prisma as any, {} as any, ledger, {} as any, {} as any, debts);
+      const reconciliation = new ReconciliationService(prisma as any);
+      const d = (n: number | string) => new Prisma.Decimal(n);
+      const run = { id: randomUUID(), scope: 'LEDGER_INTEGRITY', cutoffAt: new Date(Date.now() + 60_000) };
+      const references: string[] = [];
+      const orders: string[] = [];
+      const wallet = async () => (await tx.ledgerAccount.findFirstOrThrow({ where: { code: `BRAND_WALLET:${brand.id}`, currency: 'NGN' } })).currentBalance.toFixed(2);
+      const assertPosition = async (expected: string) => {
+        expect(await wallet()).toBe(expected);
+        const position = await loadBrandPosition(tx, brand.id, 'NGN');
+        expect(position.ledgerPosition.toFixed(2)).toBe(expected);
+        expect(position.position.toFixed(2)).toBe(expected);
+        const result = await (reconciliation as any).pageBrandPositions(tx, run, null);
+        const item = result.items.find((row: any) => row.referenceId === brand.id && row.currency === 'NGN');
+        expect(item).toMatchObject({ status: 'MATCHED', expectedAmount: d(expected), actualAmount: d(expected) });
+      };
+      async function releasedOrder(gross: number, buyerFee = false) {
+        const id = randomUUID(), reference = `synthetic-payment-${id}`;
+        const fee = buyerFee ? estimatePaystackLocalCustomerFee(gross * 100) : null;
+        const order = await tx.order.create({ data: { id, brandId: brand.id, buyerId: buyer.id,
+          customerName: 'Synthetic buyer', items: [], totalAmount: gross, status: 'DELIVERED',
+          paymentStatus: 'PAID', paymentMethod: 'PAYSTACK', paymentReference: reference, paidAt: new Date() } });
+        const attempt = await tx.paymentAttempt.create({ data: { buyerId: buyer.id, orderIds: [id],
+          reference, provider: 'PAYSTACK', providerMode: 'TEST', paymentMethod: 'PAYSTACK', status: 'PAID',
+          amount: gross, settlementAmount: gross, currency: 'NGN', providerReference: reference,
+          providerTransactionId: `synthetic-capture-${id}`,
+          ...(fee ? { requestSnapshot: { customerFeePolicy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY },
+            responseSnapshot: { providerVerificationFeesMinor: String(fee.feeMinor),
+              providerVerificationAmount: fee.grossMinor / 100, providerVerificationCurrency: 'NGN',
+              providerCustomerFeeBreakdown: { outcome: 'PROVEN', ...fee } } } : {}) } });
+        const first = gross * .3, second = gross - first;
+        const hold = await tx.escrowHold.create({ data: { orderId: id, brandId: brand.id, buyerId: buyer.id,
+          totalAmount: gross, commissionRate: 10, commissionAmount: gross * .1, netBrandAmount: gross * .9,
+          firstReleaseAmount: first, firstReleaseCommissionAmount: first * .1, firstReleaseNetAmount: first * .9,
+          secondReleaseAmount: second, secondReleaseCommissionAmount: second * .1, secondReleaseNetAmount: second * .9,
+          status: 'RELEASED', firstReleasedAt: new Date(), secondReleasedAt: new Date(), currency: 'NGN' } });
+        // Persisted paid/released fixture; actual ledger posting and exact replay use the service.
+        for (let i = 0; i < 2; i++) {
+          await ledger.postStandardOrderPaymentReceived(tx, hold);
+          await ledger.postStandardOrderShipmentRelease(tx, hold);
+          await ledger.postStandardOrderFinalRelease(tx, hold);
+          if (fee) await ledger.postBuyerFundedPaymentProviderFee(tx, { paymentAttemptId: attempt.id, paymentReference: reference, feeAmount: d(fee.feeMinor).div(100), currency: 'NGN' });
+        }
+        await debts.reconcileRecoveries(tx, brand.id, 'NGN', { orderId: id });
+        references.push(attempt.id);
+        orders.push(order.id);
+        return { order, attempt, hold };
+      }
+
+      const original = await releasedOrder(1000);
+      await assertPosition('900.00');
+      const payout = await tx.payout.create({ data: { id: randomUUID(), brandId: brand.id, amount: 700,
+        currency: 'NGN', status: 'PAID', provider: 'PAYSTACK', providerTransferId: `synthetic-transfer-${suffix}`,
+        providerTransferReference: `synthetic-payout-${suffix}`, providerTransferStatus: 'success', paidAt: new Date() } });
+      await ledger.postPayoutDisbursed(tx, payout);
+      await ledger.postPayoutDisbursed(tx, payout);
+      await assertPosition('200.00');
+      const refund = await tx.standardOrderRefund.create({ data: { requestKey: `synthetic-refund-${suffix}`,
+        orderId: original.order.id, paymentAttemptId: original.attempt.id, escrowHoldId: original.hold.id,
+        provider: 'PAYSTACK', trigger: 'SYNTHETIC_ESTABLISHED_LIABILITY', reason: 'Synthetic liability fixture',
+        amount: 1000, currency: 'NGN', settlementAmount: 1000, settlementCurrency: 'NGN', breakdownJson: {},
+        status: 'REQUESTED' } });
+      for (let i = 0; i < 2; i++) await escrow.reserveRefund(tx, { orderId: original.order.id, refundId: refund.id, reason: refund.reason });
+      await assertPosition('-700.00');
+      const adjustment = await tx.brandBalanceAdjustment.findUniqueOrThrow({ where: { sourceKey: `standard-order-refund:${refund.id}` } });
+      expect(adjustment).toMatchObject({ brandId: brand.id, orderId: original.order.id, type: 'REFUND_CLAWBACK', status: 'PARTIALLY_RECOVERED' });
+      expect(adjustment.amount.toFixed(2)).toBe('900.00');
+      expect(adjustment.recoveredAmount.toFixed(2)).toBe('200.00');
+      // Emulated successful provider event: actual escrow settlement and ledger are run,
+      // then record the synthetic provider result/register state (not a provider call).
+      for (let i = 0; i < 2; i++) await escrow.settleRefund(tx, { orderId: original.order.id, refundId: refund.id, captureCurrency: 'NGN', captureAmount: d(1000) });
+      await tx.standardOrderRefund.update({ where: { id: refund.id }, data: { status: 'SETTLED', providerRefundId: `synthetic-refund-result-${suffix}`, settledAt: new Date() } });
+      await tx.order.update({ where: { id: original.order.id }, data: { status: 'RETURNED', paymentStatus: 'REFUNDED' } });
+      await assertPosition('-700.00');
+      const next = await releasedOrder(500, true);
+      await assertPosition('-250.00');
+      const partial = await tx.brandBalanceAdjustment.findUniqueOrThrow({ where: { id: adjustment.id } });
+      expect(partial.recoveredAmount.toFixed(2)).toBe('650.00');
+      const final = await releasedOrder(400);
+      await assertPosition('110.00');
+      await debts.reconcileRecoveries(tx, brand.id, 'NGN', { orderId: final.order.id });
+      const recovered = await tx.brandBalanceAdjustment.findUniqueOrThrow({ where: { id: adjustment.id } });
+      expect(recovered.status).toBe('RECOVERED');
+      expect(recovered.recoveredAmount.toFixed(2)).toBe('900.00');
+      const recoveryRows = await tx.brandBalanceRecovery.findMany({ where: { adjustmentId: adjustment.id } });
+      expect(recoveryRows.map(row => [row.orderId, row.amount.toFixed(2)]).sort()).toEqual(
+        [[original.order.id, '200.00'], [next.order.id, '450.00'], [final.order.id, '250.00']].sort());
+      // Register, provider-identified fixture and journal references reconcile.
+      const register = await tx.order.findMany({ where: { id: { in: orders } } });
+      expect(register.map(row => [row.id, row.totalAmount.toFixed(2), row.paymentStatus]).sort()).toEqual(
+        [[original.order.id, '1000.00', 'REFUNDED'], [next.order.id, '500.00', 'PAID'], [final.order.id, '400.00', 'PAID']].sort());
+      const settled = await tx.standardOrderRefund.findUniqueOrThrow({ where: { id: refund.id } });
+      expect(settled).toMatchObject({ orderId: original.order.id, paymentAttemptId: original.attempt.id,
+        status: 'SETTLED', providerRefundId: `synthetic-refund-result-${suffix}` });
+      const ids = [...orders, ...references, payout.id, refund.id];
+      const journals = await tx.ledgerTransaction.findMany({ where: { referenceId: { in: ids } }, include: { entries: true } });
+      expect(journals).toHaveLength(14); // three orders × three, one payout, two refund, two buyer fee
+      expect(new Set(journals.map(j => j.idempotencyKey)).size).toBe(journals.length);
+      expect(journals.filter(j => j.referenceId === refund.id).map(j => j.type).sort()).toEqual(['REFUND_ISSUED', 'REVERSAL']);
+      for (const j of journals) {
+        const sum = (direction: string) => j.entries.filter(e => e.direction === direction).reduce((n, e) => n.plus(e.amount), d(0));
+        expect(sum('DEBIT').equals(sum('CREDIT'))).toBe(true);
+      }
+      const payments = await (reconciliation as any).pagePaymentAttempts(tx, run, null);
+      const exactPayments = payments.items.filter((row: any) => references.includes(row.referenceId));
+      expect(exactPayments).toHaveLength(3);
+      expect(exactPayments.every((row: any) => row.status === 'MATCHED')).toBe(true);
+      expect(exactPayments.find((row: any) => row.referenceId === next.attempt.id).detailsJson.fee).toMatchObject({ status: 'POSTED', buyerFeeClearingStatus: 'MATCHED' });
+      const payouts = await (reconciliation as any).pagePayouts(tx, run, null);
+      expect(payouts.items.find((row: any) => row.referenceId === payout.id)).toMatchObject({ status: 'MATCHED', expectedAmount: d(700), actualAmount: d(700) });
+    }, false);
+  });
 
   it('freezes, unfreezes on release or resolution, and refreezes for a new dispute', async () => {
     await inRolledBackTransaction(async (tx) => {
