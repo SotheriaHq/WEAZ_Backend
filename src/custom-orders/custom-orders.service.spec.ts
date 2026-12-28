@@ -2124,7 +2124,7 @@ describe('CustomOrdersService', () => {
           customOrderId: 'co_1',
           actorType,
           eventType: 'ADMIN_NOTICE_SENT',
-          payloadJson: { audience: 'BUYER', note: 'Order update' },
+          payloadJson: { audience: 'BOTH', note: 'Order update' },
           createdAt: changedAt,
         }),
       );
@@ -2188,6 +2188,55 @@ describe('CustomOrdersService', () => {
         decidedById: 'staff_decider',
         updatedById: 'staff_reviewer',
       });
+    });
+
+    it('keeps targeted admin notices visible only to their intended party', async () => {
+      const event = (id: string, audience?: string) => ({
+        id,
+        customOrderId: 'co_1',
+        actorType: 'ADMIN',
+        actorId: 'staff_admin',
+        eventType: 'ADMIN_NOTICE_SENT',
+        payloadJson: { audience, note: `Notice ${id}` },
+        createdAt: new Date('2026-03-12T10:00:00.000Z'),
+      });
+      const buyerNotice = event('buyer_notice', 'BUYER');
+      const brandNotice = event('brand_notice', 'BRAND');
+      const bothNotice = event('both_notice', 'BOTH');
+      const unknownNotice = event('unknown_notice', 'UNKNOWN');
+      const missingNotice = event('missing_notice');
+      const originalTimeline = [
+        buyerNotice,
+        brandNotice,
+        bothNotice,
+        unknownNotice,
+        missingNotice,
+      ];
+      prisma.customOrder.findFirst.mockResolvedValue(
+        buildOrder({
+          sourcePrimaryMediaUrlSnapshot: 'https://cdn.example.com/jacket.jpg',
+          timelineEvents: originalTimeline,
+        }),
+      );
+
+      const buyer = await service.getBuyerOrder('buyer_1', 'co_1');
+      const brand = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+      const partyNotice = ({ actorId, ...rest }: ReturnType<typeof event>) => rest;
+      expect(buyer.data.timelineEvents).toEqual([
+        partyNotice(buyerNotice),
+        partyNotice(bothNotice),
+      ]);
+      expect(brand.data.timelineEvents).toEqual([
+        partyNotice(brandNotice),
+        partyNotice(bothNotice),
+      ]);
+      expect(originalTimeline).toEqual([
+        event('buyer_notice', 'BUYER'),
+        event('brand_notice', 'BRAND'),
+        event('both_notice', 'BOTH'),
+        event('unknown_notice', 'UNKNOWN'),
+        event('missing_notice'),
+      ]);
     });
 
     it('gives the buyer the settlement as a nested proposal the order screen reads', async () => {
