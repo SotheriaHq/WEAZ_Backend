@@ -2431,10 +2431,34 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       ) ranked
     `);
 
+    const covers = await this.readStoreCollectionCovers(rows.map((row) => row.id));
     return {
-      items: rows.map((row) => this.collectionToItem(row, query, tokens)),
+      items: rows.map((row) => ({
+        ...this.collectionToItem(row, query, tokens),
+        imageUrl: covers.get(row.id) ?? null,
+      })),
       total,
     };
+  }
+
+  /** First usable picture of a public product in each store collection, primary product first. */
+  private async readStoreCollectionCovers(ids: string[]): Promise<Map<string, string>> {
+    const covers = new Map<string, string>();
+    const uniqueIds = [...new Set(ids)];
+    if (!uniqueIds.length || !this.prisma.storeCollectionProduct?.findMany) return covers;
+    const links = await this.prisma.storeCollectionProduct
+      .findMany({
+        where: { collectionId: { in: uniqueIds }, product: eligibleProductWhere() },
+        select: { collectionId: true, product: { select: { thumbnail: true, images: true } } },
+        orderBy: [{ isPrimary: 'desc' }, { orderIndex: 'asc' }, { id: 'asc' }],
+      })
+      .catch(() => []);
+    for (const link of links) {
+      if (covers.has(link.collectionId)) continue;
+      const image = usableProductImage(link.product);
+      if (image) covers.set(link.collectionId, image);
+    }
+    return covers;
   }
 
   private async searchTagsPage(
