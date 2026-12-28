@@ -325,6 +325,23 @@ describe('MessagingService', () => {
     });
   });
 
+  it("returns the brand's owner with a resolved route, so a caller that knows the brand by its owner can confirm it", async () => {
+    const { service, prisma } = buildService();
+
+    prisma.message.findUnique.mockResolvedValue({ threadId: 'thread_1' });
+    prisma.messageThreadParticipant.findUnique.mockResolvedValue({
+      role: MessageParticipantRole.BUYER,
+      thread: {
+        id: 'thread_1', contextType: MessageContextType.INQUIRY, orderId: null, customOrderId: null,
+        brandId: 'brand_1', brandOwnerUserId: 'brand_owner_1', buyerId: 'buyer_1', buyerUserId: 'buyer_1', subjectSnapshotJson: null,
+      },
+    });
+
+    await expect(
+      service.resolveConversationForActor('buyer_1', { messageId: 'message_1' }),
+    ).resolves.toMatchObject({ threadId: 'thread_1', brandId: 'brand_1', brandOwnerUserId: 'brand_owner_1' });
+  });
+
   it('does not resolve another user conversation by messageId', async () => {
     const { service, prisma, access } = buildService();
 

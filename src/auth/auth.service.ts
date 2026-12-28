@@ -3369,6 +3369,32 @@ export class AuthService {
     return this.confirmBoundPasswordReset(token, newPassword, PasswordResetPurpose.REGULAR);
   }
 
+  /**
+   * Says whether a shopper's or brand's reset link would still be taken, so the
+   * page can offer a new link before anyone types a password. It changes
+   * nothing, and gives the same bare "no" for every reason a link fails.
+   */
+  async checkPasswordReset(token: string): Promise<{ usable: boolean }> {
+    if (!token) return { usable: false };
+    const purpose = PasswordResetPurpose.REGULAR;
+    const proof = await this.prisma.passwordResetToken.findFirst({
+      where: {
+        tokenHash: this.passwordResetProofDigest(token), purpose, usedAt: null, expiresAt: { gt: new Date() },
+      },
+      select: {
+        issuedRole: true, issuedAuthVersion: true, issuedEmailDigest: true,
+        user: { select: {
+          role: true, status: true, authVersion: true, adminSuspendedReason: true,
+          password: true, passwordCredentialStatus: true, email: true,
+        } },
+      },
+    });
+    return { usable: Boolean(proof?.user && proof.issuedEmailDigest &&
+      proof.user.role === proof.issuedRole && proof.user.authVersion === proof.issuedAuthVersion &&
+      this.passwordResetEmailDigest(proof.user.email) === proof.issuedEmailDigest &&
+      this.passwordResetEligible(proof.user, purpose)) };
+  }
+
   private async confirmBoundPasswordReset(token: string, newPassword: string, purpose: PasswordResetPurpose) {
     if (!token || !newPassword) throw new BadRequestException('Token and new password are required');
     const invalid = () => new UnauthorizedException('Invalid or expired reset token');
