@@ -4,6 +4,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { OrderService } from './order.service';
+import { StoreService } from 'src/store/store.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { OrderStatus, PaymentStatus } from '@prisma/client';
@@ -143,6 +144,80 @@ describe('OrderService', () => {
       );
     },
   );
+
+  it('omits synthetic staff attribution from both standard-order party details without moving money', async () => {
+    const staffId = 'synthetic-staff-private-id';
+    const order = {
+      id: 'order_1',
+      brandId: 'brand_1',
+      buyerId: 'buyer_1',
+      status: OrderStatus.CANCELLED,
+      paymentStatus: PaymentStatus.REFUNDED,
+      paymentReference: null,
+      totalAmount: 15000,
+      currency: 'NGN',
+      contactInfo: null,
+      shippingAddress: null,
+      orderItems: [],
+      items: [],
+    };
+    prisma.brand.findFirst.mockResolvedValue({ id: 'brand_1' });
+    prisma.order.findFirst.mockResolvedValue(order);
+    prisma.escrowHold = {
+      findUnique: jest.fn().mockResolvedValue({
+        status: 'REFUNDED',
+        currency: 'NGN',
+        refund: {
+          status: 'SETTLED',
+          amount: 15000,
+          currency: 'NGN',
+          actorId: staffId,
+          createdAt: new Date('2026-12-20T10:00:00Z'),
+          settledAt: new Date('2026-12-20T11:00:00Z'),
+        },
+      }),
+    };
+    prisma.financialDocument = { findFirst: jest.fn().mockResolvedValue(null) };
+    prisma.ledgerTransaction = {
+      findMany: jest.fn().mockResolvedValue([{
+        id: 'ledger-fixture',
+        actorId: staffId,
+        type: 'REFUND',
+        description: 'Refund',
+        totalAmount: 15000,
+        currency: 'NGN',
+        createdAt: new Date('2026-12-20T11:00:00Z'),
+        entries: [{
+          id: 'entry-fixture',
+          amount: 15000,
+          direction: 'DEBIT',
+          account: { code: 'fixture-account', entityId: staffId },
+        }],
+      }]),
+    };
+    const shopperService = new StoreService(
+      prisma, {} as any, {} as any, {} as any,
+    );
+    const brand = await service.findOne('brand_1', 'order_1');
+    const shopper = await shopperService.getMyOrder('buyer_1', 'order_1');
+    for (const detail of [brand, shopper]) {
+      expect(detail).not.toHaveProperty('timelineEvents');
+      expect(detail).not.toHaveProperty('progressEvents');
+      expect(detail.financeBreakdown.ledgerTransactions).toHaveLength(1);
+      expect(JSON.stringify(detail)).not.toContain(staffId);
+      expect(JSON.stringify(detail)).not.toMatch(/"actorId"|"changedById"/);
+    }
+    expect(prisma.order.findFirst.mock.calls[0][0].where).toEqual({
+      id: 'order_1', brandId: 'brand_1',
+    });
+    expect(prisma.order.findFirst.mock.calls[1][0].where).toEqual({
+      id: 'order_1', buyerId: 'buyer_1',
+    });
+    expect(financeSyncService.syncPaidOrdersByOrderIds).not.toHaveBeenCalled();
+    expect(prisma.order.update).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+    expect(escrowService.releaseShipmentPortion).not.toHaveBeenCalled();
+  });
 
   it('refuses a transition when a concurrent command already moved the order', async () => {
     prisma.brand.findFirst.mockResolvedValue({ id: 'brand_1' });
