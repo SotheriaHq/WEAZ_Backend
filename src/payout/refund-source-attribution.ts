@@ -35,6 +35,7 @@ type Source = SourceAllocation & {
   id: string;
   orderKey: string;
   cap: Prisma.Decimal;
+  refundCap: Prisma.Decimal;
   original: Prisma.Decimal;
   reserved: Prisma.Decimal;
   walletRecovery: Prisma.Decimal;
@@ -63,8 +64,8 @@ export async function refundAdjustedPayoutSources(
   requestedAmount: number,
 ): Promise<Map<string, SourceAllocation> | null> {
   const adjustments = await tx.brandBalanceAdjustment.findMany({
-    where: { brandId, currency, type: 'REFUND_CLAWBACK', status: { not: 'WAIVED' } },
-    select: { orderId: true, customOrderId: true, recoveries: {
+    where: { brandId, currency, type: 'REFUND_CLAWBACK' },
+    select: { orderId: true, customOrderId: true, amount: true, recoveredAmount: true, recoveries: {
       select: { orderId: true, customOrderId: true, currency: true, amount: true },
     } },
   });
@@ -145,7 +146,7 @@ export async function refundAdjustedPayoutSources(
       stage = customStage === 'BRAND_ACCEPTANCE_PORTION' ? 0 : customStage === 'JUMP_FEE' ? 1 : 2;
       const allocation = byCustomStage.get(`${id}:${customStage}`);
       if (!allocation) fail();
-      if (['PAYOUT_ELIGIBLE', 'PAID_OUT'].includes(allocation.status) && !frozenOrderIds.has(id)) {
+      if (['PAYOUT_ELIGIBLE', 'PAID_OUT'].includes(allocation.status)) {
         cap = decimal(allocation.netBrandAmount);
       }
     } else fail();
@@ -162,9 +163,25 @@ export async function refundAdjustedPayoutSources(
     // Wallet liability credits increase balance; only the portion that
     // actually fills a negative pre-credit wallet is proven debt recovery.
     const walletRecovery = Prisma.Decimal.min(original, positive(original.minus(credit.balanceAfter)));
-    const source = { id: credit.id, orderKey, cap, original, reserved, walletRecovery,
+    const refundCap = cap;
+    if (reference === 'CUSTOMORDER' && frozenOrderIds.has(id)) cap = zero();
+    const source = { id: credit.id, orderKey, cap, refundCap, original, reserved, walletRecovery,
       escrowHoldId, releaseStage, available: positive(cap.minus(reserved)) };
     sources.push(source);
+  }
+
+  // Reverse completeness: a missing ledger credit cannot cancel an
+  // unexplained recovery in the aggregate. Every positive eligible release
+  // stage must be represented by its exact canonical wallet credit.
+  for (const hold of holds) {
+    if (hold.refundedAt || ['REFUNDED', 'REFUND_PENDING'].includes(hold.status)) continue;
+    if (hold.firstReleasedAt && decimal(hold.firstReleaseNetAmount).gt(0) && (!hold.orderId || !stages.has(`ORDER:${hold.orderId}:0`))) fail();
+    if (hold.secondReleasedAt && decimal(hold.secondReleaseNetAmount).gt(0) && (!hold.orderId || !stages.has(`ORDER:${hold.orderId}:1`))) fail();
+  }
+  for (const allocation of allocations) {
+    if (!['PAYOUT_ELIGIBLE', 'PAID_OUT'].includes(allocation.status) || !decimal(allocation.netBrandAmount).gt(0) || frozenOrderIds.has(allocation.customOrderId)) continue;
+    const stage = allocation.allocationType === 'BRAND_ACCEPTANCE_PORTION' ? 0 : allocation.allocationType === 'JUMP_FEE' ? 1 : allocation.allocationType === 'FINAL_COMPLETION_PORTION' ? 2 : null;
+    if (stage == null || !stages.has(`CUSTOMORDER:${allocation.customOrderId}:${stage}`)) fail();
   }
 
   // Sum non-self recoveries once. A recovery on the refunded order itself
@@ -172,15 +189,44 @@ export async function refundAdjustedPayoutSources(
   // If it actually recovered from other available earnings, the final exact
   // aggregate comparison refuses the unidentified source instead of guessing.
   const recoveredByOrder = new Map<string, Prisma.Decimal>();
+  const clawbackByOrigin = new Map<string, Prisma.Decimal>();
+  const selfRecoveredByOrigin = new Map<string, Prisma.Decimal>();
   for (const adjustment of adjustments) {
     const origin = keyOf(adjustment.orderId, adjustment.customOrderId);
-    if (!origin) fail();
+    if (!origin || !decimal(adjustment.amount).gt(0) || decimal(adjustment.recoveredAmount).isNegative() || decimal(adjustment.recoveredAmount).gt(adjustment.amount)) fail();
+    clawbackByOrigin.set(origin, (clawbackByOrigin.get(origin) ?? zero()).plus(adjustment.amount));
+    let recorded = zero();
     for (const recovery of adjustment.recoveries) {
       const source = keyOf(recovery.orderId, recovery.customOrderId);
       if (!source || recovery.currency !== currency || !decimal(recovery.amount).gt(0)) fail();
-      if (source === origin) continue;
+      recorded = recorded.plus(recovery.amount);
+      if (source === origin) {
+        selfRecoveredByOrigin.set(origin, (selfRecoveredByOrigin.get(origin) ?? zero()).plus(recovery.amount));
+        continue;
+      }
       recoveredByOrder.set(source, (recoveredByOrder.get(source) ?? zero()).plus(recovery.amount));
     }
+    if (!recorded.equals(adjustment.recoveredAmount)) fail();
+  }
+  const reductionByOrder = new Map<string, Prisma.Decimal>();
+  for (const source of sources) {
+    reductionByOrder.set(source.orderKey, (reductionByOrder.get(source.orderKey) ?? zero()).plus(source.original.minus(source.refundCap)));
+  }
+  for (const [origin, clawback] of clawbackByOrigin) {
+    if (!clawback.equals(reductionByOrder.get(origin) ?? zero())) fail();
+    const self = selfRecoveredByOrigin.get(origin) ?? zero();
+    const unreservedOriginal = sources.filter(source => source.orderKey === origin)
+      .reduce((sum, source) => sum.plus(positive(source.original.minus(source.reserved).minus(source.walletRecovery))), zero());
+    if (self.gt(unreservedOriginal)) fail();
+  }
+  for (const [orderKey, reduction] of reductionByOrder) {
+    if (!reduction.equals(clawbackByOrigin.get(orderKey) ?? zero())) fail();
+  }
+  // A negative-fill credit with surviving capacity is not free earnings
+  // merely because the recovery record is absent, self-labelled or waived.
+  // Only a fully depleted current source can safely have no donor proof.
+  for (const source of sources) {
+    if (source.available.gt(0) && source.walletRecovery.gt(0) && !recoveredByOrder.has(source.orderKey)) fail();
   }
   for (const [orderKey, amount] of recoveredByOrder) {
     const candidates = sources.filter(source => source.orderKey === orderKey);
