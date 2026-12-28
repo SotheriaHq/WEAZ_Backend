@@ -85,9 +85,11 @@ export class StoreCollectionsController {
     @Query('visibility') visibility?: 'public' | 'private' | 'all',
     @Query('includeDeleted') includeDeleted?: string,
     @Query('onlyDeleted') onlyDeleted?: string,
+    @Query('view') view?: string,
     @Req() req?: any,
   ) {
-    return this.collectionsService.getUserCollections(userId, req?.user?.id, {
+    const requesterId = view === 'public' ? undefined : req?.user?.id;
+    return this.collectionsService.getUserCollections(userId, requesterId, {
       cursor,
       limit: queryLimit(limit),
       visibility,
@@ -99,10 +101,14 @@ export class StoreCollectionsController {
 
   @UseGuards(OptionalJwtAuthGuard)
   @Get(':id')
-  async getStoreCollection(@Param('id') collectionId: string, @Req() req: any) {
+  async getStoreCollection(
+    @Param('id') collectionId: string,
+    @Req() req: any,
+    @Query('view') view?: string,
+  ) {
     return this.collectionsService.getCollection(
       collectionId,
-      req.user?.id,
+      view === 'public' ? undefined : req.user?.id,
       'store',
     );
   }

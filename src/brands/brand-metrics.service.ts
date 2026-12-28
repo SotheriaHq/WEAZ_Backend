@@ -11,9 +11,14 @@ import {
 } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
-import { getBrandVerificationTruth } from 'src/brand-verification/verification-truth.util';
+import {
+  getBrandVerificationTruth,
+  isBrandStoreVerified,
+} from 'src/brand-verification/verification-truth.util';
 
+/** Legacy storefront status retained for clients predating the availability codec. */
 export type BrandStoreStatus = 'OPEN' | 'CLOSED' | 'PENDING_VERIFICATION';
+export type BrandStoreAvailability = 'OPEN' | 'CLOSED' | 'LIMITED';
 
 type BrandMetricSource = {
   id?: string | null;
@@ -46,6 +51,7 @@ export type BrandProfileMetrics = {
   emailVerified: boolean;
   isStoreOpen: boolean;
   storeStatus: BrandStoreStatus;
+  storeAvailability: BrandStoreAvailability;
   verificationStatus: BrandVerificationStatus;
   verificationBadgeVisible: boolean;
   verified: boolean;
@@ -94,6 +100,15 @@ export class BrandMetricsService {
     }
 
     return input.isStoreOpen ? 'OPEN' : 'CLOSED';
+  }
+
+  /** Canonical display availability, separate from the raw setup/open flag. */
+  getStoreAvailability(input: {
+    isStoreOpen?: boolean | null;
+    verificationStatus?: BrandVerificationStatus | null;
+  }): BrandStoreAvailability {
+    if (!input.isStoreOpen) return 'CLOSED';
+    return isBrandStoreVerified(input.verificationStatus) ? 'OPEN' : 'LIMITED';
   }
 
   async getPublicProfileMetrics(
@@ -165,6 +180,10 @@ export class BrandMetricsService {
       emailVerified: Boolean(input.emailVerified),
       isStoreOpen: Boolean(brand?.isStoreOpen),
       storeStatus: this.getStoreStatus({
+        isStoreOpen: brand?.isStoreOpen,
+        verificationStatus: brand?.verificationStatus,
+      }),
+      storeAvailability: this.getStoreAvailability({
         isStoreOpen: brand?.isStoreOpen,
         verificationStatus: brand?.verificationStatus,
       }),

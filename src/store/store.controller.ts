@@ -126,6 +126,7 @@ export class StoreController {
     @UploadedFile() file: Express.Multer.File,
     @Body('isPrimary') isPrimaryRaw: string | boolean | undefined,
     @Body('viewSlot') viewSlot: string | undefined,
+    @Body('replaceMediaId') replaceMediaId: string | undefined,
     @Req() req: any,
   ) {
     const isPrimary =
@@ -139,6 +140,7 @@ export class StoreController {
       file,
       isPrimary,
       viewSlot,
+      replaceMediaId,
     );
   }
 

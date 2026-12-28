@@ -17,6 +17,27 @@ describe('resolveOutgoingDeliveryStatus', () => {
     >(),
   };
 
+
+  it.each([
+    [true, true, true, true, 'READ'],
+    [false, true, true, true, 'DELIVERED'],
+    [true, true, false, true, 'DELIVERED'],
+    [true, false, true, true, 'SENT'],
+    [true, true, true, false, 'SENT'],
+    [false, false, false, false, 'SENT'],
+  ] as const)('applies sender and recipient read/delivery settings independently', (
+    senderRead, senderDelivery, recipientRead, recipientDelivery, expected,
+  ) => {
+    expect(resolveOutgoingDeliveryStatus({
+      ...base,
+      receipts: [{ recipientId: 'them', deliveredAt: at, readAt: at }],
+      privacy: new Map([
+        ['me', { readReceipts: senderRead, deliveryReceipts: senderDelivery }],
+        ['them', { readReceipts: recipientRead, deliveryReceipts: recipientDelivery }],
+      ]),
+    })).toBe(expected);
+  });
+
   it('is SENT for a message nobody has received yet', () => {
     expect(resolveOutgoingDeliveryStatus(base)).toBe('SENT');
   });

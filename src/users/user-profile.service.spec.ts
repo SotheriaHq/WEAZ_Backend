@@ -449,3 +449,59 @@ describe('UserProfileService theme preferences', () => {
     expect(mockPrisma.user.update).not.toHaveBeenCalled();
   });
 });
+
+describe('UserProfileService delivery address identity', () => {
+  const address = {
+    id:'', firstName:'Ada', lastName:'Test', customerName:'Ada Test',
+    contactEmail:'ada@example.test', phone:'+2348030000000',
+    street:'1 Allen Avenue', apartment:'Flat 2', city:'Ikeja', state:'Lagos',
+    postalCode:'100001', country:'Nigeria', updatedAt:'2026-12-22T10:00:00.000Z',
+  };
+  let stored: Array<Record<string, string>>;
+  let service: UserProfileService;
+  let profile: { findUnique: jest.Mock; update: jest.Mock };
+  beforeEach(() => {
+    stored = [];
+    profile = {
+      findUnique: jest.fn(async () => ({deliveryAddresses: stored})),
+      update: jest.fn(async ({data}) => { stored = data.deliveryAddresses; }),
+    };
+    service = new UserProfileService({ userProfile: profile } as unknown as PrismaService, {} as any);
+  });
+
+  it('returns one stable owner-scoped identifier for legacy blank duplicates on repeated reads, without writing', async () => {
+    stored = Array.from({length:8}, () => ({...address}));
+    const first = await service.getDeliveryAddresses('owner-a');
+    const second = await service.getDeliveryAddresses('owner-a');
+    expect(first.items).toHaveLength(1);
+    expect(first.items[0].id).toMatch(/^addr_[0-9a-f]{32}$/);
+    expect(second).toEqual(first);
+    expect((await service.getDeliveryAddresses('owner-b')).items[0].id).not.toBe(first.items[0].id);
+    expect(profile.update).not.toHaveBeenCalled();
+  });
+
+  it('preserves canonical existing ID across repeated PUT, collapses exact normalized duplicates, and keeps different destination/contact details', async () => {
+    stored = [{...address,id:'server-canonical'}];
+    const incoming = [
+      {...address,id:'  ',street:'1  ALLEN Avenue',contactEmail:'ADA@EXAMPLE.TEST'},
+      {...address,id:'other-client'},
+      {...address,id:'different-apartment',apartment:'Flat 3'},
+      {...address,id:'different-postal',postalCode:'100002'},
+      {...address,id:'different-contact',contactEmail:'other@example.test'},
+      {...address,id:'different-phone',phone:'+2348030000001'},
+    ];
+    const first = await service.replaceDeliveryAddresses('owner-a', incoming);
+    expect(first.items).toHaveLength(5);
+    expect(first.items[0].id).toBe('server-canonical');
+    expect(first.items.map(item=>item.id)).toEqual(['server-canonical','different-apartment','different-postal','different-contact','different-phone']);
+    expect(await service.replaceDeliveryAddresses('owner-a', incoming)).toEqual(first);
+    expect(await service.getDeliveryAddresses('owner-a')).toEqual(first);
+  });
+
+  it('does not conflate same street with distinct delivery instructions, or resurrect removed entries', async () => {
+    stored = [{...address,id:'old'}, {...address,id:'second',apartment:'Flat 3'}];
+    const result = await service.replaceDeliveryAddresses('owner-a', [{...address,id:'old',apartment:'Flat 7'}]);
+    expect(result.items).toEqual([{...address,id:'old',apartment:'Flat 7'}]);
+    expect(await service.getDeliveryAddresses('owner-a')).toEqual(result);
+  });
+});
