@@ -67,19 +67,19 @@ export class AdminAlertsController {
   @Patch(':id/acknowledge')
   @RequirePermissions(ADMIN_PERMISSIONS.ALERTS_MANAGE)
   acknowledge(@Param('id') id: string, @Req() req: any) {
-    return this.alertsService.acknowledge(id, this.resolveActorId(req));
+    return this.alertsService.acknowledge(id, this.resolveActorId(req), req);
   }
 
   @Patch(':id/resolve')
   @RequirePermissions(ADMIN_PERMISSIONS.ALERTS_MANAGE)
   resolve(@Param('id') id: string, @Req() req: any) {
-    return this.alertsService.resolve(id, this.resolveActorId(req));
+    return this.alertsService.resolve(id, this.resolveActorId(req), req);
   }
 
   @Patch(':id/ignore')
   @RequirePermissions(ADMIN_PERMISSIONS.ALERTS_MANAGE)
   ignore(@Param('id') id: string, @Req() req: any) {
-    return this.alertsService.ignore(id, this.resolveActorId(req));
+    return this.alertsService.ignore(id, this.resolveActorId(req), req);
   }
 
   private resolveActorId(req: any): string {

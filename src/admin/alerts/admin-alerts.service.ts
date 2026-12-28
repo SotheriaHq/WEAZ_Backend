@@ -3,9 +3,11 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { AdminAuditAction, Prisma } from '@prisma/client';
+import { Request } from 'express';
 import { redactSensitiveLogValue } from 'src/common/utils/sensitive-log';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { AdminAuditService } from '../services/admin-audit.service';
 
 export type AlertStatus = 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED' | 'IGNORED';
 
@@ -40,7 +42,10 @@ const ALERT_CATEGORIES = new Set([
 
 @Injectable()
 export class AdminAlertsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AdminAuditService,
+  ) {}
 
   async list(query: AdminAlertListQuery) {
     const take = this.parseLimit(query.limit);
@@ -115,39 +120,83 @@ export class AdminAlertsService {
     return this.serialize(alert);
   }
 
-  acknowledge(id: string, actorId: string) {
-    return this.updateLifecycle(id, 'ACKNOWLEDGED', {
-      acknowledgedAt: new Date(),
-      acknowledgedBy: actorId,
-    });
+  acknowledge(id: string, actorId: string, req?: Request) {
+    return this.updateLifecycle(
+      id,
+      'ACKNOWLEDGED',
+      AdminAuditAction.ADMIN_ALERT_ACKNOWLEDGE,
+      actorId,
+      { acknowledgedAt: new Date(), acknowledgedBy: actorId },
+      req,
+    );
   }
 
-  resolve(id: string, actorId: string) {
-    return this.updateLifecycle(id, 'RESOLVED', {
-      resolvedAt: new Date(),
-      resolvedBy: actorId,
-    });
+  resolve(id: string, actorId: string, req?: Request) {
+    return this.updateLifecycle(
+      id,
+      'RESOLVED',
+      AdminAuditAction.ADMIN_ALERT_RESOLVE,
+      actorId,
+      { resolvedAt: new Date(), resolvedBy: actorId },
+      req,
+    );
   }
 
-  ignore(id: string, actorId: string) {
-    return this.updateLifecycle(id, 'IGNORED', {
-      ignoredAt: new Date(),
-      ignoredBy: actorId,
-    });
+  ignore(id: string, actorId: string, req?: Request) {
+    return this.updateLifecycle(
+      id,
+      'IGNORED',
+      AdminAuditAction.ADMIN_ALERT_IGNORE,
+      actorId,
+      { ignoredAt: new Date(), ignoredBy: actorId },
+      req,
+    );
   }
 
+  // The status change and its audit entry are written in one transaction, so
+  // an alert never changes state without a record of who changed it and when.
   private async updateLifecycle(
     id: string,
     status: AlertStatus,
+    action: AdminAuditAction,
+    actorId: string,
     data: Record<string, unknown>,
+    req?: Request,
   ) {
     try {
-      const alert = await (this.prisma as any).operationalAlert.update({
-        where: { id },
-        data: {
-          status,
-          ...data,
-        },
+      const alert = await this.prisma.$transaction(async (tx) => {
+        const existing = await (tx as any).operationalAlert.findUnique({
+          where: { id },
+          select: { status: true, category: true, severity: true, event: true },
+        });
+        if (!existing) {
+          throw new NotFoundException('Operational alert not found');
+        }
+        const updated = await (tx as any).operationalAlert.update({
+          where: { id },
+          data: {
+            status,
+            ...data,
+          },
+        });
+        await this.audit.logInTransaction(
+          tx,
+          {
+            actorUserId: actorId,
+            action,
+            targetType: 'OperationalAlert',
+            targetId: id,
+            metadata: {
+              category: existing.category,
+              severity: existing.severity,
+              event: existing.event,
+            },
+            previousState: { status: existing.status },
+            newState: { status },
+          },
+          req,
+        );
+        return updated;
       });
       return this.serialize(alert);
     } catch (error: any) {

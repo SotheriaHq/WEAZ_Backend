@@ -31,6 +31,9 @@ const auditActionLabels: Record<string, string> = {
   ADMIN_TAG_ALIAS: 'Tag Aliased',
   ADMIN_FEATURED_ADD: 'Item Featured',
   ADMIN_FEATURED_REMOVE: 'Item Unfeatured',
+  ADMIN_ALERT_ACKNOWLEDGE: 'Alert Acknowledged',
+  ADMIN_ALERT_RESOLVE: 'Alert Resolved',
+  ADMIN_ALERT_IGNORE: 'Alert Ignored',
 };
 const normalizeActionSearch = (value: string) => value.toUpperCase().replace(/[\s_-]+/g, '_');
 const visibleAuditActionLabel = (action: AdminAuditAction) => auditActionLabels[action] ?? action.replace(/^ADMIN_/, '').replace(/_/g, ' ');
