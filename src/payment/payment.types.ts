@@ -623,7 +623,20 @@ export const SHIPPING_RATES: Record<string, number> = {
   DEFAULT: 4000,
 };
 
+/** Reads a saved state the way shoppers write it: "Lagos", "lagos state" and "Lagos State" are the same state. */
+export function normalizeCheckoutShippingState(state: unknown): string {
+  const key = String(state ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[.,]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/ STATE$/, '');
+  if (key === 'FEDERAL CAPITAL TERRITORY' || key === 'FCT ABUJA' || key === 'ABUJA FCT') return 'FCT';
+  return key;
+}
+
 export function calculateShipping(state: string): number {
-  const key = state.toUpperCase().trim();
+  const key = normalizeCheckoutShippingState(state);
   return SHIPPING_RATES[key] ?? SHIPPING_RATES.DEFAULT;
 }

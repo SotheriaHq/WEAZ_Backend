@@ -9,6 +9,7 @@ import { bindSellerRatedStandardRecovery } from './seller-rated-standard-recover
 import { parseSellerDeliveryRules, rateSellerDelivery } from 'src/store/standard-delivery-terms';
 import { acceptDurableStandardDeliveryQuote, saveStandardDeliveryQuote } from './standard-delivery-quote-ledger';
 import type { StandardDeliverySelectionDto, StandardDeliveryAddressDto } from './payment.types';
+import { normalizeCheckoutShippingState } from './payment.types';
 import { deliveryRequote, readAcceptedStandardDeliveryAllocation, retireCompletedStandardDeliveryQuote } from './standard-delivery-quote-ledger';
 import { storeCustomOrderCapabilityError } from 'src/store/store-custom-order-capabilities';
 import { captureStandardCheckoutSelectionV1, firstReleasedCaptureMismatch, RELEASED_CAPTURE_FULFILLMENT_REASONS } from './released-capture-fulfillment-evidence';
@@ -433,6 +434,8 @@ const CHECKOUT_SHIPPING_RATES: Record<string, number> = {
 };
 
 const CHECKOUT_DEFAULT_SHIPPING_RATE = 4000;
+
+export { normalizeCheckoutShippingState };
 
 @Injectable()
 export class PaymentService implements OnModuleInit {
@@ -9959,9 +9962,7 @@ export class PaymentService implements OnModuleInit {
   }
 
   private resolveShippingCostForState(state: string): number {
-    const normalizedState = String(state ?? '')
-      .trim()
-      .toUpperCase();
+    const normalizedState = normalizeCheckoutShippingState(state);
     if (!normalizedState) {
       return CHECKOUT_DEFAULT_SHIPPING_RATE;
     }
@@ -12356,6 +12357,7 @@ export class PaymentService implements OnModuleInit {
     requested: Record<string, unknown>,
   ) {
     return Object.entries(address.addressVersion).every(([key, value]) => {
+      if (key === 'state') return normalizeCheckoutShippingState(requested[key]) === normalizeCheckoutShippingState(value);
       const entered = String(requested[key] ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
       return entered.toLowerCase() === value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
     });
