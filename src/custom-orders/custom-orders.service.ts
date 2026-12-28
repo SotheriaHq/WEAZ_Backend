@@ -124,9 +124,8 @@ import {
   toPartyTimelineEvents,
 } from './custom-order-party-view';
 import {
-  buyerContactVisibility,
-  isCustomOrderDispatched,
-  maskContactRecord,
+  customOrderBuyerContactView,
+  maskContactFields,
   maskEmail,
   maskPhone,
 } from '../common/buyer-contact-mask';
@@ -6318,8 +6317,8 @@ export class CustomOrdersService {
     order: Prisma.CustomOrderGetPayload<Prisma.CustomOrderDefaultArgs>,
     audience: CustomOrderDetailAudience,
   ) {
-    const maskBuyerContact =
-      audience === 'BRAND' && !isCustomOrderDispatched(order);
+    const contactView =
+      audience === 'BRAND' ? customOrderBuyerContactView(order) : null;
     const summary = order.buyerPriceSummaryJson as Record<string, unknown>;
     const measurementSnapshot =
       order.measurementSnapshotJson &&
@@ -6358,20 +6357,18 @@ export class CustomOrdersService {
             : null,
         email:
           typeof contactInfo.email === 'string'
-            ? maskBuyerContact
+            ? contactView?.emailMasked
               ? maskEmail(contactInfo.email)
               : contactInfo.email
             : null,
         phone:
           typeof contactInfo.phone === 'string'
-            ? maskBuyerContact
+            ? contactView?.phoneMasked
               ? maskPhone(contactInfo.phone)
               : contactInfo.phone
             : null,
       },
-      ...(audience === 'BRAND'
-        ? buyerContactVisibility(!maskBuyerContact)
-        : {}),
+      ...(contactView ?? {}),
       delivery: {
         city:
           typeof shippingAddress.city === 'string'
@@ -6444,10 +6441,15 @@ export class CustomOrdersService {
         : order.sourcePrimaryMediaUrlSnapshot
           ? [order.sourcePrimaryMediaUrlSnapshot]
           : [];
-    // The brand sees the shopper's email and phone once the order is
-    // dispatched. Before that the same fields carry masked values.
-    const maskBuyerContact =
-      audience === 'BRAND' && !isCustomOrderDispatched(order);
+    // The brand sees the shopper's phone from READY_FOR_DISPATCH and the
+    // email once the order is dispatched. Before that the same fields carry
+    // masked values.
+    const contactView =
+      audience === 'BRAND' ? customOrderBuyerContactView(order) : null;
+    const maskedFields = {
+      email: Boolean(contactView?.emailMasked),
+      phone: Boolean(contactView?.phoneMasked),
+    };
     return {
       id: order.id,
       status: order.status,
@@ -6503,15 +6505,12 @@ export class CustomOrdersService {
       exceptionDecision: toPartyExceptionDecision(breakdown.exceptionDecision),
       measurementSnapshot: order.measurementSnapshotJson,
       measurementConfirmedAt: order.measurementConfirmedAt,
-      shippingAddress: maskBuyerContact
-        ? maskContactRecord(order.shippingAddressJson)
-        : order.shippingAddressJson,
-      contactInfo: maskBuyerContact
-        ? maskContactRecord(order.contactInfoJson)
-        : order.contactInfoJson,
-      ...(audience === 'BRAND'
-        ? buyerContactVisibility(!maskBuyerContact)
-        : {}),
+      shippingAddress: maskContactFields(
+        order.shippingAddressJson,
+        maskedFields,
+      ),
+      contactInfo: maskContactFields(order.contactInfoJson, maskedFields),
+      ...(contactView ?? {}),
       currentProgressStage: order.currentProgressStage,
       acceptedAt: order.acceptedAt,
       buyerAcceptedAt: order.buyerAcceptedAt,

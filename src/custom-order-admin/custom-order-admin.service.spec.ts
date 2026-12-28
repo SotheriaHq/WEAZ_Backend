@@ -961,6 +961,65 @@ describe('CustomOrderAdminService', () => {
     );
   });
 
+  it('shows the decision due date and overdue flag on open disputes in the order list', async () => {
+    jest.useFakeTimers({ now: new Date('2027-01-06T09:00:00+01:00') });
+    try {
+      prisma.customOrder.findMany.mockResolvedValue([
+        {
+          id: 'co_disputed',
+          brandId: 'brand_1',
+          buyerId: 'buyer_1',
+          status: CustomOrderStatus.DISPUTED,
+          paymentStatus: PaymentStatus.PAID,
+          currentProgressStage: null,
+          sourceType: 'PRODUCT',
+          sourceId: 'src_1',
+          sourceTitleSnapshot: 'Disputed order',
+          sourceBrandNameSnapshot: 'Brand',
+          sourcePrimaryMediaUrlSnapshot: null,
+          lastBrandProgressUpdateAt: null,
+          buyerAcceptanceWindowEndsAt: null,
+          createdAt: new Date('2026-12-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-12-25T09:00:00.000Z'),
+          currency: 'NGN',
+          contactInfoJson: { customerName: 'Ada' },
+          buyerPriceSummaryJson: { grandTotal: 15000 },
+          adminAttentionRequiredAt: null,
+          adminAttentionReason: null,
+          anonymizedAt: null,
+          brand: { id: 'brand_1', name: 'Brand', ownerId: 'owner_1' },
+          disputes: [
+            {
+              id: 'd_claimed',
+              status: 'ADMIN_REVIEW',
+              reasonType: 'QUALITY',
+              claimedByAdminId: 'admin_1',
+              claimedAt: new Date('2026-12-25T10:00:00+01:00'),
+              claimDueAt: new Date('2026-12-24T15:00:00+01:00'),
+              decisionDueAt: null,
+            },
+          ],
+        },
+      ]);
+      prisma.customOrder.count.mockResolvedValue(1);
+
+      const result = await service.listOrders({ page: 1, limit: 30 });
+
+      expect(result.data.items[0].openDisputes).toEqual([
+        {
+          id: 'd_claimed',
+          reasonType: 'QUALITY',
+          claimed: true,
+          overdue: false,
+          decisionDueAt: new Date('2027-01-05T10:00:00+01:00'),
+          decisionOverdue: true,
+        },
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('flagRisk keeps attention raised and sends buyer-friendly copy', async () => {
     prisma.customOrder.findUnique.mockResolvedValue({
       id: 'co_1',

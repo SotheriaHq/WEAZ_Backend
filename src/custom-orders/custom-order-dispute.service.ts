@@ -31,11 +31,14 @@ import {
   statusAfterPartialRefund,
   consentPartyFor,
   DISPUTE_CLAIM_POLICY,
+  DISPUTE_DECISION_POLICY,
+  disputeDecisionDeadline,
   evaluateConsent,
   MONEY_MOVING_RESOLUTIONS,
   resolutionOptionsFor,
   resolveClaimDueAt,
   resolveConsentDueAt,
+  resolveDecisionDueAt,
   type ResolutionContext,
 } from './custom-order-dispute-resolution.policy';
 import { isRushOrder } from './custom-order-extension.policy';
@@ -355,6 +358,7 @@ export class CustomOrderDisputeService {
       claimedAt: dispute.claimedAt,
       claimDueAt: dispute.claimDueAt,
       claimOverdue,
+      ...disputeDecisionDeadline(dispute, now),
       escalatedAt: dispute.escalatedAt,
       escalationCount: dispute.escalationCount,
 
@@ -417,6 +421,8 @@ export class CustomOrderDisputeService {
         policy: {
           claimWithinHours: DISPUTE_CLAIM_POLICY.claimWithinHours,
           consentWithinHours: DISPUTE_CLAIM_POLICY.consentWithinHours,
+          decideWithinBusinessDays:
+            DISPUTE_DECISION_POLICY.decideWithinBusinessDays,
         },
       },
     };
@@ -441,6 +447,7 @@ export class CustomOrderDisputeService {
         data: {
           claimedByAdminId: adminId,
           claimedAt: now,
+          decisionDueAt: dispute.decisionDueAt ?? resolveDecisionDueAt(now),
           assignedAdminId: adminId,
           status: nextStatus,
         },
