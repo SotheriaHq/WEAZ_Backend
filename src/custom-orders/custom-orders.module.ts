@@ -14,6 +14,7 @@ import { CustomOrderAccessService } from './custom-order-access.service';
 import { CustomOrderDisputeService } from './custom-order-dispute.service';
 import { CustomOrdersBrandController } from './custom-orders-brand.controller';
 import { CustomOrdersBuyerController } from './custom-orders-buyer.controller';
+import { CustomOrderPreferencesController } from './custom-order-preferences.controller';
 import { CustomOrdersPaymentsService } from './custom-orders-payments.service';
 import { CustomOrderRefundService } from './custom-order-refund.service';
 import { CustomOrderSideEffectsService } from './custom-order-side-effects.service';
@@ -33,7 +34,12 @@ import { CustomOrderQueueModule } from './queue/custom-order-queue.module';
     NotificationsModule,
     forwardRef(() => MessagingModule),
   ],
-  controllers: [CustomOrdersBuyerController, CustomOrdersBrandController],
+  controllers: [
+    // Before the buyer controller, so its shopper-only guard does not catch it.
+    CustomOrderPreferencesController,
+    CustomOrdersBuyerController,
+    CustomOrdersBrandController,
+  ],
   providers: [
     CustomOrdersService,
     CustomOrdersPaymentsService,

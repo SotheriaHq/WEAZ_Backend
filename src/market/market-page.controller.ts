@@ -15,6 +15,8 @@ import { parseMarketFilters } from './catalog/market-filters';
 import { MarketCatalogViewer } from './catalog/market-catalog-scope';
 import { MarketFlagsService } from './market-flags.service';
 import { MarketPipelineDeliveryService } from './market-pipeline-delivery.service';
+import { MARKET_PAGE_SORTS } from './pipeline/market-pipeline.requested-sort';
+import { PipelineSort } from './pipeline/market-pipeline.types';
 
 type PageRequest = Request & { user?: { id?: string; sub?: string } };
 
@@ -48,7 +50,7 @@ export function parseMarketPageRequest(
   const clean = new URLSearchParams(query);
   if (
     clean.toString().length > 16384 ||
-    ['surface', 'limit', 'anonymousSessionId'].some(
+    ['surface', 'limit', 'anonymousSessionId', 'sort'].some(
       (key) => clean.getAll(key).length > 1,
     )
   )
@@ -68,7 +70,13 @@ export function parseMarketPageRequest(
       code: 'INVALID_FILTER',
       message: 'Choose a supported Market surface, section limit and session.',
     });
-  for (const key of ['surface', 'limit', 'anonymousSessionId'])
+  const sort = clean.get('sort');
+  if (sort !== null && !MARKET_PAGE_SORTS.includes(sort as PipelineSort))
+    throw new BadRequestException({
+      code: 'UNSUPPORTED_SORT',
+      message: 'Choose an available Market sort.',
+    });
+  for (const key of ['surface', 'limit', 'anonymousSessionId', 'sort'])
     clean.delete(key);
   const viewer: MarketCatalogViewer = userId
     ? { userId }
@@ -80,6 +88,7 @@ export function parseMarketPageRequest(
     surface: 'HOME' as const,
     limit: Number(limit),
     filters: parseMarketFilters(clean),
+    ...(sort !== null ? { sort: sort as PipelineSort } : {}),
   };
 }
 

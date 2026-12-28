@@ -87,8 +87,8 @@ export class StoreController {
 
   @IsPublic()
   @Get('products/categories')
-  async getProductCategories() {
-    return this.storeService.getProductCategories();
+  async getProductCategories(@Query('brandId') brandId?: string) {
+    return this.storeService.getProductCategories(brandId);
   }
 
   @UseGuards(JwtAuthGuard)

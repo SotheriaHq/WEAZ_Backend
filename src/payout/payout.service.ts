@@ -55,6 +55,12 @@ import {
 } from 'src/common/user-profile-source.helper';
 
 const PAYOUT_CODE_TTL_MS = 10 * 60 * 1000;
+const REFUND_REVERSAL_REFERENCE_TYPES = [
+  'CustomOrderQueueRefund',
+  'StandardOrderRefund',
+  'CustomOrder',
+  'Order',
+] as const;
 const PAYOUT_CODE_MAX_ATTEMPTS = 5;
 const PAYOUT_CODE_RESEND_COOLDOWN_MS = 60 * 1000;
 
@@ -544,18 +550,32 @@ export class PayoutService {
     const safeLimit = Math.min(50, Math.max(1, Number(limit) || 20));
     const skip = (safePage - 1) * safeLimit;
     const ledgerFetchLimit = Math.min(100, skip + safeLimit);
+    // Credits are the money released to the brand. A refund that takes back
+    // money already released posts a REVERSAL debit on the same wallet; list
+    // it too, so the rows add up to the Released total.
+    const incomingEntryWhere = {
+      account: {
+        entityType: 'BRAND',
+        entityId: brandId,
+        subType: 'BRAND_AVAILABLE',
+      },
+      OR: [
+        { direction: 'CREDIT' },
+        {
+          direction: 'DEBIT',
+          amount: { gt: 0 },
+          transaction: {
+            type: 'REVERSAL',
+            referenceType: { in: [...REFUND_REVERSAL_REFERENCE_TYPES] },
+          },
+        },
+      ],
+    };
 
     const [entries, entryTotal, fallbackCustomAllocations] =
       await Promise.all([
         (this.prisma as any).ledgerEntry.findMany({
-          where: {
-            account: {
-              entityType: 'BRAND',
-              entityId: brandId,
-              subType: 'BRAND_AVAILABLE',
-            },
-            direction: 'CREDIT',
-          },
+          where: incomingEntryWhere,
           orderBy: { createdAt: 'desc' },
           take: ledgerFetchLimit,
           include: {
@@ -593,14 +613,7 @@ export class PayoutService {
           },
         }),
         (this.prisma as any).ledgerEntry.count({
-          where: {
-            account: {
-              entityType: 'BRAND',
-              entityId: brandId,
-              subType: 'BRAND_AVAILABLE',
-            },
-            direction: 'CREDIT',
-          },
+          where: incomingEntryWhere,
         }),
         this.prisma.customOrderLedgerAllocation.findMany({
           where: {
@@ -641,26 +654,38 @@ export class PayoutService {
         }),
       ]);
 
+    const reversalOrderRefs =
+      await this.resolveRefundReversalOrderRefs(entries);
+    const orderRefFor = (
+      entry: any,
+    ): { referenceType: string | null; referenceId: string | null } => {
+      const transaction = entry.transaction;
+      if (entry.direction === 'DEBIT') {
+        const ref = reversalOrderRefs.get(String(transaction?.id ?? ''));
+        if (ref) return ref;
+      }
+      return {
+        referenceType: transaction?.referenceType ?? null,
+        referenceId: transaction?.referenceId ?? null,
+      };
+    };
+
     const orderIds: string[] = [
       ...new Set<string>(
         entries
-          .filter(
-            (entry: any) =>
-              entry.transaction?.referenceType === 'Order' &&
-              entry.transaction?.referenceId,
-          )
-          .map((entry: any) => String(entry.transaction.referenceId)),
+          .map(orderRefFor)
+          .filter((ref) => ref.referenceType === 'Order' && ref.referenceId)
+          .map((ref) => String(ref.referenceId)),
       ),
     ];
     const customOrderIds: string[] = [
       ...new Set<string>(
         entries
+          .map(orderRefFor)
           .filter(
-            (entry: any) =>
-              entry.transaction?.referenceType === 'CustomOrder' &&
-              entry.transaction?.referenceId,
+            (ref) => ref.referenceType === 'CustomOrder' && ref.referenceId,
           )
-          .map((entry: any) => String(entry.transaction.referenceId)),
+          .map((ref) => String(ref.referenceId)),
       ),
     ];
 
@@ -741,6 +766,7 @@ export class PayoutService {
     for (const entry of entries) {
       const transaction = entry.transaction;
       if (
+        entry.direction === 'DEBIT' ||
         String(transaction?.referenceType || '') !== 'CustomOrder' ||
         !transaction?.referenceId
       ) {
@@ -755,6 +781,40 @@ export class PayoutService {
 
     const ledgerItems = entries.map((entry: any) => {
       const transaction = entry.transaction;
+      if (entry.direction === 'DEBIT') {
+        const ref = orderRefFor(entry);
+        const meta =
+          ref.referenceType === 'Order'
+            ? orderById.get(String(ref.referenceId))
+            : ref.referenceType === 'CustomOrder'
+              ? customOrderById.get(String(ref.referenceId))
+              : null;
+        return this.buildRefundReversalRow({
+          id: entry.id,
+          netAmount: Number(entry.amount ?? 0),
+          commissionAmount: Array.isArray(transaction?.entries)
+            ? transaction.entries
+                .filter(
+                  (line: any) =>
+                    line.direction === 'DEBIT' &&
+                    line.account?.subType === 'PLATFORM_COMMISSION',
+                )
+                .reduce(
+                  (sum: number, line: any) => sum + Number(line.amount ?? 0),
+                  0,
+                )
+            : 0,
+          balanceAfter: Number(entry.balanceAfter ?? 0),
+          currency: transaction?.currency ?? 'NGN',
+          createdAt: entry.createdAt,
+          transactionId: transaction?.id ?? null,
+          referenceType: ref.referenceType,
+          referenceId: ref.referenceId,
+          title: meta?.title ?? null,
+          counterparty: meta?.counterparty ?? null,
+          metadata: transaction?.metadata ?? Prisma.JsonNull,
+        });
+      }
       const referenceType = String(transaction?.referenceType || '');
       const referenceId = String(transaction?.referenceId || '');
       const orderMeta =
@@ -803,6 +863,7 @@ export class PayoutService {
             ? this.resolveReleaseStage(transaction?.description)
             : 'PAYMENT',
         metadata: transaction?.metadata ?? Prisma.JsonNull,
+        direction: 'CREDIT' as const,
       };
     });
 
@@ -859,16 +920,29 @@ export class PayoutService {
             String(allocation.customOrder?.buyer?.username || 'Buyer'),
           stage,
           metadata: null,
+          direction: 'CREDIT' as const,
         };
       });
 
-    const allItems = [...ledgerItems, ...customFallbackItems].sort(
+    const derivedReversalItems = await this.buildDerivedAllocationReversalRows(
+      brandId,
+      ledgerCustomReleaseKeys,
+      customOrderById,
+    );
+
+    const allItems = [
+      ...ledgerItems,
+      ...customFallbackItems,
+      ...derivedReversalItems,
+    ].sort(
       (a, b) =>
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     );
 
     const total = Math.max(
-      Number(entryTotal || 0) + customFallbackItems.length,
+      Number(entryTotal || 0) +
+        customFallbackItems.length +
+        derivedReversalItems.length,
       allItems.length,
     );
 
@@ -1438,6 +1512,249 @@ export class PayoutService {
           'Your bank account still needs to be verified before ARU can pay into it. Open your payout settings to finish.',
       });
     }
+  }
+
+  /**
+   * Maps each refund REVERSAL transaction in the list to the order it took
+   * money back from, so its row shows the same title as the release it undoes.
+   */
+  private async resolveRefundReversalOrderRefs(entries: any[]) {
+    const refs = new Map<
+      string,
+      { referenceType: 'Order' | 'CustomOrder'; referenceId: string }
+    >();
+    const debits = entries.filter(
+      (entry: any) => entry.direction === 'DEBIT' && entry.transaction?.id,
+    );
+    if (debits.length === 0) return refs;
+    const idsOf = (type: string) => [
+      ...new Set<string>(
+        debits
+          .filter(
+            (entry: any) =>
+              entry.transaction?.referenceType === type &&
+              entry.transaction?.referenceId,
+          )
+          .map((entry: any) => String(entry.transaction.referenceId)),
+      ),
+    ];
+    const queueRefundIds = idsOf('CustomOrderQueueRefund');
+    const standardRefundIds = idsOf('StandardOrderRefund');
+    const [queueRefunds, standardRefunds] = await Promise.all([
+      queueRefundIds.length > 0
+        ? (this.prisma as any).customOrderQueueRefund.findMany({
+            where: { id: { in: queueRefundIds } },
+            select: { id: true, customOrderId: true },
+          })
+        : Promise.resolve([]),
+      standardRefundIds.length > 0
+        ? (this.prisma as any).standardOrderRefund.findMany({
+            where: { id: { in: standardRefundIds } },
+            select: { id: true, orderId: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const customOrderByQueueRefund = new Map<string, string>(
+      queueRefunds.map((row: any) => [
+        String(row.id),
+        String(row.customOrderId),
+      ]),
+    );
+    const orderByStandardRefund = new Map<string, string>(
+      standardRefunds.map((row: any) => [String(row.id), String(row.orderId)]),
+    );
+    for (const entry of debits) {
+      const transaction = entry.transaction;
+      const referenceId = String(transaction.referenceId ?? '');
+      let ref: {
+        referenceType: 'Order' | 'CustomOrder';
+        referenceId: string;
+      } | null = null;
+      if (transaction.referenceType === 'CustomOrder' && referenceId) {
+        ref = { referenceType: 'CustomOrder', referenceId };
+      } else if (transaction.referenceType === 'Order' && referenceId) {
+        ref = { referenceType: 'Order', referenceId };
+      } else if (transaction.referenceType === 'CustomOrderQueueRefund') {
+        const customOrderId = customOrderByQueueRefund.get(referenceId);
+        if (customOrderId) {
+          ref = { referenceType: 'CustomOrder', referenceId: customOrderId };
+        }
+      } else if (transaction.referenceType === 'StandardOrderRefund') {
+        const orderId = orderByStandardRefund.get(referenceId);
+        if (orderId) ref = { referenceType: 'Order', referenceId: orderId };
+      }
+      if (ref) refs.set(String(transaction.id), ref);
+    }
+    return refs;
+  }
+
+  private buildRefundReversalRow(input: {
+    id: string;
+    netAmount: number;
+    commissionAmount: number;
+    balanceAfter: number;
+    currency: string;
+    createdAt: Date;
+    transactionId: string | null;
+    referenceType: string | null;
+    referenceId: string | null;
+    title: string | null;
+    counterparty: string | null;
+    metadata: unknown;
+  }) {
+    const net = this.roundMoney(Math.abs(input.netAmount));
+    const commission = this.roundMoney(Math.abs(input.commissionAmount));
+    const code = input.referenceId
+      ? input.referenceId.slice(0, 8).toUpperCase()
+      : null;
+    return {
+      id: input.id,
+      amount: -net,
+      grossAmount: -this.roundMoney(net + commission),
+      commissionAmount: -commission,
+      netAmount: -net,
+      balanceAfter: input.balanceAfter,
+      currency: input.currency,
+      createdAt: input.createdAt,
+      transactionId: input.transactionId,
+      transactionType: 'REVERSAL',
+      description: code ? `Refund reversal for ${code}` : 'Refund reversal',
+      referenceType: input.referenceType,
+      referenceId: input.referenceId,
+      title: input.title ?? 'Refund reversal',
+      counterparty: input.counterparty,
+      stage: 'REFUND_REVERSAL',
+      metadata: input.metadata,
+      direction: 'DEBIT' as const,
+    };
+  }
+
+  /**
+   * Some refund paths take a released custom-order allocation back by marking
+   * it REVERSED without posting a wallet debit. Released already leaves it
+   * out; derive the matching minus row from the allocation itself, once,
+   * when its release credit is in the list and no wallet debit covers it.
+   */
+  private async buildDerivedAllocationReversalRows(
+    brandId: string,
+    listedReleaseKeys: Set<string>,
+    customOrderById: Map<
+      string,
+      { title: string; counterparty: string | null }
+    >,
+  ) {
+    if (listedReleaseKeys.size === 0) return [];
+    const reversed = await this.prisma.customOrderLedgerAllocation.findMany({
+      where: {
+        customOrder: { brandId },
+        status: CustomOrderLedgerAllocationStatus.REVERSED,
+        eligibleAt: { not: null },
+        allocationType: {
+          not: CustomOrderLedgerAllocationType.PLACEMENT_CAPTURE,
+        },
+        netBrandAmount: { gt: 0 },
+      },
+      orderBy: [{ updatedAt: 'desc' }],
+      take: 40,
+      select: {
+        id: true,
+        allocationType: true,
+        commissionAmount: true,
+        netBrandAmount: true,
+        currency: true,
+        reversedAt: true,
+        updatedAt: true,
+        customOrderId: true,
+        customOrder: { select: { sourceTitleSnapshot: true } },
+      },
+    });
+    const candidates = (reversed ?? []).filter((allocation: any) =>
+      listedReleaseKeys.has(
+        `${allocation.customOrderId}:${this.mapCustomAllocationStage(allocation.allocationType)}`,
+      ),
+    );
+    if (candidates.length === 0) return [];
+
+    const candidateOrderIds = [
+      ...new Set<string>(
+        candidates.map((row: any) => String(row.customOrderId)),
+      ),
+    ];
+    const queueRefunds = await (
+      this.prisma as any
+    ).customOrderQueueRefund.findMany({
+      where: { customOrderId: { in: candidateOrderIds } },
+      select: { id: true, customOrderId: true },
+    });
+    const customOrderByQueueRefund = new Map<string, string>(
+      (queueRefunds ?? []).map((row: any) => [
+        String(row.id),
+        String(row.customOrderId),
+      ]),
+    );
+    const debits = await (this.prisma as any).ledgerEntry.findMany({
+      where: {
+        account: {
+          entityType: 'BRAND',
+          entityId: brandId,
+          subType: 'BRAND_AVAILABLE',
+        },
+        direction: 'DEBIT',
+        amount: { gt: 0 },
+        transaction: {
+          type: 'REVERSAL',
+          OR: [
+            {
+              referenceType: 'CustomOrder',
+              referenceId: { in: candidateOrderIds },
+            },
+            {
+              referenceType: 'CustomOrderQueueRefund',
+              referenceId: { in: [...customOrderByQueueRefund.keys()] },
+            },
+          ],
+        },
+      },
+      select: {
+        transaction: { select: { referenceType: true, referenceId: true } },
+      },
+    });
+    const covered = new Set<string>();
+    for (const debit of debits ?? []) {
+      const referenceId = String(debit.transaction?.referenceId ?? '');
+      if (debit.transaction?.referenceType === 'CustomOrder') {
+        covered.add(referenceId);
+      } else {
+        const customOrderId = customOrderByQueueRefund.get(referenceId);
+        if (customOrderId) covered.add(customOrderId);
+      }
+    }
+
+    return candidates
+      .filter(
+        (allocation: any) => !covered.has(String(allocation.customOrderId)),
+      )
+      .map((allocation: any) => {
+        const customOrderId = String(allocation.customOrderId);
+        const meta = customOrderById.get(customOrderId);
+        return this.buildRefundReversalRow({
+          id: `reversal:${allocation.id}`,
+          netAmount: Number(allocation.netBrandAmount ?? 0),
+          commissionAmount: Number(allocation.commissionAmount ?? 0),
+          balanceAfter: 0,
+          currency: allocation.currency || 'NGN',
+          createdAt: allocation.reversedAt ?? allocation.updatedAt,
+          transactionId: null,
+          referenceType: 'CustomOrder',
+          referenceId: customOrderId,
+          title:
+            meta?.title ??
+            (allocation.customOrder?.sourceTitleSnapshot ||
+              `Custom Order #${customOrderId.slice(0, 8).toUpperCase()}`),
+          counterparty: meta?.counterparty ?? null,
+          metadata: null,
+        });
+      });
   }
 
   private resolveReleaseStage(description?: string | null) {

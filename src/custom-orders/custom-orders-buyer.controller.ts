@@ -124,13 +124,6 @@ export class CustomOrdersBuyerController {
     return this.ordersService.listBuyerOrders(req.user.id, query);
   }
 
-  @Get('preferences/display-chart')
-  async getDisplayChartPreference(
-    @Req() req: Request & { user: { id: string } },
-  ) {
-    return this.ordersService.getDisplayChartPreference(req.user.id);
-  }
-
   @Post('preferences/display-chart')
   async updateDisplayChartPreference(
     @Req() req: Request & { user: { id: string } },

@@ -82,6 +82,7 @@ import {
   presentableNotificationActor,
   withPresentableActor,
 } from './notification-actor-visibility';
+import { tidyNoticeEnding } from './notice-wording';
 
 type NotificationEmailPolicy = Pick<
   NotificationBatchPolicy,
@@ -267,7 +268,8 @@ export class NotificationsService {
     try {
       const config = this.registry.getConfig(n.type);
       if (config) {
-        return config.formatter(withPresentableActor(n));
+        const text = config.formatter(withPresentableActor(n));
+        return typeof text === 'string' ? tidyNoticeEnding(text) : text;
       }
       return 'You have a new notification';
     } catch (error) {

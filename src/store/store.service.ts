@@ -995,9 +995,22 @@ export class StoreService {
     );
   }
 
-  async getProductCategories() {
+  /**
+   * Product categories. With a brand, only the categories in which that store
+   * has at least one product a shopper can see, so its list never leads to an
+   * empty result.
+   */
+  async getProductCategories(brandIdOrOwner?: string) {
+    const requested = String(brandIdOrOwner ?? '').trim();
+    let brandFilter: Prisma.CollectionCategoryWhereInput = {};
+    if (requested) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requested)) return [];
+      const brand = await this.resolveBrandByIdOrOwner(requested);
+      if (!brand) return [];
+      brandFilter = { products: { some: { AND: [{ brandId: brand.id }, eligibleProductWhere()] } } };
+    }
     return this.prisma.collectionCategory.findMany({
-      where: { isActive: true },
+      where: { isActive: true, ...brandFilter },
       orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
       select: { id: true, slug: true, name: true, description: true },
     });

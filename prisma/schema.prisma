@@ -4639,6 +4639,7 @@ model CustomOrderDispute {
   claimedByAdminId String?   @db.Uuid
   claimedAt        DateTime?
   claimDueAt       DateTime?
+  decisionDueAt    DateTime?
   escalatedAt      DateTime?
   escalationCount  Int       @default(0)
 

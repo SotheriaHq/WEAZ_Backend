@@ -11,9 +11,17 @@ const paymentHistorySelect = {
   customOrderId: true, finalizationCompensationStatus: true, requestSnapshot: true, responseSnapshot: true,
   checkoutSession: { select: { status: true, summaryJson: true, lines: { select: { orderId: true, customOrderId: true } } } },
   lateCaptureRecovery: { select: { status: true } },
+  standardOrderRefunds: { orderBy: { createdAt: 'asc' }, select: { orderId: true, status: true, amount: true, currency: true, updatedAt: true } },
+  queueRefunds: { orderBy: { createdAt: 'asc' }, select: { customOrderId: true, status: true, amount: true, currency: true, updatedAt: true } },
 } satisfies Prisma.PaymentAttemptSelect;
 
 type HistoryRow = Prisma.PaymentAttemptGetPayload<{ select: typeof paymentHistorySelect }>;
+
+type RefundRow = { status: string; amount: Prisma.Decimal; currency: string; updatedAt: Date };
+const presentRefund = (orderType: 'STANDARD' | 'CUSTOM', orderId: string, refund: RefundRow) => ({
+  orderType, orderId, status: refund.status, amount: Number(refund.amount), currency: refund.currency,
+  updatedAt: refund.updatedAt.toISOString(),
+});
 
 export function presentPaymentHistory(row: HistoryRow) {
   const orderIds = new Set(row.orderIds);
@@ -50,6 +58,11 @@ export function presentPaymentHistory(row: HistoryRow) {
     status: row.status, state, amount: Number(row.amount), currency: row.currency,
     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     orderCount: orderReady ? orderIds.size : 0,
+    // One line for each order whose money is going back. The payment itself stays paid.
+    refunds: [
+      ...(row.standardOrderRefunds ?? []).map((refund) => presentRefund('STANDARD', refund.orderId, refund)),
+      ...(row.queueRefunds ?? []).map((refund) => presentRefund('CUSTOM', refund.customOrderId, refund)),
+    ],
   };
 }
 

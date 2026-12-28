@@ -1,4 +1,7 @@
-import { ACTIVE_DISPUTE_STATUSES } from '../custom-orders/custom-order-dispute-resolution.policy';
+import {
+  ACTIVE_DISPUTE_STATUSES,
+  disputeDecisionDeadline,
+} from '../custom-orders/custom-order-dispute-resolution.policy';
 import {
   BadRequestException,
   ConflictException,
@@ -289,7 +292,15 @@ export class CustomOrderAdminService {
           in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW', 'AWAITING_PARTY_CONSENT'],
         },
       },
-      select: { id: true, reasonType: true, claimedByAdminId: true, claimDueAt: true },
+      select: {
+        id: true,
+        status: true,
+        reasonType: true,
+        claimedByAdminId: true,
+        claimedAt: true,
+        claimDueAt: true,
+        decisionDueAt: true,
+      },
     },
   } satisfies Prisma.CustomOrderSelect;
 
@@ -2975,9 +2986,12 @@ export class CustomOrderAdminService {
             order as unknown as {
               disputes: Array<{
                 id: string;
+                status: string;
                 reasonType: string;
                 claimedByAdminId: string | null;
+                claimedAt?: Date | null;
                 claimDueAt: Date | null;
+                decisionDueAt?: Date | null;
               }>;
             }
           ).disputes.map((dispute) => ({
@@ -2988,6 +3002,7 @@ export class CustomOrderAdminService {
               !dispute.claimedByAdminId &&
               dispute.claimDueAt != null &&
               dispute.claimDueAt.getTime() < Date.now(),
+            ...disputeDecisionDeadline(dispute, new Date()),
           }))
         : [],
     };

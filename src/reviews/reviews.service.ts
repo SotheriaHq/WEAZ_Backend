@@ -53,6 +53,10 @@ import { ReviewAggregateQueueService } from '../queue/review-aggregate.queue.ser
 import { FeatureFlagsService } from '../admin/feature-flags/feature-flags.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AdminAuditService } from '../admin/services/admin-audit.service';
+import {
+  reviewPromptTargetInclude,
+  withReviewPromptTarget,
+} from './review-prompt-target';
 import { REVIEW_ERRORS, REVIEW_FEATURE_FLAGS } from './review.constants';
 import { findStaffBrandIds } from './brand-affiliation';
 import { ReviewsObservabilityService } from './reviews-observability.service';
@@ -1141,7 +1145,7 @@ export class ReviewsService {
     if (query.orderId === '' || query.customOrderId === '') {
       throw new BadRequestException('Order reference cannot be empty');
     }
-    const prompts = await this.prisma.reviewPrompt.findMany({
+    const rows = await this.prisma.reviewPrompt.findMany({
       where: {
         buyerId: userId,
         ...(query.orderId !== undefined ? { orderId: query.orderId } : {}),
@@ -1151,7 +1155,9 @@ export class ReviewsService {
         },
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      include: reviewPromptTargetInclude,
     });
+    const prompts = rows.map(withReviewPromptTarget);
 
     const pendingIds = prompts
       .filter((prompt) => prompt.status === ReviewPromptStatus.PENDING)
