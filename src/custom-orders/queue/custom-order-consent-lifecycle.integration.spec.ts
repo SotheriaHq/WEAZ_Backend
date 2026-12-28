@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient, CustomOrderStatus, CustomOrderIssueType, CustomOrderProgressStage } from '@prisma/client';
+import { PrismaClient, CustomOrderStatus, CustomOrderIssueType, CustomOrderProgressStage, CustomOrderDisputeStatus } from '@prisma/client';
 import { LedgerService } from 'src/finance/ledger.service';
 import { SettlementSnapshotService } from 'src/finance/settlement-snapshot.service';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
@@ -12,6 +12,7 @@ import { CustomOrderQueueService } from './custom-order-queue.service';
 import { CustomOrderRefundService } from '../custom-order-refund.service';
 import { CustomOrdersService } from '../custom-orders.service';
 import { CustomOrderDisputeService } from '../custom-order-dispute.service';
+import { disputeOverdueWhere } from '../custom-order-dispute-resolution.policy';
 import { CustomOrderOpsCronService } from 'src/custom-order-ops/custom-order-ops.cron.service';
 
 const databaseUrl = process.env.QUEUE_TEST_DATABASE_URL;
@@ -394,5 +395,68 @@ integration('owned custom order delivery and consent hold against disposable Pos
     expect(deniedFetch).not.toHaveBeenCalled();
   },30000);
 
+
+  it('uses the exact claimed and unclaimed overdue predicate in PostgreSQL without any payment fixture', async () => {
+    const marker = 'SLA query fixture ' + randomUUID();
+    const fixed = new Date('2027-01-05T10:00:00+01:00');
+    async function seed(label: string, data: {
+      status: CustomOrderDisputeStatus;
+      claimedByAdminId: string | null;
+      claimedAt: Date | null;
+      decisionDueAt: Date | null;
+      claimDueAt: Date;
+    }) {
+      // A plain disposable fixture only: no payment attempt, queue admission,
+      // provider, settlement, refund, payout or real account.
+      const order = await prisma.customOrder.create({data:{
+        brandId,buyerId,configurationId,configurationVersionId,sourceType:'DESIGN',sourceId:randomUUID(),
+        sourceTitleSnapshot:marker + ' ' + label,status:'DISPUTED',
+        baseProductionChargeSnapshot:1000,fabricCostPerYardSnapshot:0,computedYards:0,
+        internalPriceBreakdownJson:{},buyerPriceSummaryJson:{},measurementSnapshotJson:{},
+        measurementConfirmedAt:new Date(),productionLeadDaysSnapshot:3,deliveryMinDaysSnapshot:1,deliveryMaxDaysSnapshot:2,
+      }});
+      const dispute = await prisma.customOrderDispute.create({data:{
+        customOrderId:order.id,openedById:buyerId,reasonType:CustomOrderIssueType.MATERIAL_DEFECT,...data,
+      }});
+      return dispute.id;
+    }
+    const active = CustomOrderDisputeStatus.ADMIN_REVIEW;
+    const base = {status:active, claimedByAdminId:ownerId,
+      claimedAt:new Date('2026-12-25T10:00:00+01:00'),decisionDueAt:null as Date | null,
+      claimDueAt:new Date('2026-12-24T10:00:00+01:00')};
+    const expected = [
+      await seed('legacy Sunday just overdue',{...base,claimedAt:new Date('2026-12-27T09:59:59.999+01:00')}),
+      await seed('stored just overdue',{...base,decisionDueAt:new Date(fixed.getTime()-1)}),
+      await seed('unclaimed just overdue',{...base,status:CustomOrderDisputeStatus.OPEN,claimedByAdminId:null,claimedAt:null,claimDueAt:new Date(fixed.getTime()-1)}),
+    ];
+    await seed('legacy Friday exact boundary',base);
+    await seed('legacy Sunday exact boundary',{...base,claimedAt:new Date('2026-12-27T10:00:00+01:00')});
+    await seed('stored exact boundary',{...base,decisionDueAt:fixed});
+    await seed('resolved old',{...base,status:CustomOrderDisputeStatus.RESOLVED,decisionDueAt:new Date(fixed.getTime()-1)});
+    await seed('unclaimed future',{...base,status:CustomOrderDisputeStatus.OPEN,claimedByAdminId:null,claimedAt:null,claimDueAt:new Date(fixed.getTime()+1)});
+    const where = {AND:[disputeOverdueWhere(fixed),{customOrder:{sourceTitleSnapshot:{contains:marker}}}]};
+    const rows = await prisma.customOrderDispute.findMany({where,select:{id:true}});
+    expect(rows.map(row=>row.id).sort()).toEqual(expected.sort());
+    expect(await prisma.customOrderDispute.count({where})).toBe(expected.length);
+
+    // Live-clock service proof uses dates comfortably either side of now;
+    // the exact millisecond/weekend edges above use a fixed timestamp.
+    const marker2 = 'relative';
+    const past = new Date(Date.now()-24*60*60*1000),future = new Date(Date.now()+24*60*60*1000);
+    const legacyPast = new Date(Date.now()-21*24*60*60*1000);
+    const baseline = (await disputes.listQueue({ownership:'overdue'},ownerId)).data.counts.overdue;
+    const listExpected = [
+      await seed(marker2+' claimed stored',{...base,decisionDueAt:past}),
+      await seed(marker2+' claimed legacy',{...base,claimedAt:legacyPast,decisionDueAt:null}),
+      await seed(marker2+' unclaimed',{...base,status:CustomOrderDisputeStatus.OPEN,claimedByAdminId:null,claimedAt:null,claimDueAt:past}),
+    ];
+    await seed(marker2+' future',{...base,decisionDueAt:future});
+    await seed(marker2+' resolved',{...base,status:CustomOrderDisputeStatus.RESOLVED,decisionDueAt:past});
+    const result = await disputes.listQueue({ownership:'overdue',search:marker+' '+marker2},ownerId);
+    expect(result.data.items.map(row=>row.id).sort()).toEqual(listExpected.sort());
+    expect(result.data.total).toBe(listExpected.length);
+    expect(result.data.counts.overdue).toBe(baseline+listExpected.length);
+    expect(deniedFetch).not.toHaveBeenCalled();
+  },30000);
 
 });
