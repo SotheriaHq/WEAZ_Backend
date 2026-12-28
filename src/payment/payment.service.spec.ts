@@ -3987,6 +3987,15 @@ describe('PaymentService', () => {
         expect(quote.payable).toBe(true);
       });
 
+      it('charges the same Lagos rate whether the address says Lagos or Lagos State', async () => {
+        const target = quoteService([standardLine('b1', 1000)], []);
+        const plain = await target.quoteUnifiedCheckout('buyer-1', 'Lagos');
+        const withSuffix = await target.quoteUnifiedCheckout('buyer-1', 'Lagos State');
+        expect(target.resolveShippingCostForState('Lagos State')).toBe(2500);
+        expect(withSuffix.shippingCost).toBe(plain.shippingCost);
+        expect(withSuffix.grandTotalMinor).toBe(plain.grandTotalMinor);
+      });
+
       it('rejects initialization when the accepted total no longer matches', () => {
         const target = quoteService([], []);
         expect(() =>

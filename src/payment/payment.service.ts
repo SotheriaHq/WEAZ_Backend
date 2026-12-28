@@ -433,6 +433,19 @@ const CHECKOUT_SHIPPING_RATES: Record<string, number> = {
 
 const CHECKOUT_DEFAULT_SHIPPING_RATE = 4000;
 
+/** Reads a saved state the way shoppers write it: "Lagos", "lagos state" and "Lagos State" are the same state. */
+export function normalizeCheckoutShippingState(state: unknown): string {
+  const key = String(state ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[.,]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/ STATE$/, '');
+  if (key === 'FEDERAL CAPITAL TERRITORY' || key === 'FCT ABUJA' || key === 'ABUJA FCT') return 'FCT';
+  return key;
+}
+
 @Injectable()
 export class PaymentService implements OnModuleInit {
   private readonly logger = new Logger(PaymentService.name);
@@ -9958,9 +9971,7 @@ export class PaymentService implements OnModuleInit {
   }
 
   private resolveShippingCostForState(state: string): number {
-    const normalizedState = String(state ?? '')
-      .trim()
-      .toUpperCase();
+    const normalizedState = normalizeCheckoutShippingState(state);
     if (!normalizedState) {
       return CHECKOUT_DEFAULT_SHIPPING_RATE;
     }
@@ -12355,6 +12366,7 @@ export class PaymentService implements OnModuleInit {
     requested: Record<string, unknown>,
   ) {
     return Object.entries(address.addressVersion).every(([key, value]) => {
+      if (key === 'state') return normalizeCheckoutShippingState(requested[key]) === normalizeCheckoutShippingState(value);
       const entered = String(requested[key] ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
       return entered.toLowerCase() === value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
     });
