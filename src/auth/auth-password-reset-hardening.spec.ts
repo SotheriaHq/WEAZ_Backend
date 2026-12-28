@@ -125,6 +125,40 @@ describe('AuthService password reset hardening', () => {
     process.env = ORIGINAL_ENV;
   });
 
+  describe('checking a link before a new password is typed', () => {
+    it('takes a live link and changes nothing', async () => {
+      mockPrisma.passwordResetToken.findFirst.mockResolvedValue(boundProof());
+
+      await expect(service.checkPasswordReset('raw-token')).resolves.toEqual({ usable: true });
+      expect(mockPrisma.passwordResetToken.findFirst.mock.calls[0][0].where).toEqual({
+        tokenHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        purpose: PasswordResetPurpose.REGULAR,
+        usedAt: null,
+        expiresAt: { gt: expect.any(Date) },
+      });
+      expect(mockPrisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['is unknown, used or expired', null],
+      ['was issued before the account changed', boundProof({ ...activeResetUser, authVersion: 8 })],
+      ['went to an old email address', boundProof({ ...activeResetUser, email: 'new@example.com' })],
+      ['belongs to an account that cannot reset', { ...boundProof(), user: { ...activeResetUser, status: UserStatus.DEACTIVATED } }],
+    ])('gives the same bare no when the link %s', async (_reason, proof) => {
+      const issued = boundProof();
+      mockPrisma.passwordResetToken.findFirst.mockResolvedValue(proof && {
+        ...proof, issuedAuthVersion: issued.issuedAuthVersion, issuedEmailDigest: issued.issuedEmailDigest,
+      });
+      await expect(service.checkPasswordReset('raw-token')).resolves.toEqual({ usable: false });
+    });
+
+    it('asks the database nothing for an empty link', async () => {
+      await expect(service.checkPasswordReset('')).resolves.toEqual({ usable: false });
+      expect(mockPrisma.passwordResetToken.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
   it('returns a generic reset response and masks unknown or inactive emails in logs', async () => {
     mockPrisma.user.findUnique.mockResolvedValue(null);
 
