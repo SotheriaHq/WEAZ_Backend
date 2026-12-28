@@ -2221,7 +2221,14 @@ describe('CustomOrdersService', () => {
 
       const buyer = await service.getBuyerOrder('buyer_1', 'co_1');
       const brand = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
-      const partyNotice = ({ actorId, ...rest }: ReturnType<typeof event>) => rest;
+      const partyNotice = (notice: ReturnType<typeof event>) => ({
+        id: notice.id,
+        customOrderId: notice.customOrderId,
+        actorType: notice.actorType,
+        eventType: notice.eventType,
+        payloadJson: notice.payloadJson,
+        createdAt: notice.createdAt,
+      });
       expect(buyer.data.timelineEvents).toEqual([
         partyNotice(buyerNotice),
         partyNotice(bothNotice),
