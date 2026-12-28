@@ -478,7 +478,12 @@ export class ReviewEligibilityService {
           id: true,
           productId: true,
           brandId: true,
-          product: { select: { collectionId: true } },
+          product: {
+            select: {
+              collectionId: true,
+              collection: { select: { isSystemGenerated: true } },
+            },
+          },
           order: {
             select: {
               id: true,
@@ -497,7 +502,9 @@ export class ReviewEligibilityService {
         (target.productId && item.productId !== target.productId) ||
         (target.brandId && item.brandId !== target.brandId) ||
         (target.collectionId &&
-          item.product?.collectionId !== target.collectionId)
+          item.product?.collectionId !== target.collectionId) ||
+        (target.targetType === ReviewTargetType.COLLECTION &&
+          item.product?.collection?.isSystemGenerated === true)
       ) {
         throw new BadRequestException(REVIEW_ERRORS.NOT_ELIGIBLE);
       }
