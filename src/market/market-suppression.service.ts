@@ -156,12 +156,8 @@ export class MarketSuppressionService {
     const targets = await this.describeTargets(suppressions);
     return suppressions.map((suppression) => ({
       ...suppression,
-      target: targets.get(this.targetKey(suppression)) ?? null,
+      target: targets.get(this.targetKey(suppression.targetType, suppression.targetId ?? '')) ?? null,
     }));
-  }
-
-  private targetKey(row: Pick<UserContentSuppression, 'targetType' | 'targetId'>) {
-    return `${row.targetType}:${row.targetId ?? ''}`;
   }
 
   /** Names only what any shopper can still see; everything else stays without a name. */
