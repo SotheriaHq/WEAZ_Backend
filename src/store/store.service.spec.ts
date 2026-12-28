@@ -1028,6 +1028,24 @@ describe('brand setup opening and destination rule admission', () => {
     expect(notification.create).not.toHaveBeenCalled();
   });
 
+  it.each([null, 'PENDING_SETUP', 'PENDING_SYNC', 'SYNC_ERROR'])(
+    'keeps an otherwise complete store closed when payment setup status is %s',
+    async (status) => {
+      const { db, service, legal, notification } = fixture();
+      db.storePaymentAccount.findUnique.mockResolvedValue(status === null ? null : { status });
+      await expect(service.openStore(ownerId)).rejects.toMatchObject({
+        response: {
+          message: expect.stringContaining('Store setup is incomplete'),
+          missingFields: ['paymentAccount'],
+        },
+      });
+      expect(legal.ensureCurrentAcceptancesForUser).toHaveBeenCalledTimes(1);
+      expect(db.storePaymentAccount.findUnique).toHaveBeenCalledWith({ where: { brandId } });
+      expect(db.brand.update).not.toHaveBeenCalled();
+      expect(notification.create).not.toHaveBeenCalled();
+    },
+  );
+
   it('opens only after required setup, preserves the first publishing timestamp and closes idempotently', async () => {
     const { db, service, legal, notification } = fixture();
     await expect(service.openStore(ownerId)).resolves.toMatchObject({ success: true, brandId });
