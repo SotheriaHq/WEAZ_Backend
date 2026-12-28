@@ -130,3 +130,34 @@ export function publishedProductUpdateNeedsReview(args: {
   }
   return false;
 }
+
+/**
+ * How a save on a product meets review. A save on a live product that changes
+ * what shoppers read goes back through review, whether it sends
+ * isActive: true (the edit screen) or leaves isActive out (any other client).
+ * Stock, price and inventory saves keep a live product live.
+ */
+export function productSavePublishDecision(args: {
+  wasPublished: boolean;
+  isActive: boolean | undefined;
+  contentNeedsReview: boolean;
+}): {
+  requestsPublish: boolean;
+  keepsLiveWithoutReview: boolean;
+  wantsPublish: boolean;
+} {
+  const explicitPublish = args.isActive === true;
+  const needsReview =
+    args.wasPublished &&
+    (explicitPublish || args.isActive === undefined) &&
+    args.contentNeedsReview;
+  const requestsPublish =
+    explicitPublish || (args.isActive === undefined && needsReview);
+  const keepsLiveWithoutReview =
+    requestsPublish && args.wasPublished && !needsReview;
+  return {
+    requestsPublish,
+    keepsLiveWithoutReview,
+    wantsPublish: requestsPublish && !keepsLiveWithoutReview,
+  };
+}

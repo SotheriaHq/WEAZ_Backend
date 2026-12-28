@@ -1,4 +1,7 @@
-import { publishedProductUpdateNeedsReview } from './product-review-scope.policy';
+import {
+  productSavePublishDecision,
+  publishedProductUpdateNeedsReview,
+} from './product-review-scope.policy';
 
 const product = {
   name: 'Navy Kaftan',
@@ -83,5 +86,31 @@ describe('publishedProductUpdateNeedsReview', () => {
         nextMediaUrls: null,
       }),
     ).toBe(true);
+  });
+});
+
+describe('productSavePublishDecision', () => {
+  const decide = (
+    wasPublished: boolean,
+    isActive: boolean | undefined,
+    contentNeedsReview: boolean,
+  ) =>
+    productSavePublishDecision({ wasPublished, isActive, contentNeedsReview })
+      .wantsPublish;
+
+  it('sends a content edit of a live product to review with or without isActive', () => {
+    expect(decide(true, true, true)).toBe(true);
+    expect(decide(true, undefined, true)).toBe(true);
+  });
+
+  it('keeps a live product live for a stock or price save', () => {
+    expect(decide(true, true, false)).toBe(false);
+    expect(decide(true, undefined, false)).toBe(false);
+  });
+
+  it('publishes a draft only when asked, and never on unpublish', () => {
+    expect(decide(false, true, false)).toBe(true);
+    expect(decide(false, undefined, false)).toBe(false);
+    expect(decide(true, false, true)).toBe(false);
   });
 });

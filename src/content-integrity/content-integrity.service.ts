@@ -55,6 +55,11 @@ import {
 } from './content-integrity.constants';
 import { contentReviewInboxMessage } from './content-review-copy';
 import {
+  LiveDesignRevision,
+  LiveRevisionSnapshot,
+  readLiveRevision,
+} from './live-design-revision';
+import {
   buildSnapshot,
   evaluateRequiredChange,
   fingerprintSnapshot,
@@ -443,17 +448,42 @@ export class ContentIntegrityService {
 
   /** A moderation restore is not a first approval or a new submission. */
   async assertApprovedDesignRepublish(tx: Prisma.TransactionClient, collectionId: string) {
-    const latest = await tx.contentSubmission.findFirst({
-      where: {
-        entityType: ContentEntityType.DESIGN,
-        OR: [{ legacyCollectionId: collectionId }, { designId: collectionId }],
-      },
-      orderBy: [{ submittedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
-      select: {
-        status: true, targetStatus: true, submittedById: true,
-        reviewedById: true, reviewedAt: true, contentFingerprint: true,
-      },
+    const where = {
+      entityType: ContentEntityType.DESIGN,
+      OR: [{ legacyCollectionId: collectionId }, { designId: collectionId }],
+    };
+    const orderBy = [
+      { submittedAt: 'desc' as const },
+      { createdAt: 'desc' as const },
+      { id: 'desc' as const },
+    ];
+    const select = {
+      status: true,
+      targetStatus: true,
+      submittedById: true,
+      reviewedById: true,
+      reviewedAt: true,
+      contentFingerprint: true,
+      contentSnapshot: true,
+    };
+    let latest = await tx.contentSubmission.findFirst({
+      where,
+      orderBy,
+      select,
     });
+    // A staged text edit that was never approved did not change the design,
+    // so the approval that stands is the last approved one.
+    if (
+      latest &&
+      latest.status !== ContentSubmissionStatus.APPROVED &&
+      readLiveRevision(latest.contentSnapshot)
+    ) {
+      latest = await tx.contentSubmission.findFirst({
+        where: { ...where, status: ContentSubmissionStatus.APPROVED },
+        orderBy,
+        select,
+      });
+    }
     if (
       latest?.status !== ContentSubmissionStatus.APPROVED ||
       latest.targetStatus !== CollectionStatus.PUBLISHED ||
@@ -787,6 +817,102 @@ export class ContentIntegrityService {
     );
 
     return submission;
+  }
+
+  /**
+   * Puts a brand's text edit of a live design into review without touching
+   * the live design. The proposed text is the content under review: its
+   * fingerprint is checked again when the admin decides.
+   */
+  async stageLiveDesignRevision(
+    tx: Prisma.TransactionClient,
+    target: {
+      collectionId: string;
+      brandId?: string | null;
+      submittedById: string;
+    },
+    revision: LiveDesignRevision,
+  ) {
+    await lockContentReviewTarget(tx, {
+      legacyCollectionId: target.collectionId,
+    });
+    const live = await this.buildReviewableSnapshot(tx, {
+      legacyCollectionId: target.collectionId,
+    });
+    if (!live) throw new NotFoundException('Design not found');
+    const proposed = this.buildRevisionSnapshot(live, revision);
+    await (tx as any).contentSubmission.updateMany({
+      where: {
+        entityType: ContentEntityType.DESIGN,
+        OR: [
+          { legacyCollectionId: target.collectionId },
+          { designId: target.collectionId },
+        ],
+        status: {
+          in: [
+            ContentSubmissionStatus.IN_REVIEW,
+            ContentSubmissionStatus.CHANGES_REQUESTED,
+          ],
+        },
+      },
+      data: { status: ContentSubmissionStatus.SUPERSEDED },
+    });
+    const contentSnapshot: LiveRevisionSnapshot = {
+      ...proposed,
+      liveRevision: revision,
+    };
+    const submission = await (tx as any).contentSubmission.create({
+      data: {
+        id: uuidv4(),
+        entityType: ContentEntityType.DESIGN,
+        productId: null,
+        designId: null,
+        legacyCollectionId: target.collectionId,
+        brandId: target.brandId ?? null,
+        submittedById: target.submittedById,
+        previousStatus: CollectionStatus.PUBLISHED,
+        targetStatus: CollectionStatus.PUBLISHED,
+        status: ContentSubmissionStatus.IN_REVIEW,
+        contentFingerprint: fingerprintSnapshot(proposed),
+        contentSnapshot: contentSnapshot as any,
+        changeSummary: summariseChanges(live, proposed) as any,
+      },
+    });
+    await this.recordBrandTrustEvent(
+      {
+        brandId: target.brandId,
+        actorUserId: target.submittedById,
+        eventType: BrandTrustEventType.CONTENT_SUBMITTED,
+        metadata: {
+          submissionId: submission.id,
+          entityType: ContentEntityType.DESIGN,
+          legacyCollectionId: target.collectionId,
+          liveRevision: true,
+        },
+      },
+      tx,
+    );
+    return submission;
+  }
+
+  /** The live design's snapshot with the staged text in place of its own. */
+  private buildRevisionSnapshot(
+    live: ReviewableSnapshot,
+    revision: LiveDesignRevision,
+  ): ReviewableSnapshot {
+    const text = buildSnapshot({
+      title: revision.title,
+      description: revision.description,
+      audience: revision.type,
+      media: [],
+      requiredSlots: [],
+    });
+    return {
+      ...live,
+      title: text.title,
+      description: text.description,
+      audience: text.audience,
+    };
   }
 
   private async buildReviewableSnapshot(
@@ -1588,12 +1714,25 @@ export class ContentIntegrityService {
             },
           })
       : null;
+    // For a staged edit of a live design the reviewer reads the proposed
+    // text; the live text stays beside it.
+    const liveRevision = readLiveRevision(submission.contentSnapshot);
     return {
       id: submission.legacyCollectionId ?? submission.id,
       type: ContentEntityType.DESIGN,
       reportTargetType: ContentReportTargetType.COLLECTION,
-      title: collection?.title ?? 'Deleted design',
-      description: collection?.description ?? null,
+      title: liveRevision
+        ? (liveRevision.title ?? collection?.title ?? 'Deleted design')
+        : (collection?.title ?? 'Deleted design'),
+      description: liveRevision
+        ? liveRevision.description
+        : (collection?.description ?? null),
+      liveRevision: liveRevision
+        ? {
+            liveTitle: collection?.title ?? null,
+            liveDescription: collection?.description ?? null,
+          }
+        : null,
       brandId: submission.brandId ?? null,
       ownerId: collection?.ownerId ?? null,
       status: collection?.status ?? null,
@@ -2279,6 +2418,11 @@ export class ContentIntegrityService {
           );
         const collectionId =
           submission.legacyCollectionId ?? submission.designId;
+        // A staged edit of a live design is reviewed while the design stays
+        // live with its last approved text.
+        const liveRevision = submission.productId
+          ? null
+          : readLiveRevision(submission.contentSnapshot);
         if (submission.productId) {
           const source = await tx.product.findUnique({
             where: { id: submission.productId },
@@ -2305,13 +2449,20 @@ export class ContentIntegrityService {
           if (
             !source ||
             source.deletedAt ||
-            source.status !== CollectionStatus.IN_REVIEW
+            source.status !==
+              (liveRevision
+                ? CollectionStatus.PUBLISHED
+                : CollectionStatus.IN_REVIEW)
           )
             throw new ConflictException(
               'This design was withdrawn, changed or already reviewed. Refresh the queue.',
             );
         }
-        const snapshot = await this.buildReviewableSnapshot(tx, submission);
+        const liveSnapshot = await this.buildReviewableSnapshot(tx, submission);
+        const snapshot =
+          liveRevision && liveSnapshot
+            ? this.buildRevisionSnapshot(liveSnapshot, liveRevision)
+            : liveSnapshot;
         if (
           submission.contentFingerprint &&
           (!snapshot ||
@@ -2377,7 +2528,42 @@ export class ContentIntegrityService {
           });
         }
 
-        if (collectionId) {
+        if (collectionId && liveRevision) {
+          // Approval writes the staged text to the live design; any other
+          // decision leaves the live design, its status and media as they are.
+          const select = {
+            id: true,
+            ownerId: true,
+            title: true,
+            visibility: true,
+          } as const;
+          const collection =
+            args.action === 'approve'
+              ? await tx.collection.update({
+                  where: { id: collectionId },
+                  data: {
+                    title: liveRevision.title,
+                    description: liveRevision.description,
+                    ...(liveRevision.type
+                      ? { type: liveRevision.type as any }
+                      : {}),
+                    metadataEditedAt: now,
+                  },
+                  select,
+                })
+              : await tx.collection.findUniqueOrThrow({
+                  where: { id: collectionId },
+                  select,
+                });
+          targetTitle =
+            (args.action === 'approve' ? null : liveRevision.title) ??
+            collection.title ??
+            null;
+          targetIsPrivate = collection.visibility === 'PRIVATE';
+          ownerId = collection.ownerId;
+          targetType = 'Collection';
+          targetId = collection.id;
+        } else if (collectionId) {
           const collection = await tx.collection.update({
             where: { id: collectionId },
             data: { status: nextEntityStatus } as any,
@@ -2412,12 +2598,15 @@ export class ContentIntegrityService {
             newState: {
               action: args.action,
               submissionStatus: nextSubmissionStatus,
-              targetStatus: nextEntityStatus,
+              targetStatus: liveRevision
+                ? CollectionStatus.PUBLISHED
+                : nextEntityStatus,
               reasonCode: args.reasonCode ?? null,
             },
             metadata: {
               submissionId: submission.id,
               reasonNote: args.reasonNote?.trim() || null,
+              ...(liveRevision ? { liveRevision: true } : {}),
             },
             ipAddress: args.ipAddress ?? null,
             userAgent: args.userAgent ?? null,

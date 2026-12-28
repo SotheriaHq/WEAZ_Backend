@@ -1,4 +1,7 @@
-import { publishedProductUpdateNeedsReview } from './product-review-scope.policy';
+import {
+  productSavePublishDecision,
+  publishedProductUpdateNeedsReview,
+} from './product-review-scope.policy';
 import { readSellerPilot } from 'src/payment/standard-delivery-pilot';
 import { sellerRulesFitSettingsContract, standardDeliverySettingsContract } from './standard-delivery-settings';
 import { parseSellerDeliveryRules } from './standard-delivery-terms';
@@ -3071,22 +3074,19 @@ export class StoreService {
 
     const finalIsActive =
       dto.isActive !== undefined ? dto.isActive : product.isActive;
-    const requestsPublish = dto.isActive === true;
+    const explicitPublish = dto.isActive === true;
     const structuredUpdateMedia = Array.isArray((dto as any).media)
       ? await this.contentIntegrity?.validateProductMediaInputs({
           actorUserId: brandOwnerId,
           ownerUserId: product.brand.ownerId,
           entries: (dto as any).media,
-          requireComplete: finalIsActive || requestsPublish,
+          requireComplete: finalIsActive || explicitPublish,
         })
       : null;
-    // A save on a live product sends isActive: true. Keep it live when the
-    // save changes only stock, price or inventory settings; anything shoppers
-    // read as content still goes back through review.
-    const keepsLiveWithoutReview =
-      requestsPublish &&
+    const contentNeedsReview =
       wasPublished &&
-      !publishedProductUpdateNeedsReview({
+      dto.isActive !== false &&
+      publishedProductUpdateNeedsReview({
         product: product as any,
         dto: dto as any,
         nextMediaUrls: structuredUpdateMedia
@@ -3097,7 +3097,16 @@ export class StoreService {
             ? await this.getProductEntityFilterValueIds(productId)
             : null,
       });
-    const wantsPublish = requestsPublish && !keepsLiveWithoutReview;
+    // A save on a live product sends isActive: true. Keep it live when the
+    // save changes only stock, price or inventory settings; anything shoppers
+    // read as content still goes back through review. A save that leaves
+    // isActive out is held to the same rule, so content cannot reach the
+    // Market unreviewed by omitting the flag.
+    const { wantsPublish } = productSavePublishDecision({
+      wasPublished,
+      isActive: dto.isActive,
+      contentNeedsReview,
+    });
     if (finalIsActive && dto.images !== undefined && !structuredUpdateMedia) {
       this.contentIntegrity?.emitIntegrityAlert(
         'product_update_publish_raw_url_media_attempt',
@@ -3334,7 +3343,7 @@ export class StoreService {
         ? { connect: { id: resolvedCategoryTypeId } }
         : { disconnect: true };
     }
-    if (dto.isActive !== undefined) {
+    if (dto.isActive !== undefined || wantsPublish) {
       updateData.isActive = nextActiveState;
       (updateData as any).publicationStatus = nextPublicationStatus;
     }
@@ -3587,7 +3596,7 @@ export class StoreService {
       }
 
       Object.assign(updateData, stockLifecyclePatch);
-      if (dto.isActive !== undefined) {
+      if (dto.isActive !== undefined || wantsPublish) {
         updateData.isActive = nextActiveState;
         (updateData as any).publicationStatus = nextPublicationStatus;
       }
