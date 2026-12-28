@@ -462,13 +462,23 @@ describe('AuthService Google auth foundation', () => {
       message: 'Continue with an available sign-in method.',
     };
 
-    await expect(service.getLoginOptions('ADA@example.com')).resolves.toEqual(
-      uniform,
-    );
-    await expect(
-      service.getLoginOptions('nobody@example.com'),
-    ).resolves.toEqual(uniform);
+    // Public preflight must be indistinguishable for eligible, inactive,
+    // unknown, password-created and Google-only accounts. These are synthetic
+    // address classes; no account can be read before ownership is proved.
+    const addresses = [
+      'ADA@example.com',
+      'nobody@example.test',
+      'inactive@example.test',
+      'password-created@example.test',
+      'google-only@example.test',
+    ];
+    const actual = await Promise.all(addresses.map(address => service.getLoginOptions(address)));
+    for (const answer of actual) expect(answer).toEqual(uniform);
+    expect(new Set(actual.map(answer => answer.requestId)).size).toBe(addresses.length);
     expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.authIdentity.findUnique).not.toHaveBeenCalled();
+    expect(mockEmailService.send).not.toHaveBeenCalled();
+    expect(mockTokenService.generateTokens).not.toHaveBeenCalled();
   });
 
   it('stores email login codes hashed and returns a generic response', async () => {
