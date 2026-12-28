@@ -219,6 +219,40 @@ describe('MarketSuppressionService', () => {
     });
   });
 
+  it('names a hidden piece a shopper can still see, and leaves the rest without a name', async () => {
+    const shown = '11111111-1111-4111-8111-111111111111';
+    const gone = '22222222-2222-4222-8222-222222222222';
+    const row = (id: string, targetType: MarketSignalTargetType, targetId: string | null) => ({ id, targetType, targetId });
+    const product = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: shown, name: 'Navy Silver Kaftan', thumbnail: null, images: ['first.jpg'], brand: { name: 'The 02 Liners' } },
+      ]),
+    };
+    const brand = { findMany: jest.fn() };
+    const prisma = createPrisma({ product, brand });
+    prisma.userContentSuppression.findMany.mockResolvedValue([
+      row('a', MarketSignalTargetType.PRODUCT, shown),
+      row('b', MarketSignalTargetType.PRODUCT, gone),
+      row('c', MarketSignalTargetType.PRODUCT, 'not-an-id'),
+      row('d', MarketSignalTargetType.SECTION, null),
+    ]);
+    const service = new MarketSuppressionService(prisma as any);
+
+    const list = await service.listSuppressions({ userId: 'user_1' }, {});
+
+    expect(list.map((item) => item.target)).toEqual([
+      { name: 'Navy Silver Kaftan', brandName: 'The 02 Liners', image: 'first.jpg' },
+      null,
+      null,
+      null,
+    ]);
+    expect(product.findMany).toHaveBeenCalledTimes(1);
+    const where = JSON.stringify(product.findMany.mock.calls[0][0].where);
+    expect(where).toContain(shown);
+    expect(where).not.toContain('not-an-id');
+    expect(brand.findMany).not.toHaveBeenCalled();
+  });
+
   it('rejects suppression listing without authenticated or guest scope', async () => {
     const service = new MarketSuppressionService(createPrisma() as any);
 
