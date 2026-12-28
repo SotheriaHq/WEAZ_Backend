@@ -471,6 +471,19 @@ export class ReviewEligibilityService {
     userId: string,
     target: EligibleReviewTarget,
   ) {
+    // Custom-order eligibility issues only source and brand review targets;
+    // collection reviews and standard-order IDs cannot borrow that proof.
+    if (
+      target.customOrderId &&
+      (target.targetType === ReviewTargetType.COLLECTION ||
+        target.collectionId ||
+        target.legacyCollectionId ||
+        target.orderItemId ||
+        target.orderId)
+    ) {
+      throw new BadRequestException(REVIEW_ERRORS.NOT_ELIGIBLE);
+    }
+
     if (target.orderItemId) {
       const item = await this.prisma.orderItem.findUnique({
         where: { id: target.orderItemId },
