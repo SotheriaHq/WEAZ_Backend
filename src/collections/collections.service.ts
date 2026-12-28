@@ -156,6 +156,10 @@ import { RunwayDiscoveryService, type DiscoveryRequest } from './runway-discover
 import { DISCOVERY_POLICY } from './runway-discovery-ranking';
 import { RunwayFeedService } from './runway-feed.service';
 import { RUNWAY_KEYS } from './runway-ranking.util';
+import {
+  LiveDesignRevision,
+  readLiveRevision,
+} from 'src/content-integrity/live-design-revision';
 
 type CollectionScope = 'design' | 'store' | 'all';
 
@@ -3865,9 +3869,12 @@ export class CollectionsService {
               assertMediaAdditionAllowed(published.status);
             }
           }
+          const pendingRevision =
+            await this.findPendingLiveDesignRevision(collectionId);
           return {
             ...published,
             owner: this.mapCollectionOwner(published.owner),
+            ...(pendingRevision ? { pendingRevision } : {}),
           };
         }
       }
@@ -6036,8 +6043,13 @@ export class CollectionsService {
     const tags: string[] = rest.tags ?? [];
     const approvedTags = isOwner ? null : await this.approvedDesignTags(tags);
     if (!isOwner && rest.owner?.brand) await this.removePrivateCommerceTags([rest.owner.brand]);
+    const pendingRevision =
+      isOwner && rest.status === CollectionStatus.PUBLISHED
+        ? await this.findPendingLiveDesignRevision(id)
+        : null;
     return {
       ...rest,
+      ...(pendingRevision ? { pendingRevision } : {}),
       tags: approvedTags ? tags.filter((tag) => approvedTags.has(tag)) : tags,
       entityType: 'DESIGN',
       designId: rest.id,
@@ -9584,6 +9596,17 @@ export class CollectionsService {
       await this.assertDesignCustomOrderPublishReady(collectionId, ownerId);
     }
 
+    // A brand on pre-review cannot change what shoppers read on a live design
+    // without an admin: the new title, description or audience waits on a
+    // review submission and the live design keeps its approved text.
+    const liveRevision = await this.stagedLiveDesignRevision(
+      existing,
+      body,
+      data,
+      { titleChanged, descriptionChanged },
+    );
+    let liveRevisionSubmissionId: string | null = null;
+
     const updated = await this.prisma.$transaction(async (tx) => {
       const current = await this.lockDesignMutation(tx, collectionId, existing);
       const taxonomy = await resolveDesignTaxonomy(
@@ -9593,7 +9616,7 @@ export class CollectionsService {
         { actorUserId: ownerId, ownerUserId: current.ownerId },
         current.status === 'PUBLISHED',
       );
-      return tx.collection.update({
+      const saved = await tx.collection.update({
         where: { id: collectionId },
         data: { ...data, ...taxonomy, draftVersion: { increment: 1 } },
         include: {
@@ -9603,6 +9626,30 @@ export class CollectionsService {
           _count: { select: { medias: true, views: true, comments: true } },
         },
       });
+      if (liveRevision && this.contentIntegrity) {
+        const submission = await this.contentIntegrity.stageLiveDesignRevision(
+          tx,
+          {
+            collectionId,
+            brandId: liveRevision.brandId,
+            submittedById: ownerId,
+          },
+          liveRevision.revision,
+        );
+        liveRevisionSubmissionId = submission.id;
+        await this.contentIntegrity.notifyContentSubmitted(
+          existing.ownerId,
+          {
+            submissionId: submission.id,
+            entityType: ContentEntityType.DESIGN,
+            collectionId,
+            title: liveRevision.revision.title ?? saved.title,
+          },
+          undefined,
+          tx,
+        );
+      }
+      return saved;
     });
 
     if (!isDesign && body.customOrderEnabled === false) {
@@ -9670,7 +9717,89 @@ export class CollectionsService {
       );
     }
 
-    return { ...updated, owner: this.mapCollectionOwner(updated.owner) };
+    return {
+      ...updated,
+      owner: this.mapCollectionOwner(updated.owner),
+      ...(liveRevision
+        ? {
+            pendingRevision: {
+              submissionId: liveRevisionSubmissionId,
+              status: ContentSubmissionStatus.IN_REVIEW,
+              ...liveRevision.revision,
+            },
+          }
+        : {}),
+    };
+  }
+
+  /** The brand's staged text edit of this live design, while it waits. */
+  private async findPendingLiveDesignRevision(collectionId: string) {
+    const open = await (this.prisma as any).contentSubmission?.findFirst?.({
+      where: {
+        entityType: ContentEntityType.DESIGN,
+        OR: [{ legacyCollectionId: collectionId }, { designId: collectionId }],
+        status: ContentSubmissionStatus.IN_REVIEW,
+      },
+      orderBy: [{ submittedAt: 'desc' }],
+      select: { id: true, contentSnapshot: true },
+    });
+    const revision = open ? readLiveRevision(open.contentSnapshot) : null;
+    return revision
+      ? {
+          submissionId: open.id as string,
+          status: ContentSubmissionStatus.IN_REVIEW,
+          ...revision,
+        }
+      : null;
+  }
+
+  /**
+   * When a pre-review brand edits the reviewed text of a live design, takes
+   * that text out of the live update and returns it as the staged edit.
+   * Returns null when the edit may go live now.
+   */
+  private async stagedLiveDesignRevision(
+    existing: {
+      ownerId: string;
+      domain: string;
+      status: string;
+      title: string | null;
+      description: string | null;
+      type: string | null;
+    },
+    body: UpdateCollectionDto,
+    data: Record<string, any>,
+    changed: { titleChanged: boolean; descriptionChanged: boolean },
+  ): Promise<{ brandId: string | null; revision: LiveDesignRevision } | null> {
+    if (
+      !this.contentIntegrity ||
+      existing.domain !== 'DESIGN' ||
+      existing.status !== CollectionStatus.PUBLISHED
+    )
+      return null;
+    const typeChanged =
+      typeof body.type === 'string' && body.type !== existing.type;
+    if (!changed.titleChanged && !changed.descriptionChanged && !typeChanged)
+      return null;
+    const brand = await this.prisma.brand.findUnique({
+      where: { ownerId: existing.ownerId },
+      select: { id: true },
+    });
+    if (brand?.id) {
+      const gate = await this.contentIntegrity.evaluateBrandGate(brand.id);
+      if (!gate.requiresPreReview && !gate.publishDisabled) return null;
+    }
+    const revision: LiveDesignRevision = {
+      title: 'title' in data ? data.title : existing.title,
+      description:
+        'description' in data ? data.description : existing.description,
+      type: 'type' in data ? data.type : existing.type,
+    };
+    delete data.title;
+    delete data.description;
+    delete data.type;
+    delete data.metadataEditedAt;
+    return { brandId: brand?.id ?? null, revision };
   }
 
   async getCollectionCartPreview(collectionId: string, requesterId?: string) {
