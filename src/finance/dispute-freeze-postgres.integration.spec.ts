@@ -2,6 +2,8 @@ import { randomUUID } from 'crypto';
 import { LedgerService } from './ledger.service';
 import { BrandBalanceService } from './brand-balance.service';
 import { StandardOrderEscrowService } from './standard-order-escrow.service';
+import { StandardOrderRefundsService } from './standard-order-refunds.service';
+import { claimStandardRefundSubmission } from './standard-refund-lease-query';
 import { ReconciliationService } from './reconciliation.service';
 import { estimatePaystackLocalCustomerFee, PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from 'src/payment/paystack-customer-fee';
 import { PrismaClient, Prisma, AdminAuditAction } from '@prisma/client';
@@ -146,6 +148,11 @@ integration('dispute freeze on local PostgreSQL', () => {
       const debts = new BrandBalanceService(prisma as any);
       const escrow = new StandardOrderEscrowService(prisma as any, {} as any, ledger, {} as any, {} as any, debts);
       const reconciliation = new ReconciliationService(prisma as any);
+      // Reuse the single outer rollback transaction; production service still
+      // runs its real owned lease, identity linking, settlement and audit path.
+      const transactionFacade = { $transaction: async (work: (client: Prisma.TransactionClient) => Promise<unknown>) => work(tx) };
+      const forbiddenProvider = new Proxy({}, { get() { throw new Error('Provider calls forbidden in this fixture'); } });
+      const refunds = new StandardOrderRefundsService(transactionFacade as any, escrow, {} as any, forbiddenProvider as any);
       const d = (n: number | string) => new Prisma.Decimal(n);
       const run = { id: randomUUID(), scope: 'LEDGER_INTEGRITY', cutoffAt: new Date(Date.now() + 60_000) };
       const references: string[] = [];
@@ -167,7 +174,7 @@ integration('dispute freeze on local PostgreSQL', () => {
           customerName: 'Synthetic buyer', items: [], totalAmount: gross, status: 'DELIVERED',
           paymentStatus: 'PAID', paymentMethod: 'PAYSTACK', paymentReference: reference, paidAt: new Date() } });
         const attempt = await tx.paymentAttempt.create({ data: { buyerId: buyer.id, orderIds: [id],
-          reference, provider: 'PAYSTACK', providerMode: 'TEST', paymentMethod: 'PAYSTACK', status: 'PAID',
+          reference, provider: 'PAYSTACK', providerMode: 'test', paystackEnvironment: 'test', paystackMerchantId: `synthetic-merchant-${suffix}`, paymentMethod: 'PAYSTACK', status: 'PAID',
           amount: gross, settlementAmount: gross, currency: 'NGN', providerReference: reference,
           providerTransactionId: `synthetic-capture-${id}`,
           ...(fee ? { requestSnapshot: { customerFeePolicy: PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY },
@@ -205,18 +212,30 @@ integration('dispute freeze on local PostgreSQL', () => {
         orderId: original.order.id, paymentAttemptId: original.attempt.id, escrowHoldId: original.hold.id,
         provider: 'PAYSTACK', trigger: 'RETURN', reason: 'Synthetic liability fixture',
         amount: 1000, currency: 'NGN', settlementAmount: 1000, settlementCurrency: 'NGN', breakdownJson: {},
-        status: 'REQUESTED' } });
+        status: 'REQUESTED', nextAttemptAt: new Date(Date.now() - 1000) } });
       for (let i = 0; i < 2; i++) await escrow.reserveRefund(tx, { orderId: original.order.id, refundId: refund.id, reason: refund.reason });
       await assertPosition('-700.00');
       const adjustment = await tx.brandBalanceAdjustment.findUniqueOrThrow({ where: { sourceKey: `standard-order-refund:${refund.id}` } });
       expect(adjustment).toMatchObject({ brandId: brand.id, orderId: original.order.id, type: 'REFUND_CLAWBACK', status: 'PARTIALLY_RECOVERED' });
       expect(adjustment.amount.toFixed(2)).toBe('900.00');
       expect(adjustment.recoveredAmount.toFixed(2)).toBe('200.00');
-      // Emulated successful provider event: actual escrow settlement and ledger are run,
-      // then record the synthetic provider result/register state (not a provider call).
-      for (let i = 0; i < 2; i++) await escrow.settleRefund(tx, { orderId: original.order.id, refundId: refund.id, captureCurrency: 'NGN', captureAmount: d(1000) });
-      await tx.standardOrderRefund.update({ where: { id: refund.id }, data: { status: 'SETTLED', providerRefundId: `synthetic-refund-result-${suffix}`, settledAt: new Date() } });
-      await tx.order.update({ where: { id: original.order.id }, data: { status: 'RETURNED', paymentStatus: 'REFUNDED' } });
+      // Emulate a successful provider result without contacting a provider.
+      // Claim via the actual authoritative lease and link the synthetic provider
+      // identity using the service before invoking its real completion path.
+      const lease = randomUUID();
+      const providerRefundId = `simulated:${refund.id}`;
+      expect(await claimStandardRefundSubmission(tx, refund.id, lease, 5)).toBe(1);
+      expect(await (refunds as any).linkProviderResult(refund.id, lease, providerRefundId)).toBe(true);
+      expect(await (refunds as any).complete(refund.id, 'SIMULATED_PROCESSED', true, randomUUID())).toBe(false);
+      expect(await (refunds as any).complete(refund.id, 'SIMULATED_PROCESSED', true, lease)).toBe(true);
+      expect(await (refunds as any).complete(refund.id, 'SIMULATED_PROCESSED', true, lease)).toBe(false);
+      const ownerLinks = await tx.providerRefundIdentity.findMany({ where: { standardRefundId: refund.id } });
+      expect(ownerLinks).toHaveLength(1);
+      expect(ownerLinks[0]).toMatchObject({ paymentAttemptId: original.attempt.id, providerRefundId, provider: 'PAYSTACK' });
+      const audit = await tx.paymentEvent.findMany({ where: { paymentAttemptId: original.attempt.id, type: 'STANDARD_ORDER_REFUND_SETTLED' } });
+      expect(audit).toHaveLength(1);
+      expect(audit[0].payload).toMatchObject({ refundId: refund.id, orderId: original.order.id,
+        amount: '1000.00', currency: 'NGN', providerStatus: 'SIMULATED_PROCESSED', simulated: true });
       await assertPosition('-700.00');
       const next = await releasedOrder(500, true);
       await assertPosition('-250.00');
@@ -237,7 +256,7 @@ integration('dispute freeze on local PostgreSQL', () => {
         [[original.order.id, '1000.00', 'REFUNDED'], [next.order.id, '500.00', 'PAID'], [final.order.id, '400.00', 'PAID']].sort());
       const settled = await tx.standardOrderRefund.findUniqueOrThrow({ where: { id: refund.id } });
       expect(settled).toMatchObject({ orderId: original.order.id, paymentAttemptId: original.attempt.id,
-        status: 'SETTLED', providerRefundId: `synthetic-refund-result-${suffix}` });
+        status: 'SETTLED', providerRefundId });
       const ids = [...orders, ...references, payout.id, refund.id];
       const journals = await tx.ledgerTransaction.findMany({ where: { referenceId: { in: ids } }, include: { entries: true } });
       expect(journals).toHaveLength(14); // three orders × three, one payout, two refund, two buyer fee
