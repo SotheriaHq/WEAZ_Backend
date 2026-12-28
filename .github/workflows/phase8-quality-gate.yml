@@ -252,6 +252,24 @@ jobs:
           DATABASE_URL="${QUEUE_URL}" npx prisma migrate deploy
           QUEUE_TEST_DATABASE_URL="${QUEUE_URL}" RUN_WAVE0_CONCURRENCY_PG_TESTS=1 npm test -- src/custom-orders/queue/custom-order-queue.integration.spec.ts src/custom-orders/queue/custom-order-consent-lifecycle.integration.spec.ts src/finance/wave0-concurrency-postgres.integration.spec.ts --runInBand
 
+      - name: Dispute frozen funds release evidence (disposable PostgreSQL)
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+          THREADLY_PRISMA_SKIP_SEED: "true"
+        run: |
+          set -euo pipefail
+          FREEZE_DB="wiez_dispute_freeze_validation_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          [[ "${FREEZE_DB}" =~ ^wiez_dispute_freeze_validation_[0-9]+_[0-9]+$ ]]
+          FREEZE_URL="postgresql://postgres:ci-disposable-only@localhost:5432/${FREEZE_DB}"
+          # The database is created on the ephemeral CI PostgreSQL service only.
+          node -e "const {Client}=require('pg');(async()=>{const name=process.argv[1],u=new URL(process.env.DATABASE_URL);if(u.hostname!=='localhost'||u.pathname!=='/postgres'||!/^wiez_dispute_freeze_validation_[0-9]+_[0-9]+$/.test(name))throw Error('Disposable database only');const c=new Client({connectionString:u.toString()});await c.connect();try{await c.query('CREATE DATABASE \"'+name+'\"');}finally{await c.end();}})().catch(e=>{console.error(e);process.exit(1);})" "${FREEZE_DB}"
+          cleanup_freeze_db() {
+            node -e "const {Client}=require('pg');(async()=>{const name=process.argv[1],u=new URL(process.env.DATABASE_URL);if(u.hostname!=='localhost'||u.pathname!=='/postgres'||!/^wiez_dispute_freeze_validation_[0-9]+_[0-9]+$/.test(name))throw Error('Disposable database only');const c=new Client({connectionString:u.toString()});await c.connect();try{await c.query('DROP DATABASE IF EXISTS \"'+name+'\" WITH (FORCE)');}finally{await c.end();}})().catch(e=>{console.error(e);process.exit(1);})" "${FREEZE_DB}"
+          }
+          trap cleanup_freeze_db EXIT
+          DATABASE_URL="${FREEZE_URL}" npx prisma migrate deploy
+          DATABASE_URL="${FREEZE_URL}" RUN_DISPUTE_FREEZE_PG_TESTS=1 npm test -- src/custom-order-admin/dispute-funds-release.spec.ts src/finance/dispute-freeze-postgres.integration.spec.ts src/finance/brand-position-dispute-freeze.spec.ts --runInBand
+
       - name: Payment review SLA eligibility and stage markers (real PostgreSQL)
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
