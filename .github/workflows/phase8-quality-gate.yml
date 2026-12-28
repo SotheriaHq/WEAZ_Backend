@@ -261,6 +261,9 @@ jobs:
       - name: Delivery address canonical identity
         run: npm test -- src/users/user-profile.service.spec.ts --runInBand
 
+      - name: Shopper order answer, private contact and open problem report
+        run: npm test -- src/common/private-contact-exposure.spec.ts --runInBand
+
       - name: Checkout card save consent
         run: npm test -- src/payment/checkout-card-save-consent.spec.ts --runInBand
 

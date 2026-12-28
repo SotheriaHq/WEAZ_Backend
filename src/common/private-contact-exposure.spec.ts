@@ -46,6 +46,7 @@ const orderPrisma = (row: unknown) =>
   ({
     brand: { findFirst: jest.fn().mockResolvedValue({ id: 'brand-1' }) },
     order: { findFirst: jest.fn().mockResolvedValue(row) },
+    dispute: { findFirst: jest.fn().mockResolvedValue(null) },
     escrowHold: { findUnique: jest.fn().mockResolvedValue(null) },
     financialDocument: { findFirst: jest.fn().mockResolvedValue(null) },
     ledgerTransaction: { findMany: jest.fn().mockResolvedValue([]) },
@@ -86,6 +87,27 @@ describe('private contact exposure', () => {
     expect(
       prisma.order.findFirst.mock.calls[0][0].include.brand.select.owner,
     ).toEqual({ select: { id: true } });
+  });
+
+  it('says when a problem still being looked into was reported', async () => {
+    const { prisma, result } = readShopperOrder(false);
+    expect(((await result) as any).openProblemReportedAt).toBeNull();
+    expect(prisma.dispute.findFirst.mock.calls[0][0].where).toEqual({
+      type: 'ORDER',
+      targetType: 'ORDER',
+      targetId: 'order-1',
+      status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] },
+    });
+
+    prisma.dispute.findFirst.mockResolvedValue({
+      createdAt: new Date('2026-12-28T10:00:00.000Z'),
+    });
+    const service = new StoreService(prisma, {} as any, {} as any, {} as any);
+    jest
+      .spyOn(service as any, 'getReviewStateByOrderItemId')
+      .mockResolvedValue(new Map());
+    const order: any = await service.getMyOrder('buyer-1', 'order-1');
+    expect(order.openProblemReportedAt).toBe('2026-12-28T10:00:00.000Z');
   });
 
   it('keeps a contact email the brand explicitly published', async () => {
