@@ -38,6 +38,27 @@ const auditActionLabels: Record<string, string> = {
 const normalizeActionSearch = (value: string) => value.toUpperCase().replace(/[\s_-]+/g, '_');
 const visibleAuditActionLabel = (action: AdminAuditAction) => auditActionLabels[action] ?? action.replace(/^ADMIN_/, '').replace(/_/g, ' ');
 
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+type AuditTargetKind = 'brand' | 'product' | 'collection' | 'storeCollection';
+
+/** Designs are stored as collections, so both read their title from there. */
+const auditTargetKind = (targetType: string | null): AuditTargetKind | null => {
+  switch ((targetType ?? '').replace(/[\s_-]+/g, '').toLowerCase()) {
+    case 'brand':
+      return 'brand';
+    case 'product':
+      return 'product';
+    case 'collection':
+    case 'design':
+      return 'collection';
+    case 'storecollection':
+      return 'storeCollection';
+    default:
+      return null;
+  }
+};
+
 export interface AuditLogEntry {
   actorUserId: string;
   action: AdminAuditAction;
@@ -194,7 +215,85 @@ export class AdminAuditService {
     const results = hasMore ? items.slice(0, take) : items;
     const nextCursor = hasMore ? results[results.length - 1]?.id : undefined;
 
-    return { items: results, nextCursor };
+    return { items: await this.withNames(results), nextCursor };
+  }
+
+  /**
+   * Adds the staff member's name and the item's own title to each row, so the
+   * log reads as people and things instead of codes. Only names are returned:
+   * no staff contact details, and no name for a shopper or brand account that
+   * was acted on. The log still loads if a name can't be found.
+   */
+  private async withNames<
+    T extends { actorUserId: string; targetType: string | null; targetId: string | null },
+  >(rows: T[]) {
+    if (rows.length === 0) return [];
+    const actorIds = [...new Set(rows.map((row) => row.actorUserId))];
+    const idsFor = (kind: AuditTargetKind) => [
+      ...new Set(
+        rows
+          .filter((row) => auditTargetKind(row.targetType) === kind && UUID.test(row.targetId ?? ''))
+          .map((row) => row.targetId as string),
+      ),
+    ];
+    const titled = async (
+      kind: AuditTargetKind,
+      read: (ids: string[]) => Promise<Array<{ id: string; label: string | null }>>,
+    ) => {
+      const ids = idsFor(kind);
+      return ids.length ? read(ids) : [];
+    };
+
+    try {
+      const [actors, brands, products, collections, storeCollections] = await Promise.all([
+        this.prisma.user.findMany({
+          where: { id: { in: actorIds } },
+          select: { id: true, userProfile: { select: { firstName: true, lastName: true } } },
+        }),
+        titled('brand', async (ids) =>
+          (await this.prisma.brand.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }))
+            .map(({ id, name }) => ({ id, label: name }))),
+        titled('product', async (ids) =>
+          (await this.prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }))
+            .map(({ id, name }) => ({ id, label: name }))),
+        titled('collection', async (ids) =>
+          (await this.prisma.collection.findMany({ where: { id: { in: ids } }, select: { id: true, title: true } }))
+            .map(({ id, title }) => ({ id, label: title }))),
+        titled('storeCollection', async (ids) =>
+          (await this.prisma.storeCollection.findMany({ where: { id: { in: ids } }, select: { id: true, title: true } }))
+            .map(({ id, title }) => ({ id, label: title }))),
+      ]);
+
+      const actorById = new Map(
+        actors.map((actor) => [
+          actor.id,
+          {
+            firstName: actor.userProfile?.firstName ?? '',
+            lastName: actor.userProfile?.lastName ?? '',
+          },
+        ]),
+      );
+      const labelMap = (found: Array<{ id: string; label: string | null }>) =>
+        new Map<string, string | null>(found.map(({ id, label }): [string, string | null] => [id, label]));
+      const labels: Record<AuditTargetKind, Map<string, string | null>> = {
+        brand: labelMap(brands),
+        product: labelMap(products),
+        collection: labelMap(collections),
+        storeCollection: labelMap(storeCollections),
+      };
+
+      return rows.map((row) => {
+        const kind = auditTargetKind(row.targetType);
+        return {
+          ...row,
+          actor: actorById.get(row.actorUserId) ?? null,
+          targetLabel: (kind && row.targetId ? labels[kind].get(row.targetId) : null) || null,
+        };
+      });
+    } catch (error: any) {
+      this.logger.warn(`Audit log names could not be read: ${error?.message ?? error}`);
+      return rows.map((row) => ({ ...row, actor: null, targetLabel: null }));
+    }
   }
 
   private extractIp(req: Request): string | null {
