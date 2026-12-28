@@ -131,18 +131,32 @@ export function toPartyDisputes(disputes: unknown): unknown {
  * Party activity shows the actor's role, action and timestamp, not the account
  * that performed it. Admin detail reads the original audit record separately.
  */
-export function toPartyTimelineEvents(events: unknown): unknown {
+export function toPartyTimelineEvents(
+  events: unknown,
+  audience: CustomOrderDetailAudience,
+): unknown {
   return Array.isArray(events)
-    ? events.map((event) => {
-        if (!isRecord(event)) {
-          return event;
-        }
-        const view = withoutKeys(event, ['actorId']);
-        if (isRecord(view.payloadJson)) {
-          view.payloadJson = withoutKeys(view.payloadJson, STAFF_ID_KEYS);
-        }
-        return view;
-      })
+    ? events
+        .filter((event) => {
+          if (!isRecord(event) || event.eventType !== 'ADMIN_NOTICE_SENT') {
+            return true;
+          }
+          const payload = event.payloadJson;
+          return (
+            isRecord(payload) &&
+            (payload.audience === audience || payload.audience === 'BOTH')
+          );
+        })
+        .map((event) => {
+          if (!isRecord(event)) {
+            return event;
+          }
+          const view = withoutKeys(event, ['actorId']);
+          if (isRecord(view.payloadJson)) {
+            view.payloadJson = withoutKeys(view.payloadJson, STAFF_ID_KEYS);
+          }
+          return view;
+        })
     : events;
 }
 
