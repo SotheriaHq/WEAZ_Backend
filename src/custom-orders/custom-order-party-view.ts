@@ -133,9 +133,16 @@ export function toPartyDisputes(disputes: unknown): unknown {
  */
 export function toPartyTimelineEvents(events: unknown): unknown {
   return Array.isArray(events)
-    ? events.map((event) =>
-        isRecord(event) ? withoutKeys(event, ['actorId']) : event,
-      )
+    ? events.map((event) => {
+        if (!isRecord(event)) {
+          return event;
+        }
+        const view = withoutKeys(event, ['actorId']);
+        if (isRecord(view.payloadJson)) {
+          view.payloadJson = withoutKeys(view.payloadJson, STAFF_ID_KEYS);
+        }
+        return view;
+      })
     : events;
 }
 
