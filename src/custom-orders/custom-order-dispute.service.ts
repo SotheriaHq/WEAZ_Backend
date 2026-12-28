@@ -33,6 +33,7 @@ import {
   DISPUTE_CLAIM_POLICY,
   DISPUTE_DECISION_POLICY,
   disputeDecisionDeadline,
+  disputeOverdueWhere,
   evaluateConsent,
   MONEY_MOVING_RESOLUTIONS,
   resolutionOptionsFor,
@@ -232,9 +233,7 @@ export class CustomOrderDisputeService {
         where.claimedByAdminId = { not: null, notIn: [adminId] };
         break;
       case 'overdue':
-        where.claimedByAdminId = null;
-        where.claimDueAt = { lt: now };
-        where.status = where.status ?? { in: [...ACTIVE_DISPUTE_STATUSES] };
+        where.AND = [disputeOverdueWhere(now)];
         break;
       default:
         break;
@@ -275,11 +274,7 @@ export class CustomOrderDisputeService {
           },
         }),
         this.prisma.customOrderDispute.count({
-          where: {
-            claimedByAdminId: null,
-            claimDueAt: { lt: now },
-            status: { in: [...ACTIVE_DISPUTE_STATUSES] },
-          },
+          where: disputeOverdueWhere(now),
         }),
       ]);
 
@@ -340,6 +335,7 @@ export class CustomOrderDisputeService {
     const order = dispute.customOrder;
     const contact = (order?.contactInfoJson ?? {}) as Record<string, unknown>;
     const claimOverdue =
+      ACTIVE_DISPUTE_STATUSES.has(dispute.status) &&
       !dispute.claimedByAdminId &&
       dispute.claimDueAt != null &&
       dispute.claimDueAt.getTime() < now.getTime();
@@ -555,6 +551,23 @@ export class CustomOrderDisputeService {
     return this.getDispute(disputeId);
   }
 
+  /** Persist a legacy first-claim SLA before the existing owner-change timestamp changes.
+   * Conditional write preserves an already-stored date, including concurrent writers.
+   */
+  private async preserveDecisionDueBeforeOwnerChange(
+    tx: Pick<Prisma.TransactionClient, 'customOrderDispute'>,
+    dispute: Parameters<typeof disputeDecisionDeadline>[0] & { id: string },
+    now: Date,
+  ) {
+    if (dispute.decisionDueAt != null) return;
+    const decisionDueAt =
+      disputeDecisionDeadline(dispute, now).decisionDueAt ?? resolveDecisionDueAt(now);
+    await tx.customOrderDispute.updateMany({
+      where: { id: dispute.id, decisionDueAt: null },
+      data: { decisionDueAt },
+    });
+  }
+
   async decideHandover(
     disputeId: string,
     approverAdminId: string,
@@ -570,6 +583,7 @@ export class CustomOrderDisputeService {
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
       if (decision.approve) {
+        await this.preserveDecisionDueBeforeOwnerChange(tx, dispute, now);
         await tx.customOrderDispute.update({
           where: { id: disputeId },
           data: {
@@ -645,6 +659,7 @@ export class CustomOrderDisputeService {
 
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
+      await this.preserveDecisionDueBeforeOwnerChange(tx, dispute, now);
       await tx.customOrderDispute.update({
         where: { id: disputeId },
         data: {

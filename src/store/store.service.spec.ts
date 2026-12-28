@@ -860,6 +860,31 @@ describe('atomic product media replacement', () => {
     expect(tx.productMedia.update).toHaveBeenCalledWith({where:{id:'media'},data:expect.objectContaining({fileUploadId:'new-upload'})});
     expect(tx.product.update).toHaveBeenCalledWith({where:{id:'product'},data:{images:['replacement','back','left','right','detail','model'],thumbnail:'replacement'}});
   });
+  it('retains the occupied cover after a failed transfer and retries the same exact replacement once', async () => {
+    const { service, tx, uploadFile } = make();
+    uploadFile.mockRejectedValueOnce(new Error('upload unavailable'));
+    const replace = () => service.uploadProductMedia('owner', 'product', file, false, 'FRONT', 'old-upload');
+
+    await expect(replace()).rejects.toThrow('upload unavailable');
+    expect(service.prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.productMedia.update).not.toHaveBeenCalled();
+    expect(tx.product.update).not.toHaveBeenCalled();
+
+    await expect(replace()).resolves.toEqual({ id: 'new-upload', url: 'replacement' });
+    expect(uploadFile).toHaveBeenCalledTimes(2);
+    expect(service.prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.productMedia.findFirst).toHaveBeenCalledWith({
+      where: { productId: 'product', fileUploadId: 'old-upload' },
+      select: { id: true, orderIndex: true, viewSlot: true },
+    });
+    expect(tx.productMedia.update).toHaveBeenCalledTimes(1);
+    expect(tx.productMedia.update).toHaveBeenCalledWith({ where: { id: 'media' },
+      data: { fileUploadId: 'new-upload', createdById: 'owner', reviewStatus: 'APPROVED' } });
+    expect(tx.product.update).toHaveBeenCalledTimes(1);
+    expect(tx.product.update).toHaveBeenCalledWith({ where: { id: 'product' },
+      data: { images: ['replacement', 'back', 'left', 'right', 'detail', 'model'], thumbnail: 'replacement' } });
+  });
+
   it('never writes current media if new transfer fails or the original changed in another session', async () => {
     const failed = make(true);
     await expect(failed.service.uploadProductMedia('owner','product',file,false,'FRONT','old-upload')).rejects.toThrow('upload unavailable');
@@ -1027,6 +1052,24 @@ describe('brand setup opening and destination rule admission', () => {
     expect(db.brand.update).not.toHaveBeenCalled();
     expect(notification.create).not.toHaveBeenCalled();
   });
+
+  it.each([null, 'PENDING_SETUP', 'PENDING_SYNC', 'SYNC_ERROR'])(
+    'keeps an otherwise complete store closed when payment setup status is %s',
+    async (status) => {
+      const { db, service, legal, notification } = fixture();
+      db.storePaymentAccount.findUnique.mockResolvedValue(status === null ? null : { status });
+      await expect(service.openStore(ownerId)).rejects.toMatchObject({
+        response: {
+          message: expect.stringContaining('Store setup is incomplete'),
+          missingFields: ['paymentAccount'],
+        },
+      });
+      expect(legal.ensureCurrentAcceptancesForUser).toHaveBeenCalledTimes(1);
+      expect(db.storePaymentAccount.findUnique).toHaveBeenCalledWith({ where: { brandId } });
+      expect(db.brand.update).not.toHaveBeenCalled();
+      expect(notification.create).not.toHaveBeenCalled();
+    },
+  );
 
   it('opens only after required setup, preserves the first publishing timestamp and closes idempotently', async () => {
     const { db, service, legal, notification } = fixture();

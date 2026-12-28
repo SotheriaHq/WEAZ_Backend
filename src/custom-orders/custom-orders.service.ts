@@ -6541,7 +6541,7 @@ export class CustomOrdersService {
       extensionRequests: order.extensionRequests,
       issues: order.issues,
       disputes: toPartyDisputes(order.disputes),
-      timelineEvents: toPartyTimelineEvents(order.timelineEvents),
+      timelineEvents: toPartyTimelineEvents(order.timelineEvents, audience),
       brandAdminNoticeAt: order.brandAdminNoticeAt ?? null,
       brandAdminNoticeAckAt: order.brandAdminNoticeAckAt ?? null,
       hasUnreadAdminNotice: hasUnreadBrandAdminNotice(order),

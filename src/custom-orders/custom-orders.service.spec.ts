@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import {
   BrandVerificationStatus,
   CustomOrderActorType,
@@ -2124,7 +2125,7 @@ describe('CustomOrdersService', () => {
           customOrderId: 'co_1',
           actorType,
           eventType: 'ADMIN_NOTICE_SENT',
-          payloadJson: { audience: 'BUYER', note: 'Order update' },
+          payloadJson: { audience: 'BOTH', note: 'Order update' },
           createdAt: changedAt,
         }),
       );
@@ -2188,6 +2189,62 @@ describe('CustomOrdersService', () => {
         decidedById: 'staff_decider',
         updatedById: 'staff_reviewer',
       });
+    });
+
+    it('keeps targeted admin notices visible only to their intended party', async () => {
+      const event = (id: string, audience?: string) => ({
+        id,
+        customOrderId: 'co_1',
+        actorType: 'ADMIN',
+        actorId: 'staff_admin',
+        eventType: 'ADMIN_NOTICE_SENT',
+        payloadJson: { audience, note: `Notice ${id}` },
+        createdAt: new Date('2026-03-12T10:00:00.000Z'),
+      });
+      const buyerNotice = event('buyer_notice', 'BUYER');
+      const brandNotice = event('brand_notice', 'BRAND');
+      const bothNotice = event('both_notice', 'BOTH');
+      const unknownNotice = event('unknown_notice', 'UNKNOWN');
+      const missingNotice = event('missing_notice');
+      const originalTimeline = [
+        buyerNotice,
+        brandNotice,
+        bothNotice,
+        unknownNotice,
+        missingNotice,
+      ];
+      prisma.customOrder.findFirst.mockResolvedValue(
+        buildOrder({
+          sourcePrimaryMediaUrlSnapshot: 'https://cdn.example.com/jacket.jpg',
+          timelineEvents: originalTimeline,
+        }),
+      );
+
+      const buyer = await service.getBuyerOrder('buyer_1', 'co_1');
+      const brand = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+      const partyNotice = (notice: ReturnType<typeof event>) => ({
+        id: notice.id,
+        customOrderId: notice.customOrderId,
+        actorType: notice.actorType,
+        eventType: notice.eventType,
+        payloadJson: notice.payloadJson,
+        createdAt: notice.createdAt,
+      });
+      expect(buyer.data.timelineEvents).toEqual([
+        partyNotice(buyerNotice),
+        partyNotice(bothNotice),
+      ]);
+      expect(brand.data.timelineEvents).toEqual([
+        partyNotice(brandNotice),
+        partyNotice(bothNotice),
+      ]);
+      expect(originalTimeline).toEqual([
+        event('buyer_notice', 'BUYER'),
+        event('brand_notice', 'BRAND'),
+        event('both_notice', 'BOTH'),
+        event('unknown_notice', 'UNKNOWN'),
+        event('missing_notice'),
+      ]);
     });
 
     it('gives the buyer the settlement as a nested proposal the order screen reads', async () => {
@@ -2432,6 +2489,52 @@ describe('CustomOrdersService', () => {
         expect(JSON.stringify(data)).not.toMatch(/dami\.ade/);
       },
     );
+
+    it('reveals ready-stage phone only to the order brand through the actual access boundary', async () => {
+      prisma.customOrder.findUnique = jest.fn().mockResolvedValue({
+        brandId: 'brand_1',
+      });
+      prisma.brand.findFirst = jest.fn(async ({ where }: any) => ({
+        id: where.OR[0].id,
+      }));
+      const permissions = {
+        assertPermission: jest.fn(async (userId: string, brandId: string) => {
+          if (userId !== 'owner_1' || brandId !== 'brand_1') {
+            throw new ForbiddenException('Synthetic unauthorized brand');
+          }
+        }),
+      };
+      const realAccess = new CustomOrderAccessService(prisma, permissions as any);
+      (service as any).customOrderAccessService = realAccess;
+      prisma.customOrder.findFirst.mockResolvedValue(contactOrder({
+        status: CustomOrderStatus.READY_FOR_DISPATCH,
+        currentProgressStage: 'READY_FOR_DELIVERY',
+      }));
+
+      const authorized = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+      const detail = authorized.data as Record<string, any>;
+      expect(detail.contactInfo.phone).toBe(contact.phone);
+      expect(detail.contactInfo.email).toBe(maskedContact.email);
+      expect(detail.phoneMasked).toBe(false);
+      expect(detail.emailMasked).toBe(true);
+      expect(prisma.customOrder.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'co_1', brandId: 'brand_1' } }),
+      );
+
+      prisma.customOrder.findFirst.mockClear();
+      await expect(service.getBrandOrder('owner_2', 'brand_2', 'co_1'))
+        .rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.getBrandOrder('owner_2', 'brand_1', 'co_1'))
+        .rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.customOrder.findFirst).not.toHaveBeenCalled();
+
+      prisma.customOrder.findMany.mockClear();
+      await expect(service.listBrandOrders('owner_2', 'brand_1', {}))
+        .rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.customOrder.findMany).not.toHaveBeenCalled();
+      expect(prisma.customOrder.update).not.toHaveBeenCalled();
+      expect(prisma.customOrder.updateMany).not.toHaveBeenCalled();
+    });
 
     it('keeps the phone shown for a dispute opened after READY_FOR_DISPATCH', async () => {
       prisma.customOrder.findFirst.mockResolvedValue(

@@ -59,6 +59,7 @@ jobs:
         run: |
           npm test -- src/admin/designs/admin-designs.service.spec.ts --runInBand
           npm test -- src/collections/design-moderation-policy.spec.ts --runInBand
+          npm test -- src/content-integrity/live-design-revision.spec.ts --runInBand
       - name: Design upload preflight regression
         run: npm test -- src/collections/design-upload-preflight.spec.ts src/collections/collection-public-profile-fields.spec.ts src/store/product-owner-financials.spec.ts src/market/catalog/market-catalog-cards.spec.ts src/collections/design-custom-by-default.spec.ts src/content-integrity/review-outcome-message.spec.ts src/admin/products/admin-products.service.spec.ts src/admin/system-config/system-config.service.spec.ts --runInBand
       - name: Sign-in and email-link security
@@ -138,7 +139,7 @@ jobs:
         run: node --test scripts/reset-safety.test.cjs
 
       - name: Refund, debt and integrity regressions
-        run: npm test -- src/custom-orders/custom-order-refund.service.spec.ts src/order/order.service.spec.ts src/order/order-cancellation-window.spec.ts src/store/shopper-order-cancel.spec.ts src/store/order-delivery-confirmation.spec.ts src/payment/checkout-discovery-attribution.spec.ts src/common/payments/order-payment-reconciliation.util.spec.ts src/custom-order-admin/custom-order-admin.service.spec.ts src/admin/brands/admin-brands-overview.spec.ts src/custom-order-admin/dispute-refund-capability.spec.ts src/payout/payout.service.spec.ts src/payout/destination-ownership src/store/payment-destination-confirmation.spec.ts src/store/store-payment-destination.spec.ts src/finance/refund-provider.client.spec.ts src/payment/currency-policy.spec.ts src/locations/locations.service.spec.ts src/admin/payouts/admin-payouts.service.spec.ts src/admin/payouts/admin-payouts-webhook.controller.spec.ts src/collections/collections.service.spec.ts src/categories/categories.service.spec.ts src/tags/tag-index.service.spec.ts --runInBand
+        run: npm test -- src/custom-orders/custom-order-refund.service.spec.ts src/order/order.service.spec.ts src/order/order-cancellation-window.spec.ts src/store/shopper-order-cancel.spec.ts src/store/order-delivery-confirmation.spec.ts src/payment/checkout-discovery-attribution.spec.ts src/common/payments/order-payment-reconciliation.util.spec.ts src/custom-order-admin/custom-order-admin.service.spec.ts src/custom-orders/custom-order-dispute.decision-deadline.spec.ts src/admin/brands/admin-brands-overview.spec.ts src/custom-order-admin/dispute-refund-capability.spec.ts src/payout/payout.service.spec.ts src/payout/refund-source-attribution.spec.ts src/payout/destination-ownership src/store/payment-destination-confirmation.spec.ts src/store/store-payment-destination.spec.ts src/finance/refund-provider.client.spec.ts src/payment/currency-policy.spec.ts src/locations/locations.service.spec.ts src/admin/payouts/admin-payouts.service.spec.ts src/admin/payouts/admin-payouts-webhook.controller.spec.ts src/collections/collections.service.spec.ts src/categories/categories.service.spec.ts src/tags/tag-index.service.spec.ts --runInBand
       - name: Payment and financial safety regressions (late capture, refund ceiling, payouts)
         run: npm test -- src/finance/capture-refund-ceiling.spec.ts src/finance/late-capture-recovery.service.spec.ts src/common/utils/money.util.spec.ts src/admin/payouts/admin-payouts.cron.service.spec.ts src/finance/commission.service.spec.ts src/finance/reconciliation.service.spec.ts src/admin/finance/admin-finance.controller.spec.ts src/admin/finance/admin-finance.service.spec.ts src/custom-order-ops/custom-order-ops.cron.service.spec.ts src/custom-orders/custom-order-retention.policy.spec.ts src/custom-orders/queue/custom-order-queue.service.spec.ts src/payout/payout.controller.spec.ts src/custom-orders/custom-orders.service.spec.ts src/finance/excess-capture-refunds.service.spec.ts src/finance/standard-order-refund-resubmit.spec.ts src/payment/payment-capture-evidence.spec.ts src/common/utils/paystack-policy.spec.ts --runInBand
       - name: Verified standard capture recovery draft contracts
@@ -251,6 +252,24 @@ jobs:
           node -e "const {Client}=require('pg');(async()=>{const c=new Client({connectionString:process.env.DATABASE_URL});await c.connect();await c.query('CREATE DATABASE \"'+process.argv[1]+'\"');await c.end();})().catch(e=>{console.error(e);process.exit(1);})" "${QUEUE_DB}"
           DATABASE_URL="${QUEUE_URL}" npx prisma migrate deploy
           QUEUE_TEST_DATABASE_URL="${QUEUE_URL}" RUN_WAVE0_CONCURRENCY_PG_TESTS=1 npm test -- src/custom-orders/queue/custom-order-queue.integration.spec.ts src/custom-orders/queue/custom-order-consent-lifecycle.integration.spec.ts src/finance/wave0-concurrency-postgres.integration.spec.ts --runInBand
+
+      - name: Dispute frozen funds release evidence (disposable PostgreSQL)
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+          THREADLY_PRISMA_SKIP_SEED: "true"
+        run: |
+          set -euo pipefail
+          FREEZE_DB="wiez_dispute_freeze_validation_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          [[ "${FREEZE_DB}" =~ ^wiez_dispute_freeze_validation_[0-9]+_[0-9]+$ ]]
+          FREEZE_URL="postgresql://postgres:ci-disposable-only@localhost:5432/${FREEZE_DB}"
+          # The database is created on the ephemeral CI PostgreSQL service only.
+          node -e "const {Client}=require('pg');(async()=>{const name=process.argv[1],u=new URL(process.env.DATABASE_URL);if(u.hostname!=='localhost'||u.pathname!=='/postgres'||!/^wiez_dispute_freeze_validation_[0-9]+_[0-9]+$/.test(name))throw Error('Disposable database only');const c=new Client({connectionString:u.toString()});await c.connect();try{await c.query('CREATE DATABASE \"'+name+'\"');}finally{await c.end();}})().catch(e=>{console.error(e);process.exit(1);})" "${FREEZE_DB}"
+          cleanup_freeze_db() {
+            node -e "const {Client}=require('pg');(async()=>{const name=process.argv[1],u=new URL(process.env.DATABASE_URL);if(u.hostname!=='localhost'||u.pathname!=='/postgres'||!/^wiez_dispute_freeze_validation_[0-9]+_[0-9]+$/.test(name))throw Error('Disposable database only');const c=new Client({connectionString:u.toString()});await c.connect();try{await c.query('DROP DATABASE IF EXISTS \"'+name+'\" WITH (FORCE)');}finally{await c.end();}})().catch(e=>{console.error(e);process.exit(1);})" "${FREEZE_DB}"
+          }
+          trap cleanup_freeze_db EXIT
+          DATABASE_URL="${FREEZE_URL}" npx prisma migrate deploy
+          DATABASE_URL="${FREEZE_URL}" RUN_DISPUTE_FREEZE_PG_TESTS=1 npm test -- src/custom-order-admin/dispute-funds-release.spec.ts src/finance/dispute-freeze-postgres.integration.spec.ts src/finance/brand-position-dispute-freeze.spec.ts --runInBand
 
       - name: Payment review SLA eligibility and stage markers (real PostgreSQL)
         env:
