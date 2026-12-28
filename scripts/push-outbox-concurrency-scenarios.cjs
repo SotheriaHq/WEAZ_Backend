@@ -4,6 +4,7 @@ const { PushNotificationsService } = require('../src/notifications/push-notifica
 const { NotificationRegistry } = require('../src/notifications/notifications.registry');
 const { applyPushReceipt, completeResolvedPushOutbox, expireOldPushReceipts } = require('../src/notifications/push-receipt-query');
 const { PushDeviceTokensService } = require('../src/notifications/push-device-tokens.service');
+const { AuthService } = require('../src/auth/auth.service');
 const deferred = () => { let resolve, reject; const promise = new Promise((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; };
 
 module.exports = async function verifyPushClaims({ prisma }) {
@@ -55,6 +56,49 @@ module.exports = async function verifyPushClaims({ prisma }) {
   assert.equal(unauthorizedSends,0);
   assert.equal(await prisma.pushDeliveryReceipt.count({where:{pushOutboxId:{in:[legacy.row.id,revoked.row.id,raced.row.id]}}}),0);
   cases.push('unbound registrations, remotely revoked sessions, and revocations between queue token read and provider admission all prevent transport');
+
+  // AUTH04: same synthetic device token, actual remote revoke and actual
+  // registration service before and after fresh session authority; mock transport.
+  const remote = await create(2);
+  const removedDevice = remote.tokens[0], remainingDevice = remote.tokens[1];
+  const actorId = remote.row.recipientId;
+  const security = Object.create(AuthService.prototype);
+  security.prisma = prisma;
+  const remoteResult = await security.revokeSecuritySession(actorId, removedDevice.sessionId, remainingDevice.sessionId);
+  assert.equal(remoteResult.success, true);
+  assert.equal(await prisma.refreshToken.count({ where: { id: removedDevice.sessionId } }), 0);
+  assert.equal(await prisma.refreshToken.count({ where: { id: remainingDevice.sessionId, userId: actorId } }), 1);
+  const unbound = await prisma.pushDeviceToken.findUniqueOrThrow({ where: { id: removedDevice.id } });
+  assert.equal(unbound.sessionId, null);
+  const registry = new PushDeviceTokensService(prisma);
+  await assert.rejects(registry.register(actorId, { token: removedDevice.token }, { sid: removedDevice.sessionId, authVersion: 0 }), /Session is no longer valid/);
+  assert.equal((await prisma.pushDeviceToken.findUniqueOrThrow({ where: { id: removedDevice.id } })).sessionId, null);
+  let received = [];
+  const remoteWorker = build(async messages => {
+    received.push(...messages.map(message => message.to));
+    return messages.map(() => ({ status: 'ok', id: randomUUID() }));
+  });
+  await remoteWorker.dispatchOutboxRow(remote.row, 0);
+  assert.equal(received.length, 1);
+  assert.equal(received.includes(remainingDevice.token), true);
+  assert.equal(received.includes(removedDevice.token), false);
+  assert.equal(await prisma.pushDeliveryReceipt.count({ where: { pushOutboxId: remote.row.id, status: 'PENDING' } }), 1);
+  const freshSession = await prisma.refreshToken.create({ data: { id: randomUUID(), userId: actorId, tokenHash: randomUUID(), sessionVersion: 1, issuedAuthVersion: 0, expiresAt: new Date(Date.now()+3600000) } });
+  await registry.register(actorId, { token: removedDevice.token }, { sid: freshSession.id, authVersion: 0 });
+  const rebound = await prisma.pushDeviceToken.findUniqueOrThrow({ where: { id: removedDevice.id } });
+  assert.equal(rebound.sessionId, freshSession.id);
+  assert.notEqual(rebound.registrationVersion, unbound.registrationVersion);
+  assert.equal(rebound.isActive, true);
+  assert.equal(await prisma.pushDeviceToken.count({ where: { token: removedDevice.token } }), 1);
+  const subsequent = await prisma.pushOutbox.create({ data: { recipientId: actorId, type: 'THREAD', title: 'Push fixture after re-registration', body: 'Fixture body', dataJson: { fixture: true } } });
+  received = [];
+  assert.equal(await remoteWorker.dispatchOutboxRow(subsequent, 0), 'SENT');
+  assert.equal(received.length, 2);
+  assert.equal(received.filter(token => token === removedDevice.token).length, 1);
+  assert.equal(received.filter(token => token === remainingDevice.token).length, 1);
+  assert.equal(await prisma.pushDeliveryReceipt.count({ where: { pushOutboxId: subsequent.id, status: 'PENDING' } }), 2);
+  cases.push('AUTH04 actual remote sign-out unbinds only target device; stale re-registration and delivery are denied; same token on a fresh valid session re-registers once and resumes mock delivery without affecting the other device');
+
   for (const outcome of ['success', 'failure']) {
     const { row } = await create(), oldEntered = deferred(), oldResult = deferred(), newEntered = deferred(), newResult = deferred();
     const oldWorker = build(async () => { oldEntered.resolve(); return oldResult.promise; });
