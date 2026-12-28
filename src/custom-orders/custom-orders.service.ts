@@ -476,6 +476,8 @@ type CheckoutBagLine = {
   isPriceLockExpired: boolean;
   canRelockPrice: boolean;
   canProceedToPayment: boolean;
+  /** Where the locked price delivers to, so checkout can say so when another address is chosen. */
+  deliveryPlace: { city: string; state: string; country: string } | null;
   lastAttemptReference: string | null;
   lastAttemptStatus: string | null;
   attemptsCount: number;
@@ -5267,6 +5269,13 @@ export class CustomOrdersService {
         !isPriceLockExpired &&
         !session.checkoutIntent.consumedAt &&
         requestSnapshot.chartLock.quoteStatus !== 'MANUAL_QUOTE_REQUIRED',
+      deliveryPlace: requestSnapshot.shippingAddress
+        ? {
+            city: String(requestSnapshot.shippingAddress.city ?? '').trim(),
+            state: String(requestSnapshot.shippingAddress.state ?? '').trim(),
+            country: String(requestSnapshot.shippingAddress.country ?? '').trim(),
+          }
+        : null,
       lastAttemptReference: session.lastAttemptReference,
       lastAttemptStatus: session.lastAttemptStatus,
       attemptsCount: session.attemptsCount,

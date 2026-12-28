@@ -478,6 +478,106 @@ describe('AdminFinanceService settlement policy management', () => {
     expect(overview.totalRefunds).toBe(overview.settlementState.refundedFunds);
   });
 
+  describe('the Escrow list and open disputes', () => {
+    const allocation = (id: string, customOrder: Record<string, unknown>) => ({
+      id: `final-${id}`,
+      customOrderId: id,
+      amount: 40000,
+      commissionAmount: 4000,
+      netBrandAmount: 36000,
+      currency: 'NGN',
+      createdAt: new Date('2026-12-20T00:00:00.000Z'),
+      customOrder: {
+        id,
+        sourceTitleSnapshot: 'Gown',
+        buyerId: null,
+        status: 'IN_PRODUCTION',
+        paymentStatus: 'PAID',
+        cancelledAt: null,
+        disputes: [],
+        brand: { id: 'brand_1', name: 'Brand' },
+        ledgerAllocations: [
+          {
+            amount: 61600,
+            commissionAmount: 6160,
+            netBrandAmount: 55440,
+            status: CustomOrderLedgerAllocationStatus.PAYOUT_ELIGIBLE,
+          },
+        ],
+        ...customOrder,
+      },
+    });
+
+    beforeEach(() => {
+      prisma.escrowHold.findMany.mockResolvedValue([]);
+      prisma.customOrderLedgerAllocation.findMany.mockResolvedValue([
+        allocation('disputed', { disputes: [{ id: 'dispute_1' }] }),
+        allocation('calm', {}),
+        allocation('refunding', { status: 'REFUND_IN_PROGRESS' }),
+      ]);
+      prisma.$queryRaw.mockResolvedValue([
+        { customOrderId: 'disputed', amount: '55440.00' },
+      ]);
+    });
+
+    it('shows a disputed order as frozen, with its released money held and no release', async () => {
+      const { items } = await service.listEscrowHolds();
+      expect(items.find((item) => item.referenceId === 'disputed')).toEqual(
+        expect.objectContaining({
+          status: 'FROZEN',
+          frozenReason: 'A dispute is open on this order.',
+          canManualRelease: false,
+          releasedNetAmount: 0,
+          heldNetAmount: 91440,
+          netBrandAmount: 91440,
+        }),
+      );
+    });
+
+    it('leaves an order without a dispute as it was', async () => {
+      const { items } = await service.listEscrowHolds();
+      expect(items.find((item) => item.referenceId === 'calm')).toEqual(
+        expect.objectContaining({
+          status: 'HELD',
+          frozenReason: null,
+          canManualRelease: true,
+          releasedNetAmount: 55440,
+          heldNetAmount: 36000,
+        }),
+      );
+    });
+
+    it('offers no release while a refund is under way', async () => {
+      const { items } = await service.listEscrowHolds();
+      expect(
+        items.find((item) => item.referenceId === 'refunding'),
+      ).toEqual(expect.objectContaining({ canManualRelease: false }));
+    });
+
+    it('filters custom orders by the chosen status too', async () => {
+      const frozen = await service.listEscrowHolds({ status: 'FROZEN' });
+      expect(frozen.items.map((item) => item.referenceId)).toEqual(['disputed']);
+      const held = await service.listEscrowHolds({ status: 'HELD' });
+      expect(held.items.map((item) => item.referenceId)).toEqual([
+        'calm',
+        'refunding',
+      ]);
+    });
+
+    it('keeps money an administrator released for that dispute as released', async () => {
+      prisma.$queryRaw.mockResolvedValue([]);
+      const { items } = await service.listEscrowHolds();
+      expect(items.find((item) => item.referenceId === 'disputed')).toEqual(
+        expect.objectContaining({
+          status: 'FROZEN',
+          canManualRelease: false,
+          releasedNetAmount: 55440,
+          heldNetAmount: 36000,
+        }),
+      );
+    });
+  });
+
   it('takes open-dispute holds off the brand wallet figure like brand Finance does', async () => {
     prisma.ledgerEntry.findMany.mockResolvedValue([
       { direction: LedgerEntryDirection.CREDIT, amount: 490540 },
