@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AdminAuditAction,
   CustomOrderActorType,
   CustomOrderDisputeResolution,
   CustomOrderDisputeStatus,
@@ -39,6 +40,9 @@ import {
 } from './custom-order-dispute-resolution.policy';
 import { isRushOrder } from './custom-order-extension.policy';
 import { toDisputeProposal } from './custom-order-party-view';
+import { v4 as uuidv4 } from 'uuid';
+
+type AuditClient = Pick<Prisma.TransactionClient, 'adminAuditLog'>;
 
 type DisputeWithOrder = Prisma.CustomOrderDisputeGetPayload<object> & {
   customOrder: {
@@ -82,6 +86,38 @@ export class CustomOrderDisputeService {
     private readonly refundService: CustomOrderRefundService,
     private readonly sideEffects: CustomOrderSideEffectsService,
   ) {}
+
+  /** Admin audit row for a staff action on a custom-order dispute. */
+  private async audit(
+    tx: AuditClient,
+    entry: {
+      actorUserId: string;
+      action: AdminAuditAction;
+      disputeId: string;
+      customOrderId: string;
+      step: string;
+      previousState?: Prisma.InputJsonValue;
+      newState?: Prisma.InputJsonValue;
+      metadata?: Record<string, unknown>;
+    },
+  ) {
+    await tx.adminAuditLog.create({
+      data: {
+        id: uuidv4(),
+        actorUserId: entry.actorUserId,
+        action: entry.action,
+        targetType: 'CustomOrderDispute',
+        targetId: entry.disputeId,
+        metadata: {
+          customOrderId: entry.customOrderId,
+          step: entry.step,
+          ...(entry.metadata ?? {}),
+        } as Prisma.InputJsonValue,
+        previousState: entry.previousState ?? Prisma.JsonNull,
+        newState: entry.newState ?? Prisma.JsonNull,
+      },
+    });
+  }
 
   private async notify(params: {
     customOrderId: string;
@@ -395,17 +431,32 @@ export class CustomOrderDisputeService {
     assertClaimAllowed(dispute, adminId);
 
     const now = new Date();
-    const updated = await this.prisma.customOrderDispute.updateMany({
-      where: { id: disputeId, claimedByAdminId: null },
-      data: {
-        claimedByAdminId: adminId,
-        claimedAt: now,
-        assignedAdminId: adminId,
-        status:
-          dispute.status === CustomOrderDisputeStatus.OPEN
-            ? CustomOrderDisputeStatus.ADMIN_REVIEW
-            : dispute.status,
-      },
+    const nextStatus =
+      dispute.status === CustomOrderDisputeStatus.OPEN
+        ? CustomOrderDisputeStatus.ADMIN_REVIEW
+        : dispute.status;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const result = await tx.customOrderDispute.updateMany({
+        where: { id: disputeId, claimedByAdminId: null },
+        data: {
+          claimedByAdminId: adminId,
+          claimedAt: now,
+          assignedAdminId: adminId,
+          status: nextStatus,
+        },
+      });
+      if (result.count > 0) {
+        await this.audit(tx, {
+          actorUserId: adminId,
+          action: AdminAuditAction.ADMIN_DISPUTE_CLAIM,
+          disputeId,
+          customOrderId: dispute.customOrderId,
+          step: 'CLAIMED',
+          previousState: { claimedByAdminId: null, status: dispute.status },
+          newState: { claimedByAdminId: adminId, status: nextStatus },
+        });
+      }
+      return result;
     });
 
     if (updated.count === 0) {
@@ -452,17 +503,29 @@ export class CustomOrderDisputeService {
       throw new BadRequestException('CUSTOM_ORDER_DISPUTE_HANDOVER_INVALID_SUCCESSOR');
     }
 
-    await this.prisma.customOrderDispute.update({
-      where: { id: disputeId },
-      data: {
-        handoverToAdminId: successorAdminId,
-        handoverRequestedAt: new Date(),
-        handoverReason: reason,
-        handoverApprovedAt: null,
-        handoverApprovedById: null,
-        handoverRejectedAt: null,
-        handoverRejectReason: null,
-      },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.customOrderDispute.update({
+        where: { id: disputeId },
+        data: {
+          handoverToAdminId: successorAdminId,
+          handoverRequestedAt: new Date(),
+          handoverReason: reason,
+          handoverApprovedAt: null,
+          handoverApprovedById: null,
+          handoverRejectedAt: null,
+          handoverRejectReason: null,
+        },
+      });
+      await this.audit(tx, {
+        actorUserId: adminId,
+        action: AdminAuditAction.ADMIN_DISPUTE_ASSIGN,
+        disputeId,
+        customOrderId: dispute.customOrderId,
+        step: 'HANDOVER_REQUESTED',
+        previousState: { claimedByAdminId: dispute.claimedByAdminId },
+        newState: { handoverToAdminId: successorAdminId },
+        metadata: { reason },
+      });
     });
 
     const superAdmins = await this.prisma.user.findMany({
@@ -498,30 +561,49 @@ export class CustomOrderDisputeService {
     assertHandoverDecisionAllowed(dispute, approverAdminId);
 
     const now = new Date();
-    if (decision.approve) {
-      await this.prisma.customOrderDispute.update({
-        where: { id: disputeId },
-        data: {
-          claimedByAdminId: dispute.handoverToAdminId,
-          assignedAdminId: dispute.handoverToAdminId,
-          claimedAt: now,
-          handoverApprovedById: approverAdminId,
-          handoverApprovedAt: now,
-          handoverToAdminId: null,
-          handoverRequestedAt: null,
+    await this.prisma.$transaction(async (tx) => {
+      if (decision.approve) {
+        await tx.customOrderDispute.update({
+          where: { id: disputeId },
+          data: {
+            claimedByAdminId: dispute.handoverToAdminId,
+            assignedAdminId: dispute.handoverToAdminId,
+            claimedAt: now,
+            handoverApprovedById: approverAdminId,
+            handoverApprovedAt: now,
+            handoverToAdminId: null,
+            handoverRequestedAt: null,
+          },
+        });
+      } else {
+        await tx.customOrderDispute.update({
+          where: { id: disputeId },
+          data: {
+            handoverRejectedAt: now,
+            handoverRejectReason: decision.reason ?? null,
+            handoverToAdminId: null,
+            handoverRequestedAt: null,
+          },
+        });
+      }
+      await this.audit(tx, {
+        actorUserId: approverAdminId,
+        action: AdminAuditAction.ADMIN_DISPUTE_ASSIGN,
+        disputeId,
+        customOrderId: dispute.customOrderId,
+        step: decision.approve ? 'HANDOVER_APPROVED' : 'HANDOVER_REJECTED',
+        previousState: {
+          claimedByAdminId: dispute.claimedByAdminId,
+          handoverToAdminId: dispute.handoverToAdminId,
         },
-      });
-    } else {
-      await this.prisma.customOrderDispute.update({
-        where: { id: disputeId },
-        data: {
-          handoverRejectedAt: now,
-          handoverRejectReason: decision.reason ?? null,
-          handoverToAdminId: null,
-          handoverRequestedAt: null,
+        newState: {
+          claimedByAdminId: decision.approve
+            ? dispute.handoverToAdminId
+            : dispute.claimedByAdminId,
         },
+        ...(decision.reason ? { metadata: { reason: decision.reason } } : {}),
       });
-    }
+    });
 
     return this.getDispute(disputeId);
   }
@@ -555,19 +637,31 @@ export class CustomOrderDisputeService {
     }
 
     const now = new Date();
-    await this.prisma.customOrderDispute.update({
-      where: { id: disputeId },
-      data: {
-        claimedByAdminId: successorAdminId,
-        assignedAdminId: successorAdminId,
-        claimedAt: now,
-        handoverApprovedById: actingAdminId,
-        handoverApprovedAt: now,
-        handoverReason: reason,
-        handoverToAdminId: null,
-        handoverRequestedAt: null,
-        escalatedAt: null,
-      },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.customOrderDispute.update({
+        where: { id: disputeId },
+        data: {
+          claimedByAdminId: successorAdminId,
+          assignedAdminId: successorAdminId,
+          claimedAt: now,
+          handoverApprovedById: actingAdminId,
+          handoverApprovedAt: now,
+          handoverReason: reason,
+          handoverToAdminId: null,
+          handoverRequestedAt: null,
+          escalatedAt: null,
+        },
+      });
+      await this.audit(tx, {
+        actorUserId: actingAdminId,
+        action: AdminAuditAction.ADMIN_DISPUTE_ASSIGN,
+        disputeId,
+        customOrderId: dispute.customOrderId,
+        step: 'REASSIGNED',
+        previousState: { claimedByAdminId: dispute.claimedByAdminId },
+        newState: { claimedByAdminId: successorAdminId },
+        metadata: { reason },
+      });
     });
 
     const order = await this.prisma.customOrder.findUnique({
@@ -631,28 +725,52 @@ export class CustomOrderDisputeService {
       return this.getDispute(disputeId);
     }
 
-    const proposed = await this.prisma.customOrderDispute.updateMany({
-      where: {
-        id: disputeId,
-        claimedByAdminId: adminId,
-        status: { in: [...ACTIVE_DISPUTE_STATUSES] },
-      },
-      data: {
-        status: CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT,
-        proposedResolution: dto.resolution,
-        proposedByAdminId: adminId,
-        proposedAt: now,
-        proposalNote: dto.note ?? null,
-        proposalExtraDays: dto.extraDays ?? null,
-        proposalRefundAmount:
-          dto.refundAmount != null ? new Prisma.Decimal(dto.refundAmount) : null,
-        proposalConsentBy: consentBy,
-        proposalRespondByAt: resolveConsentDueAt(now),
-        buyerConsentAt: null,
-        buyerDeclinedAt: null,
-        brandConsentAt: null,
-        brandDeclinedAt: null,
-      },
+    const proposed = await this.prisma.$transaction(async (tx) => {
+      const result = await tx.customOrderDispute.updateMany({
+        where: {
+          id: disputeId,
+          claimedByAdminId: adminId,
+          status: { in: [...ACTIVE_DISPUTE_STATUSES] },
+        },
+        data: {
+          status: CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT,
+          proposedResolution: dto.resolution,
+          proposedByAdminId: adminId,
+          proposedAt: now,
+          proposalNote: dto.note ?? null,
+          proposalExtraDays: dto.extraDays ?? null,
+          proposalRefundAmount:
+            dto.refundAmount != null ? new Prisma.Decimal(dto.refundAmount) : null,
+          proposalConsentBy: consentBy,
+          proposalRespondByAt: resolveConsentDueAt(now),
+          buyerConsentAt: null,
+          buyerDeclinedAt: null,
+          brandConsentAt: null,
+          brandDeclinedAt: null,
+        },
+      });
+      if (result.count > 0) {
+        await this.audit(tx, {
+          actorUserId: adminId,
+          action: AdminAuditAction.ADMIN_DISPUTE_RESOLVE,
+          disputeId,
+          customOrderId: dispute.customOrderId,
+          step: 'RESOLUTION_PROPOSED',
+          previousState: { status: dispute.status },
+          newState: {
+            status: CustomOrderDisputeStatus.AWAITING_PARTY_CONSENT,
+            proposedResolution: dto.resolution,
+            proposalConsentBy: consentBy,
+          },
+          metadata: {
+            ...(dto.extraDays != null ? { extraDays: dto.extraDays } : {}),
+            ...(dto.refundAmount != null
+              ? { refundAmount: dto.refundAmount }
+              : {}),
+          },
+        });
+      }
+      return result;
     });
     if (proposed.count === 0) {
       throw new BadRequestException('CUSTOM_ORDER_DISPUTE_NOT_ACTIVE');
@@ -884,6 +1002,29 @@ export class CustomOrderDisputeService {
           resolvedAt: now,
           resolvedByAdminId: adminId,
           adminNotes: dto.note ?? undefined,
+        },
+      });
+      // A proposal applied on party consent is still the proposing admin's
+      // decision; the step says how it took effect.
+      await this.audit(tx, {
+        actorUserId: adminId,
+        action: AdminAuditAction.ADMIN_DISPUTE_RESOLVE,
+        disputeId,
+        customOrderId: dispute.customOrderId,
+        step:
+          consentedProposalAt === undefined
+            ? 'RESOLVED'
+            : 'RESOLVED_ON_PARTY_CONSENT',
+        previousState: { status: locked.status },
+        newState: {
+          status: CustomOrderDisputeStatus.RESOLVED,
+          resolution: dto.resolution,
+        },
+        metadata: {
+          ...(dto.extraDays != null ? { extraDays: dto.extraDays } : {}),
+          ...(dto.refundAmount != null
+            ? { refundAmount: dto.refundAmount }
+            : {}),
         },
       });
 
