@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient, CustomOrderStatus, CustomOrderIssueType, CustomOrderProgressStage, CustomOrderDisputeStatus } from '@prisma/client';
+import { Prisma, PrismaClient, CustomOrderStatus, CustomOrderIssueType, CustomOrderProgressStage, CustomOrderDisputeStatus } from '@prisma/client';
 import { LedgerService } from 'src/finance/ledger.service';
 import { SettlementSnapshotService } from 'src/finance/settlement-snapshot.service';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
@@ -101,23 +101,26 @@ integration('owned custom order delivery and consent hold against disposable Pos
     where:{customOrderId:id,eventType:'BUYER_CONFIRMED_DELIVERY'},
   });
 
-  async function queuePaidOrder() {
+  async function queuePaidOrder(tx?: Prisma.TransactionClient) {
+    const db=tx??prisma;
     const reference = 'consent-lifecycle-'+randomUUID();
-    await prisma.paymentAttempt.create({data:{
+    await db.paymentAttempt.create({data:{
       reference,provider:'PAYSTACK',providerMode:'test',paymentMethod:'PAYSTACK',status:'PAID',
       amount:1050,currency:'NGN',buyerId,subjectType:'UNIFIED_CHECKOUT',paystackMerchantId:'fixture',paystackEnvironment:'test',
     }});
-    const row=await prisma.customOrder.create({data:{
+    const row=await db.customOrder.create({data:{
       brandId,buyerId,configurationId,configurationVersionId,sourceType:'DESIGN',sourceId:randomUUID(),
       sourceTitleSnapshot:'Consent lifecycle fixture',paymentStatus:'PAID',paymentMethod:'PAYSTACK',paymentReference:reference,
       baseProductionChargeSnapshot:1000,fabricCostPerYardSnapshot:0,computedYards:0,internalPriceBreakdownJson:{},
       buyerPriceSummaryJson:{outfitTotal:'1000.00',delivery:'50.00',queueJumpFee:'0.00',grandTotal:'1050.00'},
       measurementSnapshotJson:{},measurementConfirmedAt:new Date(),productionLeadDaysSnapshot:3,deliveryMinDaysSnapshot:1,deliveryMaxDaysSnapshot:2,
     }});
-    await prisma.$transaction(tx=>queue.admitPaid(tx,row.id));
-    expect((await current(row.id)).status).toBe(CustomOrderStatus.ACCEPTED);
-    expect((await current(row.id)).lane).toBe('ACTIVE');
-    expect((await finalAllocation(row.id)).status).toBe('HELD');
+    if(tx) await queue.admitPaid(tx,row.id);
+    else await prisma.$transaction(client=>queue.admitPaid(client,row.id));
+    const accepted=await db.customOrder.findUniqueOrThrow({where:{id:row.id}});
+    expect(accepted.status).toBe(CustomOrderStatus.ACCEPTED);
+    expect(accepted.lane).toBe('ACTIVE');
+    expect((await db.customOrderLedgerAllocation.findFirstOrThrow({where:{customOrderId:row.id,allocationType:'FINAL_COMPLETION_PORTION'}})).status).toBe('HELD');
     return row.id;
   }
 
@@ -252,6 +255,61 @@ integration('owned custom order delivery and consent hold against disposable Pos
     expect((await prisma.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}})).status).toBe('RESOLVED');
     await prisma.customOrder.update({where:{id},data:{status:CustomOrderStatus.COMPLETED,lane:'TERMINAL'}});
   },30000);
+
+  it('records the actual staff proposal and buyer decline without applying an extension or releasing held funds',async()=>{
+    class RollbackProposalFixture extends Error {}
+    await expect(prisma.$transaction(async tx=>{
+      const id=await queuePaidOrder(tx);
+      const adminId=randomUUID();
+      await tx.user.create({data:{id:adminId,username:'dispute-admin-'+adminId,email:adminId+'@example.invalid',type:'REGULAR',role:'Admin',status:'ACTIVE'}});
+      const dispute=await tx.customOrderDispute.create({data:{
+        customOrderId:id,openedById:buyerId,reasonType:'UNREASONABLE_DELAY',status:'ADMIN_REVIEW',
+        buyerStatement:'Synthetic decline fixture',claimedByAdminId:adminId,claimedAt:new Date(),
+      }});
+      // Keep the whole synthetic order, audit, consent and allocation fixture in
+      // one outer rollback transaction; the service still runs its own methods.
+      const facade=new Proxy(tx,{get(target,key){
+        if(key==='$transaction')return async (work:(client:Prisma.TransactionClient)=>Promise<unknown>)=>work(tx);
+        const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;
+      }});
+      const localDisputes=new CustomOrderDisputeService(facade as any,new CustomOrderRefundService(queue),{enqueueNotification:notice} as any);
+      const before=await tx.customOrder.findUniqueOrThrow({where:{id}});
+      const heldBefore=await tx.customOrderLedgerAllocation.findFirstOrThrow({where:{customOrderId:id,allocationType:'FINAL_COMPLETION_PORTION'}});
+      const unchanged=async()=>{
+        const after=await tx.customOrder.findUniqueOrThrow({where:{id}});
+        expect(after).toMatchObject({status:before.status,lane:before.lane,promisedDeliveryAt:before.promisedDeliveryAt,
+          originalPromisedDeliveryAt:before.originalPromisedDeliveryAt,totalExtensionDaysGranted:before.totalExtensionDaysGranted,
+          approvedExtensionCount:before.approvedExtensionCount});
+        expect(await tx.customOrderLedgerAllocation.findUniqueOrThrow({where:{id:heldBefore.id}})).toEqual(heldBefore);
+        expect(await tx.ledgerTransaction.count({where:{idempotencyKey:'ledger:custom-order:'+id+':final_release'}})).toBe(0);
+      };
+      expect(heldBefore.status).toBe('HELD');
+      notice.mockClear();
+      await localDisputes.proposeResolution(dispute.id,adminId,{resolution:'MEDIATED_EXTENSION',extraDays:1},{canRefund:false});
+      const pending=await tx.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}});
+      expect(pending).toMatchObject({status:'AWAITING_PARTY_CONSENT',proposedByAdminId:adminId,proposedResolution:'MEDIATED_EXTENSION',
+        proposalConsentBy:'BUYER',proposalExtraDays:1,buyerConsentAt:null,buyerDeclinedAt:null});
+      expect(pending.proposedAt).toBeTruthy();expect(pending.proposalRespondByAt).toBeTruthy();
+      const auditWhere={targetType:'CustomOrderDispute',targetId:dispute.id,action:'ADMIN_DISPUTE_RESOLVE' as const};
+      const staffAudit=await tx.adminAuditLog.findMany({where:auditWhere});
+      expect(staffAudit).toHaveLength(1);
+      expect(staffAudit[0]).toMatchObject({actorUserId:adminId,metadata:{customOrderId:id,step:'RESOLUTION_PROPOSED',extraDays:1},
+        previousState:{status:'ADMIN_REVIEW'},newState:{status:'AWAITING_PARTY_CONSENT',proposedResolution:'MEDIATED_EXTENSION',proposalConsentBy:'BUYER'}});
+      expect(notice).toHaveBeenCalledWith(expect.objectContaining({recipientIds:[buyerId],notificationType:'CUSTOM_ORDER_DISPUTE_PROPOSAL',
+        payload:expect.objectContaining({customOrderId:id,disputeId:dispute.id,resolution:'MEDIATED_EXTENSION',extraDays:1})}));
+      await unchanged();
+      await localDisputes.recordConsent(dispute.id,'BUYER',false,buyerId,id);
+      const declined=await tx.customOrderDispute.findUniqueOrThrow({where:{id:dispute.id}});
+      expect(declined).toMatchObject({status:'ADMIN_REVIEW',buyerConsentAt:null,proposedAt:pending.proposedAt,
+        proposalRespondByAt:pending.proposalRespondByAt,proposalExtraDays:1,decisionDueAt:dispute.decisionDueAt});
+      expect(declined.buyerDeclinedAt).toBeTruthy();
+      await expect(localDisputes.recordConsent(dispute.id,'BUYER',false,buyerId,id)).rejects.toThrow('CUSTOM_ORDER_DISPUTE_NO_OPEN_PROPOSAL');
+      expect(await tx.adminAuditLog.findMany({where:auditWhere})).toEqual(staffAudit);
+      await unchanged();
+      expect(deniedFetch).not.toHaveBeenCalled();
+      throw new RollbackProposalFixture();
+    },{timeout:30000})).rejects.toBeInstanceOf(RollbackProposalFixture);
+  },40000);
 
   it('does not reopen a dispute that was resolved while an admin was sending a proposal',async()=>{
     const id=await queuePaidOrder();
