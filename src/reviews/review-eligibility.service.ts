@@ -45,6 +45,8 @@ export class ReviewEligibilityService {
     private readonly featureFlags: FeatureFlagsService,
   ) {}
 
+  // The store's built-in holder for single pieces is no collection a shopper
+  // ever chose, so nobody is asked to review it.
   async createPromptsForCompletedStandardOrder(orderId: string) {
     if (!(await this.promptsEnabled())) {
       return [];
@@ -69,6 +71,7 @@ export class ReviewEligibilityService {
                 id: true,
                 brandId: true,
                 collectionId: true,
+                collection: { select: { isSystemGenerated: true } },
                 brand: { select: { ownerId: true } },
               },
             },
@@ -107,7 +110,10 @@ export class ReviewEligibilityService {
         }),
       );
 
-      if (item.product?.collectionId) {
+      if (
+        item.product?.collectionId &&
+        !item.product.collection?.isSystemGenerated
+      ) {
         prompts.push(
           await this.upsertOrderItemPrompt(this.prisma, {
             buyerId: order.buyerId,
@@ -222,6 +228,7 @@ export class ReviewEligibilityService {
               select: {
                 id: true,
                 collectionId: true,
+                collection: { select: { isSystemGenerated: true } },
                 brand: { select: { ownerId: true } },
               },
             },
@@ -274,7 +281,10 @@ export class ReviewEligibilityService {
         reason: completed ? undefined : REVIEW_ERRORS.NOT_ELIGIBLE,
       });
 
-      if (item.product?.collectionId) {
+      if (
+        item.product?.collectionId &&
+        !item.product.collection?.isSystemGenerated
+      ) {
         targets.push({
           ...base,
           targetType: ReviewTargetType.COLLECTION,

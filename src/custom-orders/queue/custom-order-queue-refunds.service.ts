@@ -700,7 +700,7 @@ export class CustomOrderQueueRefundsService {
       tx,
       row,
       'QUEUE_REFUND_NEEDS_ATTENTION',
-      'Your custom-order refund needs ARU attention. Your request remains recorded. You can contact ARU through your order conversation.',
+      'ARU is checking the refund on your custom order. Your request is recorded. For help, write to support@weaz.me with your order number.',
     );
     return true;
   }

@@ -259,6 +259,41 @@ describe('completed-order review lifecycle', () => {
     expect(prisma.reviewPrompt.findMany).not.toHaveBeenCalled();
   });
 
+  it('asks for no review of the built-in holder for single pieces', async () => {
+    prisma.order.findUnique.mockResolvedValue({
+      id: 'order_1',
+      status: OrderStatus.DELIVERED,
+      paymentStatus: PaymentStatus.PAID,
+      buyerId: 'buyer_1',
+      brandId: 'brand_1',
+      brand: { ownerId: 'brand_owner_1' },
+      orderItems: [
+        {
+          id: 'order_item_1',
+          productId: 'product_1',
+          brandId: 'brand_1',
+          product: {
+            id: 'product_1',
+            brandId: 'brand_1',
+            collectionId: 'holder_1',
+            collection: { isSystemGenerated: true },
+            brand: { ownerId: 'brand_owner_1' },
+          },
+        },
+      ],
+    });
+    await expect(
+      eligibility.createPromptsForCompletedStandardOrder('order_1'),
+    ).resolves.toHaveLength(2);
+    expect(prisma.reviewPrompt.upsert).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          targetType: ReviewTargetType.COLLECTION,
+        }),
+      }),
+    );
+  });
+
   it('completed standard order creates product, collection, and brand prompts', async () => {
     prisma.order.findUnique.mockResolvedValue({
       id: 'order_1',

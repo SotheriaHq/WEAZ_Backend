@@ -1153,6 +1153,11 @@ export class ReviewsService {
         status: {
           in: [ReviewPromptStatus.PENDING, ReviewPromptStatus.SHOWN],
         },
+        // Requests made earlier for the store's built-in holder stay unseen.
+        NOT: {
+          targetType: ReviewTargetType.COLLECTION,
+          collection: { is: { isSystemGenerated: true } },
+        },
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       include: reviewPromptTargetInclude,
