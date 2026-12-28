@@ -6388,7 +6388,7 @@ export class CollectionsService {
       where.deletedAt = null;
       where.status = 'PUBLISHED';
 
-      if (!visibility || visibility === 'public') {
+      if (!requesterId || (visibility !== 'private' && visibility !== 'all')) {
         (where as any).visibility = CollectionVisibility.PUBLIC;
       } else if (visibility === 'private') {
         if (!privateFeature) {

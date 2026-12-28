@@ -6,6 +6,8 @@ const {
   PrismaClient,
   CollectionStatus,
   CollectionVisibility,
+  CollectionDomain,
+  AccessState,
   UserStatus,
 } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
@@ -50,6 +52,8 @@ async function main() {
     for (const [name, values] of Object.entries({
       CollectionStatus,
       CollectionVisibility,
+      CollectionDomain,
+      AccessState,
       UserStatus,
     })) {
       await db.query(
@@ -355,6 +359,96 @@ async function main() {
     console.log(
       'PASS previously cached/curated product becomes ineligible immediately after unpublishing',
     );
+    // Use the actual collection-list service predicate against disposable
+    // Prisma/PostgreSQL rows. Select only synthetic IDs, not the wide response
+    // projection (which is covered by the service's unit tests).
+    const { CollectionsService } = require('../src/collections/collections.service');
+    await db.query(`
+      CREATE TABLE "Collection" (
+        "_id" uuid PRIMARY KEY, "ownerId" uuid NOT NULL REFERENCES "User",
+        domain "CollectionDomain" NOT NULL, status "CollectionStatus" NOT NULL,
+        visibility "CollectionVisibility" NOT NULL, "deletedAt" timestamp
+      );
+      CREATE TABLE "CollectionAccess" (
+        "_id" uuid PRIMARY KEY, "collectionId" uuid NOT NULL REFERENCES "Collection",
+        "viewerId" uuid NOT NULL REFERENCES "User", state "AccessState" NOT NULL
+      );
+    `);
+    const fixtureOwner = randomUUID(), viewer = randomUUID(), otherViewer = randomUUID();
+    for (const id of [fixtureOwner, viewer, otherViewer]) {
+      await db.query('INSERT INTO "User" ("_id", status) VALUES ($1, $2)', [id, 'ACTIVE']);
+    }
+    const collection = async (visibility, status = 'PUBLISHED', deletedAt = null,
+      ownerId = fixtureOwner, domain = 'DESIGN') => {
+      const id = randomUUID();
+      await db.query('INSERT INTO "Collection" VALUES ($1,$2,$3,$4,$5,$6)',
+        [id, ownerId, domain, status, visibility, deletedAt]);
+      return id;
+    };
+    const access = async (collectionId, viewerId, state) => {
+      await db.query('INSERT INTO "CollectionAccess" VALUES ($1,$2,$3,$4)',
+        [randomUUID(), collectionId, viewerId, state]);
+    };
+    const publicDesign = await collection('PUBLIC');
+    const intended = await collection('PRIVATE');
+    const unrelated = await collection('PRIVATE');
+    const unshared = await collection('PRIVATE');
+    const pending = await collection('PRIVATE');
+    const revoked = await collection('PRIVATE');
+    await access(intended, viewer, 'APPROVED');
+    await access(unrelated, otherViewer, 'APPROVED');
+    await access(pending, viewer, 'PENDING');
+    await access(revoked, viewer, 'REVOKED');
+    await collection('PUBLIC', 'DRAFT');
+    const draft = await collection('PRIVATE', 'DRAFT');
+    await access(draft, viewer, 'APPROVED');
+    const deleted = await collection('PRIVATE', 'PUBLISHED', now);
+    await access(deleted, viewer, 'APPROVED');
+    await collection('PUBLIC', 'PUBLISHED', null, otherViewer);
+    await collection('PUBLIC', 'PUBLISHED', null, fixtureOwner, 'STORE');
+
+    let selectedIds;
+    const collectionService = new CollectionsService(
+      {
+        user: prisma.user,
+        collection: {
+          findMany: async ({ where }) => {
+            const rows = await prisma.collection.findMany({ where, select: { id: true } });
+            selectedIds = rows.map(({ id }) => id).sort();
+            return [];
+          },
+        },
+      },
+      {}, {}, {
+        getBatchAuthorizedDisplayUrls: async () => new Map(),
+      }, {},
+    );
+    const expectList = async (requester, visibility, expected) => {
+      selectedIds = undefined;
+      await collectionService.getUserCollections(fixtureOwner, requester, {
+        visibility, scope: 'design',
+      });
+      assert.deepEqual(selectedIds, [...expected].sort());
+    };
+    const privateFeature = process.env.FEATURE_PRIVATE_COLLECTIONS;
+    try {
+      process.env.FEATURE_PRIVATE_COLLECTIONS = 'true';
+      for (const visibility of [undefined, 'public', 'private', 'all', 'invalid']) {
+        await expectList(undefined, visibility, [publicDesign]);
+      }
+      await expectList(viewer, 'private', [intended]);
+      await expectList(viewer, 'all', [publicDesign, intended]);
+      await expectList(viewer, 'invalid', [publicDesign]);
+      await expectList(otherViewer, 'all', [publicDesign, unrelated]);
+      await expectList(fixtureOwner, 'private', [intended, unrelated, unshared, pending, revoked]);
+      process.env.FEATURE_PRIVATE_COLLECTIONS = 'false';
+      await expectList(viewer, 'all', [publicDesign]);
+    } finally {
+      if (privateFeature === undefined) delete process.env.FEATURE_PRIVATE_COLLECTIONS;
+      else process.env.FEATURE_PRIVATE_COLLECTIONS = privateFeature;
+    }
+    console.log('PASS real disposable collection visibility: guest private/all/invalid, exact approved viewer, unrelated viewer, pending/revoked, draft/deleted/domain/owner boundaries');
+
     assert.throws(() => eligibleProductSql(now, 'p;DROP TABLE "Product"'));
     assert.equal(
       (await db.query('SELECT COUNT(*)::int AS n FROM "Product"')).rows[0].n,
