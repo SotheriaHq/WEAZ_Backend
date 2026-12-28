@@ -9,6 +9,7 @@ describe('Payout source reservation', () => {
     const service = Object.create(PayoutService.prototype) as any;
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([]),
+      brandBalanceAdjustment: { findMany: jest.fn().mockResolvedValue([]) },
       ledgerEntry: { findMany: jest.fn().mockResolvedValue(entries) },
       escrowHold: { findMany: jest.fn(async ({ where }: any) => where.orderId.in.map((orderId: string) => ({
         id: `hold-${orderId}`, orderId, firstReleasedAt: null,
@@ -22,6 +23,7 @@ describe('Payout source reservation', () => {
     const entries = [entry('first', 'same'), entry('second', 'same', 10, 'final release'), entry('unused', 'not-needed')];
     const { service, tx } = setup(entries);
     await service.reserveLedgerSources(tx, 'brand', 'payout', 12, 'NGN');
+    expect(tx.brandBalanceAdjustment.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { brandId: 'brand', currency: 'NGN', type: 'REFUND_CLAWBACK' } }));
     expect(tx.escrowHold.findMany).toHaveBeenCalledTimes(1);
     expect(tx.escrowHold.findMany.mock.calls[0][0].where.orderId.in).toEqual(['same']);
     const rows = tx.payoutLedgerSourceAllocation.createMany.mock.calls[0][0].data;
