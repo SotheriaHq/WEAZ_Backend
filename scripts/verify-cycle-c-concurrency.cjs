@@ -969,6 +969,89 @@ async function emailChangeScenarios(prisma, cases) {
   });
 }
 
+// AUTH05: actual authority revocation in the existing ephemeral loopback DB;
+// Google verifier and email transport are synthetic, never external.
+async function emailChangeAuthorityScenarios(prisma, cases) {
+  const { service: passwords, real } = instrumentedPasswords();
+  const sent = [];
+  const auth = buildAuthService(prisma, passwords, sent);
+  const tokenService = buildTokenService(prisma, []);
+  const password = `Synthetic-${randomBytes(9).toString('hex')}`;
+  const hash = await real.hashPassword(password);
+  const userId = await createUser(prisma, { password: hash, passwordCredentialStatus: 'ENABLED' });
+  const initial = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+  const nextEmail = `changed-${userId}@example.invalid`;
+  const oldSubject = `old-google-${userId}`;
+  const retainedSubject = `new-google-${userId}`;
+  await prisma.authIdentity.createMany({ data: [
+    { userId, provider: 'GOOGLE', providerSubject: oldSubject, email: initial.email, emailVerified: true },
+    { userId, provider: 'GOOGLE', providerSubject: retainedSubject, email: nextEmail, emailVerified: true },
+  ] });
+  const signIn = (user) => tokenService.generateTokens(user, mobileRequest(), discardResponse());
+  const first = await signIn(initial);
+  const second = await signIn(initial);
+  assert.notEqual(sessionOf(first.refreshToken), sessionOf(second.refreshToken));
+  assert.equal(await prisma.refreshToken.count({ where: { userId } }), 2);
+  const unrelatedId = await createUser(prisma);
+  const unrelated = await prisma.user.findUniqueOrThrow({ where: { id: unrelatedId } });
+  const unrelatedSession = await signIn(unrelated);
+  await prisma.authIdentity.create({ data: { userId: unrelatedId, provider: 'GOOGLE', providerSubject: `other-${unrelatedId}`, email: unrelated.email, emailVerified: true } });
+  const lastToken = () => decodeURIComponent(/token=([^\s"&<]+)/.exec(sent.at(-1).text)[1]);
+  await auth.requestEmailChange(userId, nextEmail, password);
+  assert.equal(await prisma.authIdentity.count({ where: { userId } }), 2);
+  assert.equal(await prisma.refreshToken.count({ where: { userId } }), 2);
+  const proof = lastToken();
+  const applied = await settle(auth.confirmEmailChange(proof));
+  assert.equal(applied.ok, true, 'verified synthetic email change applies');
+  const confirmed = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+  assert.equal(confirmed.email, nextEmail);
+  assert.equal(confirmed.authVersion, initial.authVersion + 1);
+  assert.equal(confirmed.isEmailVerified, true);
+  assert.equal(confirmed.pendingEmailTokenHash, null);
+  assert.equal(await prisma.authIdentity.count({ where: { userId, providerSubject: oldSubject } }), 0);
+  assert.equal(await prisma.authIdentity.count({ where: { userId, providerSubject: retainedSubject } }), 1);
+  assert.equal(await prisma.refreshToken.count({ where: { userId } }), 0);
+  for (const token of [first, second]) {
+    const invalidRefresh = await settle(tokenService.refreshToken(token.refreshToken, mobileRequest(), discardResponse()));
+    const invalidAccess = await settle(resolveCurrentPrincipal(prisma, new JwtService({}).decode(token.accessToken)));
+    assert.equal(invalidRefresh.ok, false, 'old refresh must fail');
+    assert.equal(invalidRefresh.status, 401);
+    assert.equal(invalidAccess.ok, false, 'old access must fail');
+  }
+  auth.googleTokenVerifier = { verifyIdToken: async () => ({ providerSubject: oldSubject, email: initial.email, emailVerified: true }) };
+  auth.emailVerificationHelper = { issueVerificationToken: () => ({ token: 'unused-fixture-verification', stored: 'unused-fixture-verification', expiresAt: new Date() }) };
+  auth.tokenService = tokenService;
+  const oldGoogle = await settle(auth.googleAuth({ idToken: 'synthetic-provider-proof', intent: 'LOGIN' }, mobileRequest(), discardResponse()));
+  assert.equal(oldGoogle.ok, false);
+  assert.equal(oldGoogle.code, 'GOOGLE_LINK_REQUIRED');
+  assert.equal(await prisma.refreshToken.count({ where: { userId } }), 0, 'unlinked Google cannot mint a session');
+  assert.equal((await auth.validateUser(nextEmail, password))?.id, userId, 'verified new address retains working local recovery');
+  assert.equal((await settle(auth.confirmEmailChange(proof))).ok, false, 'consumed confirmation cannot replay');
+  const unrelatedRefresh = await settle(tokenService.refreshToken(unrelatedSession.refreshToken, mobileRequest(), discardResponse()));
+  assert.equal(unrelatedRefresh.ok, true);
+  assert.equal(await prisma.authIdentity.count({ where: { userId: unrelatedId } }), 1);
+  cases.push({ id: 'AUTH05-01', claim: 'verified email change removes old linked Google, revokes both issued access and refresh sessions, preserves matching verified identity and unrelated account, and keeps local recovery', observed: { oldGoogleDenied: true, bothAccessDenied: true, bothRefreshDenied: true, matchingIdentityRetained: true, unrelatedSessionRetained: true, localRecoveryWorks: true, replayDenied: true, liveProviderCalls: 0 } });
+
+  const lockedId = await createUser(prisma, { password: hash, passwordCredentialStatus: 'ENABLED' });
+  const locked = await prisma.user.findUniqueOrThrow({ where: { id: lockedId } });
+  await prisma.authIdentity.create({ data: { userId: lockedId, provider: 'GOOGLE', providerSubject: `recovery-google-${lockedId}`, email: locked.email, emailVerified: true } });
+  const lockedDevice = await signIn(locked);
+  await auth.requestEmailChange(lockedId, `blocked-${lockedId}@example.invalid`, password);
+  const lockedProof = lastToken();
+  // Model lost local recovery between request and confirmation inside this
+  // disposable database; deliberately keep authority revision unchanged so
+  // the explicit locked local-password guard is exercised, not token expiry.
+  await prisma.user.update({ where: { id: lockedId }, data: { password: null, passwordCredentialStatus: 'NOT_SET' } });
+  const rejected = await settle(auth.confirmEmailChange(lockedProof));
+  assert.equal(rejected.ok, false);
+  const after = await prisma.user.findUniqueOrThrow({ where: { id: lockedId } });
+  assert.equal(after.email, locked.email);
+  assert.equal(after.authVersion, locked.authVersion);
+  assert.equal(await prisma.authIdentity.count({ where: { userId: lockedId } }), 1);
+  assert.equal(await prisma.refreshToken.count({ where: { id: sessionOf(lockedDevice.refreshToken), userId: lockedId } }), 1);
+  cases.push({ id: 'AUTH05-02', claim: 'confirmation without a still-working local recovery method refuses email/identity/session mutation', observed: { rejected: true, emailUnchanged: true, authorityUnchanged: true, linkedGoogleRetained: true, sessionRetained: true, liveProviderCalls: 0 } });
+}
+
 async function inviteScenarios(prisma, cases) {
   const ownerId = await createUser(prisma, { type: 'BRAND' });
   const brandId = randomUUID();
@@ -1164,6 +1247,7 @@ async function main() {
     await codeAttemptScenarios(prisma, evidence.cases);
     await issuanceScenarios(prisma, evidence.cases);
     await emailChangeScenarios(prisma, evidence.cases);
+    await emailChangeAuthorityScenarios(prisma, evidence.cases);
     await inviteScenarios(prisma, evidence.cases);
 
     otherPrisma = new PrismaClient({
