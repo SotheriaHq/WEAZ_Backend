@@ -53,6 +53,7 @@ import {
   loadQueueCancellationOrder,
   QueueCancellationOrder,
 } from './queue-cancellation-query';
+import { formatMoneyText } from 'src/common/money-text';
 
 type Tx = Prisma.TransactionClient;
 const WAITING: CustomOrderLane[] = ['PENDING', 'UP_NEXT'];
@@ -429,18 +430,25 @@ export class CustomOrderQueueService {
     tx: Tx,
     order: { id: string; buyerId: string; brandId: string },
     kind: string,
-    message: string,
+    notice: string | { buyer: string; brand: string },
     actorType: CustomOrderActorType = 'SYSTEM',
     actorId?: string,
     knownBrandOwnerId?: string,
   ) {
+    // A notice can carry separate words for the shopper and the brand; the
+    // order timeline keeps the shopper's words, with the brand's beside them.
+    const message = typeof notice === 'string' ? notice : notice.buyer;
+    const brandMessage = typeof notice === 'string' ? notice : notice.brand;
     await tx.customOrderTimelineEvent.create({
       data: {
         customOrderId: order.id,
         eventType: 'QUEUE_UPDATED',
         actorType,
         actorId,
-        payloadJson: { kind, message },
+        payloadJson:
+          typeof notice === 'string'
+            ? { kind, message }
+            : { kind, message, brandMessage },
       },
     });
     const brand = knownBrandOwnerId === undefined ? await tx.brand.findUnique({
@@ -462,7 +470,7 @@ export class CustomOrderQueueService {
         payloadJson: {
           customOrderId: order.id,
           stage: kind,
-          message,
+          message: recipientId === order.buyerId ? message : brandMessage,
           targetUrl:
             recipientId === order.buyerId
               ? `/profile?tab=orders&customOrderId=${order.id}`
@@ -702,7 +710,12 @@ export class CustomOrderQueueService {
         tx,
         activated,
         'QUEUE_ACTIVE',
-        'Your custom order is now Active. Production dates start today; the brand acceptance portion is available under the settlement policy.',
+        {
+          buyer:
+            'Your custom order is now Active. Production dates start today.',
+          brand:
+            'This custom order is now Active. Production dates start today, and your acceptance share of the payment is released to your balance under the payment terms.',
+        },
         'SYSTEM', undefined, cap.brand.ownerId,
       );
       streak = up.queuePriority > 0 ? streak + 1 : 0;
@@ -1170,7 +1183,10 @@ export class CustomOrderQueueService {
       tx,
       order,
       'ORDER_REFUND_REQUESTED',
-      `An order-scoped refund of ${order.currency} ${(captureKobo / 100).toFixed(2)} has been reserved. Provider confirmation is pending.`,
+      {
+        buyer: `${formatMoneyText(captureKobo / 100, order.currency)} is being refunded to you. We'll tell you when it's done.`,
+        brand: `${formatMoneyText(captureKobo / 100, order.currency)} is being refunded to the shopper. We'll tell you when it's done.`,
+      },
       actor,
       actorId,
     );
@@ -1318,7 +1334,7 @@ export class CustomOrderQueueService {
       tx,
       order,
       'ORDER_PARTIAL_REFUND_REQUESTED',
-      `An agreed partial refund of ${order.currency} ${amount.toFixed(2)} has been reserved. Your order continues in its existing fulfilment stage; provider processing is separate.`,
+      `An agreed partial refund of ${formatMoneyText(amount, order.currency)} has been reserved. Your order continues in its existing fulfilment stage; provider processing is separate.`,
       'ADMIN',
       actorId,
     );
@@ -1432,7 +1448,7 @@ export class CustomOrderQueueService {
       tx,
       order,
       'QUEUE_CANCELLED',
-      `Your waiting custom order was cancelled. Refund requested: ${order.currency} ${quote.refundAmount.toFixed(2)}. VAT ${quote.vatAmount.toFixed(2)}, garment charge ${quote.garmentCharge.toFixed(2)}, and priority charge ${quote.jumpCharge.toFixed(2)} are retained; delivery is refunded in full.`,
+      `Your waiting custom order was cancelled. Refund requested: ${formatMoneyText(quote.refundAmount, order.currency)}. VAT ${formatMoneyText(quote.vatAmount, order.currency)}, garment charge ${formatMoneyText(quote.garmentCharge, order.currency)}, and priority charge ${formatMoneyText(quote.jumpCharge, order.currency)} are retained; delivery is refunded in full.`,
       actor,
       actorId,
       knownBrandOwnerId,

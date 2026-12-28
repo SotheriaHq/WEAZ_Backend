@@ -28,6 +28,7 @@ import {
   validatePipelineGraph,
 } from './market-pipeline.schema';
 import {
+  PipelineSort,
   PipelineSource,
   PipelineSpec,
   PipelineSurface,
@@ -43,6 +44,7 @@ export interface MarketPipelinePageInput {
   readonly viewer: MarketCatalogViewer;
   readonly surface?: PipelineSurface;
   readonly filters?: CanonicalMarketFilters;
+  readonly sort?: PipelineSort;
   readonly productId?: string;
   readonly specs?: readonly unknown[];
   readonly signal?: AbortSignal;
@@ -142,6 +144,7 @@ export class MarketPipelineService {
       viewer: input.viewer,
       surface: input.surface ?? 'HOME',
       filters: input.filters ?? {},
+      sort: input.sort,
       productId: input.productId,
       specs: input.specs ?? defaultPipelineSpecs(),
       useDefaultSpecs: input.specs === undefined,

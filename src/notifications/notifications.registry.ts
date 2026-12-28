@@ -8,6 +8,10 @@ import {
 } from 'src/content-integrity/content-review-copy';
 import { wiezGreeting } from './wiez-voice';
 import {
+  customOrderProgressNoticeText,
+  messageNoticeText,
+} from './notice-wording';
+import {
   formatVisitWindow,
   parseStoredWindows,
 } from 'src/brand-verification/visit-windows';
@@ -1739,7 +1743,9 @@ export class NotificationRegistry {
         message: Joi.string().optional(),
       }),
       formatter: (n: any) =>
-        n.payload?.message ||
+        (n.payload?.message
+          ? customOrderProgressNoticeText(n.payload.message, n.payload)
+          : null) ||
         `${formatCustomOrderCode(n.payload?.customOrderId)} moved to ${String(
           n.payload?.stage || 'a new stage',
         )
@@ -2026,7 +2032,8 @@ export class NotificationRegistry {
         messageId: Joi.string().required(),
       }),
       formatter: (n: any) =>
-        n.payload?.message || 'You received a new message on an order thread',
+        (n.payload?.message ? messageNoticeText(n.payload.message, n) : null) ||
+        'You received a new message on an order thread',
     });
 
     registry.register({

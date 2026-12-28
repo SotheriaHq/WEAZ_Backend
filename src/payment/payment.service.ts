@@ -214,6 +214,7 @@ import {
   safeProcessingError,
   webhookReceiptRetryPlan,
 } from './webhook-receipt-retry';
+import { buyerStandardOrderPlacedText } from 'src/messaging/order-placed-wording';
 
 type PaymentAttemptRecord = Awaited<
   ReturnType<PrismaService['paymentAttempt']['findUnique']>
@@ -7249,7 +7250,7 @@ export class PaymentService implements OnModuleInit {
               orderId: order.id,
               actionType: 'STANDARD_ORDER_PLACED',
               targetUrl: `/messages?thread=${thread.id}&orderId=${order.id}`,
-              message: bodyText,
+              message: buyerStandardOrderPlacedText(order.brand!.name),
             },
           },
         ],

@@ -17,6 +17,7 @@ import {
   nextMessageTimestamp,
   withMessagingTransaction,
 } from './messaging-transaction.util';
+import { buyerCustomOrderPlacedText } from './order-placed-wording';
 
 @Injectable()
 export class CustomOrderThreadBootstrapService {
@@ -292,7 +293,7 @@ export class CustomOrderThreadBootstrapService {
               customerId: params.buyerId,
               actorUserId: params.actorId,
               actionType: 'CUSTOM_ORDER_PLACED',
-              message: bodyText,
+              message: buyerCustomOrderPlacedText(params.sourceTitle),
               targetUrl: this.resolveThreadTargetUrl(
                 params.customOrderId,
                 MessageParticipantRole.BUYER,

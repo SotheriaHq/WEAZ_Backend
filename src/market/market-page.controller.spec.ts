@@ -20,7 +20,8 @@ describe('Market page HTTP boundary', () => {
     'surface=HOME&surface=HOME',
     'anonymousSessionId=short',
     'viewer=other',
-    'sort=price_asc',
+    'sort=popular',
+    'sort=newest&sort=price_asc',
     'cursor=spoof',
   ])('rejects unsupported or forged page controls: %s', (query) => {
     expect(() => parseMarketPageRequest(new URLSearchParams(query))).toThrow(
@@ -42,6 +43,16 @@ describe('Market page HTTP boundary', () => {
         new URLSearchParams('anonymousSessionId=anonymous_session_1234'),
       ).viewer,
     ).toEqual({ anonymousSessionId: 'anonymous_session_1234' });
+  });
+  it('passes a chosen list sort through to the page and keeps it out of the filters', () => {
+    const request = parseMarketPageRequest(
+      new URLSearchParams('limit=8&sort=price_asc&size[]=M'),
+    );
+    expect(request.sort).toBe('price_asc');
+    expect(request.filters.sizes).toEqual(['M']);
+    expect(
+      parseMarketPageRequest(new URLSearchParams('limit=8')),
+    ).not.toHaveProperty('sort');
   });
   it('gates before any parsing or composition', async () => {
     const page = jest.fn(),
