@@ -273,11 +273,13 @@ export class AdminAuditService {
           },
         ]),
       );
+      const labelMap = (found: Array<{ id: string; label: string | null }>) =>
+        new Map<string, string | null>(found.map(({ id, label }): [string, string | null] => [id, label]));
       const labels: Record<AuditTargetKind, Map<string, string | null>> = {
-        brand: new Map(brands.map(({ id, label }) => [id, label])),
-        product: new Map(products.map(({ id, label }) => [id, label])),
-        collection: new Map(collections.map(({ id, label }) => [id, label])),
-        storeCollection: new Map(storeCollections.map(({ id, label }) => [id, label])),
+        brand: labelMap(brands),
+        product: labelMap(products),
+        collection: labelMap(collections),
+        storeCollection: labelMap(storeCollections),
       };
 
       return rows.map((row) => {
