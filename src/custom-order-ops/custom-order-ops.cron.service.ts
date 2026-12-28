@@ -36,6 +36,10 @@ import {
   ACTIVE_DISPUTE_STATUSES,
   DISPUTE_CLAIM_POLICY,
 } from 'src/custom-orders/custom-order-dispute-resolution.policy';
+import {
+  disputeRetentionWhere,
+  isHeldByDisputeRetention,
+} from 'src/custom-orders/custom-order-retention.policy';
 import { LedgerService } from 'src/finance/ledger.service';
 import { PaymentRuntimeHealthService } from 'src/payment/payment-runtime-health.service';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -49,6 +53,8 @@ const PAYMENT_RECONCILIATION_LOOKBACK_HOURS = 24 * 14;
 const PAYMENT_RECONCILIATION_REVERIFY_MINUTES = 15;
 const PAYMENT_RECONCILIATION_BATCH_SIZE = 100;
 const CRON_NOTIFY_CONCURRENCY = 10;
+const ANONYMIZE_BATCH_SIZE = 500;
+const ANONYMIZE_MAX_BATCHES = 20;
 
 @Injectable()
 export class CustomOrderOpsCronService {
@@ -931,38 +937,64 @@ export class CustomOrderOpsCronService {
   @Cron(CronExpression.EVERY_DAY_AT_1AM)
   async anonymizeExpiredMeasurements(): Promise<void> {
     const now = new Date();
+    // Orders without an issue or dispute are wiped once
+    // measurementRetentionUntil (180 days) passes. Orders that had one are
+    // kept until 5 years after the last dispute or issue closed, and never
+    // while a dispute is open. Legal and support holds still apply.
+    const where: Prisma.CustomOrderWhereInput = {
+      anonymizedAt: null,
+      measurementRetentionUntil: { lt: now },
+      status: {
+        in: [
+          CustomOrderStatus.COMPLETED,
+          CustomOrderStatus.CLOSED,
+          CustomOrderStatus.REJECTED_BY_BRAND,
+          CustomOrderStatus.CANCELLED_BY_BUYER_PRE_ACCEPTANCE,
+        ],
+      },
+      ...disputeRetentionWhere(now),
+      OR: [{ retentionHoldType: null }, { retentionHoldUntil: { lte: now } }],
+    };
 
     try {
-      const result = await this.prisma.customOrder.updateMany({
-        where: {
-          anonymizedAt: null,
-          measurementRetentionUntil: { lt: now },
-          status: {
-            in: [
-              CustomOrderStatus.COMPLETED,
-              CustomOrderStatus.CLOSED,
-              CustomOrderStatus.REJECTED_BY_BRAND,
-              CustomOrderStatus.CANCELLED_BY_BUYER_PRE_ACCEPTANCE,
-            ],
+      let total = 0;
+      for (let batch = 0; batch < ANONYMIZE_MAX_BATCHES; batch += 1) {
+        const candidates = await this.prisma.customOrder.findMany({
+          where,
+          select: {
+            id: true,
+            disputes: {
+              select: { status: true, resolvedAt: true, updatedAt: true },
+            },
+            issues: { select: { updatedAt: true } },
           },
-          issues: { none: {} },
-          disputes: { none: {} },
-          OR: [
-            { retentionHoldType: null },
-            { retentionHoldUntil: { lte: now } },
-          ],
-        },
-        data: {
-          measurementSnapshotJson: {},
-          contactInfoJson: {},
-          anonymizedAt: now,
-        },
-      });
+          orderBy: { id: 'asc' },
+          take: ANONYMIZE_BATCH_SIZE,
+        });
+        const ids = candidates
+          .filter((order) => !isHeldByDisputeRetention(order, now))
+          .map((order) => order.id);
+        if (ids.length > 0) {
+          const result = await this.prisma.customOrder.updateMany({
+            where: { ...where, id: { in: ids } },
+            data: {
+              measurementSnapshotJson: {},
+              contactInfoJson: {},
+              anonymizedAt: now,
+            },
+          });
+          total += result.count;
+        }
+        if (
+          candidates.length < ANONYMIZE_BATCH_SIZE ||
+          ids.length < candidates.length
+        ) {
+          break;
+        }
+      }
 
-      if (result.count > 0) {
-        this.logger.log(
-          `Anonymized measurements for ${result.count} custom order(s)`,
-        );
+      if (total > 0) {
+        this.logger.log(`Anonymized measurements for ${total} custom order(s)`);
       }
     } catch (error) {
       this.logger.warn(

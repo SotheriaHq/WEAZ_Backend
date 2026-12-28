@@ -2,9 +2,11 @@ import { CustomOrderStatus, OrderStatus } from '@prisma/client';
 
 /**
  * A brand sees the shopper's email address and phone number only once the
- * order has been dispatched. Until then the same fields carry a masked value,
- * so the brand can still tell that contact details exist, and the response
- * says when they will be shown. Admin views do not use this.
+ * order has been dispatched. On a custom order the phone number shows earlier,
+ * from READY_FOR_DISPATCH, so the brand can arrange delivery. Until then the
+ * same fields carry a masked value, so the brand can still tell that contact
+ * details exist, and the response says when each one will be shown. Admin
+ * views do not use this.
  */
 
 const MASK = '\u2022\u2022\u2022';
@@ -49,15 +51,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * every other field, such as the name, street and city, as it is.
  */
 export function maskContactRecord<T>(record: T): T {
-  if (!isRecord(record)) return record;
+  return maskContactFields(record, { email: true, phone: true });
+}
+
+/**
+ * Masks the email fields, the phone fields, or both, of a contact or address
+ * record, and keeps every other field as it is.
+ */
+export function maskContactFields<T>(
+  record: T,
+  fields: { email: boolean; phone: boolean },
+): T {
+  if (!isRecord(record) || (!fields.email && !fields.phone)) return record;
   const copy: Record<string, unknown> = { ...record };
   for (const [key, value] of Object.entries(copy)) {
     if (EMAIL_KEY.test(key)) {
-      copy[key] =
-        isRecord(value) || Array.isArray(value) ? null : maskEmail(value);
+      if (fields.email) {
+        copy[key] =
+          isRecord(value) || Array.isArray(value) ? null : maskEmail(value);
+      }
     } else if (PHONE_KEY.test(key)) {
-      copy[key] =
-        isRecord(value) || Array.isArray(value) ? null : maskPhone(value);
+      if (fields.phone) {
+        copy[key] =
+          isRecord(value) || Array.isArray(value) ? null : maskPhone(value);
+      }
     }
   }
   return copy as T;
@@ -98,6 +115,117 @@ export function isCustomOrderDispatched(order: {
     Boolean(order.deliveredAt) ||
     Boolean(order.completedAt)
   );
+}
+
+/**
+ * A custom order has reached READY_FOR_DISPATCH once the brand marked the
+ * piece ready (the READY_FOR_DELIVERY stage sets that status) or the order
+ * was dispatched. A dispute, issue or refund opened after that keeps the
+ * stage, so it still counts. One opened earlier does not.
+ */
+export function hasCustomOrderReachedReadyForDispatch(order: {
+  status?: CustomOrderStatus | string | null;
+  lane?: string | null;
+  currentProgressStage?: string | null;
+  deliveredAt?: Date | string | null;
+  completedAt?: Date | string | null;
+}): boolean {
+  return (
+    order.status === CustomOrderStatus.READY_FOR_DISPATCH ||
+    order.currentProgressStage === 'READY_FOR_DELIVERY' ||
+    isCustomOrderDispatched(order)
+  );
+}
+
+/** When the brand will see each field of the shopper's contact. */
+export const CUSTOM_ORDER_PHONE_VISIBLE_FROM = 'READY_FOR_DISPATCH' as const;
+export const CUSTOM_ORDER_EMAIL_VISIBLE_FROM = 'DISPATCH' as const;
+
+export const CUSTOM_ORDER_CONTACT_NOTES = {
+  beforeReady:
+    'Phone shown once the order is ready for dispatch. Email shown once you dispatch it.',
+  readyNotDispatched: 'Email shown once you dispatch the order.',
+  heldBeforeReady:
+    'Phone and email stay hidden while a dispute, issue or refund is open on this order.',
+  endedBeforeReady:
+    'Phone and email stay hidden because this order ended before it was ready for dispatch.',
+  endedBeforeDispatch:
+    'Email stays hidden because this order ended before dispatch.',
+} as const;
+
+export type CustomOrderBuyerContactView = BuyerContactVisibility & {
+  emailMasked: boolean;
+  phoneMasked: boolean;
+  emailVisibleFrom: typeof CUSTOM_ORDER_EMAIL_VISIBLE_FROM | null;
+  phoneVisibleFrom: typeof CUSTOM_ORDER_PHONE_VISIBLE_FROM | null;
+  contactVisibilityNote: string | null;
+};
+
+const CUSTOM_ORDER_HELD_STATUSES: ReadonlySet<string> = new Set([
+  CustomOrderStatus.DISPUTED,
+  CustomOrderStatus.DELIVERY_ISSUE_REPORTED,
+  CustomOrderStatus.REFUND_IN_PROGRESS,
+]);
+
+const CUSTOM_ORDER_ENDED_STATUSES: ReadonlySet<string> = new Set([
+  CustomOrderStatus.REJECTED_BY_BRAND,
+  CustomOrderStatus.CANCELLED_BY_BUYER_PRE_ACCEPTANCE,
+  CustomOrderStatus.CLOSED,
+]);
+
+/**
+ * The brand's view of the shopper's contact on a custom order. The phone is
+ * shown from READY_FOR_DISPATCH and the email from dispatch. A dispute, issue,
+ * cancellation or refund that starts before READY_FOR_DISPATCH keeps both
+ * masked. `contactMasked` is true while either field is masked, and
+ * `contactMaskedUntil` keeps describing the email.
+ */
+export function customOrderBuyerContactView(order: {
+  status?: CustomOrderStatus | string | null;
+  lane?: string | null;
+  currentProgressStage?: string | null;
+  deliveredAt?: Date | string | null;
+  completedAt?: Date | string | null;
+}): CustomOrderBuyerContactView {
+  const dispatched = isCustomOrderDispatched(order);
+  const ready = dispatched || hasCustomOrderReachedReadyForDispatch(order);
+  const status = String(order.status ?? '');
+  const ended = CUSTOM_ORDER_ENDED_STATUSES.has(status);
+  const held = CUSTOM_ORDER_HELD_STATUSES.has(status);
+
+  let phoneVisibleFrom: CustomOrderBuyerContactView['phoneVisibleFrom'] = null;
+  let emailVisibleFrom: CustomOrderBuyerContactView['emailVisibleFrom'] = null;
+  let contactVisibilityNote: string | null = null;
+  if (!ready) {
+    if (ended) {
+      contactVisibilityNote = CUSTOM_ORDER_CONTACT_NOTES.endedBeforeReady;
+    } else if (held) {
+      contactVisibilityNote = CUSTOM_ORDER_CONTACT_NOTES.heldBeforeReady;
+    } else {
+      phoneVisibleFrom = CUSTOM_ORDER_PHONE_VISIBLE_FROM;
+      emailVisibleFrom = CUSTOM_ORDER_EMAIL_VISIBLE_FROM;
+      contactVisibilityNote = CUSTOM_ORDER_CONTACT_NOTES.beforeReady;
+    }
+  } else if (!dispatched) {
+    if (ended) {
+      contactVisibilityNote = CUSTOM_ORDER_CONTACT_NOTES.endedBeforeDispatch;
+    } else {
+      emailVisibleFrom = CUSTOM_ORDER_EMAIL_VISIBLE_FROM;
+      contactVisibilityNote = CUSTOM_ORDER_CONTACT_NOTES.readyNotDispatched;
+    }
+  }
+
+  const emailMasked = !dispatched;
+  const phoneMasked = !ready;
+  return {
+    contactMasked: emailMasked || phoneMasked,
+    contactMaskedUntil: emailVisibleFrom ? BUYER_CONTACT_MASKED_UNTIL : null,
+    emailMasked,
+    phoneMasked,
+    emailVisibleFrom,
+    phoneVisibleFrom,
+    contactVisibilityNote,
+  };
 }
 
 /** Standard order statuses at or after the brand ships the parcel. */

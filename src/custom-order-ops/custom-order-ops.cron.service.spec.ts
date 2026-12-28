@@ -529,35 +529,109 @@ describe('CustomOrderOpsCronService', () => {
     });
   });
 
-  it('anonymizes expired measurements and stamps anonymizedAt', async () => {
-    prisma.customOrder.updateMany.mockResolvedValue({ count: 3 });
-
-    await service.anonymizeExpiredMeasurements();
-
-    expect(prisma.customOrder.updateMany).toHaveBeenCalledWith({
-      where: {
-        anonymizedAt: null,
-        measurementRetentionUntil: { lt: fixedNow },
-        status: {
-          in: [
-            CustomOrderStatus.COMPLETED,
-            CustomOrderStatus.CLOSED,
-            CustomOrderStatus.REJECTED_BY_BRAND,
-            CustomOrderStatus.CANCELLED_BY_BUYER_PRE_ACCEPTANCE,
-          ],
-        },
-        issues: { none: {} },
-        disputes: { none: {} },
-        OR: [
-          { retentionHoldType: null },
-          { retentionHoldUntil: { lte: fixedNow } },
+  describe('measurement anonymization retention', () => {
+    const fiveYearsBefore = new Date('2021-03-12T12:00:00.000Z');
+    const expectedWhere = {
+      anonymizedAt: null,
+      measurementRetentionUntil: { lt: fixedNow },
+      status: {
+        in: [
+          CustomOrderStatus.COMPLETED,
+          CustomOrderStatus.CLOSED,
+          CustomOrderStatus.REJECTED_BY_BRAND,
+          CustomOrderStatus.CANCELLED_BY_BUYER_PRE_ACCEPTANCE,
         ],
       },
-      data: {
-        measurementSnapshotJson: {},
-        contactInfoJson: {},
-        anonymizedAt: fixedNow,
+      issues: { none: { updatedAt: { gt: fiveYearsBefore } } },
+      disputes: {
+        none: {
+          OR: [
+            {
+              status: {
+                in: [
+                  'OPEN',
+                  'BRAND_RESPONDED',
+                  'ADMIN_REVIEW',
+                  'AWAITING_PARTY_CONSENT',
+                ],
+              },
+            },
+            { resolvedAt: { gt: fiveYearsBefore } },
+            { resolvedAt: null, updatedAt: { gt: fiveYearsBefore } },
+          ],
+        },
       },
+      OR: [
+        { retentionHoldType: null },
+        { retentionHoldUntil: { lte: fixedNow } },
+      ],
+    };
+    const wipe = {
+      measurementSnapshotJson: {},
+      contactInfoJson: {},
+      anonymizedAt: fixedNow,
+    };
+
+    it('wipes normal orders past measurementRetentionUntil and disputed orders 5 years after close', async () => {
+      prisma.customOrder.findMany.mockResolvedValue([
+        { id: 'co_normal', disputes: [], issues: [] },
+        {
+          id: 'co_disputed_old',
+          disputes: [
+            {
+              status: 'RESOLVED',
+              resolvedAt: new Date('2021-03-01T00:00:00.000Z'),
+              updatedAt: new Date('2021-03-01T00:00:00.000Z'),
+            },
+          ],
+          issues: [{ updatedAt: new Date('2021-02-20T00:00:00.000Z') }],
+        },
+      ]);
+      prisma.customOrder.updateMany.mockResolvedValue({ count: 2 });
+
+      await service.anonymizeExpiredMeasurements();
+
+      expect(prisma.customOrder.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expectedWhere, take: 500 }),
+      );
+      expect(prisma.customOrder.updateMany).toHaveBeenCalledWith({
+        where: {
+          ...expectedWhere,
+          id: { in: ['co_normal', 'co_disputed_old'] },
+        },
+        data: wipe,
+      });
+    });
+
+    it('keeps a disputed order closed less than 5 years ago and an order with an open dispute', async () => {
+      prisma.customOrder.findMany.mockResolvedValue([
+        {
+          id: 'co_recent_close',
+          disputes: [
+            {
+              status: 'CLOSED',
+              resolvedAt: new Date('2021-03-12T12:00:01.000Z'),
+              updatedAt: new Date('2021-03-12T12:00:01.000Z'),
+            },
+          ],
+          issues: [],
+        },
+        {
+          id: 'co_open',
+          disputes: [
+            {
+              status: 'ADMIN_REVIEW',
+              resolvedAt: null,
+              updatedAt: new Date('2019-01-01T00:00:00.000Z'),
+            },
+          ],
+          issues: [],
+        },
+      ]);
+
+      await service.anonymizeExpiredMeasurements();
+
+      expect(prisma.customOrder.updateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -595,7 +669,12 @@ describe('CustomOrderOpsCronService', () => {
           disputes: {
             none: {
               status: {
-                in: ['OPEN', 'BRAND_RESPONDED', 'ADMIN_REVIEW', 'AWAITING_PARTY_CONSENT'],
+                in: [
+                  'OPEN',
+                  'BRAND_RESPONDED',
+                  'ADMIN_REVIEW',
+                  'AWAITING_PARTY_CONSENT',
+                ],
               },
             },
           },

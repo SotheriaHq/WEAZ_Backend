@@ -8,6 +8,7 @@ import {
   DisputeConsentParty,
 } from '@prisma/client';
 
+import { addBusinessDays } from '../common/business-days';
 import { EXTENSION_POLICY } from './custom-order-extension.policy';
 
 export function statusAfterPartialRefund(order: { status: CustomOrderStatus; lane: string | null; deliveredAt: Date | null; currentProgressStage: CustomOrderProgressStage | null }): CustomOrderStatus {
@@ -261,6 +262,48 @@ export function resolveClaimDueAt(openedAt: Date): Date {
   return new Date(
     openedAt.getTime() + DISPUTE_CLAIM_POLICY.claimWithinHours * 60 * 60 * 1000,
   );
+}
+
+/**
+ * Once an admin claims a dispute, ARU decides it within this many business
+ * days (Monday to Friday, Africa/Lagos). After that the dispute is overdue.
+ */
+export const DISPUTE_DECISION_POLICY = {
+  decideWithinBusinessDays: 7,
+} as const;
+
+export function resolveDecisionDueAt(claimedAt: Date): Date {
+  return addBusinessDays(
+    claimedAt,
+    DISPUTE_DECISION_POLICY.decideWithinBusinessDays,
+  );
+}
+
+/**
+ * The decision due date of a dispute: the stored date, set at the first
+ * claim, or for disputes claimed before it was stored, 7 business days from
+ * the claim time. Unclaimed disputes have none. A dispute that is still
+ * active after the due date is overdue.
+ */
+export function disputeDecisionDeadline(
+  dispute: {
+    status: CustomOrderDisputeStatus | string;
+    claimedByAdminId?: string | null;
+    claimedAt?: Date | null;
+    decisionDueAt?: Date | null;
+  },
+  now: Date,
+): { decisionDueAt: Date | null; decisionOverdue: boolean } {
+  const decisionDueAt =
+    dispute.decisionDueAt ??
+    (dispute.claimedByAdminId && dispute.claimedAt
+      ? resolveDecisionDueAt(dispute.claimedAt)
+      : null);
+  const decisionOverdue =
+    decisionDueAt !== null &&
+    ACTIVE_DISPUTE_STATUSES.has(dispute.status as CustomOrderDisputeStatus) &&
+    decisionDueAt.getTime() < now.getTime();
+  return { decisionDueAt, decisionOverdue };
 }
 
 export function resolveBrandRespondByAt(openedAt: Date): Date {
