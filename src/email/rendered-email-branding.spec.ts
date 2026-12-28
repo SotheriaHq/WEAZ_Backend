@@ -31,13 +31,13 @@ describe('Rendered Customer-Facing Email Branding & Legal Entity Suite', () => {
 
     expect(email.html).toContain('Confirm your ARU email');
     expect(email.html).toContain('Welcome to <strong>ARU</strong>');
-    expect(email.html).toContain('Verifying your email lets you create designs');
+    expect(email.html).toContain('Verify your email to secure your account and get started.');
     expect(email.html).toContain('Verify my email');
     expect(email.html).toContain(LEGAL_ENTITY);
     inspectNoLegacyBranding(email.html, 'registration html');
 
     expect(email.text).toContain('Welcome to ARU!');
-    expect(email.text).toContain('Confirm your email to unlock your full workspace');
+    expect(email.text).toContain('Verify your email to secure your account and get started');
     expect(email.text).toContain(DUMMY_LINK);
     inspectNoLegacyBranding(email.text, 'registration text');
   });
