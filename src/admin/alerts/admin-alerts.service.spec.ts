@@ -47,9 +47,17 @@ describe('AdminAlertsService', () => {
         }),
       },
     };
+    const prismaWithTx = prisma as typeof prisma & {
+      $transaction: jest.Mock;
+    };
+    prismaWithTx.$transaction = jest.fn((fn: (tx: unknown) => unknown) =>
+      fn(prisma),
+    );
+    const audit = { logInTransaction: jest.fn().mockResolvedValue(undefined) };
     return {
-      prisma,
-      service: new AdminAlertsService(prisma as any),
+      prisma: prismaWithTx,
+      audit,
+      service: new AdminAlertsService(prisma as any, audit as any),
     };
   };
 
@@ -123,6 +131,72 @@ describe('AdminAlertsService', () => {
 
     await expect(service.getById('missing')).rejects.toBeInstanceOf(
       NotFoundException,
+    );
+  });
+  it.each([
+    [
+      'acknowledge',
+      'ACKNOWLEDGED',
+      'ADMIN_ALERT_ACKNOWLEDGE',
+      'acknowledgedBy',
+    ],
+    ['resolve', 'RESOLVED', 'ADMIN_ALERT_RESOLVE', 'resolvedBy'],
+    ['ignore', 'IGNORED', 'ADMIN_ALERT_IGNORE', 'ignoredBy'],
+  ] as const)(
+    '%s writes an audit entry with who, which alert and the status change',
+    async (method, status, action, byField) => {
+      const { prisma, audit, service } = buildService();
+      prisma.operationalAlert.update.mockResolvedValue({
+        ...alertRow,
+        status,
+        [byField]: 'admin-1',
+      });
+      const req = { headers: { 'user-agent': 'jest' } } as any;
+
+      await (service as any)[method]('alert-1', 'admin-1', req);
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.operationalAlert.update).toHaveBeenCalledWith({
+        where: { id: 'alert-1' },
+        data: expect.objectContaining({ status, [byField]: 'admin-1' }),
+      });
+      expect(audit.logInTransaction).toHaveBeenCalledWith(
+        prisma,
+        {
+          actorUserId: 'admin-1',
+          action,
+          targetType: 'OperationalAlert',
+          targetId: 'alert-1',
+          metadata: {
+            category: 'WEBHOOK',
+            severity: 'CRITICAL',
+            event: 'PAYMENT_WEBHOOK_AMOUNT_CURRENCY_MISMATCH',
+          },
+          previousState: { status: 'OPEN' },
+          newState: { status },
+        },
+        req,
+      );
+    },
+  );
+
+  it('writes no audit entry and changes nothing for an unknown alert', async () => {
+    const { prisma, audit, service } = buildService();
+    prisma.operationalAlert.findUnique.mockResolvedValue(null);
+
+    await expect(service.resolve('missing', 'admin-1')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(prisma.operationalAlert.update).not.toHaveBeenCalled();
+    expect(audit.logInTransaction).not.toHaveBeenCalled();
+  });
+
+  it('fails the status change when the audit entry cannot be written', async () => {
+    const { audit, service } = buildService();
+    audit.logInTransaction.mockRejectedValue(new Error('audit down'));
+
+    await expect(service.acknowledge('alert-1', 'admin-1')).rejects.toThrow(
+      'audit down',
     );
   });
 });
