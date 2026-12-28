@@ -32,12 +32,14 @@ export class SecuritySessionsService {
     if (after) this.deviceFilter(after.key);
     const boundary = after ? Prisma.sql`WHERE ("lastUsedAt", "key") < (${after.time}, ${after.key})` : Prisma.empty;
     const rows = await this.prisma.$queryRaw<Array<{
-      key: string; deviceName: string | null; sessionCount: bigint; activeSessionCount: bigint; lastUsedAt: Date; isCurrentDevice: boolean;
+      key: string; deviceName: string | null; userAgent: string | null; sessionCount: bigint; activeSessionCount: bigint; lastUsedAt: Date; isCurrentDevice: boolean;
     }>>(Prisma.sql`
       WITH devices AS (
         SELECT COALESCE(r."deviceKey", 'unidentified') AS "key",
           (ARRAY_AGG(r."deviceName" ORDER BY COALESCE(r."lastUsedAt", r."createdAt") DESC)
-            FILTER (WHERE r."deviceName" IS NOT NULL))[1] AS "deviceName", COUNT(*) AS "sessionCount",
+            FILTER (WHERE r."deviceName" IS NOT NULL))[1] AS "deviceName",
+          (ARRAY_AGG(r."userAgent" ORDER BY COALESCE(r."lastUsedAt", r."createdAt") DESC)
+            FILTER (WHERE r."userAgent" IS NOT NULL))[1] AS "userAgent", COUNT(*) AS "sessionCount",
           COUNT(*) FILTER (WHERE r."endedAt" IS NULL AND r."expiresAt" > NOW()) AS "activeSessionCount",
           MAX(COALESCE(r."lastUsedAt", r."createdAt")) AS "lastUsedAt",
           BOOL_OR(r."id" = ${sid}::uuid) AS "isCurrentDevice"
