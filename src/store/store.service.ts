@@ -1384,82 +1384,55 @@ export class StoreService {
     brandOwnerId: string,
     productId: string,
     mediaIds: string[],
+    expectedMediaIds?: string[],
   ) {
     await this.assertBrandOwnsProduct(brandOwnerId, productId);
-
-    const ids = Array.isArray(mediaIds) ? mediaIds.filter(Boolean) : [];
-    if (ids.length > this.maxProductMediaCount) {
-      throw new BadRequestException(
-        `You can upload up to ${this.maxProductMediaCount} images`,
-      );
+    const valid = (ids: unknown): ids is string[] =>
+      Array.isArray(ids) && ids.length > 0 && ids.length <= this.maxProductMediaCount &&
+      ids.every(id => typeof id === 'string' && id.trim().length > 0) &&
+      new Set(ids).size === ids.length;
+    if (!valid(mediaIds) || !valid(expectedMediaIds)) {
+      throw new BadRequestException('Provide the complete current and new media order. Reopen the product if needed.');
     }
-    if (new Set(ids).size !== ids.length)
-      throw new BadRequestException('Media IDs must be unique');
+    const ids = mediaIds;
+    const expected = expectedMediaIds;
+    if (ids.length !== expected.length || ids.some(id => !expected.includes(id))) {
+      throw new BadRequestException('Reorder must preserve every current media ID.');
+    }
+
     await withSecurityTransaction(this.prisma, async (tx) => {
       await lockContentReviewTarget(tx, { productId });
       const product = await tx.product.findUniqueOrThrow({
         where: { id: productId },
-        select: { images: true, thumbnail: true, publicationStatus: true },
+        select: { images: true, thumbnail: true },
       });
-      if (ids.length === 0) {
-        if (product.publicationStatus === CollectionStatus.PUBLISHED) {
-          throw new BadRequestException(
-            'Published products cannot remove all media. Upload replacement media first.',
-          );
-        }
-        await (tx as any).productMedia.deleteMany({ where: { productId } });
-        await tx.product.update({
-          where: { id: productId },
-          data: { images: [], thumbnail: null },
-        });
-        return;
-      }
-
-      const uploads = await tx.fileUpload.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, s3Url: true },
+      const links = await tx.productMedia.findMany({
+        where: { productId },
+        select: { fileUploadId: true, file: { select: { s3Url: true } } },
       });
-
-      if (uploads.length !== ids.length) {
-        throw new BadRequestException('One or more mediaIds are invalid');
+      const existingImages = Array.isArray(product.images) ? product.images : [];
+      const byUrl = new Map(links.map(link => [link.file.s3Url, link.fileUploadId]));
+      const byId = new Map(links.map(link => [link.fileUploadId, link.file.s3Url]));
+      const current = existingImages.map(url => byUrl.get(url));
+      // Legacy or inconsistent linkage must not be silently repaired by reorder.
+      if (links.length !== existingImages.length || byUrl.size !== links.length ||
+          new Set(existingImages).size !== existingImages.length ||
+          current.some(id => !id) || current.length !== expected.length ||
+          current.some((id, index) => id !== expected[index])) {
+        throw new ConflictException('Saved image order changed. Reopen the product before reordering.');
       }
-
-      const urlById = new Map<string, string>();
-      for (const u of uploads) urlById.set(u.id, u.s3Url);
-
-      const nextImages = ids.map((id) => urlById.get(id)!).filter(Boolean);
-      const existingImages = Array.isArray(product.images)
-        ? product.images
-        : [];
-      if (
-        nextImages.length !== existingImages.length ||
-        nextImages.some((url) => !existingImages.includes(url))
-      ) {
-        throw new BadRequestException(
-          'Reorder all current media. Refresh the product after an upload or deletion.',
-        );
-      }
-
-      const thumbUrl = product.thumbnail ?? null;
-      const nextThumbnail =
-        thumbUrl && nextImages.includes(thumbUrl)
-          ? thumbUrl
-          : (nextImages[0] ?? null);
-
+      const nextImages = ids.map(id => byId.get(id)!);
       await tx.product.update({
         where: { id: productId },
-        data: { images: nextImages, thumbnail: nextThumbnail },
+        data: { images: nextImages },
       });
-      await Promise.all(
-        ids.map((id, orderIndex) =>
-          (tx as any).productMedia.updateMany({
-            where: { productId, fileUploadId: id },
-            data: { orderIndex },
-          }),
-        ),
-      );
+      for (const [orderIndex, id] of ids.entries()) {
+        await tx.productMedia.update({
+          where: { productId_fileUploadId: { productId, fileUploadId: id } },
+          data: { orderIndex },
+        });
+      }
     });
-
     return { success: true };
   }
 
