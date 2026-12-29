@@ -1409,6 +1409,7 @@ export class StoreService {
       const links = await tx.productMedia.findMany({
         where: { productId },
         select: { fileUploadId: true, file: { select: { s3Url: true } } },
+        orderBy: [{ orderIndex: 'asc' }, { createdAt: 'asc' }],
       });
       const existingImages = Array.isArray(product.images) ? product.images : [];
       const byUrl = new Map(links.map(link => [link.file.s3Url, link.fileUploadId]));
@@ -1418,7 +1419,8 @@ export class StoreService {
       if (links.length !== existingImages.length || byUrl.size !== links.length ||
           new Set(existingImages).size !== existingImages.length ||
           current.some(id => !id) || current.length !== expected.length ||
-          current.some((id, index) => id !== expected[index])) {
+          current.some((id, index) => id !== expected[index]) ||
+          links.some((link, index) => link.fileUploadId !== expected[index])) {
         throw new ConflictException('Saved image order changed. Reopen the product before reordering.');
       }
       const nextImages = ids.map(id => byId.get(id)!);
