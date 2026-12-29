@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import type { PrismaService } from 'src/prisma/prisma.service';
 import type { ReadResource, FileReadResource } from 'src/auth/access/read-resource-context';
 import { assertCurrentFileReads } from './file-read-response-access';
-import { resourceUuid } from './content-audience';
+import { resourceUuid, viewableSavedContentIds, type SavedAudienceTarget } from './content-audience';
 import { eligibleStoreCollectionWhere } from 'src/market/eligibility/market-eligibility';
 import { approvedPrivateCollectionOwners } from './private-collection-owners';
 
@@ -13,6 +13,26 @@ const denied = () => { throw new ForbiddenException('Access to this content chan
 export async function assertCurrentReadContent(prisma: PrismaService, resources: ReadResource[], depth = 0): Promise<void> {
   if (!resources.length) return;
   if (resources.length > 1024 || depth > 2 || resources.some(resource => !resourceUuid.test(resource.id))) denied();
+  // Recheck the saved-list projection as a bounded aggregate, including
+  // legacy/canonical precedence and exact usable canonical store cover.
+  const ordinary: ReadResource[] = [];
+  for (const resource of resources) {
+    if (resource.type !== 'SAVED_CLIPS') { ordinary.push(resource); continue; }
+    if (resource.id !== resource.viewer || !resourceUuid.test(resource.viewer)) denied();
+    const groups = new Map<SavedAudienceTarget, string[]>();
+    for (const target of resource.targets) {
+      if (!resourceUuid.test(target.id) || !['COLLECTION', 'DESIGN', 'COLLECTION_MEDIA', 'PRODUCT', 'STORE_COLLECTION'].includes(target.type)) denied();
+      const list = groups.get(target.type);
+      if (list) list.push(target.id);
+      else groups.set(target.type, [target.id]);
+    }
+    for (const [type, ids] of groups) {
+      const allowed = await viewableSavedContentIds(prisma, type, ids, resource.viewer);
+      if (ids.some(id => !allowed.has(id))) denied();
+    }
+  }
+  resources = ordinary;
+  if (!resources.length) return;
   const byType = new Map<ReadResource['type'], ReadResource[]>();
   for (const resource of resources) {
     const group = byType.get(resource.type);
