@@ -1,3 +1,4 @@
+import request = require('supertest');
 import { Test, TestingModule } from '@nestjs/testing';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -7,13 +8,16 @@ import { TokenService } from './helper/general.helper';
 import { ConfigService } from '@nestjs/config';
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { StudioHandoffService } from './studio-handoff.service';
+import { createGlobalValidationPipes } from 'src/common/pipes/global-validation.pipe';
+import { TransformInterceptor } from 'src/transform/transform.interceptor';
 import { SecuritySessionsService } from './security-sessions.service';
 
 describe('AuthController', () => {
   let controller: AuthController;
+  let module: TestingModule;
 
   beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
+    module = await Test.createTestingModule({
       controllers: [AuthController],
       providers: [
         {
@@ -27,6 +31,8 @@ describe('AuthController', () => {
           provide: AuthService,
           useValue: {
             login: jest.fn(),
+            getLoginOptions: jest.fn(AuthService.prototype.getLoginOptions),
+            requestEmailLoginCode: jest.fn(),
             CreateUser: jest.fn(),
             getProfile: jest.fn(),
             verifyEmailByToken: jest.fn(),
@@ -47,6 +53,44 @@ describe('AuthController', () => {
     }).compile();
 
     controller = module.get<AuthController>(AuthController);
+  });
+
+  it('keeps the mounted public email-first route neutral and rejects malformed input', async () => {
+    const authService = (controller as any).authService;
+    const app = module.createNestApplication();
+    app.useGlobalPipes(...createGlobalValidationPipes({ warn: jest.fn(), error: jest.fn() }));
+    app.useGlobalInterceptors(new TransformInterceptor());
+    await app.init();
+    try {
+      const server = app.getHttpServer();
+      const malformed = await request(server).post('/auth/login-options').send({ email: 'invalid' });
+      expect(malformed.status).toBe(400);
+      const extra = await request(server).post('/auth/login-options').send({ email: 'unknown@example.test', password: 'not-a-valid-input' });
+      expect(extra.status).toBe(400);
+      expect(authService.getLoginOptions).not.toHaveBeenCalled();
+
+      const emails = ['  PASSWORD-CREATED@example.test  ', 'google-only@example.test', 'unknown@example.test'];
+      const responses = await Promise.all(emails.map(email =>
+        request(server).post('/auth/login-options').send({ email })
+      ));
+      for (const response of responses) {
+        expect(response.status).toBe(200);
+        expect(response.headers['set-cookie']).toBeUndefined();
+        expect(response.body).toEqual({
+          statusCode: 200,
+          requestId: expect.any(String),
+          methods: { password: true, google: true, passwordSetupAvailable: false },
+          message: 'Continue with an available sign-in method.',
+        });
+      }
+      expect(new Set(responses.map(response => response.body.requestId)).size).toBe(emails.length);
+      expect(authService.getLoginOptions).toHaveBeenCalledTimes(emails.length);
+      expect(authService.getLoginOptions).toHaveBeenCalledWith('password-created@example.test');
+      expect(authService.login).not.toHaveBeenCalled();
+      expect(authService.requestEmailLoginCode).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
   });
 
   it('should be defined', () => {
