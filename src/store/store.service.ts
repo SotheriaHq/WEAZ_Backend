@@ -1422,6 +1422,11 @@ export class StoreService {
         throw new ConflictException('Saved image order changed. Reopen the product before reordering.');
       }
       const nextImages = ids.map(id => byId.get(id)!);
+      // Publishing derives thumbnail from the first structured image.
+      // Keep the existing cover first so a later Save cannot change it.
+      if (!product.thumbnail || nextImages[0] !== product.thumbnail) {
+        throw new BadRequestException('Keep the current cover as the first image.');
+      }
       await tx.product.update({
         where: { id: productId },
         data: { images: nextImages },
