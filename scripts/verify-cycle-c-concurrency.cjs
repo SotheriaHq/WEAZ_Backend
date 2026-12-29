@@ -1052,6 +1052,99 @@ async function emailChangeAuthorityScenarios(prisma, cases) {
   cases.push({ id: 'AUTH05-02', claim: 'confirmation without a still-working local recovery method refuses email/identity/session mutation', observed: { rejected: true, emailUnchanged: true, authorityUnchanged: true, linkedGoogleRetained: true, sessionRetained: true, liveProviderCalls: 0 } });
 }
 
+// AUTH01: actual signed-out verification and reset confirmation against the
+// disposable database; pre-created synthetic identities and mocked mail only.
+async function signedOutVerificationResetScenarios(prisma, cases) {
+  const { service: passwords, real } = instrumentedPasswords();
+  const sent = [];
+  const notices = [];
+  const auth = buildAuthService(prisma, passwords, sent);
+  const { issueExpiringEmailToken } = require('../src/auth/email-link-policy');
+  auth.notifications.create = async (recipient, type, input) => {
+    notices.push({ recipient, type, input });
+    return {};
+  };
+  auth.emailService.send = async (to, subject, html, text, options, tx) => {
+    sent.push({ to, text, scenarioKey: options?.scenarioKey, transactional: Boolean(tx) });
+    return { dispatchStatus: tx ? 'QUEUED' : 'SENT' };
+  };
+  const tokenService = buildTokenService(prisma, []);
+  const principal = (accessToken) => resolveCurrentPrincipal(prisma, new JwtService({}).decode(accessToken));
+  const issue = (user) => tokenService.generateTokens(user, mobileRequest(), discardResponse());
+  const refresh = (token) => tokenService.refreshToken(token, mobileRequest(), discardResponse());
+  const oldPassword = 'Synthetic-' + randomBytes(16).toString('hex');
+  const oldHash = await real.hashPassword(oldPassword);
+  const identities = [];
+  for (const type of ['REGULAR', 'BRAND']) {
+    const proof = issueExpiringEmailToken();
+    const userId = await createUser(prisma, {
+      type, password: oldHash, passwordCredentialStatus: 'ENABLED',
+      isEmailVerified: false, emailVerificationCode: proof.stored,
+      emailVerificationProofAuthVersion: 0,
+    });
+    const initial = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    identities.push({ type, userId, initial, proof, first: await issue(initial), second: await issue(initial) });
+  }
+  for (const fixture of identities) {
+    const { type, userId, initial, proof, first, second } = fixture;
+    const other = identities.find(x => x.userId !== userId);
+    assert.notEqual(sessionOf(first.refreshToken), sessionOf(second.refreshToken));
+    assert.equal((await principal(first.accessToken)).id, userId);
+    assert.equal((await principal(second.accessToken)).type, type);
+    const unrelatedCurrent = await prisma.user.findUniqueOrThrow({ where: { id: other.userId } });
+    const unrelated = await issue(unrelatedCurrent);
+    // Token-only confirmation receives no caller session or user ID.
+    const noticeStart = notices.length;
+    await auth.verifyEmailByToken(proof.token);
+    const verified = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    assert.equal(verified.isEmailVerified, true);
+    assert.equal(verified.emailVerificationCode, null);
+    assert.equal(verified.emailVerificationFallbackCode, null);
+    assert.equal((await settle(auth.verifyEmailByToken(proof.token))).ok, false);
+    assert.deepEqual(notices.slice(noticeStart).map(x => ({ recipient: x.recipient, type: x.type, action: x.input.payload.action })),
+      [{ recipient: userId, type: 'SIGNUP', action: 'EMAIL_VERIFIED' }]);
+    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: other.userId } })).isEmailVerified,
+      unrelatedCurrent.isEmailVerified, 'verification must not affect the other identity');
+    const resetStart = sent.length;
+    await auth.requestPasswordReset(initial.email);
+    const matches = sent.slice(resetStart);
+    assert.deepEqual(matches.map(x => ({ to: x.to, scenarioKey: x.scenarioKey, transactional: x.transactional })),
+      [{ to: initial.email, scenarioKey: 'auth.password_reset', transactional: true }],
+      'only the expected synthetic recipient is queued in the transaction');
+    const match = /\btoken=([a-f0-9]{64})(?![a-f0-9])/.exec(matches[0].text ?? '');
+    assert.ok(Boolean(match), 'synthetic reset message contains a proof');
+    const resetToken = match[1];
+    assert.equal((await auth.checkPasswordReset(resetToken)).usable, true);
+    const nextPassword = 'Changed-!' + randomBytes(16).toString('hex');
+    await auth.confirmPasswordReset(resetToken, nextPassword);
+    assert.equal((await auth.checkPasswordReset(resetToken)).usable, false);
+    assert.equal((await settle(auth.confirmPasswordReset(resetToken, nextPassword))).ok, false);
+    const after = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    assert.equal(after.authVersion, initial.authVersion + 1);
+    assert.equal(after.isEmailVerified, true);
+    assert.equal(await prisma.refreshToken.count({ where: { userId } }), 0);
+    for (const token of [first, second]) {
+      assert.equal((await settle(principal(token.accessToken))).ok, false);
+      assert.equal((await settle(refresh(token.refreshToken))).ok, false);
+    }
+    const rejectedOldCredential = await settle(auth.validateUser(initial.email, oldPassword));
+    assert.equal(rejectedOldCredential.ok, false, 'obsolete password cannot authenticate');
+    assert.equal(rejectedOldCredential.status, 401, 'obsolete password is rejected as invalid credentials');
+    const newIdentity = await auth.validateUser(initial.email, nextPassword);
+    assert.equal(newIdentity?.id, userId);
+    const newSession = await issue(after);
+    assert.equal((await principal(newSession.accessToken)).id, userId);
+    assert.equal((await principal(newSession.accessToken)).type, type);
+    assert.equal((await principal(unrelated.accessToken)).id, other.userId);
+    assert.equal((await settle(refresh(unrelated.refreshToken))).ok, true);
+    cases.push({ id: 'AUTH01-VERIFY-RESET-' + type,
+      claim: 'token-only verification and single-use password reset revoke two old sessions, preserve unrelated account and permit new credential',
+      observed: { tokenOnlyVerification: true, verificationNotificationScoped: true, verificationReplayDenied: true,
+        resetRequestMocked: true, resetReplayDenied: true, oldPasswordDenied: true, bothAccessDenied: true,
+        bothRefreshDenied: true, unrelatedSessionRetained: true, newSessionRoleConfirmed: true, liveProviderCalls: 0 } });
+  }
+}
+
 async function inviteScenarios(prisma, cases) {
   const ownerId = await createUser(prisma, { type: 'BRAND' });
   const brandId = randomUUID();
@@ -1248,6 +1341,7 @@ async function main() {
     await issuanceScenarios(prisma, evidence.cases);
     await emailChangeScenarios(prisma, evidence.cases);
     await emailChangeAuthorityScenarios(prisma, evidence.cases);
+    await signedOutVerificationResetScenarios(prisma, evidence.cases);
     await inviteScenarios(prisma, evidence.cases);
 
     otherPrisma = new PrismaClient({
