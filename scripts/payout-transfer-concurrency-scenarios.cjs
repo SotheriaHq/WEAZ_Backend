@@ -125,6 +125,7 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     modes.set(otp.reference, 'otp'); await initiate(otp.id); modes.delete(otp.reference);
     assert.equal((await row(otp.id)).status, 'PROCESSING');
     assert.equal((await readWallet()).currentBalance.toFixed(2), opening.toFixed(2));
+    assert.equal(await prisma.ledgerTransaction.count({where:{referenceType:'Payout',referenceId:otp.id}}),0);
     const finalGate = gate('FINALIZE', otp.reference), sending = finalize(otp.id); active.push(sending); sending.catch(() => {});
     await arrived(finalGate.ready, sending);
     try {
@@ -153,6 +154,9 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     assert.equal(settled.currency, 'NGN');
     assert.equal(settled.amount.toFixed(2), '20000.00');
     assert.equal(provider.amount, 2000000);
+    assert.equal(provider.currency,'NGN');
+    assert.equal(provider.status,'success');
+    assert.equal(String(settled.providerTransferStatus).toUpperCase(),'SUCCESS');
     const journals = await prisma.ledgerTransaction.findMany({
       where:{referenceType:'Payout',referenceId:otp.id}, include:{entries:{include:{account:true}}},
     });
