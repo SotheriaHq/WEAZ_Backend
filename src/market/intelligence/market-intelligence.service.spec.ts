@@ -133,3 +133,27 @@ describe('MarketIntelligenceService feature capacity', () => {
     ).toBe(false);
   });
 });
+
+describe('MarketIntelligenceService affinity lock order', () => {
+  it('locks the parent account before the profile and the affinity refresh', async () => {
+    const userId = '00000000-0000-4000-8000-000000000001';
+    const { service, queries } = setup((query, kind) => {
+      if (query.text.includes('SELECT value FROM system_config')) return [];
+      if (query.text.includes('FROM user_feed_signals') && query.text.includes('AS id')) return [{
+        userId, id: '00000000-0000-4000-8000-000000000002', createdAt: new Date('2026-11-24T12:00:00.000Z'),
+      }];
+      if (query.text.includes('SELECT "userId" FROM user_market_affinity')) return [];
+      if (query.text.includes('FOR KEY SHARE') || query.text.includes('FOR SHARE')) return [];
+      if (query.text.includes('INSERT INTO user_market_affinity')) return [{ written: 1, removed: 0 }];
+      if (kind === 'execute' && query.text.includes('INSERT INTO system_config')) return 1;
+      throw new Error('Unexpected statement: ' + query.text);
+    });
+    await expect(service.refreshAffinity()).resolves.toEqual({ status: 'completed', rows: 1, removed: 0 });
+    const parent = queries.findIndex(query => query.text.includes('ORDER BY "_id" FOR KEY SHARE'));
+    const profile = queries.findIndex(query => query.text.includes('ORDER BY "userId" FOR SHARE'));
+    const refresh = queries.findIndex(query => query.text.includes('INSERT INTO user_market_affinity'));
+    expect(parent).toBeGreaterThanOrEqual(0);
+    expect(profile).toBeGreaterThan(parent);
+    expect(refresh).toBeGreaterThan(profile);
+  });
+});

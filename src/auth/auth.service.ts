@@ -3171,6 +3171,14 @@ export class AuthService {
         data: { isActive: false, disabledReason: 'ACCOUNT_DELETED' },
       });
       await tx.refreshToken.deleteMany({ where: { userId } });
+      // The affinity worker locks UserProfile FOR SHARE before refreshing.
+      // Clear the opt-in first so that its profile write lock serializes that
+      // worker with this account's projection erasure and deactivation.
+      await tx.userProfile.updateMany({
+        where: { userId },
+        data: { marketRegionalOptIn: false },
+      });
+      await tx.userMarketAffinity.deleteMany({ where: { userId } });
       await tx.user.update({
         where: { id: userId },
         data: {

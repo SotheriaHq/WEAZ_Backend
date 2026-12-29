@@ -178,7 +178,9 @@ jobs:
       - name: Market Intelligence worker gating, privacy cleanup and ingestion regressions
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
-        run: npm run test:market-intelligence
+        run: |
+          npm run test:market-intelligence
+          npm test -- src/users/feed-preferences.service.spec.ts --runInBand
 
       - name: Market rail fallback composition regressions
         run: npm test -- src/market/pipeline/market-pipeline.composer.spec.ts src/market/pipeline/market-pipeline.service.spec.ts src/market/pipeline/market-published-specs.spec.ts src/market/market-suppression.service.spec.ts --runInBand
