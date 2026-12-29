@@ -1020,4 +1020,109 @@ integration('paid queue PostgreSQL transaction integration', () => {
     }
   }, 30000);
 
+  it('releases a paid priority fee once only when the protected queue slot activates', async () => {
+    const priorityBrandId = randomUUID(), priorityOwnerId = randomUUID();
+    const reference = `priority-activation-fixture-${randomUUID()}`;
+    const previousFetch = global.fetch;
+    const forbiddenFetch = jest.fn(async () => { throw new Error('External provider calls are forbidden in queue activation proof'); });
+    global.fetch = forbiddenFetch as any;
+    try {
+      await prisma.user.create({ data: { id: priorityOwnerId, username: `owner-${priorityOwnerId}`,
+        email: `${priorityOwnerId}@example.invalid`, type: 'BRAND' } });
+      await prisma.brand.create({ data: { id: priorityBrandId, ownerId: priorityOwnerId,
+        name: 'Priority activation fixture', verificationStatus: 'APPROVED',
+        storePublishedAt: new Date('2026-10-01T00:00:00Z'), activeOrderCapOverride: 0, queueJumpEnabled: true } });
+      await prisma.brandSubscription.create({ data: { brandId: priorityBrandId, tierKey: 'ARU',
+        priceSnapshotNgn: 30000, status: 'ACTIVE', currentPeriodStart: new Date(),
+        currentPeriodEnd: new Date(Date.now() + 86400000) } });
+      const basis = await prisma.customFabricRuleBasis.create({ data: { label: 'Priority activation fixture', brandId: priorityBrandId } });
+      const sourceId = randomUUID();
+      const cfg = await prisma.customOrderConfiguration.create({ data: {
+        brandId: priorityBrandId, sourceType: 'DESIGN', sourceId, title: 'Priority activation fixture',
+        fabricRuleBasisId: basis.id, baseProductionCharge: 1000, fabricCostPerYard: 0,
+        productionLeadDays: 3, deliveryMinDays: 1, deliveryMaxDays: 2, deliveryScope: 'NG',
+        revisionPolicy: 'Fixture', returnPolicy: 'Fixture', defectPolicy: 'Fixture', fabricSourcingMode: 'BRAND_SOURCED',
+      } });
+      const version = await prisma.customOrderConfigurationVersion.create({ data: {
+        configurationId: cfg.id, version: 1, snapshotJson: {}, createdById: priorityOwnerId,
+      } });
+      await prisma.paymentAttempt.create({ data: {
+        reference, provider: 'PAYSTACK', providerMode: 'test', paymentMethod: 'PAYSTACK', status: 'PAID',
+        amount: 2300, currency: 'NGN', buyerId, subjectType: 'UNIFIED_CHECKOUT',
+        paystackMerchantId: 'fixture', paystackEnvironment: 'test',
+      } });
+      const make = (jump: number) => prisma.customOrder.create({ data: {
+        brandId: priorityBrandId, buyerId, configurationId: cfg.id, configurationVersionId: version.id,
+        sourceType: 'DESIGN', sourceId, sourceTitleSnapshot: 'Priority activation fixture',
+        paymentStatus: 'PAID', paymentMethod: 'PAYSTACK', paymentReference: reference,
+        baseProductionChargeSnapshot: 1000, fabricCostPerYardSnapshot: 0, computedYards: 0,
+        internalPriceBreakdownJson: {}, buyerPriceSummaryJson: { outfitTotal: '1000.00', delivery: '50.00',
+          queueJumpFee: jump.toFixed(2), grandTotal: (1050 + jump).toFixed(2) },
+        measurementSnapshotJson: {}, measurementConfirmedAt: new Date(),
+        productionLeadDaysSnapshot: 3, deliveryMinDaysSnapshot: 1, deliveryMaxDaysSnapshot: 2,
+      } });
+      const ordinary = await make(0), priority = await make(200);
+      const find = (id: string) => prisma.customOrder.findUniqueOrThrow({ where: { id } });
+      const jumpAllocations = () => prisma.customOrderLedgerAllocation.findMany({
+        where: { customOrderId: priority.id, allocationType: 'JUMP_FEE' },
+      });
+      const jumpKey = `ledger:custom-order:${priority.id}:jump_release`;
+      const jumpJournals = () => prisma.ledgerTransaction.findMany({
+        where: { idempotencyKey: jumpKey }, include: { entries: { include: { account: true } } },
+      });
+      const assertHeld = async () => {
+        expect(await jumpAllocations()).toHaveLength(0);
+        expect(await jumpJournals()).toHaveLength(0);
+        expect((await find(priority.id)).activatedAt).toBeNull();
+      };
+      const drain = () => prisma.$transaction(async tx => {
+        const now = await queue.lockBrand(tx, priorityBrandId);
+        await queue.drain(tx, priorityBrandId, now);
+      }, { timeout: 15000 });
+      await prisma.$transaction(tx => queue.admitPaid(tx, ordinary.id));
+      await prisma.$transaction(tx => queue.admitPaid(tx, priority.id));
+      expect((await find(ordinary.id)).lane).toBe('UP_NEXT');
+      expect((await find(priority.id)).lane).toBe('PENDING');
+      const capture = await prisma.ledgerTransaction.findUniqueOrThrow({
+        where: { idempotencyKey: `ledger:custom-order:${priority.id}:payment_received` },
+      });
+      expect(Number(capture.totalAmount)).toBe(1250);
+      await assertHeld();
+      // Free one capacity slot in the disposable fixture: the protected ordinary slot goes first.
+      await prisma.brand.update({ where: { id: priorityBrandId }, data: { activeOrderCapOverride: 1 } });
+      await drain();
+      expect((await find(ordinary.id)).lane).toBe('ACTIVE');
+      expect((await find(priority.id)).lane).toBe('UP_NEXT');
+      await assertHeld();
+      // The next capacity slot becomes available. Contending workers share the same brand lock.
+      await prisma.brand.update({ where: { id: priorityBrandId }, data: { activeOrderCapOverride: 2 } });
+      await Promise.all([drain(), drain()]);
+      const activated = await find(priority.id);
+      expect(activated.lane).toBe('ACTIVE');
+      expect(activated.status).toBe('ACCEPTED');
+      expect(activated.activatedAt).not.toBeNull();
+      expect(activated.promisedProductionAt!.getTime() - activated.activatedAt!.getTime()).toBe(3 * 86400000);
+      expect(activated.promisedDeliveryAt!.getTime() - activated.activatedAt!.getTime()).toBe(5 * 86400000);
+      await prisma.$transaction(tx => queue.admitPaid(tx, priority.id));
+      await drain();
+      const allocations = await jumpAllocations();
+      expect(allocations).toHaveLength(1);
+      expect(allocations[0].status).toBe('PAYOUT_ELIGIBLE');
+      expect(Number(allocations[0].amount)).toBe(200);
+      expect(Number(allocations[0].commissionAmount)).toBe(20);
+      expect(Number(allocations[0].netBrandAmount)).toBe(180);
+      const journals = await jumpJournals();
+      expect(journals).toHaveLength(1);
+      expect(Number(journals[0].totalAmount)).toBe(200);
+      expect(journals[0].entries.map(e => [e.account.code, e.direction, Number(e.amount)]).sort()).toEqual([
+        ['SYSTEM:CUSTOM_ORDER_ESCROW', 'DEBIT', 200],
+        ['SYSTEM:PLATFORM_COMMISSION_REVENUE', 'CREDIT', 20],
+        [`BRAND_WALLET:${priorityBrandId}`, 'CREDIT', 180],
+      ].sort());
+      expect((await find(priority.id)).activatedAt).toEqual(activated.activatedAt);
+      expect(await prisma.customOrderQueueRefund.count({ where: { customOrderId: priority.id } })).toBe(0);
+      expect(forbiddenFetch).not.toHaveBeenCalled();
+    } finally { global.fetch = previousFetch; }
+  }, 30000);
+
 });
