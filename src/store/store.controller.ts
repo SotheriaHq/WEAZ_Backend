@@ -163,12 +163,14 @@ export class StoreController {
   async reorderProductMedia(
     @Param('id') productId: string,
     @Body('mediaIds') mediaIds: string[],
+    @Body('expectedMediaIds') expectedMediaIds: string[],
     @Req() req: any,
   ) {
     return this.storeService.reorderProductMedia(
       req.user.id,
       productId,
       mediaIds,
+      expectedMediaIds,
     );
   }
 
