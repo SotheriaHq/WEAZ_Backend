@@ -849,6 +849,10 @@ async function main() {
     evidence.cases.push(...categoryProof.cases); evidence.categoryApprovalProof = { ...categoryProof, cases: categoryProof.cases.length };
     const reviewProof = await require('./content-review-concurrency-scenarios.cjs')({prisma});
     evidence.cases.push(...reviewProof.cases); evidence.contentReviewProof = {...reviewProof, cases: reviewProof.cases.length};
+    const inquiryProof = await require('./non-order-message-entry-scenarios.cjs')({prisma});
+    evidence.cases.push(...inquiryProof.cases); evidence.nonOrderMessageEntryProof = {...inquiryProof, cases: inquiryProof.cases.length};
+    const fittingProof = await require('./size-fit-access-postgres-scenarios.cjs')({prisma});
+    evidence.cases.push(...fittingProof.cases); evidence.sizeFitAccessProof = {...fittingProof, cases: fittingProof.cases.length};
     evidence.passed = true;
   } finally {
     if (prisma) await prisma.$disconnect();

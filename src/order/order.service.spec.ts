@@ -177,6 +177,7 @@ describe('OrderService', () => {
         },
       }),
     };
+    prisma.dispute = { findFirst: jest.fn().mockResolvedValue({ id: 'synthetic-private-review-case' }) };
     prisma.financialDocument = { findFirst: jest.fn().mockResolvedValue(null) };
     prisma.ledgerTransaction = {
       findMany: jest.fn().mockResolvedValue([{
@@ -211,6 +212,9 @@ describe('OrderService', () => {
     );
     const brand: any = await service.findOne('brand_1', 'order_1');
     const shopper: any = await shopperService.getMyOrder('buyer_1', 'order_1');
+    expect(shopper.hasActiveOrderDispute).toBe(true);
+    expect(brand).not.toHaveProperty('hasActiveOrderDispute');
+    expect(JSON.stringify(shopper)).not.toContain('synthetic-private-review-case');
     for (const detail of [brand, shopper]) {
       expect(detail).not.toHaveProperty('timelineEvents');
       expect(detail).not.toHaveProperty('progressEvents');
