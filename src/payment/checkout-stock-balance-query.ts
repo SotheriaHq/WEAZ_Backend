@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { SHOPPER_CANCELLED_RELEASE } from './checkout-inventory-query';
 
 export const STOCK_BALANCE_SAMPLE_LIMIT = 20;
 
@@ -57,6 +58,7 @@ const CHECK_QUERIES: Array<{ key: StockBalanceCheckKey; sql: (limit: number) => 
       SELECT r.id::text AS id, r.quantity AS units, COUNT(*) OVER () AS total_rows, SUM(r.quantity) OVER () AS total_units
       FROM "InventoryReservation" r JOIN "CheckoutSession" s ON s.id = r."checkoutSessionId"
       WHERE r.status IN ('RELEASED', 'EXPIRED') AND s.status IN ('PAID', 'COMPLETED')
+        AND r."releaseReason" IS DISTINCT FROM ${SHOPPER_CANCELLED_RELEASE}
       ORDER BY r."createdAt", r.id LIMIT ${limit}`,
   },
   {

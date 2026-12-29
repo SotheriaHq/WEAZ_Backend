@@ -3,6 +3,7 @@ import {
   publishedProductUpdateNeedsReview,
 } from './product-review-scope.policy';
 import { readSellerPilot } from 'src/payment/standard-delivery-pilot';
+import { returnCancelledOrderStock } from 'src/payment/checkout-inventory-query';
 import { sellerRulesFitSettingsContract, standardDeliverySettingsContract } from './standard-delivery-settings';
 import { parseSellerDeliveryRules } from './standard-delivery-terms';
 import { presentPaymentBreakdown } from 'src/payment/payment-breakdown';
@@ -8116,6 +8117,7 @@ export class StoreService {
             "ARU is looking into this order, so it can't be cancelled here.",
         });
       }
+      await returnCancelledOrderStock(tx, orderId, new Date());
     });
 
     if (this.notifications && order.brand?.ownerId) {

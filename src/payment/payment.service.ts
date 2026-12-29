@@ -171,7 +171,7 @@ import {
   PHONE_REQUIRED_MESSAGE,
 } from 'src/common/utils/phone-number';
 import { LegalService } from 'src/legal/legal.service';
-import { isSellableAfterLock, lockCheckoutProducts, lockCheckoutVariants, LockedCheckoutProduct, releaseCheckoutReservations } from './checkout-inventory-query';
+import { isSellableAfterLock, lockCheckoutProducts, lockCheckoutVariants, LockedCheckoutProduct, parseSizeStock, releaseCheckoutReservations } from './checkout-inventory-query';
 import { CHECKOUT_OFFER_SELECT, isOfferedForCheckout } from './checkout-offer-rule';
 import { findStrandedCheckoutReservations, planStrandedReservationRecovery } from './checkout-reservation-recovery';
 import {
@@ -10474,19 +10474,7 @@ export class PaymentService implements OnModuleInit {
   }
 
   private parseSizeStock(value: unknown): Record<string, number> | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      return null;
-    }
-
-    const parsed: Record<string, number> = {};
-    for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
-      const numeric = Number(raw);
-      if (Number.isFinite(numeric)) {
-        parsed[key] = numeric;
-      }
-    }
-
-    return Object.keys(parsed).length > 0 ? parsed : null;
+    return parseSizeStock(value);
   }
 
   private isProductOnSale(
