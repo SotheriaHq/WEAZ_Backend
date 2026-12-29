@@ -1135,7 +1135,7 @@ describe('brand setup opening and destination rule admission', () => {
 
 describe('guarded product media sequence reorder', () => {
   const original = ['front-id', 'back-id', 'left-id', 'right-id'];
-  const next = [original[2], original[0], original[1], original[3]];
+  const next = [original[0], original[2], original[1], original[3]];
   const make = () => {
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([]),
@@ -1152,12 +1152,18 @@ describe('guarded product media sequence reorder', () => {
   it('changes only the complete sequence, retaining cover and semantic slots', async () => {
     const {service,tx} = make();
     await expect(service.reorderProductMedia('owner','product', next, original)).resolves.toEqual({success:true});
-    expect(tx.product.update).toHaveBeenCalledWith({where:{id:'product'},data:{images:['left','front','back','right']}});
+    expect(tx.product.update).toHaveBeenCalledWith({where:{id:'product'},data:{images:['front','left','back','right']}});
     expect(tx.productMedia.update.mock.calls).toEqual(next.map((id,orderIndex) => [{where:{productId_fileUploadId:{productId:'product',fileUploadId:id}},data:{orderIndex}}]));
   });
   it.each([[[],original],[next,undefined],[[original[0]],original],[[original[0],original[0]],original],[[...original.slice(0,3),'foreign'],original]])('rejects incomplete, malformed or changed identities before writes', async (ids, expected) => {
     const {service,tx}=make();
     await expect(service.reorderProductMedia('owner','product',ids,expected)).rejects.toThrow();
+    expect(tx.product.update).not.toHaveBeenCalled();
+    expect(tx.productMedia.update).not.toHaveBeenCalled();
+  });
+  it('rejects moving another image ahead of the retained cover', async () => {
+    const {service,tx}=make();
+    await expect(service.reorderProductMedia('owner','product',[original[1],original[0],original[2],original[3]],original)).rejects.toThrow('Keep the current cover');
     expect(tx.product.update).not.toHaveBeenCalled();
     expect(tx.productMedia.update).not.toHaveBeenCalled();
   });
