@@ -1094,21 +1094,23 @@ async function signedOutVerificationResetScenarios(prisma, cases) {
     const unrelatedCurrent = await prisma.user.findUniqueOrThrow({ where: { id: other.userId } });
     const unrelated = await issue(unrelatedCurrent);
     // Token-only confirmation receives no caller session or user ID.
+    const noticeStart = notices.length;
     await auth.verifyEmailByToken(proof.token);
     const verified = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
     assert.equal(verified.isEmailVerified, true);
     assert.equal(verified.emailVerificationCode, null);
     assert.equal(verified.emailVerificationFallbackCode, null);
     assert.equal((await settle(auth.verifyEmailByToken(proof.token))).ok, false);
-    assert.equal(notices.filter(x => x.recipient === userId && x.type === 'SIGNUP' &&
-      x.input.payload.action === 'EMAIL_VERIFIED').length, 1);
+    assert.deepEqual(notices.slice(noticeStart).map(x => ({ recipient: x.recipient, type: x.type, action: x.input.payload.action })),
+      [{ recipient: userId, type: 'SIGNUP', action: 'EMAIL_VERIFIED' }]);
     assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: other.userId } })).isEmailVerified,
       unrelatedCurrent.isEmailVerified, 'verification must not affect the other identity');
     const resetStart = sent.length;
     await auth.requestPasswordReset(initial.email);
-    const matches = sent.slice(resetStart).filter(x => x.to === initial.email &&
-      x.scenarioKey === 'auth.password_reset' && x.transactional);
-    assert.equal(matches.length, 1, 'exactly one synthetic reset email is queued in the transaction');
+    const matches = sent.slice(resetStart);
+    assert.deepEqual(matches.map(x => ({ to: x.to, scenarioKey: x.scenarioKey, transactional: x.transactional })),
+      [{ to: initial.email, scenarioKey: 'auth.password_reset', transactional: true }],
+      'only the expected synthetic recipient is queued in the transaction');
     const match = /\btoken=([a-f0-9]{64})(?![a-f0-9])/.exec(matches[0].text ?? '');
     assert.ok(Boolean(match), 'synthetic reset message contains a proof');
     const resetToken = match[1];
