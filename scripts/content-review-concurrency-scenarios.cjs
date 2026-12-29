@@ -137,11 +137,16 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   cases.push('competing product approval and required-media deletion serialize; an approved product retains all required slots, otherwise deletion wins and approval is refused');
 
   const clear = await make();
-  const clearVsApprove = await Promise.allSettled([decide(clear.submission), catalog.reorderProductMedia(owner, clear.id, [])]);
-  assert.equal(clearVsApprove.filter(row => row.status === 'fulfilled').length, 1);
+  const clearVsApprove = await Promise.allSettled([decide(clear.submission), catalog.reorderProductMedia(owner, clear.id, [], files.map(file => file.id))]);
+  assert.equal(clearVsApprove[0].status, 'fulfilled');
+  assert.equal(clearVsApprove[1].status, 'rejected');
+  assert.match(clearVsApprove[1].reason.message, /Provide the complete current and new media order/);
   const clearState = await prisma.product.findUniqueOrThrow({where: {id: clear.id}});
-  assert(clearState.publicationStatus !== 'PUBLISHED' || await prisma.productMedia.count({where: {productId: clear.id}}) === 4);
-  cases.push('clear-all media and product approval cannot commit a published product with an empty media list');
+  assert.equal(clearState.publicationStatus, 'PUBLISHED');
+  assert.deepEqual(clearState.images, files.map(file => file.s3Url));
+  assert.equal(clearState.thumbnail, files[0].s3Url);
+  assert.equal(await prisma.productMedia.count({where: {productId: clear.id}}), 4);
+  cases.push('clear-all reorder is rejected even while approval proceeds, retaining all published media and cover');
 
   const twoDeletes = await make();
   await Promise.all([0,1].map(i => catalog.deleteProductMedia(owner, twoDeletes.id, files[i].id)));
@@ -154,16 +159,26 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
     const target = await make(), extra = {...files[0], id: randomUUID(), s3Key: randomUUID(), s3Url: `https://example.invalid/${randomUUID()}.jpg`};
     await prisma.fileUpload.create({data: extra});
     storage.uploadFile = async () => ({id: extra.id, url: extra.s3Url});
+    const expectedIds = files.map(file => file.id);
+    const desiredIds = [expectedIds[0], ...expectedIds.slice(1).reverse()];
     const changes = await Promise.allSettled([
       catalog.uploadProductMedia(owner, target.id, {originalname: 'fixture.jpg'}, false, 'DETAIL'),
-      primary ? catalog.setPrimaryProductMedia(owner, target.id, files[1].id) : catalog.reorderProductMedia(owner, target.id, files.map(file => file.id).reverse()),
+      primary ? catalog.setPrimaryProductMedia(owner, target.id, files[1].id) : catalog.reorderProductMedia(owner, target.id, desiredIds, expectedIds),
     ]);
     assert.equal(changes[0].status, 'fulfilled');
     const current = await prisma.product.findUniqueOrThrow({where: {id: target.id}});
     assert.equal(current.images.length, 5); assert(current.images.includes(extra.s3Url));
     assert.equal(await prisma.productMedia.count({where: {productId: target.id}}), 5);
     if (primary) {assert.equal(changes[1].status, 'fulfilled'); assert.equal(current.thumbnail, files[1].s3Url);}
-    else if (changes[1].status === 'rejected') assert.match(changes[1].reason.message, /Reorder all current media/);
+    else {
+      if (changes[1].status === 'rejected') assert.match(changes[1].reason.message, /Saved image order changed/);
+      const committedOrder = changes[1].status === 'fulfilled' ? desiredIds : expectedIds;
+      const expectedImages = [...committedOrder.map(id => files.find(file => file.id === id).s3Url), extra.s3Url];
+      assert.deepEqual(current.images, expectedImages);
+      assert.equal(current.thumbnail, files[0].s3Url);
+      const actualLinks = await prisma.productMedia.findMany({where: {productId: target.id}, orderBy:[{orderIndex:'asc'},{createdAt:'asc'}], select:{fileUploadId:true}});
+      assert.deepEqual(actualLinks.map(row => row.fileUploadId), [...committedOrder, extra.id]);
+    }
     cases.push(primary ? 'primary selection uses the current locked image list and cannot overwrite a concurrent upload' : 'a stale reorder cannot silently drop a concurrent upload; a complete reorder that wins first remains valid');
   }
 
