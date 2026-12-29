@@ -145,6 +145,8 @@ import {
   NotificationType,
   OrderStatus,
   PaymentStatus,
+  AdminDisputeStatus,
+  DisputeType,
   SizingMode,
   UserType,
 } from '@prisma/client';
@@ -7639,6 +7641,20 @@ export class StoreService {
     }
 
     const financeSnapshot = await this.buildStandardOrderFinanceSnapshot(order, userId);
+    // Owner-scoped detail only. Expose whether review remains open, never the
+    // reporter, private evidence, staff notes or review contents.
+    const activeOrderDispute = await this.prisma.dispute.findFirst({
+      where: {
+        type: DisputeType.ORDER,
+        targetType: 'ORDER',
+        targetId: order.id,
+        status: { in: [
+          AdminDisputeStatus.OPEN, AdminDisputeStatus.ASSIGNED,
+          AdminDisputeStatus.IN_PROGRESS, AdminDisputeStatus.REOPENED,
+        ] },
+      },
+      select: { id: true },
+    });
 
     return {
       ...order,
@@ -7655,6 +7671,7 @@ export class StoreService {
       paymentBreakdown: financeSnapshot.paymentBreakdown,
       financeBreakdown: financeSnapshot.breakdown,
       buyerReceipt: financeSnapshot.receipt,
+      hasActiveOrderDispute: Boolean(activeOrderDispute),
       items: this.getOrderLineItems(order),
       orderItems: order.orderItems.map((item) => ({
         ...item,

@@ -699,6 +699,42 @@ describe('StandardOrderEscrowService', () => {
     }
   });
 
+  it('does not settle a shipped standard order even with stale receipt eligibility', async () => {
+    const { service, tx, holds, orders, ledgerService } = buildHarness('HOLD');
+    await service.ensureHoldsForPaidOrders(tx, [makeOrder()], 1000, 'NGN');
+    Object.assign(orders.get('order_1'), {
+      status: 'SHIPPED',
+      buyerConfirmedDeliveryAt: null,
+    });
+    holds[0].secondReleaseCondition = EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED;
+    holds[0].secondReleaseEligibleAt = new Date('2026-05-05T09:00:00Z');
+
+    expect(await service.releaseEligibleFinalPortions()).toBe(0);
+    expect(holds[0].status).toBe(EscrowHoldStatus.HELD);
+    expect(holds[0].secondReleasedAt).toBeNull();
+    expect(ledgerService.postStandardOrderFinalRelease).not.toHaveBeenCalled();
+  });
+
+  it('does not settle a delivered standard order while its order dispute is active', async () => {
+    const { service, tx, holds, orders, ledgerService } = buildHarness('HOLD');
+    await service.ensureHoldsForPaidOrders(tx, [makeOrder()], 1000, 'NGN');
+    Object.assign(orders.get('order_1'), {
+      status: 'DELIVERED',
+      buyerConfirmedDeliveryAt: now,
+    });
+    holds[0].secondReleaseCondition = EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED;
+    holds[0].secondReleaseEligibleAt = new Date('2026-05-05T09:00:00Z');
+    tx.dispute.findMany.mockResolvedValue([{ targetType: 'ORDER' }]);
+
+    expect(await service.releaseEligibleFinalPortions()).toBe(0);
+    expect(tx.dispute.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ targetId: 'order_1' }),
+    }));
+    expect(holds[0].status).toBe(EscrowHoldStatus.HELD);
+    expect(holds[0].secondReleasedAt).toBeNull();
+    expect(ledgerService.postStandardOrderFinalRelease).not.toHaveBeenCalled();
+  });
+
   it('releases eligible final portion for a HELD hold', async () => {
     const { service, tx, holds, orders, ledgerService } = buildHarness('HOLD');
     await service.ensureHoldsForPaidOrders(tx, [makeOrder()], 1000, 'NGN');

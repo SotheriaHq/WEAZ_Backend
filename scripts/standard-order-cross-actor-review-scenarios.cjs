@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const {OrderService}=require('../src/order/order.service');
+const {MessagingService}=require('../src/messaging/messaging.service');
 const {StoreService}=require('../src/store/store.service');
 const {ReviewEligibilityService}=require('../src/reviews/review-eligibility.service');
 const {ReviewsService}=require('../src/reviews/reviews.service');
@@ -65,6 +66,126 @@ module.exports=async function verifyStandardCrossActorReview({prisma,paid,sync,e
         sameReceipt(view);
       }
     };
+
+    // Actual disposable PG delivery-dispute case, separate from the projection order.
+    // Report, message/outbox and finance transactions are real; dispatch is a local stub.
+    const reportService=(db,dispatch=async()=>undefined)=>Object.assign(Object.create(MessagingService.prototype),{
+      prisma:db,policy:{resolveThreadStatusForOrder:()=> 'OPEN'}, logger:{warn:()=>undefined},
+      sideEffects:{dispatchMessageOutboxForMessage:dispatch,emitMessageCreated:()=>undefined,emitThreadInvalidation:()=>undefined},
+      markDeliveredToConnectedRecipients:async()=>undefined,
+    });
+    const deliveryDto={deliveryProblem:'NON_DELIVERY',description:'Synthetic parcel did not reach the shopper.'};
+    const plainReport=reportService(prisma);
+    await assert.rejects(plainReport.openOrderDisputeForBuyer(buyer,orderId,deliveryDto),/only for paid shipped orders/);
+    assert.equal(await prisma.dispute.count({where:{targetId:orderId}}),0);
+    const shipment=await paid({brandId,amount:100,status:'SHIPPED',productId});
+    const shippedId=shipment.order.id;
+    const shippedHold=await prisma.escrowHold.findUniqueOrThrow({where:{orderId:shippedId}});
+    assert(['HELD','PARTIALLY_RELEASED'].includes(shippedHold.status));
+    assert(shippedHold.secondReleaseAmount.gt(0));assert.equal(shippedHold.secondReleasedAt,null);
+    const shippedJournals=await prisma.ledgerTransaction.findMany({where:{referenceId:shippedId},orderBy:{id:'asc'}});
+    await assert.rejects(plainReport.openOrderDisputeForBuyer(foreignOwnerId,shippedId,deliveryDto),/Not allowed/);
+    assert.equal(await prisma.dispute.count({where:{targetId:shippedId}}),0);
+    let reportPid,releasePid,signalCreated,allowCommit;
+    const created=new Promise(resolve=>{signalCreated=resolve;});
+    const commitAllowed=new Promise(resolve=>{allowCommit=resolve;});
+    const pausedDb={
+      order:prisma.order,
+      $transaction:work=>prisma.$transaction(async tx=>{
+        [{pid:reportPid}]=await tx.$queryRaw`SELECT pg_backend_pid() AS pid`;
+        const guardedTx=new Proxy(tx,{get(target,key){
+          if(key==='message') return new Proxy(target.message,{get(delegate,method){
+            if(method==='create')return async()=>{throw Error('synthetic precommit message failure');};
+            const v=Reflect.get(delegate,method);return typeof v==='function'?v.bind(delegate):v;
+          }});
+          if(key==='dispute') return new Proxy(target.dispute,{get(delegate,method){
+            if(method==='create')return async args=>{const row=await delegate.create(args);signalCreated();await commitAllowed;return row;};
+            const v=Reflect.get(delegate,method);return typeof v==='function'?v.bind(delegate):v;
+          }});
+          const v=Reflect.get(target,key);return typeof v==='function'?v.bind(target):v;
+        }});
+        return work(guardedTx);
+      },{timeout:30000}),
+    };
+    let postCalls=0;
+    const report=reportService(pausedDb,async()=>{postCalls++;assert.fail('precommit failure cannot dispatch');})
+      .openOrderDisputeForBuyer(buyer,shippedId,deliveryDto);
+    report.catch(()=>{});
+    await Promise.race([created,report.then(()=>assert.fail('report completed before lock was held'))]);
+    const release=prisma.$transaction(async tx=>{
+      [{pid:releasePid}]=await tx.$queryRaw`SELECT pg_backend_pid() AS pid`;
+      return escrow.releaseFinalPortionNow(tx,shippedId);
+    },{timeout:30000});
+    release.catch(()=>{});
+    let blocked=false;
+    try{
+      for(let i=0;i<100&&!blocked;i++){
+        if(releasePid){const [row]=await prisma.$queryRaw`SELECT ${reportPid}::int = ANY(pg_blocking_pids(${releasePid}::int)) AS blocked`;blocked=row.blocked;}
+        if(!blocked)await new Promise(resolve=>setTimeout(resolve,40));
+      }
+    }finally{allowCommit();await Promise.allSettled([report,release]);}
+    const [reported]=await Promise.all([report,release]);
+    assert.equal(blocked,true,'release must actually wait on the reporting transaction');
+    assert.equal(reported.statusCode,201);assert.equal(reported.reviewPending,true);
+    assert.equal(reported.messagePosted,null);assert.equal(reported.messageId,null);assert.equal(postCalls,0);
+    assert.equal(reported.finalReleaseAlreadyRecorded,false);
+    assert.equal(await prisma.message.count({where:{orderId:shippedId}}),0);
+    const persisted=await prisma.dispute.findUniqueOrThrow({where:{id:reported.disputeId}});
+    assert.equal(persisted.status,'OPEN');assert.equal(persisted.reporterId,buyer);assert.equal(persisted.targetId,shippedId);
+    assert.equal(persisted.description,'Non-delivery: '+deliveryDto.description);
+    await assert.rejects(plainReport.openOrderDisputeForBuyer(buyer,shippedId,{...deliveryDto,deliveryProblem:'DAMAGE'}),/active dispute already exists/);
+    assert.equal(await prisma.dispute.count({where:{targetId:shippedId}}),1);
+    assert.deepEqual(await prisma.escrowHold.findUniqueOrThrow({where:{orderId:shippedId}}),shippedHold);
+    assert.deepEqual(await prisma.ledgerTransaction.findMany({where:{referenceId:shippedId},orderBy:{id:'asc'}}),shippedJournals);
+    assert.equal(await prisma.standardOrderRefund.count({where:{orderId:shippedId}}),0);
+    const stillShipped=await prisma.order.findUniqueOrThrow({where:{id:shippedId}});
+    assert.equal(stillShipped.status,'SHIPPED');assert.equal(stillShipped.buyerConfirmedDeliveryAt,null);
+    assert.equal(posts(shipment.reference),0);
+
+    const damage=await paid({brandId,amount:100,status:'SHIPPED',productId});
+    // Reverse ordering: a separately authorized *synthetic* manual release has
+    // already finished before the shopper reports. Do not claim funds are held.
+    await prisma.$transaction(tx=>escrow.releaseFinalPortionNow(tx,damage.order.id));
+    const alreadyReleased=await prisma.escrowHold.findUniqueOrThrow({where:{orderId:damage.order.id}});
+    assert(alreadyReleased.secondReleasedAt);
+    const afterReleaseJournals=await prisma.ledgerTransaction.findMany({where:{referenceId:damage.order.id},orderBy:{id:'asc'}});
+    let dispatchedMessage;
+    const damageReport=await reportService(prisma,async messageId=>{dispatchedMessage=messageId;throw Error('synthetic postcommit dispatch failure');})
+      .openOrderDisputeForBuyer(buyer,damage.order.id,{deliveryProblem:'DAMAGE',description:'Synthetic parcel arrived visibly damaged.'});
+    assert.equal(damageReport.reviewPending,true);assert.equal(damageReport.messagePosted,null);
+    assert.equal(damageReport.finalReleaseAlreadyRecorded,true);
+    assert(dispatchedMessage,'actual postcommit dispatch attempted');
+    const damageMessage=await prisma.message.findUniqueOrThrow({where:{id:dispatchedMessage}});
+    assert.equal(damageMessage.orderId,damage.order.id);
+    assert.equal(damageMessage.metadataJson.deliveryProblem,'DAMAGE');
+    assert.equal(damageMessage.metadataJson.disputeId,damageReport.disputeId);
+    assert.equal(await prisma.messageNotificationOutbox.count({where:{messageId:dispatchedMessage,recipientId:ownerId}}),1);
+    assert.equal((await prisma.dispute.findUniqueOrThrow({where:{id:damageReport.disputeId}})).description,'Damage: Synthetic parcel arrived visibly damaged.');
+    assert.deepEqual(await prisma.escrowHold.findUniqueOrThrow({where:{orderId:damage.order.id}}),alreadyReleased);
+    assert.deepEqual(await prisma.ledgerTransaction.findMany({where:{referenceId:damage.order.id},orderBy:{id:'asc'}}),afterReleaseJournals);
+    assert.equal(await prisma.standardOrderRefund.count({where:{orderId:damage.order.id}}),0);
+    assert.equal(posts(damage.reference),0);
+    const success=await paid({brandId,amount:100,status:'SHIPPED',productId});
+    const successful=await plainReport.openOrderDisputeForBuyer(buyer,success.order.id,deliveryDto);
+    assert.equal(successful.reviewPending,true);assert.equal(successful.messagePosted,true);
+    const successMessage=await prisma.message.findUniqueOrThrow({where:{id:successful.messageId}});
+    assert.equal(successMessage.metadataJson.disputeId,successful.disputeId);
+    assert.equal(await prisma.messageNotificationOutbox.count({where:{messageId:successful.messageId,recipientId:ownerId}}),1);
+    assert.equal(await prisma.standardOrderRefund.count({where:{orderId:success.order.id}}),0);
+    assert.equal(posts(success.reference),0);
+    // Existing pair threads may retain a formerly authorized brand participant.
+    // A delivery report stays in Admin review instead of exposing its content.
+    await prisma.messageThreadParticipant.create({data:{
+      threadId:successMessage.threadId,userId:foreignOwnerId,role:'BRAND_OWNER',
+    }});
+    const stale=await paid({brandId,amount:100,status:'SHIPPED',productId});
+    const staleReport=await plainReport.openOrderDisputeForBuyer(buyer,stale.order.id,deliveryDto);
+    assert.equal(staleReport.reviewPending,true);assert.equal(staleReport.messagePosted,null);
+    assert.equal(await prisma.message.count({where:{orderId:stale.order.id}}),0);
+    assert.equal(await prisma.dispute.count({where:{targetId:stale.order.id,status:'OPEN'}}),1);
+    assert.equal(posts(stale.reference),0);
+
+
     await exactViews('PENDING');
     await assert.rejects(store.getMyOrder(foreignOwnerId,orderId),/Order not found/);
     await assert.rejects(orders.findOne(foreignOwnerId,orderId),/Order not found/);
@@ -111,6 +232,6 @@ module.exports=async function verifyStandardCrossActorReview({prisma,paid,sync,e
     assert.deepEqual(await prisma.escrowHold.findUniqueOrThrow({where:{orderId}}),initialHold);
     assert.equal(posts(ref),initialPosts);
     assert.equal(transportCalls,0);
-    return 'ORDER01 same synthetic standard order buyer, owning brand and admin agree paid PENDING/fixture DELIVERED, dates/net amount and one exact receipt; premature and foreign review denied, one owned verified review pending moderation visible on scoped buyer/brand/admin projections, unrelated brand denied, no duplicate receipt or ledger/hold/provider movement';
+    return 'ORDER01 same synthetic standard order buyer, owning brand and admin agree paid PENDING/fixture DELIVERED, dates/net amount and one exact receipt; premature and foreign review denied, one owned verified review pending moderation visible on scoped buyer/brand/admin projections, unrelated brand denied, no duplicate receipt or ledger/hold/provider movement; actual paid shipped delivery report locks against manual release, foreign/premature/duplicate denied, no refund or ledger movement, durable review after real message precommit or postcommit dispatch failure, damage after prior isolated manual release reports that release truthfully; actual message/outbox with local dispatch stub';
   }finally{global.fetch=oldFetch;}
 };

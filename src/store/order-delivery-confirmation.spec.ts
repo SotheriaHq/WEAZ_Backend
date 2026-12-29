@@ -58,3 +58,40 @@ describe('StoreService.confirmOrderDelivery', () => {
     expect(markBuyerDeliveryConfirmed).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('StoreService owner-only active standard order review state', () => {
+  const order = { id: 'order-1', buyerId: 'buyer-1', brand: null,
+    status: OrderStatus.SHIPPED, paymentStatus: PaymentStatus.PAID, orderItems: [] };
+  const make = (knownOrder: unknown, dispute: unknown) => {
+    const orderRead = jest.fn().mockResolvedValue(knownOrder);
+    const disputeRead = jest.fn().mockResolvedValue(dispute);
+    const service = Object.assign(Object.create(StoreService.prototype), {
+      prisma: { order: { findFirst: orderRead }, dispute: { findFirst: disputeRead } },
+      getReviewStateByOrderItemId: jest.fn().mockResolvedValue(new Map()),
+      buildStandardOrderFinanceSnapshot: jest.fn().mockResolvedValue({}),
+      getOrderLineItems: jest.fn().mockReturnValue([]),
+    });
+    return { service, orderRead, disputeRead };
+  };
+
+  it.each([true, false])('returns only the active review flag (%s) to the order owner', async active => {
+    const { service, orderRead, disputeRead } = make(order, active ? { id: 'private-case', adminNotes: 'not returned' } : null);
+    const view = await service.getMyOrder('buyer-1', 'order-1');
+    expect(orderRead).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'order-1', buyerId: 'buyer-1' } }));
+    expect(disputeRead).toHaveBeenCalledWith({
+      where: { type: 'ORDER', targetType: 'ORDER', targetId: 'order-1',
+        status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] } },
+      select: { id: true },
+    });
+    expect(view.hasActiveOrderDispute).toBe(active);
+    expect(view).not.toHaveProperty('dispute');
+    expect(JSON.stringify(view)).not.toContain('private-case');
+    expect(JSON.stringify(view)).not.toContain('not returned');
+  });
+
+  it('does not look up review state for an unavailable or foreign order', async () => {
+    const { service, disputeRead } = make(null, null);
+    await expect(service.getMyOrder('foreign-buyer', 'order-1')).rejects.toThrow('Order not found');
+    expect(disputeRead).not.toHaveBeenCalled();
+  });
+});
