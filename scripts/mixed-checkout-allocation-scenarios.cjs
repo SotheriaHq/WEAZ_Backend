@@ -39,16 +39,16 @@ module.exports=async function verifyMixedCheckout({prisma,owner,brand,configurat
   const sellerIds=[randomUUID(),randomUUID()], sellerOwners=[randomUUID(),randomUUID()];
   await prisma.user.createMany({data:sellerOwners.map(id=>({id,username:id,email:`${id}@example.invalid`,type:'BRAND'}))});
   await prisma.brand.createMany({data:sellerIds.map((id,i)=>({id,ownerId:sellerOwners[i],name:`Mixed synthetic seller ${i}`}))});
-  const unrelatedProduct=await prisma.product.create({data:{brandId:sellerIds[0],name:'Unrelated cart line',price:200,totalStock:10}});
-  const unrelated=await prisma.cartItem.create({data:{userId:buyer.id,productId:unrelatedProduct.id,quantity:4}});
+  const unrelatedProduct=await prisma.product.create({data:{id:randomUUID(),brandId:sellerIds[0],name:'Unrelated cart line',price:200,totalStock:10}});
+  const unrelated=await prisma.cartItem.create({data:{id:randomUUID(),userId:buyer.id,productId:unrelatedProduct.id,quantity:4}});
   const amountMinor=530000, amounts=estimatePaystackLocalCustomerFee(amountMinor);
   const newMixed=async()=>{
     const session=await prisma.checkoutSession.create({data:{buyerId:buyer.id,idempotencyKey:randomUUID(),subtotal:300,shippingCost:5000,grandTotal:5300,currency:'NGN',expiresAt:new Date(Date.now()+3600000),customerName:'Mixed synthetic buyer',shippingAddressJson:{state:'LAGOS'},summaryJson:{subtotal:300,shippingCost:5000,discount:0,grandTotal:5300,items:[{name:'Standard one',quantity:1,price:100},{name:'Standard two',quantity:1,price:100},{name:'Custom garment',quantity:1,price:100}]}}});
     const lines=[];
     for(let i=0;i<2;i++){
       // A pre-admitted one-unit reservation already reduced available stock 10→9.
-      const product=await prisma.product.create({data:{brandId:sellerIds[i],name:`Synthetic standard ${i}`,price:100,totalStock:9}});
-      const cart=await prisma.cartItem.create({data:{userId:buyer.id,productId:product.id,quantity:2}});
+      const product=await prisma.product.create({data:{id:randomUUID(),brandId:sellerIds[i],name:`Synthetic standard ${i}`,price:100,totalStock:9}});
+      const cart=await prisma.cartItem.create({data:{id:randomUUID(),userId:buyer.id,productId:product.id,quantity:2}});
       const line=await prisma.checkoutSessionLine.create({data:{checkoutSessionId:session.id,lineType:'STANDARD_ITEM',status:'RESERVED',lineOrder:i,brandId:sellerIds[i],productId:product.id,cartItemId:cart.id,quantity:1,unitPrice:100,lineTotal:100,itemSnapshotJson:{name:`Synthetic standard ${i}`,sizingMode:'NONE'}}});
       await prisma.inventoryReservation.create({data:{checkoutSessionId:session.id,checkoutSessionLineId:line.id,productId:product.id,quantity:1,expiresAt:session.expiresAt}});
       lines.push({product,cart,line});
