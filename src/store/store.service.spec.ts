@@ -1167,6 +1167,16 @@ describe('guarded product media sequence reorder', () => {
     expect(tx.product.update).not.toHaveBeenCalled();
     expect(tx.productMedia.update).not.toHaveBeenCalled();
   });
+  it('rejects divergent structured media order without rewriting either projection', async () => {
+    const {service,tx}=make();
+    tx.productMedia.findMany.mockResolvedValue([original[0],original[2],original[1],original[3]].map(id => ({fileUploadId:id,file:{s3Url:id.replace('-id','')}})));
+    await expect(service.reorderProductMedia('owner','product',next,original)).rejects.toThrow('Saved image order changed');
+    expect(tx.product.update).not.toHaveBeenCalled();
+    expect(tx.productMedia.update).not.toHaveBeenCalled();
+    expect(tx.productMedia.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{orderIndex:'asc'},{createdAt:'asc'}],
+    }));
+  });
   it('rejects stale same-set sequence while holding content transaction lock', async () => {
     const {service,tx}=make();
     tx.product.findUniqueOrThrow.mockResolvedValue({images:['back','front','left','right'],thumbnail:'front'});
