@@ -172,6 +172,82 @@ module.exports=async function verifyExtensions({prisma,buyer,owner,brand,createO
 
     const adminId=randomUUID();
     await prisma.user.create({data:{id:adminId,email:`${adminId}@example.invalid`,username:adminId,role:'Admin',status:'ACTIVE'}});
+    // A genuine competing opposite response is distinct from same-choice replay.
+    // Pause the first real transaction after its guarded extension update; the
+    // opposite response must wait on the locked current order and then lose.
+    for(const firstResponse of ['ACCEPTED','REJECTED']){
+      const opposite=firstResponse==='ACCEPTED'?'REJECTED':'ACCEPTED';
+      const mixedOrder=await freshOrder(),mixedRequest=await request(mixedOrder);
+      const beforeAllocations=await prisma.customOrderLedgerAllocation.findMany({where:{customOrderId:mixedOrder.id},orderBy:{id:'asc'}});
+      const beforeJournals=await prisma.ledgerTransaction.count({where:{referenceId:mixedOrder.id}});
+      const written=deferred(),release=deferred();let paused=false;
+      service.prisma=new Proxy(prisma,{get(target,key){
+        if(key==='$transaction')return (run,options)=>target.$transaction(tx=>run(new Proxy(tx,{get(inner,field){
+          if(field==='customOrderExtensionRequest')return new Proxy(inner[field],{get(delegate,method){
+            if(method==='update')return async args=>{
+              const updated=await delegate.update(args);
+              if(args.where.id===mixedRequest.id&&!paused){paused=true;written.resolve();await release.promise;}
+              return updated;
+            };
+            const value=delegate[method];return typeof value==='function'?value.bind(delegate):value;
+          }});
+          const value=inner[field];return typeof value==='function'?value.bind(inner):value;
+        }})),{...options,timeout:15000});
+        const value=target[key];return typeof value==='function'?value.bind(target):value;
+      }});
+      let first,second;
+      try{
+        first=service.respondToExtension(buyer.id,mixedOrder.id,mixedRequest.id,{response:firstResponse});
+        first.catch(()=>{});
+        await Promise.race([written.promise,first.then(()=>{throw Error('Expected first extension response to pause before commit');})]);
+        second=service.respondToExtension(buyer.id,mixedOrder.id,mixedRequest.id,{response:opposite});
+        second.catch(()=>{});
+        await waitForBlocked();
+      }finally{
+        release.resolve();
+        if(first)await Promise.allSettled([first]);
+        if(second)await Promise.allSettled([second]);
+        service.prisma=prisma;
+      }
+      const outcomes=await Promise.allSettled([first,second]);
+      assert.equal(outcomes[0].status,'fulfilled');
+      assert.equal(outcomes[1].status,'rejected');
+      assert.match(String(outcomes[1].reason.message),/no longer open/);
+      const current=await prisma.customOrder.findUniqueOrThrow({where:{id:mixedOrder.id}});
+      const responseRow=await prisma.customOrderExtensionRequest.findUniqueOrThrow({where:{id:mixedRequest.id}});
+      assert.equal(responseRow.buyerResponseStatus,firstResponse);
+      const history=await prisma.customOrderTimelineEvent.findMany({where:{customOrderId:mixedOrder.id,eventType:'EXTENSION_RESOLVED'}});
+      assert.equal(history.length,1);
+      assert.equal(history[0].payloadJson.requestId,mixedRequest.id);
+      assert.equal(history[0].payloadJson.response,firstResponse);
+      const disputeCount=await prisma.customOrderDispute.count({where:{customOrderId:mixedOrder.id}});
+      const notices=await prisma.customOrderNotificationOutbox.findMany({where:{customOrderId:mixedOrder.id}});
+      if(firstResponse==='ACCEPTED'){
+        assert.equal(current.status,'IN_PRODUCTION');
+        assert.equal(current.approvedExtensionCount,1);assert.equal(current.totalExtensionDaysGranted,3);
+        assert.equal(+current.promisedDeliveryAt-+mixedOrder.promisedDeliveryAt,3*86400000);
+        assert.equal(+current.originalPromisedDeliveryAt,+mixedOrder.promisedDeliveryAt);
+        assert.equal(responseRow.appliedExtraDays,3);
+        assert.equal(disputeCount,0);
+        assert.equal(notices.length,1);
+        assert.equal(notices[0].recipientId,owner.id);
+        assert.equal(notices[0].notificationType,'CUSTOM_ORDER_EXTENSION_RESOLVED');
+      }else{
+        assert.equal(current.status,'DISPUTED');assert(current.adminAttentionRequiredAt);
+        assert.equal(current.approvedExtensionCount,0);assert.equal(current.totalExtensionDaysGranted,0);
+        assert.equal(+current.promisedDeliveryAt,+mixedOrder.promisedDeliveryAt);
+        assert.equal(+current.promisedProductionAt,+mixedOrder.promisedProductionAt);
+        assert.equal(responseRow.appliedExtraDays,null);
+        assert.equal(disputeCount,1);
+        assert.equal(notices.filter(row=>row.recipientId===owner.id&&row.notificationType==='CUSTOM_ORDER_BUYER_REJECTED_EXTENSION').length,1);
+        assert.equal(notices.filter(row=>row.recipientId===buyer.id&&row.notificationType==='CUSTOM_ORDER_EXTENSION_RESOLVED'&&row.actorId===null).length,1);
+        assert.equal(notices.filter(row=>row.recipientId===adminId&&row.notificationType==='CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED').length,1);
+        assert.equal(notices.filter(row=>row.notificationType==='CUSTOM_ORDER_EXTENSION_RESOLVED'&&row.payloadJson?.response==='ACCEPTED').length,0);
+      }
+      assert.deepEqual(await prisma.customOrderLedgerAllocation.findMany({where:{customOrderId:mixedOrder.id},orderBy:{id:'asc'}}),beforeAllocations);
+      assert.equal(await prisma.ledgerTransaction.count({where:{referenceId:mixedOrder.id}}),beforeJournals);
+      cases.push('ORDER02 ordinary extension '+firstResponse+' commits first under real Pg lock; opposite response refused, one matching timeline/notice/dispute outcome, no ledger or allocation change');
+    }
     const rejectRollback=await freshOrder(),rejectRequest=await request(rejectRollback);
     const rejectCommand=()=>service.respondToExtension(buyer.id,rejectRollback.id,rejectRequest.id,{response:'REJECTED'});
     await failNotice(rejectRollback,rejectCommand,`OR "notificationType"<>'CUSTOM_ORDER_ADMIN_REVIEW_TRIGGERED'`);
