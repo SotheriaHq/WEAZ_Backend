@@ -912,6 +912,8 @@ async function main() {
     evidence.cases.push(...payoutProof.cases);
     evidence.payoutProof = payoutProof.payoutProof;
     if (!payoutOnly) {
+    const samePayoutRefund = await require('./paid-out-refund-same-reference-scenario.cjs')({ prisma, balance, sync, refunds, paid, request, only, refundRow, posts, providerRefund, settledJournals, buyer, buyerNotices, simulator, payoutFunding:payoutProof.refundFunding });
+    evidence.cases.push(samePayoutRefund);
     const overA = await paid({ brandId: brand1, amount: 100 });
     const overARefund = (await request(overA.order.id)).id;
     simulator.state.modes.set(overA.reference, 'reject400');
