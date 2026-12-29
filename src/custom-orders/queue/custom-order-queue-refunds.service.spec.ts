@@ -496,6 +496,31 @@ describe('durable per-order queued refunds', () => {
     ).toHaveLength(1);
     expect(h.tx.operationalAlert.upsert).toHaveBeenCalledTimes(1);
     expect(h.tx.customOrderNotificationOutbox.create).toHaveBeenCalledTimes(1);
+    const message =
+      'ARU is checking the refund on your custom order. Your request is recorded. For help, write to support@weaz.me with your order number.';
+    expect(h.tx.customOrderNotificationOutbox.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          customOrderId: h.row.customOrderId,
+          recipientId: h.row.customOrder.buyerId,
+          payloadJson: {
+            customOrderId: h.row.customOrderId,
+            stage: 'QUEUE_REFUND_NEEDS_ATTENTION',
+            message,
+            targetUrl: `/profile?tab=orders&customOrderId=${h.row.customOrderId}`,
+          },
+          targetJson: { type: 'CUSTOM_ORDER', id: h.row.customOrderId },
+        }),
+      }),
+    );
+    expect(h.tx.customOrderTimelineEvent.create).toHaveBeenCalledWith({
+      data: {
+        customOrderId: h.row.customOrderId,
+        actorType: 'SYSTEM',
+        eventType: 'QUEUE_UPDATED',
+        payloadJson: { kind: 'QUEUE_REFUND_NEEDS_ATTENTION', message },
+      },
+    });
   });
 
   it('rejects mismatched amounts in signed events without changing sibling or order payment state', async () => {
