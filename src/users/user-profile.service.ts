@@ -592,6 +592,29 @@ export class UserProfileService {
     };
   }
 
+  async getRunwayGuide(userId: string): Promise<{ seen: boolean }> {
+    if (!userId) throw new UnauthorizedException('Unauthorized');
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { runwayGuideSeen: true },
+    });
+    if (!user) throw new NotFoundException('Account not found');
+    return { seen: user.runwayGuideSeen };
+  }
+
+  async markRunwayGuide(userId: string): Promise<{ seen: true; claimed: boolean }> {
+    if (!userId) throw new UnauthorizedException('Unauthorized');
+    // Atomic compare-and-set: only one signed-in device can claim the guide.
+    const updated = await this.prisma.user.updateMany({
+      where: { id: userId, runwayGuideSeen: false },
+      data: { runwayGuideSeen: true },
+    });
+    if (updated.count === 1) return { seen: true, claimed: true };
+    const user = await this.getRunwayGuide(userId);
+    if (!user.seen) throw new NotFoundException('Account not found');
+    return { seen: true, claimed: false };
+  }
+
   private static readonly MAX_DELIVERY_ADDRESSES = 10;
 
   private deliveryAddressIdentity(address: Record<string, string>): string {

@@ -1,0 +1,1 @@
+ALTER TABLE "User" ADD COLUMN "runwayGuideSeen" BOOLEAN NOT NULL DEFAULT false;
