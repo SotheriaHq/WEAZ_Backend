@@ -139,7 +139,7 @@ describe('MarketIntelligenceService affinity lock order', () => {
     const userId = '00000000-0000-4000-8000-000000000001';
     const { service, queries } = setup((query, kind) => {
       if (query.text.includes('SELECT value FROM system_config')) return [];
-      if (query.text.includes('FROM user_feed_signals') && query.text.includes('AS id')) return [{
+      if (query.text.startsWith('SELECT "createdAt","_id" AS id,"userId" FROM user_feed_signals')) return [{
         userId, id: '00000000-0000-4000-8000-000000000002', createdAt: new Date('2026-11-24T12:00:00.000Z'),
       }];
       if (query.text.includes('SELECT "userId" FROM user_market_affinity')) return [];
