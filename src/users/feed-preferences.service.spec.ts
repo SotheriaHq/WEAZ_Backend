@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { PersonalizationResetType } from '@prisma/client';
 import { FeedPreferencesService } from './feed-preferences.service';
 
@@ -10,6 +10,7 @@ const ENV_KEYS = [
 
 function createPrisma(profile: Record<string, unknown> | null = null) {
   const prisma = {
+    user: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE', deactivatedAt: null }) },
     personalizationReset: {
       create: jest.fn().mockResolvedValue({ id: 'reset_1' }),
     },
@@ -31,9 +32,11 @@ function createPrisma(profile: Record<string, unknown> | null = null) {
         }),
       ),
     },
+    $queryRaw: jest.fn().mockResolvedValue([]),
     $executeRaw: jest.fn().mockResolvedValue(1),
-    $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
+    $transaction: jest.fn(),
   };
+  prisma.$transaction.mockImplementation((ops: any) => typeof ops === 'function' ? ops(prisma) : Promise.all(ops));
   return prisma;
 }
 
@@ -107,6 +110,16 @@ describe('FeedPreferencesService', () => {
   });
 
   describe('market preferences', () => {
+    it.each([null, { status: 'DEACTIVATED', deactivatedAt: new Date() }, { status: 'ACTIVE', deactivatedAt: new Date() }])('refuses a stale preference write for an inactive account (%s)', async (user) => {
+      const prisma = createPrisma({ state: 'Lagos' });
+      prisma.user.findUnique.mockResolvedValue(user);
+      const service = new FeedPreferencesService(prisma as any);
+      await expect(service.updateMarketPreferences('user_1', { regionalOptIn: true })).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(prisma.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR UPDATE');
+      expect(prisma.userProfile.findUnique).not.toHaveBeenCalled();
+      expect(prisma.userProfile.update).not.toHaveBeenCalled();
+      expect(prisma.userMarketAffinity.deleteMany).not.toHaveBeenCalled();
+    });
     it('reports both features unavailable while their flags are off', async () => {
       const service = new FeedPreferencesService(
         createPrisma({
@@ -152,6 +165,9 @@ describe('FeedPreferencesService', () => {
       });
 
       expect(view.personalization).toBe(false);
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.user.findUnique.mock.invocationCallOrder[0]);
+      expect(prisma.user.findUnique.mock.invocationCallOrder[0]).toBeLessThan(prisma.userProfile.findUnique.mock.invocationCallOrder[0]);
+      expect(prisma.userProfile.findUnique.mock.invocationCallOrder[0]).toBeLessThan(prisma.userProfile.update.mock.invocationCallOrder[0]);
       expect(prisma.userMarketAffinity.deleteMany).toHaveBeenCalledWith({
         where: { userId: 'user_1' },
       });
