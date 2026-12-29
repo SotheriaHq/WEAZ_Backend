@@ -9,6 +9,8 @@ describe('UserProfileController theme preferences', () => {
     getPublicProfile: jest.fn(),
     resolvePublicProfileByUsername: jest.fn(),
     updatePreferences: jest.fn(),
+    getRunwayGuide: jest.fn(),
+    markRunwayGuide: jest.fn(),
   } as unknown as UserProfileService;
 
   let controller: UserProfileController;
@@ -40,6 +42,19 @@ describe('UserProfileController theme preferences', () => {
       controller.updatePreferences({}, { themePreference: 'dark' }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
     expect(userProfileService.updatePreferences).not.toHaveBeenCalled();
+  });
+
+  it('reads and claims the guide only for the authenticated actor', async () => {
+    (userProfileService.getRunwayGuide as jest.Mock).mockResolvedValue({ seen: false });
+    (userProfileService.markRunwayGuide as jest.Mock).mockResolvedValue({ seen: true, claimed: true });
+    await expect(controller.getRunwayGuide({ user: { id: 'user-1' }, body: { id: 'other' } })).resolves.toEqual({ seen: false });
+    await expect(controller.markRunwayGuide({ user: { sub: 'user-1' }, body: { seen: false, id: 'other' } })).resolves.toEqual({ seen: true, claimed: true });
+    expect(userProfileService.getRunwayGuide).toHaveBeenCalledWith('user-1');
+    expect(userProfileService.markRunwayGuide).toHaveBeenCalledWith('user-1');
+    await expect(controller.getRunwayGuide({})).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(controller.markRunwayGuide({})).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(userProfileService.getRunwayGuide).toHaveBeenCalledTimes(1);
+    expect(userProfileService.markRunwayGuide).toHaveBeenCalledTimes(1);
   });
 
   it('updates own profile through the authenticated users route without a user id param', async () => {
