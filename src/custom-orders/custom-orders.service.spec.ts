@@ -2247,6 +2247,53 @@ describe('CustomOrdersService', () => {
       ]);
     });
 
+    it('retains recorded ordinary extension rejection activity and the distinct mediated decline state for both parties', async () => {
+      const declinedAt = new Date('2026-03-12T11:00:00.000Z');
+      const ordinaryExtensionEvent = {
+        id: 'ordinary_extension_event',
+        customOrderId: 'co_1',
+        actorType: 'BUYER',
+        actorId: 'private_buyer_actor',
+        eventType: 'EXTENSION_RESOLVED',
+        payloadJson: {
+          requestId: 'ordinary_extension_request',
+          response: 'REJECTED',
+          counterDays: null,
+          grantedDays: null,
+          note: 'Fixture declined the extra time',
+        },
+        createdAt: declinedAt,
+      };
+      prisma.customOrder.findFirst.mockResolvedValue(
+        buildOrder({
+          status: CustomOrderStatus.DISPUTED,
+          sourcePrimaryMediaUrlSnapshot: 'https://cdn.example.com/jacket.jpg',
+          disputes: [{ ...disputeRow, status: 'ADMIN_REVIEW', buyerDeclinedAt: declinedAt }],
+          timelineEvents: [ordinaryExtensionEvent],
+        }),
+      );
+
+      const buyer = await service.getBuyerOrder('buyer_1', 'co_1');
+      const brand = await service.getBrandOrder('owner_1', 'brand_1', 'co_1');
+      const { actorId, ...partyEvent } = ordinaryExtensionEvent;
+      for (const result of [buyer, brand]) {
+        const data = result.data as Record<string, any>;
+        // A stored ordinary rejection is neither filtered nor converted into a
+        // mediated extension grant. The mediated decline remains proposal data.
+        expect(data.timelineEvents).toEqual([partyEvent]);
+        expect(data.disputes[0].status).toBe('ADMIN_REVIEW');
+        expect(data.disputes[0].proposal).toEqual(expect.objectContaining({
+          resolution: 'MEDIATED_EXTENSION',
+          buyerDeclinedAt: declinedAt,
+          buyerConsentAt: null,
+          brandConsentAt: null,
+          brandDeclinedAt: null,
+        }));
+        expect(JSON.stringify(data)).not.toContain(actorId);
+        for (const key of staffDisputeKeys) expect(data.disputes[0]).not.toHaveProperty(key);
+      }
+    });
+
     it('gives the buyer the settlement as a nested proposal the order screen reads', async () => {
       prisma.customOrder.findFirst.mockResolvedValue(detailOrder());
 
