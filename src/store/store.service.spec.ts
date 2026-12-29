@@ -1132,3 +1132,40 @@ describe('brand setup opening and destination rule admission', () => {
     expect(db.brand.update).not.toHaveBeenCalled();
   });
 });
+
+describe('guarded product media sequence reorder', () => {
+  const original = ['front-id', 'back-id', 'left-id', 'right-id'];
+  const next = [original[2], original[0], original[1], original[3]];
+  const make = () => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      product: { findUniqueOrThrow: jest.fn().mockResolvedValue({ images: ['front','back','left','right'], thumbnail:'front' }), update: jest.fn().mockResolvedValue({}) },
+      productMedia: { findMany: jest.fn().mockResolvedValue(original.map(id => ({fileUploadId:id,file:{s3Url:id.replace('-id','')}}))), update: jest.fn().mockResolvedValue({}) },
+    };
+    const service = Object.assign(Object.create(StoreService.prototype), {
+      assertBrandOwnsProduct: jest.fn().mockResolvedValue({}),
+      maxProductMediaCount: 6,
+      prisma: { $transaction: jest.fn().mockImplementation(work => work(tx)) },
+    });
+    return { service, tx };
+  };
+  it('changes only the complete sequence, retaining cover and semantic slots', async () => {
+    const {service,tx} = make();
+    await expect(service.reorderProductMedia('owner','product', next, original)).resolves.toEqual({success:true});
+    expect(tx.product.update).toHaveBeenCalledWith({where:{id:'product'},data:{images:['left','front','back','right']}});
+    expect(tx.productMedia.update.mock.calls).toEqual(next.map((id,orderIndex) => [{where:{productId_fileUploadId:{productId:'product',fileUploadId:id}},data:{orderIndex}}]));
+  });
+  it.each([[[],original],[next,undefined],[[original[0]],original],[[original[0],original[0]],original],[[...original.slice(0,3),'foreign'],original]])('rejects incomplete, malformed or changed identities before writes', async (ids, expected) => {
+    const {service,tx}=make();
+    await expect(service.reorderProductMedia('owner','product',ids,expected)).rejects.toThrow();
+    expect(tx.product.update).not.toHaveBeenCalled();
+    expect(tx.productMedia.update).not.toHaveBeenCalled();
+  });
+  it('rejects stale same-set sequence while holding content transaction lock', async () => {
+    const {service,tx}=make();
+    tx.product.findUniqueOrThrow.mockResolvedValue({images:['back','front','left','right'],thumbnail:'front'});
+    await expect(service.reorderProductMedia('owner','product',next,original)).rejects.toThrow('Saved image order changed');
+    expect(tx.product.update).not.toHaveBeenCalled();
+    expect(tx.productMedia.update).not.toHaveBeenCalled();
+  });
+});
