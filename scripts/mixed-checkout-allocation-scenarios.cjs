@@ -29,7 +29,8 @@ module.exports=async function verifyMixedCheckout({prisma,owner,brand,configurat
   const balance=new BrandBalanceService(prisma);
   const escrow=new StandardOrderEscrowService(prisma,config,queue.ledger,calculator,new SettlementSnapshotService(prisma),balance);
   const standard=new StandardOrderFinanceSyncService(prisma,escrow,new FinancialDocumentsService(prisma));
-  const notifications=new NotificationsService(prisma,{}, {del:async()=>{}},{getConfig:()=>undefined},{getAppName:()=> 'ARU',send:async()=>{}},{},{enqueue:async()=>{}},{publishOrEmit:async()=>true});
+  const inertPush={buildPushPayload:()=>({title:'Synthetic checkout',body:'Synthetic notification',data:{},sound:false}),enqueue:async()=>{}};
+  const notifications=new NotificationsService(prisma,{emitAuthorized:async()=>{}},{del:async()=>{}},{getConfig:()=>undefined},{getAppName:()=> 'ARU',send:async()=>{}},{},inertPush,{publishOrEmit:async()=>true});
   notifications.logger=logger;
   const payments=new PaymentService(prisma,new FxRateService(prisma),standard,finance,notifications,{},undefined,undefined,queue,
     undefined,undefined,undefined,undefined,undefined,escrow,balance,queue.ledger);
