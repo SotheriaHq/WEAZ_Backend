@@ -32,6 +32,7 @@ const PRE_ACCEPTANCE_STATUSES: ReadonlySet<CustomOrderStatus> = new Set([
   CustomOrderStatus.DRAFT,
   CustomOrderStatus.PENDING_PAYMENT,
   CustomOrderStatus.PENDING_BRAND_ACCEPTANCE,
+  CustomOrderStatus.QUEUED,
 ]);
 
 const TERMINAL_STATUSES: ReadonlySet<CustomOrderStatus> = new Set([
