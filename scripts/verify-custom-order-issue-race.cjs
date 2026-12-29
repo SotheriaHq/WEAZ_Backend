@@ -1156,6 +1156,9 @@ async function main() {
       evidence.cases.push(...unifiedProof.cases);
       evidence.unifiedCheckoutQuery = { ...unifiedProof, cases: undefined };
     }
+    const mixedCheckoutProof=await require('./mixed-checkout-allocation-scenarios.cjs')({prisma,owner,brand,configuration,version,finance,queue:actualQueue});
+    evidence.cases.push(...mixedCheckoutProof.cases);
+    evidence.mixedCheckoutAllocation={...mixedCheckoutProof,cases:undefined};
     const extensionProof=await require('./extension-concurrency-scenarios.cjs')({prisma,buyer,owner,brand,createOrder,waitForBlocked,ledger,queue:actualQueue});
     evidence.cases.push(...extensionProof.cases);
     evidence.extensions={...extensionProof,cases:undefined};
