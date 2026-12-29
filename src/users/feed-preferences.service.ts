@@ -1,5 +1,6 @@
-import { ConflictException, Injectable } from '@nestjs/common';
-import { PersonalizationResetType } from '@prisma/client';
+import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { PersonalizationResetType, UserStatus } from '@prisma/client';
+import { lockSecurityAccount } from 'src/auth/access/lock-security-account';
 import { marketActivationState } from 'src/market/intelligence/market-intelligence.contracts';
 import { PrismaService } from 'src/prisma/prisma.service';
 import {
@@ -83,54 +84,61 @@ export class FeedPreferencesService {
     dto: UpdateMarketPreferencesDto,
   ): Promise<MarketPreferencesView> {
     const activation = marketActivationState();
-    const profile = await this.prisma.userProfile.findUnique({
-      where: { userId },
-      select: { state: true, marketAdultConfirmedAt: true },
-    });
-    if (!profile) {
-      throw new ConflictException({
-        code: 'PROFILE_REQUIRED',
-        message: 'Finish your profile before changing Market preferences.',
+    return this.prisma.$transaction(async (tx) => {
+      // Serialize against account deletion before observing or updating preferences.
+      await lockSecurityAccount(tx, userId);
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: { status: true, deactivatedAt: true },
       });
-    }
-    if (dto.regionalOptIn === true) {
-      if (!activation.regional) {
+      if (!user || user.status !== UserStatus.ACTIVE || user.deactivatedAt)
+        throw new UnauthorizedException('User account is no longer active');
+      const profile = await tx.userProfile.findUnique({
+        where: { userId },
+        select: { state: true, marketAdultConfirmedAt: true },
+      });
+      if (!profile) {
         throw new ConflictException({
-          code: 'REGIONAL_UNAVAILABLE',
-          message: 'Popular in your state is not available yet.',
+          code: 'PROFILE_REQUIRED',
+          message: 'Finish your profile before changing Market preferences.',
         });
       }
-      if (!profile.state?.trim()) {
-        throw new ConflictException({
-          code: 'STATE_REQUIRED',
-          message: 'Add your state to your profile to see picks from it.',
-        });
+      if (dto.regionalOptIn === true) {
+        if (!activation.regional) {
+          throw new ConflictException({
+            code: 'REGIONAL_UNAVAILABLE',
+            message: 'Popular in your state is not available yet.',
+          });
+        }
+        if (!profile.state?.trim()) {
+          throw new ConflictException({
+            code: 'STATE_REQUIRED',
+            message: 'Add your state to your profile to see picks from it.',
+          });
+        }
       }
-    }
 
-    const data: {
-      marketPersonalization?: boolean;
-      marketRegionalOptIn?: boolean;
-      marketAdultConfirmedAt?: Date;
-    } = {};
-    if (dto.personalization !== undefined)
-      data.marketPersonalization = dto.personalization;
-    if (dto.regionalOptIn !== undefined)
-      data.marketRegionalOptIn = dto.regionalOptIn;
-    if (dto.confirmAdult === true && !profile.marketAdultConfirmedAt)
-      data.marketAdultConfirmedAt = new Date();
+      const data: {
+        marketPersonalization?: boolean;
+        marketRegionalOptIn?: boolean;
+        marketAdultConfirmedAt?: Date;
+      } = {};
+      if (dto.personalization !== undefined)
+        data.marketPersonalization = dto.personalization;
+      if (dto.regionalOptIn !== undefined)
+        data.marketRegionalOptIn = dto.regionalOptIn;
+      if (dto.confirmAdult === true && !profile.marketAdultConfirmedAt)
+        data.marketAdultConfirmedAt = new Date();
 
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.userProfile.update({
+      const updated = await tx.userProfile.update({
         where: { userId },
         data,
         select: PREFERENCE_SELECT,
-      }),
-      ...(dto.personalization === false
-        ? [this.prisma.userMarketAffinity.deleteMany({ where: { userId } })]
-        : []),
-    ]);
-    return this.view(updated, activation);
+      });
+      if (dto.personalization === false)
+        await tx.userMarketAffinity.deleteMany({ where: { userId } });
+      return this.view(updated, activation);
+    });
   }
 
   private view(

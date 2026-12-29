@@ -1,5 +1,7 @@
 import {
   MARKET_AFFINITY_BATCH_USERS,
+  marketAffinityAccountLockSql,
+  marketAffinityLockSql,
   marketAffinityRefreshSql,
   marketAffinityScanSql,
   parseMarketAffinityWatermark,
@@ -89,6 +91,18 @@ describe('Market taste profile job', () => {
         ),
       ),
     ).toThrow(RangeError);
+  });
+
+  it('uses deterministic parent key-share and profile-share locks', () => {
+    const users = [id(9), id(1)];
+    const parent = marketAffinityAccountLockSql(users);
+    const profile = marketAffinityLockSql(users);
+    expect(parent.sql).toContain('FROM "User"');
+    expect(parent.sql).toContain('ORDER BY "_id" FOR KEY SHARE');
+    expect(profile.sql).toContain('FROM "UserProfile"');
+    expect(profile.sql).toContain('ORDER BY "userId" FOR SHARE');
+    expect(parent.values).toEqual([users]);
+    expect(profile.values).toEqual([users]);
   });
 
   it('builds only for eligible shoppers, from after their latest Market reset', () => {

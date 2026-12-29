@@ -184,6 +184,8 @@ describe('deleting an account', () => {
       brandSubscription: { updateMany: jest.fn() },
       pushDeviceToken: { updateMany: jest.fn() },
       refreshToken: { deleteMany: jest.fn() },
+      userMarketAffinity: { deleteMany: jest.fn() },
+      userProfile: { updateMany: jest.fn() },
     } as any;
     prisma.$transaction = jest.fn((work: (tx: any) => unknown) => work(prisma));
     const passwords = {
@@ -211,14 +213,14 @@ describe('deleting an account', () => {
     };
   };
 
-  it('changes nothing while something is open, and says what', async () => {
+  it.each([null, { id: BRAND }])('changes nothing while something is open, and says what (brand=%s)', async (brand) => {
     const { prisma, remove } = setup(
       {
         order: {
           findMany: jest.fn().mockResolvedValue([{ id: id('c49a3319') }]),
         },
       },
-      null,
+      brand,
     );
     await expect(remove()).rejects.toMatchObject({
       status: 409,
@@ -233,6 +235,8 @@ describe('deleting an account', () => {
       prisma.brand.update,
       prisma.brandSubscription.updateMany,
       prisma.pushDeviceToken.updateMany,
+      prisma.userMarketAffinity.deleteMany,
+      prisma.userProfile.updateMany,
     ])
       expect(write).not.toHaveBeenCalled();
   });
@@ -259,6 +263,28 @@ describe('deleting an account', () => {
     expect(prisma.user.update.mock.calls[0][0].data).toMatchObject({
       status: 'DEACTIVATED',
     });
+  });
+
+  it.each([
+    ['shopper', null],
+    ['brand', { id: BRAND }],
+  ] as const)('erases only the deleted %s discovery profile and regional opt-in in the deletion transaction, not a later retention job', async (_role, brand) => {
+    const { prisma, remove } = setup({}, brand);
+    await expect(remove()).resolves.toEqual({
+      message: 'Your account has been deleted.',
+    });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.userMarketAffinity.deleteMany).toHaveBeenCalledTimes(1);
+    expect(prisma.userMarketAffinity.deleteMany).toHaveBeenCalledWith({
+      where: { userId: USER },
+    });
+    expect(prisma.userProfile.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.userProfile.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER },
+      data: { marketRegionalOptIn: false },
+    });
+    expect(prisma.userProfile.updateMany.mock.invocationCallOrder[0]).toBeLessThan(prisma.userMarketAffinity.deleteMany.mock.invocationCallOrder[0]);
+    expect(prisma.userMarketAffinity.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(prisma.user.update.mock.invocationCallOrder[0]);
   });
 
   it('touches no brand when a shopper has none', async () => {

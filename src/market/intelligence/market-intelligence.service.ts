@@ -34,6 +34,7 @@ import {
 import {
   MARKET_AFFINITY_WATERMARK_KEY,
   MarketAffinityScanRow,
+  marketAffinityAccountLockSql,
   marketAffinityLockSql,
   marketAffinityRefreshSql,
   marketAffinityScanSql,
@@ -178,6 +179,7 @@ export class MarketIntelligenceService {
           let written = 0;
           let deleted = 0;
           if (batch.userIds.length) {
+            await tx.$queryRaw(marketAffinityAccountLockSql(batch.userIds));
             await tx.$queryRaw(marketAffinityLockSql(batch.userIds));
             const [counts] = await tx.$queryRaw<
               { written: number; removed: number }[]

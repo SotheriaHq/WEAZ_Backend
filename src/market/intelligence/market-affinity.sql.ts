@@ -74,6 +74,12 @@ export function marketAffinityStaleSql(
     ORDER BY "expiresAt","userId" LIMIT ${limit}`;
 }
 
+/** Acquire the parent FK lock before the profile lock, matching account deletion. */
+export function marketAffinityAccountLockSql(userIds: readonly string[]): Prisma.Sql {
+  return Prisma.sql`SELECT 1 FROM "User" WHERE "_id"=ANY(${[...userIds]}::uuid[])
+    ORDER BY "_id" FOR KEY SHARE`;
+}
+
 export function marketAffinityLockSql(userIds: readonly string[]): Prisma.Sql {
   return Prisma.sql`SELECT 1 FROM "UserProfile" WHERE "userId"=ANY(${[...userIds]}::uuid[])
     ORDER BY "userId" FOR SHARE`;
