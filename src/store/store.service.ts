@@ -134,11 +134,13 @@ import {
   randomBytes,
 } from 'crypto';
 import {
+  AdminDisputeStatus,
   CollectionType,
   CollectionStatus,
   ContentEntityType,
   ContentSubmissionStatus,
   CustomOrderSourceType,
+  DisputeType,
   LegalAcceptanceSource,
   LegalDocumentKey,
   Prisma,
@@ -7666,6 +7668,7 @@ export class StoreService {
       paymentStatus:
         paymentStatusByOrderId.get(order.id) ?? order.paymentStatus,
       cancellationWindow: normalizeCancellationWindow(order.cancellationWindow),
+      openProblemReportedAt: await this.getOpenProblemReportedAt(order.id),
       cancellableUntil:
         cancellableUntil({
           ...order,
@@ -7688,6 +7691,28 @@ export class StoreService {
           reviewStatesByOrderItemId.get(item.id)?.existingReviewId ?? null,
       })),
     };
+  }
+
+  /** When the problem ARU is still looking into on this order was reported. */
+  private async getOpenProblemReportedAt(orderId: string) {
+    const dispute = await this.prisma.dispute.findFirst({
+      where: {
+        type: DisputeType.ORDER,
+        targetType: 'ORDER',
+        targetId: orderId,
+        status: {
+          in: [
+            AdminDisputeStatus.OPEN,
+            AdminDisputeStatus.ASSIGNED,
+            AdminDisputeStatus.IN_PROGRESS,
+            AdminDisputeStatus.REOPENED,
+          ],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
+    return dispute?.createdAt.toISOString() ?? null;
   }
 
   private async buildStandardOrderFinanceSnapshot(order: {

@@ -46,6 +46,7 @@ const orderPrisma = (row: unknown) =>
   ({
     brand: { findFirst: jest.fn().mockResolvedValue({ id: 'brand-1' }) },
     order: { findFirst: jest.fn().mockResolvedValue(row) },
+    dispute: { findFirst: jest.fn().mockResolvedValue(null) },
     escrowHold: { findUnique: jest.fn().mockResolvedValue(null) },
     financialDocument: { findFirst: jest.fn().mockResolvedValue(null) },
     ledgerTransaction: { findMany: jest.fn().mockResolvedValue([]) },
@@ -88,6 +89,27 @@ describe('private contact exposure', () => {
     ).toEqual({ select: { id: true } });
   });
 
+  it('says when a problem still being looked into was reported', async () => {
+    const { prisma, result } = readShopperOrder(false);
+    expect(((await result) as any).openProblemReportedAt).toBeNull();
+    expect(prisma.dispute.findFirst.mock.calls[0][0].where).toEqual({
+      type: 'ORDER',
+      targetType: 'ORDER',
+      targetId: 'order-1',
+      status: { in: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'] },
+    });
+
+    prisma.dispute.findFirst.mockResolvedValue({
+      createdAt: new Date('2026-12-28T10:00:00.000Z'),
+    });
+    const service = new StoreService(prisma, {} as any, {} as any, {} as any);
+    jest
+      .spyOn(service as any, 'getReviewStateByOrderItemId')
+      .mockResolvedValue(new Map());
+    const order: any = await service.getMyOrder('buyer-1', 'order-1');
+    expect(order.openProblemReportedAt).toBe('2026-12-28T10:00:00.000Z');
+  });
+
   it('keeps a contact email the brand explicitly published', async () => {
     const order: any = await readShopperOrder(true).result;
 
@@ -95,7 +117,7 @@ describe('private contact exposure', () => {
     expectNoOwnerProfile(order);
   });
 
-  it('keeps fulfilment contact but hides the owner profile from the brand order', async () => {
+  it('masks the shopper contact before dispatch and hides the owner profile from the brand order', async () => {
     const service = new OrderService(
       orderPrisma(orderRow(false)),
       {} as any,
@@ -106,8 +128,9 @@ describe('private contact exposure', () => {
 
     const order: any = await service.findOne('brand-1', 'order-1');
 
-    expect(order.customerEmail).toBe('checkout@example.invalid');
-    expect(order.customerPhone).toBe('+2341111111111');
+    // Not sent yet, so the brand sees the shopper's contact masked.
+    expect(order.customerEmail).toBe('c•••@example.invalid');
+    expect(order.customerPhone).toBe('•••• 1111');
     expect(order.formattedShippingAddress).toBe('3 Delivery Road, Lagos');
     expect(order.brand.contactEmail).toBeNull();
     expect(order.brand.owner).toEqual({ id: 'owner-1', userProfile: null });

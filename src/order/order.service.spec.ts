@@ -177,6 +177,7 @@ describe('OrderService', () => {
         },
       }),
     };
+    prisma.dispute = { findFirst: jest.fn().mockResolvedValue(null) };
     prisma.financialDocument = { findFirst: jest.fn().mockResolvedValue(null) };
     prisma.ledgerTransaction = {
       findMany: jest.fn().mockResolvedValue([{
