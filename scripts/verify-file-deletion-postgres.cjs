@@ -876,6 +876,75 @@ async function main() {
         'real installed Expo SDK sends three synthetic payloads through two Postman HTTP requests, preserves badges0/1 and payload, saves three pending receipts; no real provider/device delivery',
       );
     }
+
+    // Isolated sequence fixture: no upload or deletion, real concurrent transactions.
+    const sequenceFiles = await Promise.all(Array.from({ length: 4 }, () => file({ fileType: 'POST_IMAGE' })));
+    const sequenceId = randomUUID();
+    const slots = ['FRONT', 'BACK', 'LEFT_SIDE', 'RIGHT_SIDE'];
+    await prisma.product.create({
+      data: { id: sequenceId, brandId, name: 'Order snapshot fixture', price: 10,
+        images: sequenceFiles.map(row => row.s3Url), thumbnail: sequenceFiles[0].s3Url },
+    });
+    await prisma.productMedia.createMany({ data: sequenceFiles.map((row, index) => ({
+      productId: sequenceId, fileUploadId: row.id, brandId, createdById: ownerId,
+      viewSlot: slots[index], orderIndex: index,
+    })) });
+    const sequenceStore = Object.assign(Object.create(StoreService.prototype), {
+      prisma, maxProductMediaCount: 6,
+    });
+    const originalIds = sequenceFiles.map(row => row.id);
+    const desiredA = [originalIds[0], originalIds[2], originalIds[1], originalIds[3]];
+    const desiredB = [originalIds[0], originalIds[3], originalIds[1], originalIds[2]];
+    const readSequence = async () => {
+      const row = await prisma.product.findUniqueOrThrow({
+        where: { id: sequenceId }, select: { images:true, thumbnail:true },
+      });
+      const media = await prisma.productMedia.findMany({
+        where:{ productId: sequenceId }, orderBy:{ orderIndex:'asc' },
+        select:{ fileUploadId:true, viewSlot:true, mediaPurpose:true, reviewStatus:true, orderIndex:true },
+      });
+      return { row, media };
+    };
+    const beforeSequence = await readSequence();
+    const beforeDeletionCount = await prisma.storageObjectDeletion.count();
+    await assert.rejects(sequenceStore.reorderProductMedia(ownerId, sequenceId, [], originalIds));
+    await assert.rejects(sequenceStore.reorderProductMedia(ownerId, sequenceId, desiredA));
+    await assert.rejects(sequenceStore.reorderProductMedia(otherId, sequenceId, desiredA, originalIds));
+    await assert.rejects(sequenceStore.reorderProductMedia(ownerId, sequenceId, [originalIds[0]], originalIds));
+    await assert.rejects(sequenceStore.reorderProductMedia(ownerId, sequenceId, [originalIds[1],originalIds[0],originalIds[2],originalIds[3]], originalIds));
+    assert.deepEqual(await readSequence(), beforeSequence);
+    const outcomes = await Promise.allSettled([
+      sequenceStore.reorderProductMedia(ownerId, sequenceId, desiredA, originalIds),
+      sequenceStore.reorderProductMedia(ownerId, sequenceId, desiredB, originalIds),
+    ]);
+    assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(outcomes.filter(result => result.status === 'rejected').length, 1);
+    assert.match(String(outcomes.find(result => result.status === 'rejected').reason.message), /Saved image order changed/);
+    const winner = outcomes[0].status === 'fulfilled' ? desiredA : desiredB;
+    const after = await readSequence();
+    assert.deepEqual(after.row.images, winner.map(id => sequenceFiles.find(row => row.id === id).s3Url));
+    assert.equal(after.row.thumbnail, beforeSequence.row.thumbnail);
+    assert.deepEqual(after.media, winner.map((id, orderIndex) => ({
+      ...beforeSequence.media.find(row => row.fileUploadId === id), orderIndex,
+    })));
+    // Inject failure after real writes inside the same Prisma transaction.
+    const rollbackStore = Object.assign(Object.create(StoreService.prototype), {
+      prisma: {
+        product: prisma.product,
+        $transaction: (work, options) => prisma.$transaction(async tx => {
+          await work(tx);
+          throw new Error('Sequence rollback fixture');
+        }, options),
+      },
+      maxProductMediaCount: 6,
+    });
+    await assert.rejects(rollbackStore.reorderProductMedia(ownerId, sequenceId, originalIds, winner), /Sequence rollback fixture/);
+    assert.deepEqual(await readSequence(), after);
+    await sequenceStore.reorderProductMedia(ownerId, sequenceId, originalIds, winner);
+    assert.deepEqual(await readSequence(), beforeSequence);
+    assert.equal(await prisma.fileUpload.count({where:{id:{in:originalIds}}}), 4);
+    assert.equal(await prisma.storageObjectDeletion.count(), beforeDeletionCount);
+    evidence.cases.push('real concurrent same-snapshot product reorder admits exactly one winner, rejects stale/empty/foreign/partial/cover change, preserves slots and cover, rolls back failed transaction and restores original sequence with no file deletion');
     evidence.passed = true;
   } finally {
     if (prisma) await prisma.$disconnect();
