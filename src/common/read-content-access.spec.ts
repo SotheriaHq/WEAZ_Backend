@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { assertCurrentReadContent } from './read-content-access';
-import type { ReadResource } from 'src/auth/access/read-resource-context';
+import { readResourceContext, rememberReadResource, type ReadResource } from 'src/auth/access/read-resource-context';
 
 describe('batched read-content completion checks', () => {
   const ownerId = randomUUID(), viewer = randomUUID(), id = randomUUID();
@@ -64,4 +64,44 @@ describe('batched read-content completion checks', () => {
     await expect(assertCurrentReadContent(f.prisma, [{ ...resource, allowDeletedByOwner: true }]))
       .rejects.toMatchObject({ status: 403 });
   });
+  it('saved Clip response fence rechecks complete product publication eligibility', async () => {
+    const row = { id, isActive:true, publicationStatus:'PUBLISHED', deletedAt:null, archivedAt:null, publishAt:null,
+      price:100, thumbnail:'synthetic-cover', images:[], totalStock:1, customOrderEnabled:false, collections:[],
+      brand:{ ownerId, isStoreOpen:true, owner:{status:'ACTIVE',adminSuspendedReason:null} } };
+    const prisma = {product:{findMany:jest.fn().mockResolvedValue([row])}} as any;
+    const saved: ReadResource = {type:'SAVED_CLIPS',id:viewer,viewer,targets:[{type:'PRODUCT',id}]};
+    await expect(assertCurrentReadContent(prisma,[saved])).resolves.toBeUndefined();
+    row.publicationStatus='DRAFT'; // remains active, but no longer eligible
+    await expect(assertCurrentReadContent(prisma,[saved])).rejects.toMatchObject({status:403});
+  });
+  it('saved Clip aggregate fences 1,101 designs in bounded batches without exceeding the ordinary witness cap', async () => {
+    const rows=Array.from({length:1101},()=>({id:randomUUID(),ownerId,status:'PUBLISHED',visibility:'PUBLIC',deletedAt:null}));
+    const f=fixture();
+    f.prisma.collection.findMany.mockImplementation(async ({where}:any)=>rows.filter(row=>where.id.in.includes(row.id)));
+    await readResourceContext.run({ open:true,resources:new Map() }, async () => {
+      rememberReadResource({type:'SAVED_CLIPS',id:viewer,viewer,targets:rows.map(row=>({type:'DESIGN',id:row.id}))});
+      const scope = readResourceContext.getStore()!;
+      expect(scope.resources.size).toBe(1);
+      await assertCurrentReadContent(f.prisma,[...scope.resources.values()]);
+      expect(f.prisma.collection.findMany).toHaveBeenCalledTimes(12);
+      expect(f.prisma.$queryRaw).not.toHaveBeenCalled();
+      for (const [query] of f.prisma.collection.findMany.mock.calls) expect(query.where.id.in.length).toBeLessThanOrEqual(100);
+      rows[1100].status='DRAFT';
+      await expect(assertCurrentReadContent(f.prisma,[...scope.resources.values()])).rejects.toMatchObject({status:403});
+    });
+  });
+  it('saved Clip response fence rejects a new canonical collision and unavailable canonical cover', async () => {
+    const f=fixture(); f.row.visibility='PUBLIC';
+    f.prisma.storeCollection={findMany:jest.fn().mockResolvedValue([])};
+    const legacy: ReadResource={type:'SAVED_CLIPS',id:viewer,viewer,targets:[{type:'COLLECTION',id}]};
+    await assertCurrentReadContent(f.prisma,[legacy]);
+    f.prisma.storeCollection.findMany.mockResolvedValue([{id}]);
+    await expect(assertCurrentReadContent(f.prisma,[legacy])).rejects.toMatchObject({status:403});
+    const store: ReadResource={type:'SAVED_CLIPS',id:viewer,viewer,targets:[{type:'STORE_COLLECTION',id}]};
+    f.prisma.storeCollection.findMany.mockResolvedValue([{id,products:[{product:{thumbnail:'synthetic-cover',images:[]}}]}]);
+    await assertCurrentReadContent(f.prisma,[store]);
+    f.prisma.storeCollection.findMany.mockResolvedValue([{id,products:[{product:{thumbnail:' ',images:[]}}]}]);
+    await expect(assertCurrentReadContent(f.prisma,[store])).rejects.toMatchObject({status:403});
+  });
+
 });

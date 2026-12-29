@@ -59,7 +59,7 @@ async function main() {
     const brandId = randomUUID();
     await prisma.brand.create({ data: { id: brandId, ownerId, name: 'Duplicate safety fixture', isStoreOpen: true } });
     const productIds = Array.from({ length: 3 }, () => randomUUID());
-    await prisma.product.createMany({ data: productIds.map((id) => ({ id, brandId, name: 'Fixture', price: 1000, isActive: true, publicationStatus: 'PUBLISHED' })) });
+    await prisma.product.createMany({ data: productIds.map((id) => ({ id, brandId, name: 'Fixture', price: 1000, isActive: true, publicationStatus: 'PUBLISHED', totalStock: 1, thumbnail: 'https://example.invalid/synthetic/' + id })) });
     const collection = async (overrides) => {
       const id = randomUUID();
       await prisma.collection.create({ data: { id, ownerId, title: 'Fixture', domain: 'DESIGN', ...overrides } });
@@ -169,6 +169,8 @@ async function main() {
     assert.equal(missingMedia, 0);
     evidence.cases.push('media reorder: statement valid');
 
+    const engagementProof=await require('./shopper-engagement-access-scenarios.cjs')({prisma});
+    evidence.cases.push(...engagementProof.cases);
     evidence.passed = true;
   } finally {
     await prisma?.$disconnect();

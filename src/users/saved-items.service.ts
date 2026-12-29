@@ -1,4 +1,6 @@
 import { loadByIds } from '../common/bulk-read.util';
+import { canViewContent, viewableSavedContentIds, type SavedAudienceTarget } from '../common/content-audience';
+import { rememberReadResource } from 'src/auth/access/read-resource-context';
 import { eligibleProductWhere, eligibleStoreCollectionWhere, usableProductImage } from '../market/eligibility/market-eligibility';
 import {
   Injectable,
@@ -46,116 +48,85 @@ export class SavedItemsService {
   }
 
   async saveItem(userId: string, createSavedItemDto: CreateSavedItemDto) {
-    const existingSavedItem = await this.prisma.savedItem.findUnique({
-      where: {
-        userId_targetType_targetId: {
-          userId,
-          targetType: createSavedItemDto.targetType,
-          targetId: createSavedItemDto.targetId,
-        },
-      },
-    });
+    const { targetType, targetId } = createSavedItemDto;
+    const key = { userId, targetType, targetId };
+    return this.prisma.$transaction(async (tx) => {
+      const db = tx as unknown as PrismaService;
+      const assertEligible = async () => {
+        // COLLECTION also represents legacy design clips. Canonical store ID
+        // precedence must apply even when the store item is unavailable.
+        const storeCollection = targetType === SavedItemTypeDto.COLLECTION
+          ? await db.storeCollection.findUnique({ where: { id: targetId }, select: { id: true, ownerId: true } })
+          : null;
+        if (storeCollection) {
+          if (storeCollection.ownerId === userId) throw new ForbiddenException('You cannot save your own collection');
+          const now = new Date();
+          const eligible = await db.storeCollection.findFirst({
+            where: { id: storeCollection.id, ...eligibleStoreCollectionWhere(now) },
+            select: { id: true, products: {
+              where: { product: eligibleProductWhere(now) },
+              select: { product: { select: { thumbnail: true, images: true } } },
+            } },
+          });
+          if (!eligible?.products.some(({ product }) => usableProductImage(product))) {
+            throw new NotFoundException('COLLECTION not found');
+          }
+          return;
+        }
 
-    // COLLECTION is also the legacy clip type for designs, but actual store
-    // collections now live in StoreCollection. Resolve that table first.
-    const storeCollection =
-      createSavedItemDto.targetType === SavedItemTypeDto.COLLECTION
-        ? await this.prisma.storeCollection.findUnique({
-            where: { id: createSavedItemDto.targetId },
-            select: { id: true, ownerId: true },
-          })
-        : null;
+        let targetOwnerId: string | undefined;
+        let ownMessage = 'You cannot save your own collection';
+        if (targetType === SavedItemTypeDto.COLLECTION) {
+          targetOwnerId = (await db.collection.findUnique({
+            where: { id: targetId }, select: { id: true, ownerId: true },
+          }))?.ownerId;
+        } else if (targetType === SavedItemTypeDto.COLLECTION_MEDIA) {
+          ownMessage = 'You cannot save media from your own collection';
+          targetOwnerId = (await db.collectionMedia.findUnique({
+            where: { id: targetId }, select: { id: true, collection: { select: { ownerId: true } } },
+          }))?.collection?.ownerId;
+        } else if (targetType === SavedItemTypeDto.DESIGN) {
+          ownMessage = 'You cannot save your own design';
+          targetOwnerId = (await db.collection.findFirst({
+            where: { id: targetId, domain: 'DESIGN' }, select: { id: true, ownerId: true },
+          }))?.ownerId;
+        } else if (targetType === SavedItemTypeDto.PRODUCT) {
+          ownMessage = 'You cannot save your own product';
+          targetOwnerId = (await db.product.findUnique({
+            where: { id: targetId }, select: { id: true, brand: { select: { ownerId: true } } },
+          }))?.brand?.ownerId;
+        }
+        if (!targetOwnerId) throw new NotFoundException(`${targetType} not found`);
+        if (targetOwnerId === userId) throw new ForbiddenException(ownMessage);
+        if (!await canViewContent(db, targetType as Exclude<SavedAudienceTarget, 'STORE_COLLECTION'>, targetId, userId)) {
+          throw new NotFoundException(`${targetType} not found`);
+        }
+        // Canonical collision created during legacy resolution is not safe to
+        // grandfather. A subsequent request can resolve that canonical item.
+        if (targetType === SavedItemTypeDto.COLLECTION && await db.storeCollection.findUnique({
+          where: { id: targetId }, select: { id: true },
+        })) throw new NotFoundException('COLLECTION not found');
+      };
 
-    if (storeCollection) {
-      if (storeCollection.ownerId === userId) {
-        throw new ForbiddenException('You cannot save your own collection');
-      }
-      const now = new Date();
-      const eligible = await this.prisma.storeCollection.findFirst({
-        where: { id: storeCollection.id, ...eligibleStoreCollectionWhere(now) },
-        select: {
-          id: true,
-          products: {
-            where: { product: eligibleProductWhere(now) },
-            select: { product: { select: { thumbnail: true, images: true } } },
-          },
-        },
+      // Current audience must be checked on replay, never grandfather a
+      // previously saved target. A final check rolls back a new reference if
+      // authorization changed during this transaction.
+      await assertEligible();
+      const existing = await db.savedItem.findUnique({
+        where: { userId_targetType_targetId: key },
       });
-      if (!eligible?.products.some(({ product }) => usableProductImage(product))) {
-        // Never fall back to a legacy record with the same ID when the
-        // canonical store collection is not public/catalog eligible.
-        throw new NotFoundException('COLLECTION not found');
+      if (existing) {
+        await assertEligible();
+        return existing;
       }
-    }
-
-    if (existingSavedItem) {
-      return existingSavedItem;
-    }
-
-    let targetExists = false;
-    if (createSavedItemDto.targetType === SavedItemTypeDto.COLLECTION) {
-      const collection =
-        storeCollection ??
-        (await this.prisma.collection.findUnique({
-          where: { id: createSavedItemDto.targetId },
-          select: { id: true, ownerId: true },
-        }));
-      targetExists = !!collection;
-      if (collection?.ownerId === userId) {
-        throw new ForbiddenException('You cannot save your own collection');
-      }
-    } else if (
-      createSavedItemDto.targetType === SavedItemTypeDto.COLLECTION_MEDIA
-    ) {
-      const media = await this.prisma.collectionMedia.findUnique({
-        where: { id: createSavedItemDto.targetId },
-        select: { id: true, collection: { select: { ownerId: true } } },
+      await db.savedItem.createMany({
+        data: [{ id: uuidv4(), ...key }],
+        skipDuplicates: true,
       });
-      targetExists = !!media;
-      if (media?.collection?.ownerId === userId) {
-        throw new ForbiddenException(
-          'You cannot save media from your own collection',
-        );
-      }
-    } else if (createSavedItemDto.targetType === SavedItemTypeDto.DESIGN) {
-      const design = await this.prisma.collection.findFirst({
-        where: {
-          id: createSavedItemDto.targetId,
-          domain: 'DESIGN',
-        },
-        select: { id: true, ownerId: true },
-      });
-      targetExists = !!design;
-      if (design?.ownerId === userId) {
-        throw new ForbiddenException('You cannot save your own design');
-      }
-    } else if (createSavedItemDto.targetType === SavedItemTypeDto.PRODUCT) {
-      const product = await this.prisma.product.findUnique({
-        where: { id: createSavedItemDto.targetId },
-        select: { id: true, brand: { select: { ownerId: true } } },
-      });
-      targetExists = !!product;
-      if (product?.brand?.ownerId === userId) {
-        throw new ForbiddenException('You cannot save your own product');
-      }
-    }
-
-    if (!targetExists) {
-      throw new NotFoundException(`${createSavedItemDto.targetType} not found`);
-    }
-
-    const key = {
-      userId,
-      targetType: createSavedItemDto.targetType,
-      targetId: createSavedItemDto.targetId,
-    };
-    await this.prisma.savedItem.createMany({
-      data: [{ id: uuidv4(), ...key }],
-      skipDuplicates: true,
-    });
-
-    return this.prisma.savedItem.findUniqueOrThrow({
-      where: { userId_targetType_targetId: key },
+      await assertEligible();
+      const saved = await db.savedItem.findUniqueOrThrow({ where: { userId_targetType_targetId: key } });
+      await assertEligible();
+      return saved;
     });
   }
 
@@ -199,6 +170,13 @@ export class SavedItemsService {
       }),
     );
     const now = new Date();
+    const legacyIds = collectionIds.filter(id => !canonicalStoreIds.has(id));
+    const [allowedCollections, allowedMedias, allowedDesigns, allowedProducts] = await Promise.all([
+      viewableSavedContentIds(this.prisma, 'COLLECTION', legacyIds, userId),
+      viewableSavedContentIds(this.prisma, 'COLLECTION_MEDIA', targetIds(SavedItemTypeDto.COLLECTION_MEDIA), userId),
+      viewableSavedContentIds(this.prisma, 'DESIGN', targetIds(SavedItemTypeDto.DESIGN), userId),
+      viewableSavedContentIds(this.prisma, 'PRODUCT', targetIds(SavedItemTypeDto.PRODUCT), userId),
+    ]);
     const [storeCollectionsById, collectionsById, mediasById, designsById, productsById] = await Promise.all([
       loadByIds([...canonicalStoreIds.keys()], (ids) => this.prisma.storeCollection.findMany({
         where: { id: { in: ids }, ...eligibleStoreCollectionWhere(now) },
@@ -223,7 +201,7 @@ export class SavedItemsService {
           },
         },
       })),
-      loadByIds(collectionIds.filter((id) => !canonicalStoreIds.has(id)), (ids) => this.prisma.collection.findMany({
+      loadByIds([...allowedCollections], (ids) => this.prisma.collection.findMany({
         where: { id: { in: ids } },
         include: {
               owner: {
@@ -243,7 +221,7 @@ export class SavedItemsService {
               },
             },
       })),
-      loadByIds(targetIds(SavedItemTypeDto.COLLECTION_MEDIA), (ids) => this.prisma.collectionMedia.findMany({
+      loadByIds([...allowedMedias], (ids) => this.prisma.collectionMedia.findMany({
         where: { id: { in: ids } },
         include: {
               file: true,
@@ -262,7 +240,7 @@ export class SavedItemsService {
               },
             },
       })),
-      loadByIds(targetIds(SavedItemTypeDto.DESIGN), (ids) => this.prisma.collection.findMany({
+      loadByIds([...allowedDesigns], (ids) => this.prisma.collection.findMany({
         where: { id: { in: ids }, domain: 'DESIGN' },
         include: {
               owner: {
@@ -281,7 +259,7 @@ export class SavedItemsService {
               },
             },
       })),
-      loadByIds(targetIds(SavedItemTypeDto.PRODUCT), (ids) => this.prisma.product.findMany({
+      loadByIds([...allowedProducts], (ids) => this.prisma.product.findMany({
         where: { id: { in: ids } },
         include: {
               brand: {
@@ -302,8 +280,20 @@ export class SavedItemsService {
       })),
     ]);
 
+    // Re-read minimal audience facts after hydration. Any newly unavailable
+    // content stays an opaque removable reference, and the response fence also
+    // checks the current full audience for every projected legacy target.
+    const [currentCollections, currentMedias, currentDesigns, currentProducts, currentStore] = await Promise.all([
+      viewableSavedContentIds(this.prisma, 'COLLECTION', [...allowedCollections], userId),
+      viewableSavedContentIds(this.prisma, 'COLLECTION_MEDIA', [...allowedMedias], userId),
+      viewableSavedContentIds(this.prisma, 'DESIGN', [...allowedDesigns], userId),
+      viewableSavedContentIds(this.prisma, 'PRODUCT', [...allowedProducts], userId),
+      viewableSavedContentIds(this.prisma, 'STORE_COLLECTION', [...storeCollectionsById.keys()], userId),
+    ]);
+    const projected: Array<{type: SavedAudienceTarget; id: string}> = [];
     const enhancedSavedItems = savedItems.map((item) => {
         let additionalData: any = {};
+        let available = false;
 
         if (item.targetType === SavedItemTypeDto.COLLECTION) {
           const storeCollection = storeCollectionsById.get(item.targetId);
@@ -320,7 +310,7 @@ export class SavedItemsService {
               isAvailableInStore: false,
             };
           }
-          if (storeCollection) {
+          if (storeCollection && currentStore.has(item.targetId)) {
             const products = storeCollection.products
               .map(({ product }) => product)
               .filter((product) => usableProductImage(product));
@@ -332,6 +322,7 @@ export class SavedItemsService {
             if (thumbnail) {
               const minPrice = prices.length ? Math.min(...prices) : null;
               const maxPrice = prices.length ? Math.max(...prices) : null;
+              available = true;
               additionalData = {
                 title: storeCollection.title,
                 thumbnail,
@@ -345,7 +336,8 @@ export class SavedItemsService {
                 brand: this.mapSavedBrand(storeCollection.owner),
               };
             }
-          } else if (collection) {
+          } else if (!canonicalStoreIds.has(item.targetId) && collection && currentCollections.has(item.targetId)) {
+            available = true;
             additionalData = {
               title: collection.title,
               thumbnail: collection.medias[0]?.file.s3Url,
@@ -361,7 +353,8 @@ export class SavedItemsService {
         } else if (item.targetType === SavedItemTypeDto.COLLECTION_MEDIA) {
           const media = mediasById.get(item.targetId);
 
-          if (media) {
+          if (media && currentMedias.has(item.targetId)) {
+            available = true;
             additionalData = {
               title: media.collection.title ?? media.file.originalName,
               thumbnail: media.file.s3Url,
@@ -378,7 +371,8 @@ export class SavedItemsService {
         } else if (item.targetType === SavedItemTypeDto.DESIGN) {
           const design = designsById.get(item.targetId);
 
-          if (design) {
+          if (design && currentDesigns.has(item.targetId)) {
+            available = true;
             additionalData = {
               title: design.title,
               thumbnail: design.medias[0]?.file.s3Url,
@@ -395,7 +389,8 @@ export class SavedItemsService {
         } else if (item.targetType === SavedItemTypeDto.PRODUCT) {
           const product = productsById.get(item.targetId);
 
-          if (product) {
+          if (product && currentProducts.has(item.targetId)) {
+            available = true;
             additionalData = {
               title: product.name,
               thumbnail: product.thumbnail ?? product.images[0] ?? null,
@@ -407,12 +402,23 @@ export class SavedItemsService {
           }
         }
 
-        return {
-          ...item,
-          ...additionalData,
-        };
+        if (!available) {
+          return {
+            id: item.id, userId: item.userId, targetType: item.targetType,
+            targetId: item.targetId, createdAt: item.createdAt,
+            ...additionalData, // only static canonical StoreCollection identity when unavailable
+            isContentAvailable: false,
+          };
+        }
+        if (canonicalStoreIds.has(item.targetId) && item.targetType === SavedItemTypeDto.COLLECTION) {
+          projected.push({ type: 'STORE_COLLECTION', id: item.targetId });
+        } else {
+          projected.push({ type: item.targetType as SavedAudienceTarget, id: item.targetId });
+        }
+        return { ...item, ...additionalData, isContentAvailable: true };
       });
 
+    if (projected.length) rememberReadResource({ type: 'SAVED_CLIPS', id: userId, viewer: userId, targets: projected });
     return enhancedSavedItems;
   }
 
