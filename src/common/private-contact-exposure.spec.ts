@@ -117,7 +117,7 @@ describe('private contact exposure', () => {
     expectNoOwnerProfile(order);
   });
 
-  it('keeps fulfilment contact but hides the owner profile from the brand order', async () => {
+  it('masks the shopper contact before dispatch and hides the owner profile from the brand order', async () => {
     const service = new OrderService(
       orderPrisma(orderRow(false)),
       {} as any,
@@ -128,8 +128,9 @@ describe('private contact exposure', () => {
 
     const order: any = await service.findOne('brand-1', 'order-1');
 
-    expect(order.customerEmail).toBe('checkout@example.invalid');
-    expect(order.customerPhone).toBe('+2341111111111');
+    // Not sent yet, so the brand sees the shopper's contact masked.
+    expect(order.customerEmail).toBe('c•••@example.invalid');
+    expect(order.customerPhone).toBe('•••• 1111');
     expect(order.formattedShippingAddress).toBe('3 Delivery Road, Lagos');
     expect(order.brand.contactEmail).toBeNull();
     expect(order.brand.owner).toEqual({ id: 'owner-1', userProfile: null });
