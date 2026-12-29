@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { AdminPayoutsService } = require('../src/admin/payouts/admin-payouts.service');
 const { PayoutService } = require('../src/payout/payout.service');
 const { FinancialDocumentsService } = require('../src/finance/financial-documents.service');
+const { ReconciliationService } = require('../src/finance/reconciliation.service');
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 async function arrived(gate, running) {
@@ -82,10 +83,10 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     await prisma.user.create({ data: { id: ownerId, username: `payout-${ownerId}`, email: `${ownerId}@example.invalid`, status: 'ACTIVE' } });
     await prisma.brand.create({ data: { id: brandId, ownerId, name: 'Payout fixture', verificationStatus: 'APPROVED' } });
     await prisma.storePaymentAccount.create({ data: { brandId, paystackMerchantId: 'fixture', paystackEnvironment: 'test', bankCode: '058', status: 'ACTIVE', transferRecipientCode: `RCP_${randomUUID()}`, transferRecipientActive: true } });
-    await paid({ brandId, amount: 100000 });
+    const funding = await paid({ brandId, amount: 100000 });
     const payout = await prisma.$transaction(tx => payouts.writePayoutRow(tx, brandId, 20000), { timeout: 20000 });
     await prisma.payout.update({ where: { id: payout.id }, data: { status: 'APPROVED' } });
-    return { id: payout.id, brandId, reference: `wiez-payout-${payout.id}` };
+    return { id: payout.id, brandId, reference: `wiez-payout-${payout.id}`, funding };
   };
   const webhook = async (item, status) => {
     const transfer = transfers.get(item.reference); assert(transfer);
@@ -111,7 +112,20 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     await assert.rejects(service.updateStatus(item.id, { status: 'FAILED' }, adminId, 'SuperAdmin', req));
     cases.push('25 competing initiations send one HTTP POST; real brand and payout locks can be acquired while the provider response is paused, proving no database transaction spans HTTP');
 
-    const otp = await make(); modes.set(otp.reference, 'otp'); await initiate(otp.id); modes.delete(otp.reference);
+    const otp = await make();
+    const readWallet = () => prisma.ledgerAccount.findFirstOrThrow({where:{code:`BRAND_WALLET:${otp.brandId}`,currency:'NGN'}});
+    const opening = (await readWallet()).currentBalance;
+    const funding = otp.funding;
+    assert.equal(funding.order.paymentReference, funding.reference);
+    assert.deepEqual(funding.capture.orderIds, [funding.order.id]);
+    assert.equal(funding.capture.reference, funding.reference);
+    assert.equal(funding.hold.totalAmount.toFixed(2), '100000.00');
+    assert.equal(funding.hold.firstReleaseAmount.toFixed(2), funding.hold.firstReleaseCommissionAmount.plus(funding.hold.firstReleaseNetAmount).toFixed(2));
+    assert.equal(opening.toFixed(2), funding.hold.firstReleaseNetAmount.toFixed(2));
+    modes.set(otp.reference, 'otp'); await initiate(otp.id); modes.delete(otp.reference);
+    assert.equal((await row(otp.id)).status, 'PROCESSING');
+    assert.equal((await readWallet()).currentBalance.toFixed(2), opening.toFixed(2));
+    assert.equal(await prisma.ledgerTransaction.count({where:{referenceType:'Payout',referenceId:otp.id}}),0);
     const finalGate = gate('FINALIZE', otp.reference), sending = finalize(otp.id); active.push(sending); sending.catch(() => {});
     await arrived(finalGate.ready, sending);
     try {
@@ -127,6 +141,69 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     const audit = await prisma.adminAuditLog.findMany({ where: { targetId: otp.id } });
     assert(!JSON.stringify(audit).includes('123456'));
     cases.push('concurrent OTP finalization sends once, refuses manual cancellation and concurrent lookup during the send; a success webhook wins over the late pending response, with one payout journal and two financial documents, and no persisted OTP');
+
+    // FIN02: join the same actual loopback transfer result to persisted payout,
+    // exact ledger movement and the production reconciliation reader. No provider
+    // request or financial-side effect is added by these assertions.
+    const settled = await row(otp.id), provider = transfers.get(otp.reference);
+    assert(provider);
+    assert.equal(settled.providerTransferReference, provider.reference);
+    assert.equal(settled.providerTransferCode, provider.transfer_code);
+    assert.equal(settled.providerTransferId, String(provider.id));
+    assert.equal(settled.providerRecipientCode, provider.recipient);
+    assert.equal(settled.currency, 'NGN');
+    assert.equal(settled.amount.toFixed(2), '20000.00');
+    assert.equal(provider.amount, 2000000);
+    assert.equal(provider.currency,'NGN');
+    assert.equal(provider.status,'success');
+    assert.equal(String(settled.providerTransferStatus).toUpperCase(),'SUCCESS');
+    const journals = await prisma.ledgerTransaction.findMany({
+      where:{referenceType:'Payout',referenceId:otp.id}, include:{entries:{include:{account:true}}},
+    });
+    assert.equal(journals.length, 1);
+    assert.equal(journals[0].type, 'PAYOUT_DISBURSED');
+    assert.equal(journals[0].currency, 'NGN');
+    assert.equal(journals[0].totalAmount.toFixed(2), settled.amount.toFixed(2));
+    assert.deepEqual(journals[0].entries.map(entry => [
+      entry.account.code,entry.account.currency,entry.direction,entry.amount.toFixed(2),
+    ]).sort((a,b)=>a[0].localeCompare(b[0])), [
+      [`BRAND_WALLET:${otp.brandId}`,'NGN','DEBIT','20000.00'],
+      ['SYSTEM:BANK_SETTLEMENT','NGN','CREDIT','20000.00'],
+    ]);
+    const closing = (await readWallet()).currentBalance;
+    assert.equal(closing.toFixed(2), opening.minus(settled.amount).toFixed(2));
+    const sources = await prisma.payoutLedgerSourceAllocation.findMany({
+      where:{payoutId:otp.id},include:{ledgerEntry:{include:{transaction:true}}},
+    });
+    assert(sources.length > 0);
+    assert(sources.every(source => source.ledgerEntry.transaction.referenceId === funding.order.id));
+    assert.equal(sources.reduce((sum,source)=>sum.plus(source.amount),settled.amount.minus(settled.amount)).toFixed(2),'20000.00');
+    const reconciliation = new ReconciliationService(prisma);
+    const run = {id:randomUUID(),scope:'LEDGER_INTEGRITY',cutoffAt:new Date(Date.now()+1000)};
+    async function exactItem(method, referenceId) {
+      let cursor = null;
+      for (let page=0;page<100;page++) {
+        const result = await reconciliation[method](prisma,run,cursor);
+        const matching = result.items.filter(item=>item.referenceId===referenceId&&item.currency==='NGN');
+        assert(matching.length<=1);
+        if(matching.length===1)return matching[0];
+        if(!result.nextCursor)break;
+        cursor=result.nextCursor;
+      }
+      throw Error('Missing exact reconciliation item: '+method);
+    }
+    const payoutItem = await exactItem('pagePayouts',otp.id);
+    assert.equal(payoutItem.status,'MATCHED');
+    assert.equal(payoutItem.expectedAmount.toFixed(2),'20000.00');
+    assert.equal(payoutItem.actualAmount.toFixed(2),'20000.00');
+    assert.deepEqual(payoutItem.detailsJson.ledgerTransactionIds,[journals[0].id]);
+    assert.deepEqual(payoutItem.detailsJson.reversalTransactionIds,[]);
+    const walletItem = await exactItem('pageBrandPositions',otp.brandId);
+    assert.equal(walletItem.status,'MATCHED');
+    assert.equal(walletItem.expectedAmount.toFixed(2),closing.toFixed(2));
+    assert.equal(walletItem.actualAmount.toFixed(2),closing.toFixed(2));
+    cases.push('FIN02 loopback payout exact order and capture, provider transfer ID, code, reference, recipient and minor amount correspond to one balanced journal and exact opening/closing brand wallet; actual payout and brand-position reconciliation match');
+
 
     for (const mode of ['drop', 'wrong-amount', 'wrong-reference', 'wrong-currency']) {
       const unknown = await make(); modes.set(unknown.reference, mode);
