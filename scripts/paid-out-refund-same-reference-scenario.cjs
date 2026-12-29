@@ -62,7 +62,12 @@ module.exports = async function verifyPaidOutRefund({ prisma, balance, sync, ref
     remote.status='processed';
     const webhook={event:'refund.processed',data:{id:Number(linked.providerRefundId),status:'processed'}};
     assert.equal(await refunds.handleWebhook('PAYSTACK',webhook,'fixture'),true);
-    assert.equal(await refunds.handleWebhook('PAYSTACK',webhook,'fixture'),false);
+    assert.equal((await refundRow(refundId)).status,'SETTLED');
+    assert.equal(await settledJournals(refundId),1);
+    // A known provider ID remains acknowledged after settlement; replay may not write money again.
+    assert.equal(await refunds.handleWebhook('PAYSTACK',webhook,'fixture'),true);
+    assert.equal((await refundRow(refundId)).status,'SETTLED');
+    assert.equal(await settledJournals(refundId),1);
     await refunds.processPending();
     assert.equal((await refundRow(refundId)).status,'SETTLED');
     assert.equal(await settledJournals(refundId),1);
