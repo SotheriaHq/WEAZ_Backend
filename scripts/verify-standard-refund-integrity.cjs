@@ -593,6 +593,11 @@ async function main() {
     assert.equal(debt.outstanding, 27);
     assert.equal(debt.count, 1);
     assert.equal(debt.inDebt, true);
+    const negativePosition = await loadBrandPosition(prisma, brand2, 'NGN');
+    assert.equal(negativePosition.ledgerPosition.toFixed(2), '-27.00');
+    assert.equal(negativePosition.position.toFixed(2), '-27.00');
+    const blockedPayable = await prisma.$transaction((tx) => balance.payableFromRelease(tx, { brandId: brand2, amount: 20 }));
+    assert.deepEqual([blockedPayable.payable.toFixed(2), blockedPayable.withheld.toFixed(2)], ['0.00', '20.00']);
     const clawbackP1 = await prisma.brandBalanceAdjustment.findFirstOrThrow({ where: { brandId: brand2 } });
     assert.equal(clawbackP1.status, 'OUTSTANDING');
     const p2 = await paid({ brandId: brand2, amount: 50 });
@@ -600,6 +605,11 @@ async function main() {
     assert.equal(afterP2.status, 'PARTIALLY_RECOVERED');
     assert.equal(afterP2.recoveredAmount.toFixed(2), '13.50');
     assert.equal((await balance.getDebtSnapshot(brand2)).outstanding, 13.5);
+    const partialPosition = await loadBrandPosition(prisma, brand2, 'NGN');
+    assert.equal(partialPosition.ledgerPosition.toFixed(2), '-13.50');
+    assert.equal(partialPosition.position.toFixed(2), '-13.50');
+    const partialBlockedPayable = await prisma.$transaction((tx) => balance.payableFromRelease(tx, { brandId: brand2, amount: 20 }));
+    assert.deepEqual([partialBlockedPayable.payable.toFixed(2), partialBlockedPayable.withheld.toFixed(2)], ['0.00', '20.00']);
     const p3 = await paid({ brandId: brand2 });
     const afterP3 = await prisma.brandBalanceAdjustment.findUniqueOrThrow({ where: { id: clawbackP1.id } });
     assert.equal(afterP3.status, 'RECOVERED');
@@ -609,6 +619,7 @@ async function main() {
     const payable = await prisma.$transaction((tx) => balance.payableFromRelease(tx, { brandId: brand2, amount: 20 }));
     assert.deepEqual([payable.payable.toFixed(2), payable.withheld.toFixed(2)], ['13.50', '6.50']);
     evidence.cases.push('a refund after the brand was paid out leaves a 27.00 debt; the next two releases (13.50 each) pay it down oldest-first with one statement line per order, and payout availability is capped by the position');
+    evidence.cases.push('the actual brand position and ledger remain negative at -27.00 after refund and -13.50 after partial recovery; at both points the payable release is zero and the whole requested amount is withheld');
 
     const sourceKey = `fixture-source-${randomUUID()}`;
     const raise = (amount) =>
