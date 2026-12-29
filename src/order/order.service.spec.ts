@@ -85,6 +85,51 @@ describe('OrderService', () => {
     expect(prisma.order.updateMany).not.toHaveBeenCalled();
   });
 
+  // A failed shipment has no approved standard-order terminal resolution policy.
+  // Characterize the existing fail-closed boundary, not a new refund decision.
+  it.each([
+    [OrderStatus.PROCESSING, 'ORDER_INVALID_STATUS_TRANSITION'],
+    [OrderStatus.DELIVERED, 'ORDER_INVALID_STATUS_TRANSITION'],
+    [OrderStatus.RETURNED, 'ORDER_INVALID_STATUS_TRANSITION'],
+    [OrderStatus.CANCELLED, 'ORDER_CANCEL_BLOCKED_SUPER_ADMIN_ONLY'],
+  ] as const)('does not let a brand force a shipped order to %s', async (next, error) => {
+    prisma.brand.findFirst.mockResolvedValue({ id: 'brand_1' });
+    prisma.order.findFirst.mockResolvedValue({
+      id: 'order_1',
+      status: OrderStatus.SHIPPED,
+      paymentStatus: PaymentStatus.PAID,
+      brandId: 'brand_1',
+      buyerId: 'buyer_1',
+      brand: { name: 'Brand' },
+      deliveredAt: null,
+    });
+
+    await expect(service.updateStatus('owner_1', 'order_1', next)).rejects.toThrow(error);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+    expect(refundService.initiateRefund).not.toHaveBeenCalled();
+    expect(escrowService.releaseShipmentPortion).not.toHaveBeenCalled();
+    expect(notifications.create).not.toHaveBeenCalled();
+  });
+
+  it('does not reuse the unshipped SLA cancellation endpoint for a paid shipped order', async () => {
+    prisma.order.findUnique = jest.fn().mockResolvedValue({
+      id: 'order_1',
+      status: OrderStatus.SHIPPED,
+      paymentStatus: PaymentStatus.PAID,
+      buyerId: 'buyer_1',
+      brand: { ownerId: 'owner_1' },
+    });
+
+    await expect(service.cancelOverdueOrderByAdmin('order_1', 'admin_1')).rejects.toThrow(
+      'Only an unshipped (pending/processing) order can be cancelled for an SLA breach.',
+    );
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+    expect(refundService.initiateRefund).not.toHaveBeenCalled();
+    expect(notifications.create).not.toHaveBeenCalled();
+  });
+
   it.each([
     'REQUESTED',
     'SUBMITTING',
@@ -177,6 +222,7 @@ describe('OrderService', () => {
         },
       }),
     };
+    prisma.dispute = { findFirst: jest.fn().mockResolvedValue({ id: 'synthetic-private-review-case' }) };
     prisma.financialDocument = { findFirst: jest.fn().mockResolvedValue(null) };
     prisma.ledgerTransaction = {
       findMany: jest.fn().mockResolvedValue([{
@@ -211,6 +257,9 @@ describe('OrderService', () => {
     );
     const brand: any = await service.findOne('brand_1', 'order_1');
     const shopper: any = await shopperService.getMyOrder('buyer_1', 'order_1');
+    expect(shopper.hasActiveOrderDispute).toBe(true);
+    expect(brand).not.toHaveProperty('hasActiveOrderDispute');
+    expect(JSON.stringify(shopper)).not.toContain('synthetic-private-review-case');
     for (const detail of [brand, shopper]) {
       expect(detail).not.toHaveProperty('timelineEvents');
       expect(detail).not.toHaveProperty('progressEvents');

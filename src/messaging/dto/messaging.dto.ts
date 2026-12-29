@@ -297,6 +297,10 @@ export class RespondOrderExtensionDto {
 }
 
 export class OpenOrderDisputeDto {
+  @IsOptional()
+  @IsIn(['NON_DELIVERY', 'DAMAGE'])
+  deliveryProblem?: 'NON_DELIVERY' | 'DAMAGE';
+
   @IsString()
   @MinLength(10)
   @MaxLength(2000)
