@@ -122,6 +122,42 @@ describe('resolveOrderSchedule', () => {
     ).toBe('DELIVERED');
   });
 
+  it('never derives or displays production and delivery promises for a paid queued order', () => {
+    const stalePromise = new Date(NOW.getTime() - 7 * DAY);
+    const schedule = resolveOrderSchedule(baseOrder({
+      status: CustomOrderStatus.QUEUED,
+      promisedProductionAt: stalePromise,
+      promisedDeliveryAt: stalePromise,
+    }));
+    expect(schedule).toMatchObject({
+      state: 'NOT_STARTED',
+      expectedProductionAt: null,
+      expectedDeliveryAt: null,
+      estimated: false,
+      productionEstimated: false,
+      deliveryEstimated: false,
+      daysRemaining: null,
+      daysOverdue: 0,
+    });
+    expect(serializeOrderSchedule(schedule, NOW).deliveryCountdown)
+      .toEqual({ state: 'NOT_STARTED', daysRemaining: null, daysOverdue: 0 });
+    expect(resolveDelayEligibility({
+      status: CustomOrderStatus.QUEUED,
+      promisedProductionAt: schedule.expectedProductionAt,
+      promisedDeliveryAt: schedule.expectedDeliveryAt,
+      hasOpenDispute: false,
+      now: NOW,
+    })).toEqual({ eligible: false, basis: null, availableAt: null, reason: 'NOT_A_LIVE_ORDER' });
+    const active = resolveOrderSchedule(baseOrder({
+      status: CustomOrderStatus.IN_PRODUCTION,
+      promisedProductionAt: stalePromise,
+      promisedDeliveryAt: stalePromise,
+    }));
+    expect(active.state).toBe('OVERDUE');
+    expect(active.expectedProductionAt).toEqual(stalePromise);
+    expect(active.expectedDeliveryAt).toEqual(stalePromise);
+  });
+
   it('survives an order carrying neither a promise nor lead times', () => {
     const schedule = resolveOrderSchedule(
       baseOrder({
