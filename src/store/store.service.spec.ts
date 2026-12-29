@@ -1093,6 +1093,52 @@ describe('brand setup opening and destination rule admission', () => {
     expect(db.brand.update).toHaveBeenLastCalledWith({ where: { id: brandId }, data: { isStoreOpen: true } });
   });
 
+  it('opens a completed synthetic store, exposes its canonical scope to a shopper, then denies public access after closing', async () => {
+    const { db, service, legal, notification } = fixture();
+    let saved = { ...setupBrand };
+    db.brand.findUnique.mockImplementation(async ({ where }) =>
+      where.ownerId === ownerId || where.id === brandId ? { ...saved } : null);
+    db.brand.update.mockImplementation(async ({ where, data }) => {
+      expect(where).toEqual({ id: brandId });
+      saved = { ...saved, ...data };
+      return { ...saved };
+    });
+    // A local fixture models legal acceptance and the confirmed destination status:
+    // it deliberately does not contact a provider or claim real bank ownership.
+    legal.ensureCurrentAcceptancesForUser.mockRejectedValueOnce(new BadRequestException('Current terms required'));
+    await expect(service.openStore(ownerId)).rejects.toThrow('Current terms required');
+    expect(db.brand.update).not.toHaveBeenCalled();
+    db.storePaymentAccount.findUnique.mockResolvedValueOnce({ status: 'PENDING_SYNC' });
+    await expect(service.openStore(ownerId)).rejects.toMatchObject({
+      response: { missingFields: ['paymentAccount'] },
+    });
+    await expect(service.getBrandProducts(brandId, { requesterId: 'shopper-fixture' })).rejects.toThrow('Store is closed');
+    expect(db.product.findMany).not.toHaveBeenCalled();
+    db.storePaymentAccount.findUnique.mockResolvedValue({ status: 'ACTIVE' });
+    await expect(service.openStore(ownerId)).resolves.toMatchObject({ brandId, success: true });
+    expect(saved.isStoreOpen).toBe(true);
+    expect(notification.create).toHaveBeenCalledTimes(1);
+    await expect(service.getBrandProducts(brandId, { requesterId: 'shopper-fixture' }))
+      .resolves.toMatchObject({ catalogScope: { brandId, ownerId }, items: [] });
+    await expect(service.getBrandProducts(ownerId)).resolves.toMatchObject({ catalogScope: { brandId, ownerId }, items: [] });
+    for (const [query] of db.product.findMany.mock.calls) {
+      expect(query.where).toMatchObject({
+        brandId,
+        AND: expect.arrayContaining([expect.objectContaining({
+          publicationStatus: CollectionStatus.PUBLISHED,
+          brand: { isStoreOpen: true, owner: OWNER_IN_GOOD_STANDING },
+        })]),
+      });
+    }
+    expect(db.product.findMany).toHaveBeenCalledTimes(2);
+    await expect(service.closeStore(ownerId)).resolves.toMatchObject({ brandId, success: true });
+    expect(saved.isStoreOpen).toBe(false);
+    await expect(service.getBrandProducts(brandId, { requesterId: 'shopper-fixture' })).rejects.toThrow('Store is closed');
+    await expect(service.getBrandProducts(ownerId)).rejects.toThrow('Store is closed');
+    expect(db.product.findMany).toHaveBeenCalledTimes(2);
+    expect(db.product.count).toHaveBeenCalledTimes(2);
+  });
+
   it('closed storefront denies guest and unrelated reads before querying catalog; owner can inspect drafts', async () => {
     const { db, service } = fixture();
     await expect(service.getBrandProducts(brandId)).rejects.toThrow('Store is closed');
