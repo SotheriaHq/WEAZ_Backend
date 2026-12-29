@@ -27,6 +27,8 @@ function database(over: Record<string, unknown> = {}) {
   return {
     order: { findMany: none() },
     customOrder: { findMany: none() },
+    sizingDispute: { findMany: none() },
+    dispute: { findMany: none() },
     standardOrderRefund: { findMany: none() },
     customOrderQueueRefund: { findMany: none() },
     payout: { count: zero() },
@@ -134,6 +136,58 @@ describe('what stops an account from being deleted', () => {
     expect(describeAccountDeletionBlockers(blockers)).toContain(
       'a dispute or delivery issue is still open (#CO-3E613056); a refund is still on its way (#CO-97414DA0)',
     );
+  });
+
+  it('stops on a sizing dispute, long after the order was delivered', async () => {
+    const findMany = jest
+      .fn()
+      .mockResolvedValue([{ orderItem: { orderId: id('c49a3319') } }]);
+    for (const brandId of [null, BRAND]) {
+      const blockers = await findAccountDeletionBlockers(
+        database({ sizingDispute: { findMany } }),
+        { userId: USER, brandId },
+        NOW,
+      );
+      expect(blockers).toEqual([
+        {
+          code: 'OPEN_DISPUTES',
+          count: 1,
+          message: 'a dispute or delivery issue is still open (#C49A3319)',
+        },
+      ]);
+    }
+    const [{ where }] = findMany.mock.calls[1];
+    expect(where.OR).toEqual([{ buyerId: USER }, { brandId: BRAND }]);
+    expect(where.status).toEqual({ in: ['OPEN', 'IN_PROGRESS'] });
+  });
+
+  it('stops on a ready-made order reported to ARU, only for the people in that order', async () => {
+    const dispute = {
+      findMany: jest.fn().mockResolvedValue([{ targetId: id('95546e8d') }]),
+    };
+    const orders = (mine: boolean) => ({
+      findMany: jest.fn(({ where }: any) =>
+        Promise.resolve(where.id && mine ? [{ id: id('95546e8d') }] : []),
+      ),
+    });
+    const theirs = await findAccountDeletionBlockers(
+      database({ dispute, order: orders(true) }),
+      { userId: USER, brandId: null },
+      NOW,
+    );
+    expect(theirs.map(({ code, message }) => [code, message])).toEqual([
+      [
+        'OPEN_DISPUTES',
+        'a dispute or delivery issue is still open (#95546E8D)',
+      ],
+    ]);
+    await expect(
+      findAccountDeletionBlockers(
+        database({ dispute, order: orders(false) }),
+        { userId: USER, brandId: null },
+        NOW,
+      ),
+    ).resolves.toEqual([]);
   });
 
   it('stops a brand with money still to come, but not over a balance too small to pay out', async () => {
