@@ -13,6 +13,7 @@ describe('UserProfileService theme preferences', () => {
     user: {
       findUnique: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
     },
     userProfile: {
       upsert: jest.fn(),
@@ -51,6 +52,20 @@ describe('UserProfileService theme preferences', () => {
       mockPrisma,
       mockProfilePhotoViewService as any,
     );
+  });
+
+  it('claims the Runway guide only once, and never resets another account', async () => {
+    (mockPrisma.user.findUnique as jest.Mock).mockResolvedValue({ runwayGuideSeen: false });
+    await expect(service.getRunwayGuide('user-1')).resolves.toEqual({ seen: false });
+    expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({ where: { id: 'user-1' }, select: { runwayGuideSeen: true } });
+    (mockPrisma.user.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    await expect(service.markRunwayGuide('user-1')).resolves.toEqual({ seen: true, claimed: true });
+    (mockPrisma.user.findUnique as jest.Mock).mockResolvedValue({ runwayGuideSeen: true });
+    await expect(service.markRunwayGuide('user-1')).resolves.toEqual({ seen: true, claimed: false });
+    expect(mockPrisma.user.updateMany).toHaveBeenCalledWith({ where: { id: 'user-1', runwayGuideSeen: false }, data: { runwayGuideSeen: true } });
+    await expect(service.markRunwayGuide('')).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(service.getRunwayGuide('')).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(mockPrisma.user.updateMany).toHaveBeenCalledTimes(2);
   });
 
   it('preserves explicitly stored System on own profile', async () => {

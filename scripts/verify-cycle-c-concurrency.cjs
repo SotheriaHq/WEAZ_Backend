@@ -1127,7 +1127,9 @@ async function signedOutVerificationResetScenarios(prisma, cases) {
       assert.equal((await settle(principal(token.accessToken))).ok, false);
       assert.equal((await settle(refresh(token.refreshToken))).ok, false);
     }
-    assert.equal(await auth.validateUser(initial.email, oldPassword), null);
+    const rejectedOldCredential = await settle(auth.validateUser(initial.email, oldPassword));
+    assert.equal(rejectedOldCredential.ok, false, 'obsolete password cannot authenticate');
+    assert.equal(rejectedOldCredential.status, 401, 'obsolete password is rejected as invalid credentials');
     const newIdentity = await auth.validateUser(initial.email, nextPassword);
     assert.equal(newIdentity?.id, userId);
     const newSession = await issue(after);
