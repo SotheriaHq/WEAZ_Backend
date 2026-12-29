@@ -8,6 +8,7 @@ require('tsconfig-paths/register');
 const { PrismaClient, Prisma, Role } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
 const { ReconciliationService } = require('../src/finance/reconciliation.service');
+const { LedgerService } = require('../src/finance/ledger.service');
 
 async function main() {
   const source = new URL(process.env.DATABASE_URL || '');
@@ -217,8 +218,78 @@ async function main() {
     assert.equal(ledgerRun.status, 'COMPLETED');
     const flagged = await prisma.reconciliationItem.findMany({ where: { runId: ledgerRun.id, referenceId: broken } });
     assert(flagged.some((item) => item.status === 'DISCREPANCY'), 'unbalanced journal is a discrepancy');
-    const payoutRun = await service.createRun({ scope: 'PAYOUTS', actorId: adminA });
-    assert.equal(payoutRun.status, 'COMPLETED');
+    // FIN02: synthetic payout rows only in this disposable DB. Never contact a provider.
+    const operators = await Promise.all(['payout_a','payout_b'].map(name=>prisma.user.create({
+      data:{id:randomUUID(),username:'pfr_'+name,email:name+'@example.test',role:Role.Admin},
+      select:{id:true,role:true},
+    })));
+    const payoutFixtureOwner=await prisma.user.create({data:{id:randomUUID(),username:'pfr_payout_owner',email:'payout_owner@example.test'},select:{id:true}});
+    const payoutFixtureBrand=await prisma.brand.create({data:{id:randomUUID(),ownerId:payoutFixtureOwner.id,name:'Synthetic payout reconciliation'},select:{id:true}});
+    const payoutCases = {};
+    for (const [key,status] of [['matched','PAID'],['missing','PAID'],['processing','PROCESSING'],['failed','FAILED']]) {
+      const id = randomUUID();
+      payoutCases[key] = await prisma.payout.create({data:{
+        id,brandId:payoutFixtureBrand.id,amount:'20000.00',currency:'NGN',status,
+        provider:'PAYSTACK',paystackEnvironment:'test',paystackMerchantId:'synthetic-reconciliation',
+        providerTransferReference:'synthetic-reconciliation-'+id,
+        ...(status==='PAID'?{paidAt:new Date(),providerTransferStatus:'SUCCESS'}:{}),
+      }});
+    }
+    const ledger = new LedgerService(prisma);
+    await prisma.$transaction(tx=>ledger.postPayoutDisbursed(tx,payoutCases.matched));
+    const payoutRun = await service.createRun({scope:'PAYOUTS',actorId:operators[0].id});
+    assert.equal(payoutRun.status,'COMPLETED');
+    assert.equal(payoutRun.coverage.complete,true);
+    assert.equal(payoutRun.coverage.scanned.PAYOUTS,4);
+    const readPayoutItems=()=>prisma.reconciliationItem.findMany({where:{runId:payoutRun.id,referenceType:'Payout'},orderBy:{referenceId:'asc'}});
+    const payoutItems=await readPayoutItems();
+    assert.equal(payoutItems.length,2);
+    const matched=payoutItems.find(item=>item.referenceId===payoutCases.matched.id);
+    const missing=payoutItems.find(item=>item.referenceId===payoutCases.missing.id);
+    assert(matched&&missing);
+    assert.equal(matched.status,'MATCHED');
+    assert.equal(matched.expectedAmount.toFixed(2),'20000.00');
+    assert.equal(matched.actualAmount.toFixed(2),'20000.00');
+    assert.equal(matched.currency,'NGN');
+    const payoutJournal=await prisma.ledgerTransaction.findFirstOrThrow({where:{referenceType:'Payout',referenceId:payoutCases.matched.id,type:'PAYOUT_DISBURSED'}});
+    assert.deepEqual(matched.detailsJson.ledgerTransactionIds,[payoutJournal.id]);
+    assert.equal(missing.status,'UNMATCHED_INTERNAL');
+    assert.equal(missing.expectedAmount.toFixed(2),'20000.00');
+    assert.equal(missing.actualAmount.toFixed(2),'0.00');
+    assert.deepEqual(missing.detailsJson.ledgerTransactionIds,[]);
+    // Replay the same persisted run through the existing worker lease path.
+    await prisma.reconciliationRun.update({where:{id:payoutRun.id},data:{
+      status:'RUNNING',leaseToken:null,completedAt:null,
+      progressJson:{version:2,stageIndex:0,cursor:null,pages:0,scanned:{},complete:false},
+    }});
+    const payoutReplay=await Promise.all([service.processDueRuns(60_000),service.processDueRuns(60_000)]);
+    assert.equal(payoutReplay[0].claimed+payoutReplay[1].claimed,1);
+    assert.equal((await prisma.reconciliationRun.findUniqueOrThrow({where:{id:payoutRun.id}})).status,'COMPLETED');
+    assert.deepEqual((await readPayoutItems()).map(item=>[item.id,item.referenceId,item.status]),payoutItems.map(item=>[item.id,item.referenceId,item.status]));
+    // Actual synthetic Admin roles; no SuperAdmin bypass. Only the owner resolves.
+    const payoutClaims=await Promise.allSettled(operators.map(actor=>service.claimItem(missing.id,actor.id,actor.role)));
+    assert.equal(payoutClaims.filter(result=>result.status==='fulfilled').length,1);
+    assert.match(String(payoutClaims.find(result=>result.status==='rejected').reason.message),/already assigned/);
+    const claimed=await prisma.reconciliationItem.findUniqueOrThrow({where:{id:missing.id}});
+    const payoutOwner=operators.find(actor=>actor.id===claimed.assignedAdminId);
+    const payoutOther=operators.find(actor=>actor.id!==claimed.assignedAdminId);
+    assert(payoutOwner&&payoutOther);
+    await assert.rejects(service.resolveItem(missing.id,payoutOther.id,payoutOther.role,'not my exception'));
+    const resolution='Synthetic payout ledger exception verified; no transfer or repair requested';
+    const payoutSnapshot=await prisma.payout.findMany({where:{id:{in:Object.values(payoutCases).map(row=>row.id)}},orderBy:{id:'asc'}});
+    await service.resolveItem(missing.id,payoutOwner.id,payoutOwner.role,resolution);
+    const resolvedPayoutItem=await prisma.reconciliationItem.findUniqueOrThrow({where:{id:missing.id}});
+    assert.equal(resolvedPayoutItem.resolvedById,payoutOwner.id);
+    assert.equal(resolvedPayoutItem.resolutionNote,resolution);
+    assert(resolvedPayoutItem.resolvedAt);
+    await assert.rejects(service.resolveItem(missing.id,payoutOwner.id,payoutOwner.role,resolution));
+    const payoutAudits=await prisma.adminAuditLog.findMany({where:{targetId:missing.id,action:{in:['ADMIN_FINANCE_RECONCILIATION_CLAIM','ADMIN_FINANCE_RECONCILIATION_RESOLVE']}}});
+    assert.equal(payoutAudits.length,2);
+    assert(payoutAudits.every(row=>row.actorUserId===payoutOwner.id));
+    assert.deepEqual(await prisma.payout.findMany({where:{id:{in:Object.values(payoutCases).map(row=>row.id)}},orderBy:{id:'asc'}}),payoutSnapshot);
+    assert.deepEqual(payoutAudits.map(row=>row.action).sort(),['ADMIN_FINANCE_RECONCILIATION_CLAIM','ADMIN_FINANCE_RECONCILIATION_RESOLVE']);
+    assert.equal(await prisma.ledgerTransaction.count({where:{referenceType:'Payout',referenceId:{in:Object.values(payoutCases).map(row=>row.id)}}}),1);
+    console.log('PASS FIN02 persisted payout reconciliation: exact matched journal, missing internal journal exception, no pending/failed phantom movement, replay idempotence and two scoped operator audits without transfer or repair');
     console.log('PASS resumed rolling ledger and brand scans preserve cutoff eligibility and report second-page drift; unbalanced journal flagged and payout scan completes');
 
     const target = await prisma.reconciliationItem.findFirst({ where: { runId: run.id, status: { not: 'MATCHED' } } });
