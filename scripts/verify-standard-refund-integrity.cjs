@@ -955,6 +955,9 @@ async function main() {
     assert.equal(reopened.occurrenceCount, 2);
     evidence.cases.push('FAILED refund remains reserved; a conflicting new order cannot reserve it; historical over-reservations park both claims before any further simulated provider submission and reopen an older resolved alert');
 
+    const standardCrossActorReview=await require('./standard-order-cross-actor-review-scenarios.cjs')({prisma,paid,sync,escrow,buyer,foreignOwnerId:owner2,posts});
+    evidence.cases.push(standardCrossActorReview);
+
     }
     evidence.paystackSimulator = {
       refundSubmissions: [...simulator.state.posts.values()].reduce((sum, count) => sum + count, 0),
