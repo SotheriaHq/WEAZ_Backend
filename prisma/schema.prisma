@@ -55,6 +55,7 @@ model User {
   isActive                 String                        @default("Active")
   notificationSettings     Json?
   themePreference          String                        @default("light")
+  runwayGuideSeen          Boolean                       @default(false)
   emailPreference          UserEmailPreference?
   emailScenarioPreferences UserEmailScenarioPreference[]
   trustedDevices           TrustedDevice[]

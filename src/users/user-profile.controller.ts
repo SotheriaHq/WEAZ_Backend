@@ -1,5 +1,6 @@
 import {
   Controller,
+  Header,
   Get,
   Patch,
   Post,
@@ -128,6 +129,20 @@ export class UserProfileController {
       this.getAuthUserId(req),
       updateUserPreferencesDto.themePreference,
     );
+  }
+
+  @Get('me/runway-guide')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(AuthGuard('jwt'))
+  async getRunwayGuide(@Req() req) {
+    return this.userProfileService.getRunwayGuide(this.getAuthUserId(req));
+  }
+
+  @Post('me/runway-guide/mark')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(AuthGuard('jwt'))
+  async markRunwayGuide(@Req() req) {
+    return this.userProfileService.markRunwayGuide(this.getAuthUserId(req));
   }
 
   @Get('me/delivery-addresses')
