@@ -25,6 +25,7 @@ import {
   MessageVisibilityState,
   NotificationType,
   OrderStatus,
+  PaymentStatus,
   Prisma,
   UserType,
 } from '@prisma/client';
@@ -2018,6 +2019,7 @@ export class MessagingService {
       dto.description,
       MessageParticipantRole.BUYER,
       'BUYER',
+      dto.deliveryProblem,
     );
   }
 
@@ -2027,6 +2029,9 @@ export class MessagingService {
     orderId: string,
     dto: OpenOrderDisputeDto,
   ) {
+    if (dto.deliveryProblem !== undefined) {
+      throw new BadRequestException('Only the shopper can report a delivery problem');
+    }
     await this.assertOrderMessageBrandReply(actorId, brandId, orderId);
     const resolved = await this.resolveStandardOrderContext(
       orderId,
@@ -4228,9 +4233,37 @@ export class MessagingService {
     description: string,
     actorRole: 'BUYER' | 'BRAND_OWNER',
     origin: 'BUYER' | 'BRAND',
+    deliveryProblem?: 'NON_DELIVERY' | 'DAMAGE',
   ) {
+    const deliveryReport = deliveryProblem !== undefined;
+    if (deliveryReport && (origin !== 'BUYER' || !['NON_DELIVERY', 'DAMAGE'].includes(deliveryProblem))) {
+      throw new BadRequestException('Invalid shopper delivery problem');
+    }
+    const detail = description.trim();
+    if (deliveryReport && (detail.length < 10 || detail.length > 2000)) {
+      throw new BadRequestException('Please describe the delivery problem in 10 to 2000 characters');
+    }
+    const persistedDescription = deliveryReport
+      ? `${deliveryProblem === 'NON_DELIVERY' ? 'Non-delivery' : 'Damage'}: ${detail}`
+      : detail;
     const dispute = await this.prisma.$transaction(async (tx) => {
-      await lockForTransaction(tx, `order-dispute-${context.orderId}`);
+      // Match escrow's order-row -> canonical dispute lock ordering. Explicit
+      // delivery reporting must revalidate actor/status/payment after acquiring both.
+      if (deliveryReport) {
+        await tx.$queryRaw`SELECT "_id" FROM "Order" WHERE "_id" = ${context.orderId}::uuid FOR UPDATE`;
+      }
+      await lockForTransaction(tx, `order-dispute-${context.orderId.toLowerCase()}`);
+      if (deliveryReport) {
+        const current = await tx.order.findUnique({ where: { id: context.orderId }, select: {
+          buyerId: true, brandId: true, status: true, paymentStatus: true, buyerConfirmedDeliveryAt: true,
+        } });
+        if (!current || current.buyerId !== actorId || current.brandId !== context.brandId) {
+          throw new ForbiddenException('Not allowed to report this order');
+        }
+        if (current.status !== OrderStatus.SHIPPED || current.paymentStatus !== PaymentStatus.PAID || current.buyerConfirmedDeliveryAt) {
+          throw new BadRequestException('Delivery problems can be reported only for paid shipped orders awaiting your receipt confirmation');
+        }
+      }
       const existingOpen = await tx.dispute.findFirst({
         where: {
           type: DisputeType.ORDER,
@@ -4254,44 +4287,60 @@ export class MessagingService {
         );
       }
 
-      return tx.dispute.create({
+      const release = deliveryReport
+        ? await tx.escrowHold.findUnique({ where: { orderId: context.orderId }, select: { secondReleasedAt: true } })
+        : null;
+      const row = await tx.dispute.create({
         data: {
           id: randomUUID(),
           type: DisputeType.ORDER,
           reporter: { connect: { id: actorId } },
           targetType: 'ORDER',
           targetId: context.orderId,
-          description: description.trim(),
+          description: persistedDescription,
           status: AdminDisputeStatus.OPEN,
         },
         select: { id: true },
       });
+      return { ...row, finalReleaseAlreadyRecorded: release ? release.secondReleasedAt !== null : null };
     });
 
-    const message = await this.createActionMessageForContext({
-      contextType: MessageContextType.STANDARD_ORDER,
-      contextId: context.orderId,
-      actorId,
-      actorRole,
-      threadStatus: this.policy.resolveThreadStatusForOrder(context.status),
-      brandId: context.brandId,
-      buyerId: context.buyerId,
-      brandOwnerUserId: context.brandOwnerUserId,
-      bodyText: `${origin === 'BUYER' ? 'Buyer' : 'Brand'} opened a dispute for this order.`,
-      metadata: {
-        eventType: 'STANDARD_ORDER_DISPUTE_OPENED',
+    try {
+      const message = await this.createActionMessageForContext({
+        contextType: MessageContextType.STANDARD_ORDER,
+        contextId: context.orderId,
+        actorId,
+        actorRole,
+        threadStatus: this.policy.resolveThreadStatusForOrder(context.status),
+        brandId: context.brandId,
+        buyerId: context.buyerId,
+        brandOwnerUserId: context.brandOwnerUserId,
+        bodyText: `${origin === 'BUYER' ? 'Buyer' : 'Brand'} opened a dispute for this order.`,
+        metadata: {
+          eventType: 'STANDARD_ORDER_DISPUTE_OPENED',
+          disputeId: dispute.id,
+          description: detail,
+          ...(deliveryReport ? { deliveryProblem } : {}),
+        },
+        origin,
+        ...(deliveryReport ? { requireCurrentDeliveryReporter: true } : {}),
+      });
+
+      return {
+        statusCode: 201,
+        message: 'Order dispute opened and posted to thread',
         disputeId: dispute.id,
-        description: description.trim(),
-      },
-      origin,
-    });
-
-    return {
-      statusCode: 201,
-      message: 'Order dispute opened and posted to thread',
-      disputeId: dispute.id,
-      messageId: message.id,
-    };
+        messageId: message.id,
+        ...(deliveryReport ? { reviewPending: true, messagePosted: true, finalReleaseAlreadyRecorded: dispute.finalReleaseAlreadyRecorded } : {}),
+      };
+    } catch (error) {
+      if (!deliveryReport) throw error;
+      // The authorized review case is already durable. Never misreport it as a
+      // failed submission or encourage a second report because thread posting failed.
+      this.logger.warn('Delivery dispute opened; thread update could not be confirmed');
+      return { statusCode: 201, message: 'Delivery problem submitted for review; the thread update could not be confirmed.',
+        disputeId: dispute.id, messageId: null, reviewPending: true, messagePosted: null, finalReleaseAlreadyRecorded: dispute.finalReleaseAlreadyRecorded };
+    }
   }
 
   private async createActionMessageForContext(params: {
@@ -4306,19 +4355,43 @@ export class MessagingService {
     bodyText: string;
     metadata: Record<string, unknown>;
     origin: 'BUYER' | 'BRAND';
+    requireCurrentDeliveryReporter?: boolean;
   }) {
     const { thread, actionMessage, participants } = await withMessagingTransaction(this.prisma, async (tx) => {
+      let brandOwnerUserId = params.brandOwnerUserId;
+      if (params.requireCurrentDeliveryReporter) {
+        // Revalidate the recipient in the separate message transaction; a case is
+        // already durable, so an unsafe/stale thread must not receive this report.
+        await tx.$queryRaw`SELECT "_id" FROM "Order" WHERE "_id" = ${params.contextId}::uuid FOR SHARE`;
+        await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id" = ${params.brandId}::uuid FOR SHARE`;
+        const current = await tx.order.findUnique({ where: { id: params.contextId }, select: {
+          buyerId: true, brandId: true, brand: { select: { ownerId: true } },
+        } });
+        if (!current || current.buyerId !== params.actorId || current.brandId !== params.brandId || !current.brand?.ownerId) {
+          throw new ForbiddenException('Delivery report recipient could not be verified');
+        }
+        brandOwnerUserId = current.brand.ownerId;
+      }
       let thread = await this.getOrCreateThreadInTx(
         tx,
         params.contextType,
         params.contextId,
         params.brandId,
         params.buyerId,
-        params.brandOwnerUserId,
+        brandOwnerUserId,
         params.threadStatus,
       );
 
       thread = await lockMessageThread(tx, thread.id);
+      if (params.requireCurrentDeliveryReporter) {
+        const currentParticipants = await tx.messageThreadParticipant.findMany({
+          where: { threadId: thread.id }, select: { userId: true, role: true },
+        });
+        const safe = currentParticipants.length === 2 &&
+          currentParticipants.some(p => p.userId === params.actorId && p.role === MessageParticipantRole.BUYER) &&
+          currentParticipants.some(p => p.userId === brandOwnerUserId && p.role === MessageParticipantRole.BRAND_OWNER);
+        if (!safe) throw new ForbiddenException('Delivery report thread recipients could not be verified');
+      }
       const actionMessage = await tx.message.create({
         data: {
           threadId: thread.id,
