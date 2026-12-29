@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 
-import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import {
@@ -253,10 +253,111 @@ describe('completed-order review lifecycle', () => {
     },
   );
 
+  it('excludes old built-in collection-holder prompts without hiding ordinary review prompts', async () => {
+    prisma.reviewPrompt.findMany.mockResolvedValue([]);
+    await expect(
+      service.getReviewPrompts('buyer-fixture', { orderId: 'standard-fixture' }),
+    ).resolves.toEqual([]);
+    expect(prisma.reviewPrompt.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          buyerId: 'buyer-fixture',
+          orderId: 'standard-fixture',
+          status: { in: [ReviewPromptStatus.PENDING, ReviewPromptStatus.SHOWN] },
+          NOT: {
+            targetType: ReviewTargetType.COLLECTION,
+            collection: { is: { isSystemGenerated: true } },
+          },
+        }),
+      }),
+    );
+    expect(prisma.reviewPrompt.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { systemGenerated: true, expected: [ReviewTargetType.PRODUCT, ReviewTargetType.BRAND] },
+    { systemGenerated: false, expected: [ReviewTargetType.PRODUCT, ReviewTargetType.COLLECTION, ReviewTargetType.BRAND] },
+  ])('keeps only genuine collection review targets for a completed order (%j)', async ({ systemGenerated, expected }) => {
+    prisma.order.findFirst.mockResolvedValue({
+      id: 'order_1',
+      status: OrderStatus.DELIVERED,
+      paymentStatus: PaymentStatus.PAID,
+      buyerId: 'buyer_1',
+      brandId: 'brand_1',
+      brand: { ownerId: 'brand_owner_1' },
+      orderItems: [{
+        id: 'order_item_1',
+        productId: 'product_1',
+        brandId: 'brand_1',
+        product: {
+          id: 'product_1',
+          collectionId: 'collection_1',
+          collection: { isSystemGenerated: systemGenerated },
+          brand: { ownerId: 'brand_owner_1' },
+        },
+      }],
+    });
+    prisma.review.findMany.mockResolvedValue([]);
+    const result = await eligibility.getEligibilityForOrder('buyer_1', 'order_1');
+    expect(result.targets.map(({ targetType }) => targetType)).toEqual(expected);
+    expect(result.targets.every(({ eligible }) => eligible)).toBe(true);
+    expect(prisma.order.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'order_1', buyerId: 'buyer_1' },
+        select: expect.objectContaining({
+          orderItems: expect.objectContaining({
+            select: expect.objectContaining({
+              product: expect.objectContaining({
+                select: expect.objectContaining({
+                  collection: { select: { isSystemGenerated: true } },
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    );
+  });
+
   it('rejects ambiguous and empty prompt filters before any query', async () => {
     await expect(service.getReviewPrompts('buyer-fixture', { orderId: '', customOrderId: 'custom' })).rejects.toThrow();
     await expect(service.getReviewPrompts('buyer-fixture', { orderId: '' })).rejects.toThrow();
     expect(prisma.reviewPrompt.findMany).not.toHaveBeenCalled();
+  });
+
+  it('asks for no review of the built-in holder for single pieces', async () => {
+    prisma.order.findUnique.mockResolvedValue({
+      id: 'order_1',
+      status: OrderStatus.DELIVERED,
+      paymentStatus: PaymentStatus.PAID,
+      buyerId: 'buyer_1',
+      brandId: 'brand_1',
+      brand: { ownerId: 'brand_owner_1' },
+      orderItems: [
+        {
+          id: 'order_item_1',
+          productId: 'product_1',
+          brandId: 'brand_1',
+          product: {
+            id: 'product_1',
+            brandId: 'brand_1',
+            collectionId: 'holder_1',
+            collection: { isSystemGenerated: true },
+            brand: { ownerId: 'brand_owner_1' },
+          },
+        },
+      ],
+    });
+    await expect(
+      eligibility.createPromptsForCompletedStandardOrder('order_1'),
+    ).resolves.toHaveLength(2);
+    expect(prisma.reviewPrompt.upsert).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          targetType: ReviewTargetType.COLLECTION,
+        }),
+      }),
+    );
   });
 
   it('completed standard order creates product, collection, and brand prompts', async () => {
@@ -438,6 +539,75 @@ describe('completed-order review lifecycle', () => {
     );
   });
 
+  it.each([
+    [ReviewTargetType.COLLECTION, true, true, false],
+    [ReviewTargetType.COLLECTION, true, false, false],
+    [ReviewTargetType.COLLECTION, false, true, true],
+    [ReviewTargetType.COLLECTION, false, false, true],
+    [ReviewTargetType.PRODUCT, true, true, true],
+    [ReviewTargetType.BRAND, true, false, true],
+  ] as const)(
+    'checks submission target %s, system holder %s, prompt %s',
+    async (targetType, systemGenerated, usePrompt, allowed) => {
+      const target = {
+        brandId: 'brand_1',
+        productId: 'product_1',
+        collectionId: 'collection_1',
+        orderId: 'order_1',
+        orderItemId: 'order_item_1',
+        targetType,
+      };
+      prisma.reviewPrompt.findUnique.mockResolvedValue({
+        ...target,
+        id: 'prompt_1',
+        buyerId: 'buyer_1',
+        status: ReviewPromptStatus.SHOWN,
+        expiresAt: null,
+      });
+      prisma.orderItem.findUnique.mockResolvedValue({
+        id: 'order_item_1',
+        productId: 'product_1',
+        brandId: 'brand_1',
+        product: {
+          collectionId: 'collection_1',
+          collection: { isSystemGenerated: systemGenerated },
+        },
+        order: {
+          id: 'order_1',
+          buyerId: 'buyer_1',
+          status: OrderStatus.DELIVERED,
+          paymentStatus: PaymentStatus.PAID,
+        },
+      });
+      prisma.brand.findUnique.mockResolvedValue({ ownerId: 'brand_owner_1' });
+      prisma.review.findFirst.mockResolvedValue(null);
+
+      const submission = eligibility.assertEligibleForSubmission('buyer_1', {
+        ...target,
+        ...(usePrompt ? { promptId: 'prompt_1' } : {}),
+        rating: 5,
+        satisfaction: ReviewSatisfaction.HAPPY,
+      });
+      if (allowed) {
+        await expect(submission).resolves.toMatchObject({ targetType });
+      } else {
+        await expect(submission).rejects.toBeInstanceOf(BadRequestException);
+      }
+      expect(prisma.orderItem.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            product: {
+              select: {
+                collectionId: true,
+                collection: { select: { isSystemGenerated: true } },
+              },
+            },
+          }),
+        }),
+      );
+    },
+  );
+
   it('submits a custom design review through verified custom order eligibility', async () => {
     prisma.reviewPrompt.findUnique.mockResolvedValue({
       id: 'prompt_1',
@@ -493,6 +663,95 @@ describe('completed-order review lifecycle', () => {
       }),
     );
   });
+
+  it.each([
+    ['direct collection target', false, { targetType: ReviewTargetType.COLLECTION }],
+    ['cached collection prompt', true, { targetType: ReviewTargetType.COLLECTION, collectionId: 'foreign_collection' }],
+    ['direct foreign collection link', false, { collectionId: 'foreign_collection' }],
+    ['cached built-in holder link', true, { collectionId: 'system_holder' }],
+    ['direct legacy collection link', false, { legacyCollectionId: 'foreign_legacy' }],
+    ['cached legacy collection link', true, { legacyCollectionId: 'foreign_legacy' }],
+    ['mixed standard order item', false, { orderItemId: 'unrelated_order_item' }],
+    ['mixed standard order', true, { orderId: 'unrelated_order' }],
+  ] as const)(
+    'rejects %s before creating a verified custom-order review',
+    async (_name, usePrompt, extra) => {
+      const target = {
+        customOrderId: 'custom_order_1',
+        productId: 'product_1',
+        brandId: 'brand_1',
+        targetType: ReviewTargetType.CUSTOM_ORDER,
+        ...extra,
+      };
+      prisma.reviewPrompt.findUnique.mockResolvedValue({
+        ...target,
+        id: 'prompt_1',
+        buyerId: 'buyer_1',
+        status: ReviewPromptStatus.SHOWN,
+        expiresAt: null,
+      });
+      prisma.customOrder.findUnique.mockResolvedValue({
+        id: 'custom_order_1',
+        buyerId: 'buyer_1',
+        brandId: 'brand_1',
+        sourceType: CustomOrderSourceType.PRODUCT,
+        sourceId: 'product_1',
+        status: CustomOrderStatus.COMPLETED,
+        paymentStatus: PaymentStatus.PAID,
+      });
+      prisma.brand.findUnique.mockResolvedValue({ ownerId: 'brand_owner_1' });
+      prisma.review.findFirst.mockResolvedValue(null);
+      await expect(
+        service.submitLifecycleReview('buyer_1', {
+          ...target,
+          ...(usePrompt ? { promptId: 'prompt_1' } : {}),
+          rating: 5,
+          satisfaction: ReviewSatisfaction.HAPPY,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.review.create).not.toHaveBeenCalled();
+      expect(prisma.reviewPrompt.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [ReviewTargetType.CUSTOM_ORDER, CustomOrderSourceType.PRODUCT],
+    [ReviewTargetType.PRODUCT, CustomOrderSourceType.PRODUCT],
+    [ReviewTargetType.DESIGN, CustomOrderSourceType.DESIGN],
+    [ReviewTargetType.BRAND, CustomOrderSourceType.PRODUCT],
+  ] as const)(
+    'keeps legitimate %s review proof for %s custom orders',
+    async (targetType, sourceType) => {
+      const sourceId = sourceType === CustomOrderSourceType.DESIGN
+        ? 'design_1'
+        : 'product_1';
+      prisma.customOrder.findUnique.mockResolvedValue({
+        id: 'custom_order_1',
+        buyerId: 'buyer_1',
+        brandId: 'brand_1',
+        sourceType,
+        sourceId,
+        status: CustomOrderStatus.COMPLETED,
+        paymentStatus: PaymentStatus.PAID,
+      });
+      prisma.brand.findUnique.mockResolvedValue({ ownerId: 'brand_owner_1' });
+      prisma.review.findFirst.mockResolvedValue(null);
+      await expect(
+        eligibility.assertEligibleForSubmission('buyer_1', {
+          customOrderId: 'custom_order_1',
+          brandId: 'brand_1',
+          targetType,
+          ...(targetType === ReviewTargetType.BRAND
+            ? {}
+            : sourceType === CustomOrderSourceType.DESIGN
+              ? { designId: sourceId }
+              : { productId: sourceId }),
+          rating: 5,
+          satisfaction: ReviewSatisfaction.HAPPY,
+        }),
+      ).resolves.toMatchObject({ targetType, customOrderId: 'custom_order_1' });
+    },
+  );
 
   it('blocks duplicate and own-brand submissions', async () => {
     prisma.reviewPrompt.findUnique.mockResolvedValue({

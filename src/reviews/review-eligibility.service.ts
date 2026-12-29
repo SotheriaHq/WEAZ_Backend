@@ -45,6 +45,8 @@ export class ReviewEligibilityService {
     private readonly featureFlags: FeatureFlagsService,
   ) {}
 
+  // The store's built-in holder for single pieces is no collection a shopper
+  // ever chose, so nobody is asked to review it.
   async createPromptsForCompletedStandardOrder(orderId: string) {
     if (!(await this.promptsEnabled())) {
       return [];
@@ -69,6 +71,7 @@ export class ReviewEligibilityService {
                 id: true,
                 brandId: true,
                 collectionId: true,
+                collection: { select: { isSystemGenerated: true } },
                 brand: { select: { ownerId: true } },
               },
             },
@@ -107,7 +110,10 @@ export class ReviewEligibilityService {
         }),
       );
 
-      if (item.product?.collectionId) {
+      if (
+        item.product?.collectionId &&
+        !item.product.collection?.isSystemGenerated
+      ) {
         prompts.push(
           await this.upsertOrderItemPrompt(this.prisma, {
             buyerId: order.buyerId,
@@ -222,6 +228,7 @@ export class ReviewEligibilityService {
               select: {
                 id: true,
                 collectionId: true,
+                collection: { select: { isSystemGenerated: true } },
                 brand: { select: { ownerId: true } },
               },
             },
@@ -274,7 +281,10 @@ export class ReviewEligibilityService {
         reason: completed ? undefined : REVIEW_ERRORS.NOT_ELIGIBLE,
       });
 
-      if (item.product?.collectionId) {
+      if (
+        item.product?.collectionId &&
+        !item.product.collection?.isSystemGenerated
+      ) {
         targets.push({
           ...base,
           targetType: ReviewTargetType.COLLECTION,
@@ -461,6 +471,19 @@ export class ReviewEligibilityService {
     userId: string,
     target: EligibleReviewTarget,
   ) {
+    // Custom-order eligibility issues only source and brand review targets;
+    // collection reviews and standard-order IDs cannot borrow that proof.
+    if (
+      target.customOrderId &&
+      (target.targetType === ReviewTargetType.COLLECTION ||
+        target.collectionId ||
+        target.legacyCollectionId ||
+        target.orderItemId ||
+        target.orderId)
+    ) {
+      throw new BadRequestException(REVIEW_ERRORS.NOT_ELIGIBLE);
+    }
+
     if (target.orderItemId) {
       const item = await this.prisma.orderItem.findUnique({
         where: { id: target.orderItemId },
@@ -468,7 +491,12 @@ export class ReviewEligibilityService {
           id: true,
           productId: true,
           brandId: true,
-          product: { select: { collectionId: true } },
+          product: {
+            select: {
+              collectionId: true,
+              collection: { select: { isSystemGenerated: true } },
+            },
+          },
           order: {
             select: {
               id: true,
@@ -487,7 +515,9 @@ export class ReviewEligibilityService {
         (target.productId && item.productId !== target.productId) ||
         (target.brandId && item.brandId !== target.brandId) ||
         (target.collectionId &&
-          item.product?.collectionId !== target.collectionId)
+          item.product?.collectionId !== target.collectionId) ||
+        (target.targetType === ReviewTargetType.COLLECTION &&
+          item.product?.collection?.isSystemGenerated === true)
       ) {
         throw new BadRequestException(REVIEW_ERRORS.NOT_ELIGIBLE);
       }
