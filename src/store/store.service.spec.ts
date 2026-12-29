@@ -1138,7 +1138,7 @@ describe('guarded product media sequence reorder', () => {
   const next = [original[0], original[2], original[1], original[3]];
   const make = () => {
     const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([]),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'product' }]),
       product: { findUniqueOrThrow: jest.fn().mockResolvedValue({ images: ['front','back','left','right'], thumbnail:'front' }), update: jest.fn().mockResolvedValue({}) },
       productMedia: { findMany: jest.fn().mockResolvedValue(original.map(id => ({fileUploadId:id,file:{s3Url:id.replace('-id','')}}))), update: jest.fn().mockResolvedValue({}) },
     };
