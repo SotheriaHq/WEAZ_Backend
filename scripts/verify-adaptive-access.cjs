@@ -251,6 +251,7 @@ async function main() {
     record('account deletion cascades session history without trigger/FK failures');
     await require('./public-profile-search-privacy-scenarios.cjs')({ prisma, makeUser, record });
     await require('./adaptive-account-discovery-erasure-scenarios.cjs')({ prisma, record });
+    await require('./custom-queue-disclosure-checkout-scenarios.cjs')({ prisma, makeUser, record });
     evidence.passed = true;
   } finally {
     if (riskService) await riskService.onModuleDestroy();

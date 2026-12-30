@@ -143,7 +143,7 @@ export class PaymentController {
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async quoteUnified(@Body() dto: UnifiedCheckoutQuoteDto, @Req() req: Request) {
     const userId = (req as any).user?.id ?? (req as any).user?.sub;
-    return this.paymentService.quoteUnifiedCheckout(userId, dto.shippingState, dto.standardDeliverySelection);
+    return this.paymentService.quoteUnifiedCheckout(userId, dto.shippingState, dto.standardDeliverySelection, dto.customQueueDisclosureVersion, dto.customQueueDisclosureDestination);
   }
 
   @Post('standard-delivery-options')

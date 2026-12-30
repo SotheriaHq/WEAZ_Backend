@@ -34,6 +34,7 @@ model User {
   createdAt                DateTime                      @default(now())
   updatedAt                DateTime                      @updatedAt
   securitySessionHistory SecuritySessionHistory[]
+  customQueueDisclosureQuotes CustomQueueDisclosureQuote[]
   refreshTokens            RefreshToken[]
   subscriptionNoticeReceipts SubscriptionNoticeReceipt[]
   studioHandoffCodes       StudioHandoffCode[]
@@ -4344,6 +4345,8 @@ model CustomOrderCheckoutIntent {
   configurationId           String                             @db.Uuid
   configurationVersionId    String                             @db.Uuid
   currency                  String                             @default("NGN")
+  // Sticky server-issued modern disclosure contract on the exact intent.
+  queueDisclosureVersion    String?
   previewHash               String                             @unique
   requestSnapshotJson       Json
   buyerPriceSummaryJson     Json
@@ -4377,6 +4380,7 @@ model CustomOrderCheckoutSession {
   lastAttemptId        String?                   @db.Uuid
   lastAttemptReference String?
   lastAttemptStatus    String?
+  queueDisclosureVersion String?
   attemptsCount        Int                       @default(0)
   resumeToken          String                    @unique
   resumePath           String?
@@ -7639,4 +7643,18 @@ model StandardDeliveryRecoveryDecision {
   grossMinor            BigInt
 
   @@index([buyerId, acceptedAt])
+}
+
+model CustomQueueDisclosureQuote {
+  id                String @id @default(uuid()) @db.Uuid
+  buyerId           String @db.Uuid
+  buyer             User @relation(fields: [buyerId], references: [id], onDelete: Cascade)
+  version           String
+  materialDigest    String
+  expiresAt         DateTime
+  acceptedAt        DateTime?
+  checkoutSessionId String? @unique @db.Uuid
+  createdAt         DateTime @default(now())
+  @@index([buyerId, expiresAt])
+  @@index([expiresAt])
 }
