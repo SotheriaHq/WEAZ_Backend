@@ -297,7 +297,7 @@ export class ContentIntegrityService {
     }
 
     const files = await this.prisma.fileUpload.findMany({
-      where: { id: { in: ids } },
+      where: { id: { in: ids }, productAttachmentPendingAt: null },
       select: {
         id: true,
         userId: true,
@@ -1842,7 +1842,7 @@ export class ContentIntegrityService {
   }
 
   private async getReviewMediaPreviewUrl(file?: any): Promise<string | null> {
-    if (!file || file.originalDeletedAt || file.processingStatus !== 'READY') {
+    if (!file || file.productAttachmentPendingAt || file.originalDeletedAt || file.processingStatus !== 'READY') {
       return null;
     }
 

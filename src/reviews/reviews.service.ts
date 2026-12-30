@@ -2417,7 +2417,7 @@ export class ReviewsService {
     }
 
     const files = await this.prisma.fileUpload.findMany({
-      where: { id: { in: mediaIds } },
+      where: { id: { in: mediaIds }, productAttachmentPendingAt: null },
       select: { id: true, userId: true, fileType: true },
     });
 
@@ -2557,7 +2557,7 @@ export class ReviewsService {
     }
 
     const files = await this.prisma.fileUpload.findMany({
-      where: { id: { in: mediaIds } },
+      where: { id: { in: mediaIds }, productAttachmentPendingAt: null },
       select: {
         id: true,
         s3Url: true,

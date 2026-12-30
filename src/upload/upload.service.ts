@@ -99,6 +99,8 @@ export type UploadValidationOptions = {
   hardMaxSizeBytes?: number;
   presignSnapshot?: PresignedUpload;
   verificationVisitId?: string;
+  /** Internal direct-product staging marker; cleared only by the attachment transaction. */
+  productAttachmentPending?: boolean;
 };
 
 type S3ObjectMetadata = {
@@ -252,11 +254,11 @@ export class UploadService {
   }
 
   async getTemporarySignedDisplayUrl(
-    file: { id?: string | null; s3Key?: string | null },
+    file: { id?: string | null; s3Key?: string | null; productAttachmentPendingAt?: Date | null },
     expiresIn = UploadService.PUBLIC_DISPLAY_SIGNED_URL_TTL_SECONDS,
   ): Promise<string | null> {
     const key = typeof file.s3Key === 'string' ? file.s3Key.trim() : '';
-    if (!key) return null;
+    if (!key || file.productAttachmentPendingAt || (key.includes('/product-attachment-staging/') && file.productAttachmentPendingAt !== null)) return null;
 
     const command = new GetObjectCommand({
       Bucket: this.bucketName,
@@ -269,7 +271,8 @@ export class UploadService {
   private isReadyStoredFile(file: any): boolean {
     return Boolean(
       file &&
-        !file.originalDeletedAt &&
+        !file.originalDeletedAt && !file.productAttachmentPendingAt &&
+        (!String(file.s3Key ?? '').includes('/product-attachment-staging/') || file.productAttachmentPendingAt === null) &&
         file.processingStatus === 'READY' &&
         typeof file.s3Key === 'string' &&
         file.s3Key.trim().length > 0,
@@ -329,6 +332,9 @@ export class UploadService {
     fileType: FileType,
     validationOptions: UploadValidationOptions = {},
   ): Promise<FileUpload> {
+    if (validationOptions.productAttachmentPending && fileType !== FileType.POST_IMAGE) {
+      throw new BadRequestException('Product attachment staging requires product image media');
+    }
     await this.validateFile(file, fileType, validationOptions);
     if (
       !Buffer.isBuffer(file.buffer) ||
@@ -343,6 +349,7 @@ export class UploadService {
       file.originalname,
       fileType,
       mimeType,
+      { productAttachmentPending: validationOptions.productAttachmentPending === true },
     );
     await this.prisma.presignedUpload.create({ data: intent as any });
     try {
@@ -388,13 +395,14 @@ export class UploadService {
       orderIndex?: number;
       viewSlot?: string | null;
       verificationVisitId?: string;
+      productAttachmentPending?: boolean;
     },
   ) {
     const id = uuidv4();
     const generatedKey = this.generateS3Key(fileType, userId, id, originalName);
     const s3Key = generatedKey.replace(
       `${fileType}/${userId}/`,
-      `${fileType}/${userId}/pending/`,
+      `${fileType}/${userId}/${options?.productAttachmentPending ? 'product-attachment-input' : 'pending'}/`,
     );
     return {
       id,
@@ -614,10 +622,11 @@ export class UploadService {
   async getUserFiles(
     userId: string,
     { cursor, limit = 20, type: fileType }: GetFilesDto,
-  ): Promise<PaginatedResult<FileUpload>> {
+  ): Promise<PaginatedResult<Omit<FileUpload, 'productAttachmentPendingAt'>>> {
     const items = await this.prisma.fileUpload.findMany({
       where: {
         userId,
+        productAttachmentPendingAt: null,
         ...(fileType && { fileType }),
         ...(cursor && {
           createdAt: {
@@ -635,7 +644,7 @@ export class UploadService {
       data.length > 0 ? data[data.length - 1].createdAt.toISOString() : null;
 
     return {
-      items: data,
+      items: data.map(({ productAttachmentPendingAt: _internal, ...file }) => file),
       hasNextPage,
       endCursor,
     };
@@ -938,6 +947,7 @@ export class UploadService {
         scanStatus: true,
         processingStatus: true,
         originalDeletedAt: true,
+        productAttachmentPendingAt: true,
       },
     });
     const actor = getLiveSecurityContext()?.operation.actor;
@@ -968,6 +978,7 @@ export class UploadService {
           scanStatus: true,
           processingStatus: true,
           originalDeletedAt: true,
+          productAttachmentPendingAt: true,
         },
       });
       const actor = getLiveSecurityContext()?.operation.actor;
@@ -985,7 +996,7 @@ export class UploadService {
   private async signVerificationReviewFile(
     file: Pick<
       FileUpload,
-      'id' | 'assetVersion' | 's3Key' | 'fileType' | 'mimeType' | 'scanStatus' | 'processingStatus' | 'originalDeletedAt'
+      'id' | 'assetVersion' | 's3Key' | 'fileType' | 'mimeType' | 'scanStatus' | 'processingStatus' | 'originalDeletedAt' | 'productAttachmentPendingAt'
     > | null,
   ): Promise<string | null> {
     if (!file || !this.isDisplayableStoredFile(file)) return null;
@@ -1266,7 +1277,7 @@ export class UploadService {
           s3Url: row?.s3Url ?? null,
           isPublic: true,
         }) ??
-        (await this.getTemporarySignedDisplayUrl({ id, s3Key: key }, 3600));
+        (await this.getTemporarySignedDisplayUrl({ id, s3Key: key, productAttachmentPendingAt: parent.productAttachmentPendingAt }, 3600));
       if (url) {
         urlMap.set(id, url);
       }
@@ -1447,11 +1458,15 @@ export class UploadService {
       throw new BadRequestException('S3 key mismatch for presign record');
     }
 
+    const internalProductInput = presign.fileType === FileType.POST_IMAGE && presign.s3Key.startsWith(`${FileType.POST_IMAGE}/${userId}/product-attachment-input/`);
+    if (internalProductInput !== (validationOptions.productAttachmentPending === true)) {
+      throw new BadRequestException('Presign does not support this attachment flow');
+    }
     if (presign.status === 'USED') {
       const existing = await this.prisma.fileUpload.findUnique({
         where: { id },
       });
-      if (existing) return existing;
+      if (existing && Boolean(existing.productAttachmentPendingAt) === Boolean(validationOptions.productAttachmentPending)) return existing;
       throw new BadRequestException('Presign already used');
     }
 
@@ -1574,6 +1589,7 @@ export class UploadService {
       actualMetadata,
       actualContentType,
       originalId,
+      validationOptions.productAttachmentPending === true,
     );
   }
 
@@ -1583,13 +1599,14 @@ export class UploadService {
     metadata: S3ObjectMetadata,
     mimeType: string,
     originalId?: string,
+    productAttachmentPending = false,
   ): Promise<FileUpload> {
     if (!metadata.etag)
       throw new BadRequestException(
         'Storage returned no object version identifier',
       );
     const token = uuidv4();
-    const targetKey = `${presign.fileType}/${userId}/final/${presign.id}/${token}.${getUploadFileExtension(presign.originalName)}`;
+    const targetKey = `${presign.fileType}/${userId}/${productAttachmentPending ? 'product-attachment-staging' : 'final'}/${presign.id}/${token}.${getUploadFileExtension(presign.originalName)}`;
     const now = new Date();
     const claimed = await this.prisma.presignedUpload.updateMany({
       where: {
@@ -1612,7 +1629,7 @@ export class UploadService {
       const existing = await this.prisma.fileUpload.findUnique({
         where: { id: presign.id },
       });
-      if (existing?.userId === userId) return existing;
+      if (existing?.userId === userId && Boolean(existing.productAttachmentPendingAt) === productAttachmentPending) return existing;
       throw new ConflictException({
         code: 'UPLOAD_FINALIZING',
         message: 'Upload completion is in progress. Please retry shortly.',
@@ -1690,6 +1707,9 @@ export class UploadService {
             mimeType,
             size: metadata.contentLength,
             processingStatus: 'READY',
+            ...(productAttachmentPending && presign.fileType === FileType.POST_IMAGE
+              ? { productAttachmentPendingAt: new Date() }
+              : {}),
             scanStatus,
             verificationVisitId: presign.verificationVisitId,
             scannedAt: scanStatus === 'CLEAN' ? new Date() : null,
@@ -1700,7 +1720,7 @@ export class UploadService {
           data: {
             status: 'USED',
             finalizedAt: new Date(),
-            processingRequestedAt: mimeType.startsWith('image/')
+            processingRequestedAt: !productAttachmentPending && mimeType.startsWith('image/')
               ? new Date()
               : null,
             finalizeLeaseToken: null,
@@ -1725,7 +1745,7 @@ export class UploadService {
         });
         return created;
       });
-      if (mimeType.startsWith('image/'))
+      if (!productAttachmentPending && mimeType.startsWith('image/'))
         await this.dispatchPresignedImageProcessing(record.id);
       return record;
     } catch (error: any) {
@@ -1875,7 +1895,7 @@ export class UploadService {
   async getFileVariants(fileId: string, userId: string) {
     if (!userId) throw new ForbiddenException('Authentication required');
     const file = await this.prisma.fileUpload.findFirst({
-      where: { id: fileId, userId },
+      where: { id: fileId, userId, productAttachmentPendingAt: null },
     });
     if (!file) {
       throw new BadRequestException('File not found');
@@ -1915,7 +1935,7 @@ export class UploadService {
       this.rememberFileRead(file, false, { id: userId }, row.s3Key);
       (variants as any)[mapped] = {
         url: await this.getTemporarySignedDisplayUrl(
-          { s3Key: row.s3Key },
+          { s3Key: row.s3Key, productAttachmentPendingAt: file.productAttachmentPendingAt },
           3600,
         ),
         width: row.width,
@@ -1938,7 +1958,7 @@ export class UploadService {
 
   async reprocessFile(fileId: string, userId: string) {
     const file = await this.prisma.fileUpload.findFirst({
-      where: { id: fileId, userId },
+      where: { id: fileId, userId, productAttachmentPendingAt: null },
       select: { id: true },
     });
     if (!file) {

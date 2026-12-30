@@ -13,7 +13,7 @@ import {
 } from './config/draft-expiry.config';
 import { ClockEffectiveState } from 'src/common/clock/clock.types';
 import { DRAFT_REASON_UPLOAD_INCOMPLETE } from './design-sizing';
-import { deleteDetachedContentFiles } from 'src/upload/file-deletion-query';
+import { deleteAbandonedProductAttachments, deleteDetachedContentFiles } from 'src/upload/file-deletion-query';
 import { withSecurityTransaction, enforceAdministrativeTransaction } from 'src/auth/access/transactional-enforcement';
 import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
 
@@ -416,6 +416,17 @@ export class CollectionSchedulerService {
     return results;
   }
 
+  /** Only explicitly marked direct-product uploads, after a one-hour attachment grace. */
+  @Cron(CronExpression.EVERY_5_MINUTES)
+  async recoverAbandonedProductAttachments(): Promise<void> {
+    const cutoff = new Date(Date.now() - 60 * 60_000);
+    const deleted = await this.prisma.$transaction(
+      (tx) => deleteAbandonedProductAttachments(tx, cutoff, 100),
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+    );
+    if (deleted) this.logger.log(`Queued cleanup for ${deleted} abandoned product attachments`);
+  }
+
   @Cron(CronExpression.EVERY_5_MINUTES)
   async dispatchStorageDeletions(): Promise<void> {
     const now = new Date();
@@ -485,6 +496,7 @@ export class CollectionSchedulerService {
       JOIN "FileUpload" file ON file."_id" = intent."_id"
       WHERE intent.status = 'USED' AND intent."processingEnqueuedAt" IS NULL
         AND intent."processingRequestedAt" IS NOT NULL
+        AND file."productAttachmentPendingAt" IS NULL
       ORDER BY intent."createdAt", intent."_id" LIMIT 100
     `;
     const completedIds = rows

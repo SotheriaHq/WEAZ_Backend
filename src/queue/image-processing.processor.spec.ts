@@ -6,13 +6,14 @@ function build(overrides: { getObject?: jest.Mock; status?: string; processed?: 
     id: 'file-1', mimeType: 'image/jpeg', s3Key: 'POST_IMAGE/u/file-1.jpg',
     processingStatus: overrides.status ?? 'READY', assetVersion: 1,
     lastProcessedAt: overrides.processed === false || overrides.status === 'PENDING' ? null : new Date(),
-    processingLeaseToken: null as string | null, processingLeaseUntil: null as Date | null,
+    productAttachmentPendingAt: null as Date | null, processingLeaseToken: null as string | null, processingLeaseUntil: null as Date | null,
   };
   const prisma = {
     fileUpload: {
       findUnique: jest.fn().mockResolvedValue(file),
       updateMany: jest.fn(async ({ where, data }: any) => {
         if (where.processingStatus?.not === file.processingStatus) return { count: 0 };
+        if (where.productAttachmentPendingAt === null && file.productAttachmentPendingAt) return { count: 0 };
         if (where.OR && file.processingLeaseUntil && file.processingLeaseUntil > new Date()) return { count: 0 };
         if (where.processingLeaseToken && where.processingLeaseToken !== file.processingLeaseToken) return { count: 0 };
         Object.assign(file, data); return { count: 1 };
@@ -86,6 +87,15 @@ function build(overrides: { getObject?: jest.Mock; status?: string; processed?: 
 }
 
 describe('ImageProcessingProcessor re-encode (newVersion)', () => {
+  it('refuses a pending direct product attachment before reading or processing bytes', async () => {
+    const { prisma, upload, run, file } = build();
+    file.productAttachmentPendingAt = new Date();
+    await run({ force: true, newVersion: true });
+    expect(prisma.fileUpload.findUnique).not.toHaveBeenCalled();
+    expect(upload.getObjectBufferByKey).not.toHaveBeenCalled();
+    expect(prisma.fileUpload.updateMany.mock.calls[0][0].where.productAttachmentPendingAt).toBeNull();
+  });
+
   it('checks normal READY skips in the claim instead of reading the file before claiming', async () => {
     const { prisma, upload, run } = build();
     await run({ force: false, newVersion: false });

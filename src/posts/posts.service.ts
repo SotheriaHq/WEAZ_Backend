@@ -98,6 +98,7 @@ export class PostsService {
         where: {
           id: { in: dto.imageIds },
           userId,
+          productAttachmentPendingAt: null,
         },
       });
 
@@ -113,6 +114,7 @@ export class PostsService {
         where: {
           id: dto.videoId,
           userId,
+          productAttachmentPendingAt: null,
         },
       });
 

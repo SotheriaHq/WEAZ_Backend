@@ -181,6 +181,7 @@ model FileUpload {
   scannedAt         DateTime?
   processingLeaseToken String? @db.Uuid
   processingLeaseUntil DateTime?
+  productAttachmentPendingAt DateTime?
   processingError   String?
   width             Int?
   height            Int?
@@ -211,6 +212,7 @@ model FileUpload {
   @@index([processingStatus, updatedAt])
   @@index([s3Url])
   @@index([fileType, createdAt, id], map: "FileUpload_type_createdAt_id_idx")
+  @@index([fileType, productAttachmentPendingAt, id], map: "FileUpload_pending_product_attachment_idx")
 }
 
 model UserProfile {

@@ -55,7 +55,8 @@ import { appendProductMemberships } from '../collections/collection-membership-q
 import { retryProductCreation } from './product-creation-transaction';
 import { refreshCollectionPriceRanges } from './collection-price-range.util';
 import { withCartTransaction } from '../bagging/cart-transaction.util';
-import { deleteOwnedFile } from '../upload/file-deletion-query';
+import { deleteOwnedFile, deletePendingProductAttachment } from '../upload/file-deletion-query';
+import { assertCommittedProductAttachmentReferences, isProductAttachmentReference } from '../upload/product-attachment-reference';
 import { lockContentReviewTarget } from '../content-integrity/content-review-lock';
 import { assertMediaAdditionAllowed } from '../content-integrity/published-media-policy';
 import { REQUIRED_CONTENT_MEDIA_VIEW_SLOTS } from '../content-integrity/content-integrity.constants';
@@ -766,7 +767,9 @@ export class StoreService {
     s3Url?: string | null;
     s3Key?: string | null;
     isPublic?: boolean | null;
+    productAttachmentPendingAt?: Date | null;
   }): Promise<string | null> {
+    if (file.productAttachmentPendingAt || ((isProductAttachmentReference(file.s3Key) || isProductAttachmentReference(file.s3Url)) && file.productAttachmentPendingAt !== null)) return null;
     const raw = typeof file?.s3Url === 'string' ? file.s3Url.trim() : '';
     try {
       const publicUrl = this.uploadService.getPublicDisplayUrl(file);
@@ -848,6 +851,7 @@ export class StoreService {
           s3Url: best.s3Url,
           s3Key: best.s3Key,
           isPublic: true,
+          productAttachmentPendingAt: null,
         });
         if (url) {
           out.set(fileId, url);
@@ -889,19 +893,18 @@ export class StoreService {
     );
 
     const structuredMedia = await (this.prisma as any).productMedia.findMany({
-      where: { productId: product.id },
+      where: { productId: product.id, file: { productAttachmentPendingAt: null } },
       include: { file: true },
       orderBy: [{ orderIndex: 'asc' }, { createdAt: 'asc' }],
     });
     if (Array.isArray(structuredMedia) && structuredMedia.length > 0) {
-      const fileIds = structuredMedia
+      const displayableMedia = structuredMedia.filter(
+        (entry: any) => entry.file?.s3Url && !entry.file.productAttachmentPendingAt && (!isProductAttachmentReference(entry.file.s3Url) || entry.file.productAttachmentPendingAt === null),
+      );
+      const fileIds = displayableMedia
         .map((entry: any) => entry.fileUploadId || entry.file?.id)
         .filter(Boolean);
       const cardUrls = await this.resolveCardVariantUrlsByFileId(fileIds);
-
-      const displayableMedia = structuredMedia.filter(
-        (entry: any) => entry.file?.s3Url,
-      );
 
       const thumbnailIndex = product?.thumbnail
         ? displayableMedia.findIndex(
@@ -935,8 +938,12 @@ export class StoreService {
           };
         }),
       );
+      const allowedStageUrls = new Set(displayableMedia.map((entry: any) => entry.file.s3Url));
+      const safeReference = (url: string) => !isProductAttachmentReference(url) || allowedStageUrls.has(url);
       return {
         ...baseWithFilters,
+        images: Array.isArray(product.images) ? product.images.filter(safeReference) : [],
+        thumbnail: safeReference(product.thumbnail) ? product.thumbnail : null,
         media,
         mediaIds: media.map((m) => m.fileUploadId),
       };
@@ -947,15 +954,21 @@ export class StoreService {
       : [];
 
     if (images.length === 0) {
-      return { ...baseWithFilters, media: [], mediaIds: [] };
+      if (!isProductAttachmentReference(product?.thumbnail)) return { ...baseWithFilters, media: [], mediaIds: [] };
+      const committedThumbnail = await this.prisma.fileUpload.findFirst({
+        where: { s3Url: product.thumbnail, productAttachmentPendingAt: null },
+        select: { id: true, s3Url: true, s3Key: true, isPublic: true, productAttachmentPendingAt: true },
+      });
+      return { ...baseWithFilters, thumbnail: committedThumbnail?.productAttachmentPendingAt === null ? await this.resolveProductDisplayUrl(committedThumbnail) : null, media: [], mediaIds: [] };
     }
 
     const uploads = await this.prisma.fileUpload.findMany({
-      where: { s3Url: { in: images } },
+      where: { s3Url: { in: images }, productAttachmentPendingAt: null },
       select: {
         id: true,
         s3Url: true,
         s3Key: true,
+        productAttachmentPendingAt: true,
         isPublic: true,
         mimeType: true,
         width: true,
@@ -970,7 +983,7 @@ export class StoreService {
     );
 
     const media = await Promise.all(
-      images.map(async (url) => {
+      images.filter(url => !isProductAttachmentReference(url) || uploadByUrl.get(url)?.productAttachmentPendingAt === null).map(async (url) => {
         const upload = uploadByUrl.get(url);
         const cardUrl = upload?.id ? cardUrls.get(upload.id) : undefined;
         return {
@@ -990,6 +1003,8 @@ export class StoreService {
 
     return {
       ...baseWithFilters,
+      images: images.filter(url => !isProductAttachmentReference(url) || uploadByUrl.get(url)?.productAttachmentPendingAt === null),
+      thumbnail: !isProductAttachmentReference(product.thumbnail) || uploadByUrl.get(product.thumbnail)?.productAttachmentPendingAt === null ? product.thumbnail : null,
       media,
       mediaIds: media.map((m) => m.id),
     };
@@ -1183,139 +1198,182 @@ export class StoreService {
       {
         maxSizeConfigKey: 'upload.maxSize.productMedia',
         hardMaxSizeBytes: DIRECT_UPLOAD_HARD_LIMIT_BYTES[FileType.POST_IMAGE],
+        productAttachmentPending: true,
       },
     );
 
-    await withSecurityTransaction(this.prisma, async (tx) => {
-      await tx.$queryRaw`
-        SELECT 1
-        FROM "Product"
-        WHERE "_id" = ${productId}::uuid
-        FOR UPDATE
-      `;
+    // A nested critical/admin security transaction may still own the commit.
+    // In that case the durable processing request is recovered only after commit.
+    const enclosingTransaction = Boolean(getLiveSecurityContext()?.transaction);
+    try {
+      await withSecurityTransaction(this.prisma, async (tx) => {
+        await tx.$queryRaw`
+          SELECT 1
+          FROM "Product"
+          WHERE "_id" = ${productId}::uuid
+          FOR UPDATE
+        `;
 
-      const product = await tx.product.findUnique({
-        where: { id: productId },
-        select: {
-          id: true,
-          brandId: true,
-          images: true,
-          thumbnail: true,
-          publicationStatus: true,
-        },
-      });
-
-      if (!product) {
-        throw new NotFoundException('Product not found');
-      }
-      assertMediaAdditionAllowed(product.publicationStatus);
-
-      const nextImages = Array.isArray(product.images)
-        ? [...product.images]
-        : [];
-      if (replaceMediaId) {
-        if (!this.contentIntegrity) throw new Error('Content integrity service unavailable');
-        const previous = await tx.productMedia.findFirst({
-          where: { productId, fileUploadId: replaceMediaId },
-          select: { id: true, orderIndex: true, viewSlot: true },
-        });
-        const previousFile = await tx.fileUpload.findFirst({
-          where: { id: replaceMediaId },
-          select: { s3Url: true },
-        });
-        const imageIndex = previousFile ? nextImages.indexOf(previousFile.s3Url) : -1;
-        if (!previous || !previousFile || imageIndex < 0) {
-          throw new ConflictException('The selected image changed. Reopen the product before replacing it.');
-        }
-        const requestedSlot = this.contentIntegrity.normalizeViewSlot(viewSlotRaw ?? previous.viewSlot, previous.orderIndex);
-        if (requestedSlot !== previous.viewSlot) {
-          throw new ConflictException('Save the new photo order before replacing an image.');
-        }
-        nextImages[imageIndex] = uploaded.url;
-        const nextThumbnail = isPrimary || product.thumbnail === previousFile.s3Url || !product.thumbnail
-          ? uploaded.url : product.thumbnail;
-        // Keep the older upload available to historical review snapshots; only swap the current reference.
-        await tx.productMedia.update({
-          where: { id: previous.id },
-          data: {
-            fileUploadId: uploaded.id,
-            createdById: brandOwnerId,
-            reviewStatus: 'APPROVED',
+        const product = await tx.product.findUnique({
+          where: { id: productId },
+          select: {
+            id: true,
+            brandId: true,
+            images: true,
+            thumbnail: true,
+            publicationStatus: true,
           },
         });
+
+        if (!product) {
+          throw new NotFoundException('Product not found');
+        }
+        assertMediaAdditionAllowed(product.publicationStatus);
+
+        // Lock and consume only this new direct upload's marker in the same transaction
+        // as current product attachment. A losing cleanup or failed attach cannot commit
+        // partial media changes; rollback restores the pending marker for guarded cleanup.
+        const staged = await tx.fileUpload.updateMany({
+          where: { id: uploaded.id, userId: brandOwnerId, fileType: FileType.POST_IMAGE,
+            productAttachmentPendingAt: { not: null } },
+          data: { productAttachmentPendingAt: null },
+        });
+        if (staged.count !== 1) {
+          throw new ConflictException('The new image is no longer available. Please upload it again.');
+        }
+
+        const processing = await tx.presignedUpload.updateMany({
+          where: { id: uploaded.id, userId: brandOwnerId, status: 'USED', processingRequestedAt: null, processingEnqueuedAt: null },
+          data: { processingRequestedAt: new Date() },
+        });
+        if (processing.count !== 1) {
+          throw new ConflictException('The new image is no longer available. Please upload it again.');
+        }
+
+        const nextImages = Array.isArray(product.images)
+          ? [...product.images]
+          : [];
+        if (replaceMediaId) {
+          if (!this.contentIntegrity) throw new Error('Content integrity service unavailable');
+          const previous = await tx.productMedia.findFirst({
+            where: { productId, fileUploadId: replaceMediaId },
+            select: { id: true, orderIndex: true, viewSlot: true },
+          });
+          const previousFile = await tx.fileUpload.findFirst({
+            where: { id: replaceMediaId },
+            select: { s3Url: true },
+          });
+          const imageIndex = previousFile ? nextImages.indexOf(previousFile.s3Url) : -1;
+          if (!previous || !previousFile || imageIndex < 0) {
+            throw new ConflictException('The selected image changed. Reopen the product before replacing it.');
+          }
+          const requestedSlot = this.contentIntegrity.normalizeViewSlot(viewSlotRaw ?? previous.viewSlot, previous.orderIndex);
+          if (requestedSlot !== previous.viewSlot) {
+            throw new ConflictException('Save the new photo order before replacing an image.');
+          }
+          nextImages[imageIndex] = uploaded.url;
+          const nextThumbnail = isPrimary || product.thumbnail === previousFile.s3Url || !product.thumbnail
+            ? uploaded.url : product.thumbnail;
+          // Keep the older upload available to historical review snapshots; only swap the current reference.
+          await tx.productMedia.update({
+            where: { id: previous.id },
+            data: {
+              fileUploadId: uploaded.id,
+              createdById: brandOwnerId,
+              reviewStatus: 'APPROVED',
+            },
+          });
+          await tx.product.update({
+            where: { id: productId },
+            data: { images: nextImages, thumbnail: nextThumbnail },
+          });
+          return;
+        }
+        if (nextImages.length >= this.maxProductMediaCount) {
+          throw new BadRequestException(
+            `You can upload up to ${this.maxProductMediaCount} images`,
+          );
+        }
+
+        nextImages.push(uploaded.url);
+        const nextThumbnail =
+          isPrimary || !product.thumbnail ? uploaded.url : product.thumbnail;
+        if (this.contentIntegrity) {
+          const orderIndex = nextImages.length - 1;
+
+          const occupied = await (tx as any).productMedia.findMany({
+            where: { productId },
+            select: { viewSlot: true },
+          });
+          const takenSlots: string[] = (occupied ?? []).map((row: any) =>
+            String(row.viewSlot),
+          );
+
+          const requestedSlotRaw = String(viewSlotRaw ?? '').trim();
+          let viewSlot: any;
+
+          if (requestedSlotRaw) {
+            viewSlot = this.contentIntegrity.normalizeViewSlot(
+              requestedSlotRaw,
+              orderIndex,
+            );
+            if (takenSlots.includes(String(viewSlot))) {
+              throw new BadRequestException(
+                `Product media already has a ${viewSlot} view. Replace or delete that media before uploading another.`,
+              );
+            }
+          } else {
+            const available =
+              this.contentIntegrity.firstAvailableViewSlot(takenSlots);
+            if (!available) {
+              throw new BadRequestException(
+                `You can upload up to ${this.maxProductMediaCount} images`,
+              );
+            }
+            viewSlot = available;
+          }
+          await (tx as any).productMedia.create({
+            data: {
+              id: uuidv4(),
+              productId,
+              fileUploadId: uploaded.id,
+              brandId: product.brandId,
+              createdById: brandOwnerId,
+              viewSlot,
+              mediaPurpose: this.contentIntegrity.mediaPurposeForSlot(viewSlot),
+              reviewStatus: 'APPROVED',
+              orderIndex,
+            },
+          });
+        }
+
         await tx.product.update({
           where: { id: productId },
-          data: { images: nextImages, thumbnail: nextThumbnail },
-        });
-        return;
-      }
-      if (nextImages.length >= this.maxProductMediaCount) {
-        throw new BadRequestException(
-          `You can upload up to ${this.maxProductMediaCount} images`,
-        );
-      }
-
-      nextImages.push(uploaded.url);
-      const nextThumbnail =
-        isPrimary || !product.thumbnail ? uploaded.url : product.thumbnail;
-      if (this.contentIntegrity) {
-        const orderIndex = nextImages.length - 1;
-
-        const occupied = await (tx as any).productMedia.findMany({
-          where: { productId },
-          select: { viewSlot: true },
-        });
-        const takenSlots: string[] = (occupied ?? []).map((row: any) =>
-          String(row.viewSlot),
-        );
-
-        const requestedSlotRaw = String(viewSlotRaw ?? '').trim();
-        let viewSlot: any;
-
-        if (requestedSlotRaw) {
-          viewSlot = this.contentIntegrity.normalizeViewSlot(
-            requestedSlotRaw,
-            orderIndex,
-          );
-          if (takenSlots.includes(String(viewSlot))) {
-            throw new BadRequestException(
-              `Product media already has a ${viewSlot} view. Replace or delete that media before uploading another.`,
-            );
-          }
-        } else {
-          const available =
-            this.contentIntegrity.firstAvailableViewSlot(takenSlots);
-          if (!available) {
-            throw new BadRequestException(
-              `You can upload up to ${this.maxProductMediaCount} images`,
-            );
-          }
-          viewSlot = available;
-        }
-        await (tx as any).productMedia.create({
           data: {
-            id: uuidv4(),
-            productId,
-            fileUploadId: uploaded.id,
-            brandId: product.brandId,
-            createdById: brandOwnerId,
-            viewSlot,
-            mediaPurpose: this.contentIntegrity.mediaPurposeForSlot(viewSlot),
-            reviewStatus: 'APPROVED',
-            orderIndex,
+            images: nextImages,
+            thumbnail: nextThumbnail,
           },
         });
-      }
-
-      await tx.product.update({
-        where: { id: productId },
-        data: {
-          images: nextImages,
-          thumbnail: nextThumbnail,
-        },
       });
-    });
+    } catch (error) {
+      // The marker was committed with the upload record before this transaction.
+      // Queue exact-key deletion only after the reference/processing guards prove
+      // the staged file is unreferenced and idle; otherwise the bounded sweeper retries.
+      try {
+        await this.prisma.$transaction(
+          (tx) => deletePendingProductAttachment(tx, uploaded.id, brandOwnerId),
+          { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+        );
+      } catch {
+        this.logger?.warn('Deferred guarded product attachment cleanup for retry');
+      }
+      throw error;
+    }
 
+    if (!enclosingTransaction) {
+      try { await this.uploadService.dispatchPresignedImageProcessing(uploaded.id); }
+      catch { this.logger?.warn('Deferred product image processing to durable recovery'); }
+    }
     return { id: uploaded.id, url: uploaded.url };
   }
 
@@ -2439,6 +2497,7 @@ export class StoreService {
       : Array.isArray(dto.images)
         ? dto.images.filter(Boolean)
         : [];
+    await assertCommittedProductAttachmentReferences(this.prisma, [...normalizedImages, dto.thumbnail], [brandOwnerId,brandOwnerUserId]);
     if (normalizedImages.length > this.maxProductMediaCount) {
       throw new BadRequestException(
         `You can upload up to ${this.maxProductMediaCount} images`,
@@ -3072,6 +3131,7 @@ export class StoreService {
           requireComplete: finalIsActive || explicitPublish,
         })
       : null;
+    if (Array.isArray(dto.images) || dto.thumbnail !== undefined) await assertCommittedProductAttachmentReferences(this.prisma, [...(dto.images ?? []), dto.thumbnail], [brandOwnerId,product.brand.ownerId]);
     const contentNeedsReview =
       wasPublished &&
       dto.isActive !== false &&
@@ -5808,6 +5868,7 @@ export class StoreService {
         id: string;
         s3Url: string;
         s3Key: string | null;
+        productAttachmentPendingAt: Date | null;
         isPublic: boolean;
         width: number | null;
         height: number | null;
@@ -5815,11 +5876,12 @@ export class StoreService {
     >();
     if (urls.length > 0) {
       const uploads = await this.prisma.fileUpload.findMany({
-        where: { s3Url: { in: urls } },
+        where: { s3Url: { in: urls }, productAttachmentPendingAt: null },
         select: {
           id: true,
           s3Url: true,
           s3Key: true,
+          productAttachmentPendingAt: true,
           isPublic: true,
           width: true,
           height: true,
@@ -5840,7 +5902,7 @@ export class StoreService {
 
     const itemsWithMedia = baseItems.map((base: any) => {
       const images: string[] = Array.isArray(base.images)
-        ? base.images.filter(Boolean)
+        ? base.images.filter((url: string) => Boolean(url) && (!isProductAttachmentReference(url) || uploadByUrl.get(url)?.productAttachmentPendingAt === null))
         : [];
       const filterPayload = productFilterMap.get(base.id) ?? {
         filters: [],
@@ -5851,6 +5913,8 @@ export class StoreService {
         return {
           ...base,
           ...filterPayload,
+          images,
+          thumbnail: !isProductAttachmentReference(base.thumbnail) || uploadByUrl.get(base.thumbnail)?.productAttachmentPendingAt === null ? base.thumbnail : null,
           media: [],
           mediaIds: [],
         };
@@ -5872,11 +5936,12 @@ export class StoreService {
       return {
         ...base,
         ...filterPayload,
+        images,
         media,
         mediaIds: media.map((m) => m.id),
-        thumbnail: base.thumbnail
+        thumbnail: base.thumbnail && (!isProductAttachmentReference(base.thumbnail) || uploadByUrl.get(base.thumbnail)?.productAttachmentPendingAt === null)
           ? (displayUrlByRawUrl.get(base.thumbnail) ?? base.thumbnail)
-          : base.thumbnail,
+          : (isProductAttachmentReference(base.thumbnail) ? null : base.thumbnail),
       };
     });
 
@@ -10434,11 +10499,11 @@ export class StoreService {
     if (!/^[0-9a-f-]{36}$/i.test(fileUploadId)) return null;
     const asset = await this.prisma.storeSizeChartAsset.findUnique({ where: { brandId_fileUploadId: { brandId, fileUploadId } }, include: { file: true } });
     const file = asset?.file;
-    if (!file || file.fileType !== 'POST_IMAGE' || !/^image\/(jpeg|png|webp)$/.test(file.mimeType) || file.originalDeletedAt || file.processingStatus === 'FAILED') return null;
+    if (!file || file.productAttachmentPendingAt || file.fileType !== 'POST_IMAGE' || !/^image\/(jpeg|png|webp)$/.test(file.mimeType) || file.originalDeletedAt || file.processingStatus === 'FAILED') return null;
     return this.uploadService.getTemporarySignedDisplayUrl(file, 3600);
   }
 
-  private async normalizeSizeChart(ownerId: string, brandId: string, chart: Record<string, any> | null): Promise<Record<string, any> | null> {
+  private async normalizeSizeChart(ownerId: string, brandId: string, chart: Record<string, any> | null, brandOwnerId?: string): Promise<Record<string, any> | null> {
     if (!chart) return null;
     const url = typeof chart.url === 'string' ? chart.url : '';
     if (!url) return { presetKey: chart.presetKey ?? null, system: chart.system ?? null };
@@ -10452,6 +10517,7 @@ export class StoreService {
     let parsed: URL;
     try { parsed = new URL(url); } catch { throw new BadRequestException('Invalid size chart URL'); }
     if (!['https:', 'http:'].includes(parsed.protocol) || url.length > 8192) throw new BadRequestException('Invalid size chart URL');
+    await assertCommittedProductAttachmentReferences(this.prisma, [url], brandOwnerId ? [ownerId,brandOwnerId] : ownerId);
     const previous = await this.prisma.storePolicy.findUnique({ where: { brandId }, select: { sizeChart: true } });
     const previousChart = previous?.sizeChart as Record<string, any> | null;
     if (previousChart?.fileUploadId && typeof previousChart.url === 'string') {
@@ -10534,7 +10600,7 @@ export class StoreService {
 
     let brand = await this.prisma.brand.findUnique({
       where: { ownerId },
-      select: { id: true, responseTimeSla: true },
+      select: { id: true, ownerId: true, responseTimeSla: true },
     });
 
     if (!brand) {
@@ -10547,7 +10613,7 @@ export class StoreService {
         );
         brand = await this.prisma.brand.findUnique({
           where: { id: resolved.id },
-          select: { id: true, responseTimeSla: true },
+          select: { id: true, ownerId: true, responseTimeSla: true },
         });
       }
     }
@@ -10619,7 +10685,7 @@ export class StoreService {
       createData.responseTimeSla = sanitizedResponseTimeSla;
     }
     if (dto.sizeChart !== undefined) {
-      const sizeChart = await this.normalizeSizeChart(ownerId, brand.id, dto.sizeChart);
+      const sizeChart = await this.normalizeSizeChart(ownerId, brand.id, dto.sizeChart, brand.ownerId);
       updateData.sizeChart = sizeChart;
       createData.sizeChart = sizeChart;
     }

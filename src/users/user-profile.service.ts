@@ -182,7 +182,7 @@ export class UserProfileService {
       return null;
     }
     const file = await this.prisma.fileUpload.findFirst({
-      where: { id: normalized, userId },
+      where: { id: normalized, userId, productAttachmentPendingAt: null },
       select: { id: true },
     });
     if (!file) {

@@ -828,6 +828,42 @@ describe('published product media', () => {
 });
 
 
+describe('direct staged media display fallback', () => {
+  it('signs committed original/variant data, denies pending and incomplete staged projections', async () => {
+    const getTemporarySignedDisplayUrl = jest.fn().mockResolvedValue('signed');
+    const service = Object.assign(Object.create(StoreService.prototype),{uploadService:{getPublicDisplayUrl:()=>null,getTemporarySignedDisplayUrl}});
+    const s3Key='POST_IMAGE/owner/product-attachment-staging/id/token.jpg';
+    const file={id:'id',s3Key,s3Url:`https://example.invalid/${s3Key}`};
+    await expect(service.resolveProductDisplayUrl({...file,productAttachmentPendingAt:new Date()})).resolves.toBeNull();
+    await expect(service.resolveProductDisplayUrl(file)).resolves.toBeNull();
+    await expect(service.resolveProductDisplayUrl({...file,productAttachmentPendingAt:null})).resolves.toBe('signed');
+    await expect(service.resolveProductDisplayUrl({...file,s3Key:s3Key+'/card',productAttachmentPendingAt:null})).resolves.toBe('signed');
+    expect(getTemporarySignedDisplayUrl).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('thumbnail-only direct staging legacy display', () => {
+  it('suppresses pending or unknown staged thumbnail and signs only a committed exact row', async () => {
+    const s3Key='POST_IMAGE/owner/product-attachment-staging/id/token.jpg';
+    const thumbnail='https://example.invalid/'+s3Key;
+    const committed={id:'id',s3Key,s3Url:thumbnail,productAttachmentPendingAt:null,isPublic:false};
+    const findFirst=jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({...committed,productAttachmentPendingAt:new Date()}).mockResolvedValueOnce(committed);
+    const sign=jest.fn().mockResolvedValue('signed');
+    const service=Object.assign(Object.create(StoreService.prototype),{
+      prisma:{productMedia:{findMany:jest.fn().mockResolvedValue([])},fileUpload:{findFirst}},
+      transformProduct:(product:any)=>product,blockedPublicTags:async()=>new Set(),
+      attachProductFiltersToView:async(product:any)=>product,resolveProductDisplayUrl:sign,
+    });
+    const product={id:'product',images:[],thumbnail,tags:[]};
+    await expect(service.attachProductMedia(product)).resolves.toEqual(expect.objectContaining({thumbnail:null,media:[]}));
+    await expect(service.attachProductMedia(product)).resolves.toEqual(expect.objectContaining({thumbnail:null,media:[]}));
+    await expect(service.attachProductMedia(product)).resolves.toEqual(expect.objectContaining({thumbnail:'signed',media:[]}));
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({where:{s3Url:thumbnail,productAttachmentPendingAt:null}}));
+    expect(sign).toHaveBeenCalledTimes(1);expect(sign).toHaveBeenCalledWith(committed);
+    await expect(service.attachProductMedia({...product,thumbnail:'https://legacy.invalid/photo.jpg'})).resolves.toEqual(expect.objectContaining({thumbnail:'https://legacy.invalid/photo.jpg'}));
+  });
+});
+
 describe('atomic product media replacement', () => {
   const file = { originalname: 'replacement.jpg' } as Express.Multer.File;
   const make = (uploadError = false, previousMissing = false) => {
@@ -837,7 +873,8 @@ describe('atomic product media replacement', () => {
         findUnique: jest.fn().mockResolvedValue({ publicationStatus: CollectionStatus.DRAFT, images: ['front','back','left','right','detail','model'], thumbnail: 'front', brandId: 'brand' }),
         update: jest.fn().mockResolvedValue({}),
       },
-      fileUpload: { findFirst: jest.fn().mockResolvedValue({ s3Url: 'front' }) },
+      fileUpload: { findFirst: jest.fn().mockResolvedValue({ s3Url: 'front' }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      presignedUpload: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       productMedia: {
         findFirst: jest.fn().mockResolvedValue(previousMissing ? null : { id:'media', orderIndex: 0, viewSlot:'FRONT' }),
         update: jest.fn().mockResolvedValue({}),
@@ -846,7 +883,7 @@ describe('atomic product media replacement', () => {
     const uploadFile = uploadError ? jest.fn().mockRejectedValue(new Error('upload unavailable')) : jest.fn().mockResolvedValue({ id:'new-upload', url:'replacement' });
     const service = Object.assign(Object.create(StoreService.prototype), {
       assertBrandOwnsProduct: jest.fn().mockResolvedValue({ publicationStatus: CollectionStatus.DRAFT }),
-      uploadService: { uploadFile },
+      uploadService: { uploadFile, dispatchPresignedImageProcessing: jest.fn().mockResolvedValue(undefined) },
       contentIntegrity: { normalizeViewSlot: (value: string) => value },
       maxProductMediaCount: 6,
       prisma: { $transaction: jest.fn().mockImplementation(work => work(tx)) },
@@ -854,11 +891,16 @@ describe('atomic product media replacement', () => {
     return { service, tx, uploadFile };
   };
   it('replaces a full-cap product image only after upload, retaining slot/order and cover', async () => {
-    const { service, tx } = make();
+    const { service, tx, uploadFile } = make();
     await expect(service.uploadProductMedia('owner', 'product', file, false, 'FRONT', 'old-upload')).resolves.toEqual({id:'new-upload',url:'replacement'});
     expect(service.assertBrandOwnsProduct).toHaveBeenCalledWith('owner','product',BRAND_PERMISSIONS.CATALOG_DELETE);
+    expect(uploadFile).toHaveBeenCalledWith(file, 'owner', 'POST_IMAGE', expect.objectContaining({ productAttachmentPending: true }));
+    expect(tx.fileUpload.updateMany).toHaveBeenCalledWith({ where: { id: 'new-upload', userId: 'owner', fileType: 'POST_IMAGE', productAttachmentPendingAt: { not: null } }, data: { productAttachmentPendingAt: null } });
+    expect(tx.presignedUpload.updateMany).toHaveBeenCalledWith({where:{id:'new-upload',userId:'owner',status:'USED',processingRequestedAt:null,processingEnqueuedAt:null},data:{processingRequestedAt:expect.any(Date)}});
     expect(tx.productMedia.update).toHaveBeenCalledWith({where:{id:'media'},data:expect.objectContaining({fileUploadId:'new-upload'})});
     expect(tx.product.update).toHaveBeenCalledWith({where:{id:'product'},data:{images:['replacement','back','left','right','detail','model'],thumbnail:'replacement'}});
+    expect(service.uploadService.dispatchPresignedImageProcessing).toHaveBeenCalledWith('new-upload');
+    expect(service.uploadService.dispatchPresignedImageProcessing.mock.invocationCallOrder[0]).toBeGreaterThan(tx.product.update.mock.invocationCallOrder[0]);
   });
   it('retains the occupied cover after a failed transfer and retries the same exact replacement once', async () => {
     const { service, tx, uploadFile } = make();
@@ -885,6 +927,15 @@ describe('atomic product media replacement', () => {
       data: { images: ['replacement', 'back', 'left', 'right', 'detail', 'model'], thumbnail: 'replacement' } });
   });
 
+  it('rejects a staged image whose marker was already consumed or removed and never touches the original', async () => {
+    const { service, tx } = make();
+    tx.fileUpload.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(service.uploadProductMedia('owner', 'product', file, false, 'FRONT', 'old-upload'))
+      .rejects.toThrow('The new image is no longer available.');
+    expect(tx.productMedia.update).not.toHaveBeenCalled();
+    expect(tx.product.update).not.toHaveBeenCalled();
+  });
+
   it('never writes current media if new transfer fails or the original changed in another session', async () => {
     const failed = make(true);
     await expect(failed.service.uploadProductMedia('owner','product',file,false,'FRONT','old-upload')).rejects.toThrow('upload unavailable');
@@ -893,6 +944,7 @@ describe('atomic product media replacement', () => {
     await expect(stale.service.uploadProductMedia('owner','product',file,false,'FRONT','old-upload')).rejects.toThrow('selected image changed');
     expect(stale.tx.productMedia.update).not.toHaveBeenCalled();
     expect(stale.tx.product.update).not.toHaveBeenCalled();
+    expect(stale.service.uploadService.dispatchPresignedImageProcessing).not.toHaveBeenCalled();
   });
 });
 

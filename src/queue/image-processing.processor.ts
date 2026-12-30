@@ -69,6 +69,7 @@ export class ImageProcessingProcessor extends WorkerHost {
     const claim = await this.prisma.fileUpload.updateMany({
       where: {
         id: fileId,
+        productAttachmentPendingAt: null,
         ...(!force && !newVersion ? { processingStatus: { not: 'READY' as const } } : {}),
         OR: [{ processingLeaseUntil: null }, { processingLeaseUntil: { lte: new Date() } }],
       },

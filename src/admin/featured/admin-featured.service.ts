@@ -1,3 +1,4 @@
+import { assertCommittedProductAttachmentReferences } from '../../upload/product-attachment-reference';
 import { loadPublicFeaturedSummaries } from './public-featured-summary.util';
 import { eligibleProductWhere } from 'src/market/eligibility/market-eligibility';
 import type { NotificationEvent } from '../../notifications/notification-batch-query';
@@ -109,6 +110,7 @@ export class AdminFeaturedService {
                   _max: { position: true },
                 })
               )._max.position ?? -1) + 1);
+        await assertCommittedProductAttachmentReferences(tx, displayImages ?? []);
         const item = await tx.featuredItem.create({
           data: {
             id,
