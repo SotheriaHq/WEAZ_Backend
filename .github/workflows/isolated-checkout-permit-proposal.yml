@@ -1,0 +1,25 @@
+name: Isolated checkout permit proposal tests
+on:
+  pull_request:
+    paths:
+      - 'src/finance/isolated-checkout-permit-policy.ts'
+      - 'src/finance/isolated-checkout-permit-policy.spec.ts'
+      - '.github/workflows/isolated-checkout-permit-proposal.yml'
+permissions:
+  contents: read
+jobs:
+  pure-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install test dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Pure ingress contract (no database, provider, secret, or runtime)
+        run: npm test -- src/finance/isolated-checkout-permit-policy.spec.ts --runInBand
