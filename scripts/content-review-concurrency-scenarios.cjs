@@ -442,6 +442,16 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   await attachment;
   assert.equal((await prisma.fileUpload.findUniqueOrThrow({where:{id:attaching.id}})).productAttachmentPendingAt,null);
   await assertCommittedProductAttachmentReferences(prisma,[attaching.s3Url],owner);
+  const delegate=randomUUID();
+  await prisma.user.create({data:{id:delegate,username:delegate,email:`${delegate}@example.invalid`,type:'REGULAR',notificationSettings:DEFAULT_NOTIFICATION_SETTINGS}});
+  const delegateFile=stageFile({userId:delegate,productAttachmentPendingAt:null});
+  delegateFile.s3Key=`POST_IMAGE/${delegate}/product-attachment-staging/${delegateFile.id}/${randomUUID()}.jpg`;delegateFile.s3Url=`https://example.invalid/${delegateFile.s3Key}`;
+  await prisma.fileUpload.create({data:delegateFile});
+  await assertCommittedProductAttachmentReferences(prisma,[delegateFile.s3Url],[owner,delegate]);
+  await assert.rejects(assertCommittedProductAttachmentReferences(prisma,[delegateFile.s3Url],[owner,admin]),/Product media is not available/);
+  await prisma.fileUpload.update({where:{id:delegateFile.id},data:{productAttachmentPendingAt:new Date()}});
+  await assert.rejects(assertCommittedProductAttachmentReferences(prisma,[delegateFile.s3Url],[owner,delegate]),/Product media is not available/);
+  cases.push('committed direct image raw compatibility matches existing actor or brand-owner authorization; foreign or pending delegate media is denied');
   assert((await prisma.presignedUpload.findUniqueOrThrow({where:{id:attaching.id}})).processingRequestedAt instanceof Date);
   await sweep();
   assert.equal(await prisma.productMedia.count({where:{fileUploadId:attaching.id}}),1);

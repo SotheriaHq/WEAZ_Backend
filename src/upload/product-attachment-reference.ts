@@ -15,8 +15,9 @@ export function isProductAttachmentReference(value: unknown): boolean {
 export async function assertCommittedProductAttachmentReferences(
   db: Pick<Prisma.TransactionClient, 'fileUpload'>,
   values: readonly unknown[],
-  ownerId?: string,
+  authorizedOwnerIds?: string | readonly string[],
 ): Promise<void> {
+  const owners = typeof authorizedOwnerIds==='string' ? [authorizedOwnerIds] : authorizedOwnerIds ? [...new Set(authorizedOwnerIds)] : undefined;
   for (const value of values) {
     if (typeof value !== 'string') continue;
     let decoded = value;
@@ -28,7 +29,7 @@ export async function assertCommittedProductAttachmentReferences(
     const match = path.match(/(?:^|\/)(POST_IMAGE\/[0-9a-f-]+\/product-attachment-staging\/[0-9a-f-]+\/[0-9a-f-]+\.[a-z0-9]+)$/i);
     if (!match) throw new BadRequestException('Product media is not available');
     const committed = await db.fileUpload.findFirst({
-      where: { s3Key: match[1], fileType: 'POST_IMAGE', productAttachmentPendingAt: null, ...(ownerId ? {userId: ownerId} : {}) },
+      where: { s3Key: match[1], fileType: 'POST_IMAGE', productAttachmentPendingAt: null, ...(owners ? {userId: {in:owners}} : {}) },
       select: { id: true },
     });
     if (!committed) throw new BadRequestException('Product media is not available');

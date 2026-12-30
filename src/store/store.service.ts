@@ -2497,7 +2497,7 @@ export class StoreService {
       : Array.isArray(dto.images)
         ? dto.images.filter(Boolean)
         : [];
-    await assertCommittedProductAttachmentReferences(this.prisma, [...normalizedImages, dto.thumbnail], brandOwnerUserId);
+    await assertCommittedProductAttachmentReferences(this.prisma, [...normalizedImages, dto.thumbnail], [brandOwnerId,brandOwnerUserId]);
     if (normalizedImages.length > this.maxProductMediaCount) {
       throw new BadRequestException(
         `You can upload up to ${this.maxProductMediaCount} images`,
@@ -3131,7 +3131,7 @@ export class StoreService {
           requireComplete: finalIsActive || explicitPublish,
         })
       : null;
-    if (Array.isArray(dto.images) || dto.thumbnail !== undefined) await assertCommittedProductAttachmentReferences(this.prisma, [...(dto.images ?? []), dto.thumbnail], product.brand.ownerId);
+    if (Array.isArray(dto.images) || dto.thumbnail !== undefined) await assertCommittedProductAttachmentReferences(this.prisma, [...(dto.images ?? []), dto.thumbnail], [brandOwnerId,product.brand.ownerId]);
     const contentNeedsReview =
       wasPublished &&
       dto.isActive !== false &&
@@ -10503,7 +10503,7 @@ export class StoreService {
     return this.uploadService.getTemporarySignedDisplayUrl(file, 3600);
   }
 
-  private async normalizeSizeChart(ownerId: string, brandId: string, chart: Record<string, any> | null): Promise<Record<string, any> | null> {
+  private async normalizeSizeChart(ownerId: string, brandId: string, chart: Record<string, any> | null, brandOwnerId?: string): Promise<Record<string, any> | null> {
     if (!chart) return null;
     const url = typeof chart.url === 'string' ? chart.url : '';
     if (!url) return { presetKey: chart.presetKey ?? null, system: chart.system ?? null };
@@ -10517,7 +10517,7 @@ export class StoreService {
     let parsed: URL;
     try { parsed = new URL(url); } catch { throw new BadRequestException('Invalid size chart URL'); }
     if (!['https:', 'http:'].includes(parsed.protocol) || url.length > 8192) throw new BadRequestException('Invalid size chart URL');
-    await assertCommittedProductAttachmentReferences(this.prisma, [url], ownerId);
+    await assertCommittedProductAttachmentReferences(this.prisma, [url], brandOwnerId ? [ownerId,brandOwnerId] : ownerId);
     const previous = await this.prisma.storePolicy.findUnique({ where: { brandId }, select: { sizeChart: true } });
     const previousChart = previous?.sizeChart as Record<string, any> | null;
     if (previousChart?.fileUploadId && typeof previousChart.url === 'string') {
@@ -10685,7 +10685,7 @@ export class StoreService {
       createData.responseTimeSla = sanitizedResponseTimeSla;
     }
     if (dto.sizeChart !== undefined) {
-      const sizeChart = await this.normalizeSizeChart(ownerId, brand.id, dto.sizeChart);
+      const sizeChart = await this.normalizeSizeChart(ownerId, brand.id, dto.sizeChart, brand.ownerId);
       updateData.sizeChart = sizeChart;
       createData.sizeChart = sizeChart;
     }
