@@ -1,5 +1,7 @@
 import {
+  AdminDisputeStatus,
   CustomOrderStatus,
+  DisputeStatus,
   OrderStatus,
   PaymentStatus,
   Prisma,
@@ -48,6 +50,8 @@ type Client = Pick<
   | 'order'
   | 'customOrder'
   | 'customOrderDispute'
+  | 'dispute'
+  | 'sizingDispute'
   | 'payout'
   | 'escrowHold'
   | 'standardOrderRefund'
@@ -117,6 +121,53 @@ async function openOrders(
   ];
 }
 
+/** Ready-made orders with an open sizing dispute, or one reported to ARU. */
+async function disputedReadyMadeOrders(
+  tx: Client,
+  either: Party[],
+): Promise<string[]> {
+  const [sizing, reported] = await Promise.all([
+    tx.sizingDispute.findMany({
+      where: {
+        OR: either,
+        status: { in: [DisputeStatus.OPEN, DisputeStatus.IN_PROGRESS] },
+      },
+      select: { orderItem: { select: { orderId: true } } },
+      orderBy: { createdAt: 'asc' },
+    }),
+    tx.dispute.findMany({
+      where: {
+        targetType: { equals: 'ORDER', mode: 'insensitive' },
+        status: {
+          in: [
+            AdminDisputeStatus.OPEN,
+            AdminDisputeStatus.ASSIGNED,
+            AdminDisputeStatus.IN_PROGRESS,
+            AdminDisputeStatus.REOPENED,
+          ],
+        },
+      },
+      select: { targetId: true },
+      orderBy: { createdAt: 'asc' },
+    }),
+  ]);
+  // A reported dispute names its order only by id, so ask whose orders they are.
+  const theirs = reported.length
+    ? await tx.order.findMany({
+        where: {
+          id: { in: reported.map(({ targetId }) => targetId) },
+          OR: either,
+        },
+        select: { id: true },
+        orderBy: { createdAt: 'asc' },
+      })
+    : [];
+  return [
+    ...sizing.map(({ orderItem }) => orderItem.orderId),
+    ...theirs.map(({ id }) => id),
+  ];
+}
+
 /**
  * What has to be settled before this account may be deleted. Empty when
  * nothing is open. Reads only, inside the caller's transaction.
@@ -131,45 +182,52 @@ export async function findAccountDeletionBlockers(
     { buyerId: userId },
     ...(brandId ? [{ brandId }] : []),
   ];
-  const [asShopper, asBrand, disputed, standardRefunds, customRefunds] =
-    await Promise.all([
-      openOrders(tx, { buyerId: userId }, now),
-      brandId ? openOrders(tx, { brandId }, now) : [],
-      tx.customOrder.findMany({
-        where: {
-          AND: [
-            { OR: either },
-            {
-              OR: [
-                {
-                  status: {
-                    in: [
-                      CustomOrderStatus.DISPUTED,
-                      CustomOrderStatus.DELIVERY_ISSUE_REPORTED,
-                    ],
-                  },
+  const [
+    asShopper,
+    asBrand,
+    readyMadeDisputes,
+    disputed,
+    standardRefunds,
+    customRefunds,
+  ] = await Promise.all([
+    openOrders(tx, { buyerId: userId }, now),
+    brandId ? openOrders(tx, { brandId }, now) : [],
+    disputedReadyMadeOrders(tx, either),
+    tx.customOrder.findMany({
+      where: {
+        AND: [
+          { OR: either },
+          {
+            OR: [
+              {
+                status: {
+                  in: [
+                    CustomOrderStatus.DISPUTED,
+                    CustomOrderStatus.DELIVERY_ISSUE_REPORTED,
+                  ],
                 },
-                {
-                  disputes: {
-                    some: { status: { notIn: ['RESOLVED', 'CLOSED'] } },
-                  },
+              },
+              {
+                disputes: {
+                  some: { status: { notIn: ['RESOLVED', 'CLOSED'] } },
                 },
-              ],
-            },
-          ],
-        },
-        select: { id: true },
-        orderBy: { createdAt: 'asc' },
-      }),
-      tx.standardOrderRefund.findMany({
-        where: { status: { not: 'SETTLED' }, order: { OR: either } },
-        select: { orderId: true },
-      }),
-      tx.customOrderQueueRefund.findMany({
-        where: { status: { not: 'SETTLED' }, customOrder: { OR: either } },
-        select: { customOrderId: true },
-      }),
-    ]);
+              },
+            ],
+          },
+        ],
+      },
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+    }),
+    tx.standardOrderRefund.findMany({
+      where: { status: { not: 'SETTLED' }, order: { OR: either } },
+      select: { orderId: true },
+    }),
+    tx.customOrderQueueRefund.findMany({
+      where: { status: { not: 'SETTLED' }, customOrder: { OR: either } },
+      select: { customOrderId: true },
+    }),
+  ]);
 
   const found: AccountDeletionBlocker[] = [];
   const add = (
@@ -200,7 +258,10 @@ export async function findAccountDeletionBlockers(
   );
   add(
     'OPEN_DISPUTES',
-    disputed.map(({ id }) => code(id, true)),
+    [
+      ...readyMadeDisputes.map((orderId) => code(orderId)),
+      ...disputed.map(({ id }) => code(id, true)),
+    ],
     'a dispute or delivery issue is still open',
     'disputes or delivery issues are still open',
   );
