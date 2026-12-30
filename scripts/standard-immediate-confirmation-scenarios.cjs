@@ -79,6 +79,9 @@ module.exports = async ({prisma,paid,sync,escrow,buyer,foreignOwnerId,posts}) =>
     const providerDispute=await fixture(true);
     await prisma.paymentAttempt.update({where:{id:providerDispute.capture.id},data:{responseSnapshot:{hasActivePaystackDispute:true}}});
     await store.confirmOrderDelivery(buyer,providerDispute.order.id);await noRelease(providerDispute);
+    const providerDeferred=await holdFor(providerDispute.order.id);
+    assert.equal(providerDeferred.secondReleaseCondition,'BUYER_DELIVERY_CONFIRMED');
+    assert(providerDeferred.secondReleaseEligibleAt>new Date(Date.now()+47*3600000),'blocked immediate release retains existing saved schedule');
 
     // Real report transaction takes the same lock order before explicit buyer receipt.
     // Hold the report transaction after its dispute create, require actual PG blocking.
@@ -129,7 +132,19 @@ module.exports = async ({prisma,paid,sync,escrow,buyer,foreignOwnerId,posts}) =>
     const timed=await holdFor(timeout.order.id);await noRelease(timeout);
     assert.equal(timed.secondReleaseCondition,'BUYER_TIMEOUT');
     assert(timed.secondReleaseEligibleAt>new Date(Date.now()+47*3600000));
+    // Disposable clock-state fixture: mature only this existing deferred eligibility,
+    // then clear the recorded provider dispute (no transport). Real scheduler must
+    // release exactly once; while the dispute is open, even mature funds remain held.
+    await prisma.escrowHold.update({where:{orderId:providerDispute.order.id},data:{secondReleaseEligibleAt:new Date(Date.now()-1000)}});
+    await escrow.releaseEligibleFinalPortions();await noRelease(providerDispute);
+    await prisma.paymentAttempt.update({where:{id:providerDispute.capture.id},data:{responseSnapshot:{}}});
+    await escrow.releaseEligibleFinalPortions();
+    const recovered=await holdFor(providerDispute.order.id);
+    assert.equal(recovered.status,'RELEASED');assert(recovered.secondReleasedAt);
+    assert.equal(await releases(providerDispute.order.id),1);
+    await escrow.releaseEligibleFinalPortions();assert.equal(await releases(providerDispute.order.id),1);
+    assert.equal(posts(providerDispute.reference),0);
     assert.equal(providerCalls,0);
-    return 'STANDARD_EXPLICIT_CONFIRMATION_PROSPECTIVE: new server-owned immutable snapshot actual immediate one release/ledger, duplicate and foreign/unpaid denied; historical 48h/zero/missing delayed eligibility preserved; frozen/refund/provider and active report PG blocking deny final release; automatic confirmation retains timeout delay; zero provider operations';
+    return 'STANDARD_EXPLICIT_CONFIRMATION_PROSPECTIVE: new server-owned immutable snapshot actual immediate one release/ledger, duplicate and foreign/unpaid denied; historical 48h/zero/missing delayed eligibility preserved; frozen/refund/provider and active report PG blocking deny immediate release; mature blocked provider hold stays held, clearing it permits exactly one real scheduled ledger release; automatic confirmation retains timeout delay; zero provider operations';
   } finally {global.fetch=oldFetch;}
 };

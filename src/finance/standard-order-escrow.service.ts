@@ -288,7 +288,14 @@ export class StandardOrderEscrowService {
     }
     // Existing release path already checks actor, captured payment, refund, order/sizing/provider
     // disputes, frozen holds and exactly-once ledger posting; no provider call is made.
-    return this.releaseFinalPortionNow(tx, orderId, EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED);
+    const released = await this.releaseFinalPortionNow(tx, orderId, EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED);
+    // An active order/sizing/provider dispute may leave a releasable hold unchanged.
+    // Preserve the prior recorded delay and scheduled recovery instead of stranding
+    // an already-confirmed receipt. Frozen/refund paths retain existing behavior.
+    if (released && !released.secondReleasedAt && RELEASABLE.includes(released.status)) {
+      return this.markBuyerDeliveryConfirmed(tx, orderId);
+    }
+    return released;
   }
 
   async markBuyerDeliveryConfirmed(
