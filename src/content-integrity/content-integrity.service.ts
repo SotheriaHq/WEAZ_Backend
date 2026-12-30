@@ -297,7 +297,7 @@ export class ContentIntegrityService {
     }
 
     const files = await this.prisma.fileUpload.findMany({
-      where: { id: { in: ids } },
+      where: { id: { in: ids }, productAttachmentPendingAt: null },
       select: {
         id: true,
         userId: true,

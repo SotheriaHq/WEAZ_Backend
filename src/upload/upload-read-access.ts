@@ -13,7 +13,7 @@ export class UploadReadAccess {
     return loadAdministratorFileIds(this.prisma, fileIds, viewerId);
   }
   isDisplayableStoredFile(file: any): boolean {
-    if (!file || file.originalDeletedAt || !canReadScannedFile(file)) return false;
+    if (!file || file.productAttachmentPendingAt || (String(file.s3Key ?? '').includes('/product-attachment-staging/') && file.productAttachmentPendingAt !== null) || file.originalDeletedAt || !canReadScannedFile(file)) return false;
     const key = typeof file.s3Key === 'string' ? file.s3Key.trim() : '';
     if (!key) return false;
     const status = String(file.processingStatus ?? 'READY').toUpperCase();
@@ -148,6 +148,7 @@ export class UploadReadAccess {
     const rows = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT file."_id" AS id FROM "FileUpload" file
       WHERE file."_id" IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))})
+        AND file."productAttachmentPendingAt" IS NULL
         AND file."scanStatus" <> 'REJECTED'
         AND (${malwareScanMode() !== 'enforce'} OR (
           COALESCE(file."fileType"::text, '') NOT IN ('DOCUMENT', 'MESSAGE_DOCUMENT')

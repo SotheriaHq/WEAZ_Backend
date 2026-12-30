@@ -1,6 +1,8 @@
 import {
   deleteOwnedFile,
   deleteOrphanedMessageFiles,
+  deletePendingProductAttachment,
+  deleteAbandonedProductAttachments,
 } from './file-deletion-query';
 
 function fixture() {
@@ -109,4 +111,29 @@ it('lets internal content unlinking retain a shared or already removed file with
   expect(await deleteOwnedFile(db as any, 'removed', 'owner', false)).toBe(0);
   expect(db.$executeRaw).not.toHaveBeenCalled();
   expect(db.fileUpload.deleteMany).not.toHaveBeenCalled();
+});
+
+
+it('requires the exact owned pending product marker before immediate staged cleanup', async () => {
+  const db = fixture();
+  db.$queryRaw.mockResolvedValueOnce([]);
+  expect(await deletePendingProductAttachment(db as any, 'stage', 'owner')).toBe(0);
+  const claim = db.$queryRaw.mock.calls[0][0];
+  expect(claim.text).toContain('"productAttachmentPendingAt" IS NOT NULL');
+  expect(claim.text).toContain("'POST_IMAGE'");
+  expect(claim.values).toEqual(expect.arrayContaining(['stage', 'owner']));
+  expect(db.$executeRaw).not.toHaveBeenCalled();
+});
+
+it('keeps busy or newly referenced staged media and only queues eligible aged marked files', async () => {
+  const db = fixture();
+  const cutoff = new Date('2026-12-29T00:00:00Z');
+  db.$queryRaw.mockResolvedValueOnce([{ id: 'busy' }, { id: 'attached' }, { id: 'stage' }])
+    .mockResolvedValueOnce([{ id: 'busy', inUse: false, idle: false }, { id: 'attached', inUse: true, idle: true }, { id: 'stage', inUse: false, idle: true }]);
+  expect(await deleteAbandonedProductAttachments(db as any, cutoff, 500)).toBe(1);
+  expect(db.$queryRaw.mock.calls[0][0].text).toContain('"productAttachmentPendingAt" <=');
+  expect(db.$queryRaw.mock.calls[0][0].text).toContain('SKIP LOCKED');
+  expect(db.$queryRaw.mock.calls[0][0].values).toEqual(expect.arrayContaining([cutoff, 100]));
+  expect(db.$executeRaw.mock.calls[0][0].values).toEqual(['stage', 'stage']);
+  expect(db.fileUpload.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['stage'] } } });
 });

@@ -837,7 +837,8 @@ describe('atomic product media replacement', () => {
         findUnique: jest.fn().mockResolvedValue({ publicationStatus: CollectionStatus.DRAFT, images: ['front','back','left','right','detail','model'], thumbnail: 'front', brandId: 'brand' }),
         update: jest.fn().mockResolvedValue({}),
       },
-      fileUpload: { findFirst: jest.fn().mockResolvedValue({ s3Url: 'front' }) },
+      fileUpload: { findFirst: jest.fn().mockResolvedValue({ s3Url: 'front' }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      presignedUpload: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       productMedia: {
         findFirst: jest.fn().mockResolvedValue(previousMissing ? null : { id:'media', orderIndex: 0, viewSlot:'FRONT' }),
         update: jest.fn().mockResolvedValue({}),
@@ -854,9 +855,12 @@ describe('atomic product media replacement', () => {
     return { service, tx, uploadFile };
   };
   it('replaces a full-cap product image only after upload, retaining slot/order and cover', async () => {
-    const { service, tx } = make();
+    const { service, tx, uploadFile } = make();
     await expect(service.uploadProductMedia('owner', 'product', file, false, 'FRONT', 'old-upload')).resolves.toEqual({id:'new-upload',url:'replacement'});
     expect(service.assertBrandOwnsProduct).toHaveBeenCalledWith('owner','product',BRAND_PERMISSIONS.CATALOG_DELETE);
+    expect(uploadFile).toHaveBeenCalledWith(file, 'owner', 'POST_IMAGE', expect.objectContaining({ productAttachmentPending: true }));
+    expect(tx.fileUpload.updateMany).toHaveBeenCalledWith({ where: { id: 'new-upload', userId: 'owner', fileType: 'POST_IMAGE', productAttachmentPendingAt: { not: null } }, data: { productAttachmentPendingAt: null } });
+    expect(tx.presignedUpload.updateMany).toHaveBeenCalledWith({where:{id:'new-upload',userId:'owner',status:'USED',processingRequestedAt:null,processingEnqueuedAt:null},data:{processingRequestedAt:expect.any(Date)}});
     expect(tx.productMedia.update).toHaveBeenCalledWith({where:{id:'media'},data:expect.objectContaining({fileUploadId:'new-upload'})});
     expect(tx.product.update).toHaveBeenCalledWith({where:{id:'product'},data:{images:['replacement','back','left','right','detail','model'],thumbnail:'replacement'}});
   });
@@ -883,6 +887,15 @@ describe('atomic product media replacement', () => {
     expect(tx.product.update).toHaveBeenCalledTimes(1);
     expect(tx.product.update).toHaveBeenCalledWith({ where: { id: 'product' },
       data: { images: ['replacement', 'back', 'left', 'right', 'detail', 'model'], thumbnail: 'replacement' } });
+  });
+
+  it('rejects a staged image whose marker was already consumed or removed and never touches the original', async () => {
+    const { service, tx } = make();
+    tx.fileUpload.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(service.uploadProductMedia('owner', 'product', file, false, 'FRONT', 'old-upload'))
+      .rejects.toThrow('The new image is no longer available.');
+    expect(tx.productMedia.update).not.toHaveBeenCalled();
+    expect(tx.product.update).not.toHaveBeenCalled();
   });
 
   it('never writes current media if new transfer fails or the original changed in another session', async () => {

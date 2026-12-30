@@ -69,6 +69,29 @@ describe('ImageService', () => {
     expect(service).toBeDefined();
   });
 
+  it('does not list or disclose internal pending product uploads', async () => {
+    const committed = { id: 'committed', createdAt: new Date(), productAttachmentPendingAt: null };
+    const pending = { id: 'pending', createdAt: new Date(), productAttachmentPendingAt: new Date() };
+    const findMany = jest.fn(async ({ where }) => [committed, pending].filter(row =>
+      where.productAttachmentPendingAt === null && row.productAttachmentPendingAt === null));
+    (service as any).prisma.fileUpload = { findMany };
+    const result = await service.getUserFiles('owner', { limit: 20 });
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: 'owner', productAttachmentPendingAt: null } }));
+    expect(result.items).toEqual([{ id: 'committed', createdAt: committed.createdAt }]);
+  });
+
+  it('does not sign, display, or replay an internal pending product file', async () => {
+    const pending = { id: 'pending', userId: 'owner', fileType: 'POST_IMAGE', s3Key: 'POST_IMAGE/owner/product-attachment-staging/pending/file.jpg', processingStatus: 'READY', productAttachmentPendingAt: new Date(), isPublic: true };
+    expect((service as any).isDisplayableStoredFile(pending)).toBe(false);
+    expect((service as any).canReturnPublicFileUrl(pending)).toBe(false);
+    (service as any).prisma.fileUpload = { findUnique: jest.fn().mockResolvedValue(pending) };
+    (service as any).prisma.presignedUpload = { findUnique: jest.fn().mockResolvedValue({ id: pending.id, userId: pending.userId, fileType: FileType.POST_IMAGE, s3Key: 'POST_IMAGE/owner/product-attachment-input/pending/file.jpg', status: 'USED' }) };
+    await expect(service.getSignedUrl(pending.id, 'owner')).rejects.toThrow('File not available');
+    await expect(service.getPublicSignedUrl(pending.id)).resolves.toBeNull();
+    await expect(service.createFileRecordFromPresign(pending.id, 'owner', 'POST_IMAGE/owner/product-attachment-input/pending/file.jpg', 'image/jpeg', 100)).rejects.toThrow('Presign does not support this attachment flow');
+    expect(getSignedUrl).not.toHaveBeenCalled();
+  });
+
   it('never lets an oversized configured value weaken the endpoint hard limit', async () => {
     (service as any).systemConfigService.getMaxFileSize.mockResolvedValue(
       500 * 1024 * 1024,
@@ -1041,6 +1064,7 @@ describe('ImageService', () => {
       metadata,
       'image/jpeg',
       undefined,
+      false,
     );
   });
 
@@ -1100,6 +1124,48 @@ describe('ImageService', () => {
       ),
     ).rejects.toThrow('expired');
     expect(storage).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('marks only explicitly staged direct product finalization (%s) in the file creation transaction', async (pending) => {
+    const intent = {
+      id: 'file_1', userId: 'user_1', s3Key: 'POST_IMAGE/user_1/pending/look.jpg',
+      originalName: 'look.jpg', fileType: FileType.POST_IMAGE,
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: intent.id }]),
+      fileUpload: { create: jest.fn().mockImplementation(async ({ data }) => data) },
+      presignedUpload: { update: jest.fn().mockResolvedValue({}) },
+      storageObjectDeletion: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    (service as any).prisma = {
+      presignedUpload: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      storageObjectDeletion: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      $transaction: jest.fn().mockImplementation(async (work) => work(tx)),
+    };
+    (service as any).s3 = { send: jest.fn().mockResolvedValue({}) };
+    jest.spyOn(service as any, 'assertStoredUploadSignature').mockResolvedValue(undefined);
+    jest.spyOn(service, 'dispatchPresignedImageProcessing').mockResolvedValue(undefined);
+    await (service as any).finalizeStoredUpload(
+      intent, 'user_1', { etag: '"etag"', contentLength: 1234 },
+      'image/jpeg', undefined, pending,
+    );
+    const data = tx.fileUpload.create.mock.calls[0][0].data;
+    if (pending) {
+      expect(data.productAttachmentPendingAt).toBeInstanceOf(Date);
+      expect(data.s3Key).toContain('/product-attachment-staging/');
+      expect(service.dispatchPresignedImageProcessing).not.toHaveBeenCalled();
+    } else {
+      expect(data).not.toHaveProperty('productAttachmentPendingAt');
+      expect(data.s3Key).toContain('/final/');
+      expect(service.dispatchPresignedImageProcessing).toHaveBeenCalledWith(intent.id);
+    }
+    expect(tx.presignedUpload.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: intent.id }, data: expect.objectContaining({ status: 'USED', processingRequestedAt: pending ? null : expect.any(Date) }),
+    }));
   });
 
   it('retains durable cleanup and never publishes when a source changes during copy', async () => {

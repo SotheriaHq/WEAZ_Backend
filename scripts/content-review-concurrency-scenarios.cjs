@@ -155,9 +155,13 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert(await prisma.fileUpload.findUnique({where: {id: files[0].id}}));
   cases.push('two concurrent product removals retain both changes and keep a file still referenced by other content');
 
+  const stageKey = id => `POST_IMAGE/${owner}/product-attachment-staging/${id}/${randomUUID()}.jpg`;
+  const stageFile = (overrides = {}) => { const id = randomUUID(), s3Key = stageKey(id); return {...files[0], id, s3Key, s3Url: `https://example.invalid/${s3Key}`, ...overrides}; };
+  const recordStagedIntent = row => prisma.presignedUpload.create({data:{id:row.id,userId:owner,originalName:'fixture.jpg',contentType:'image/jpeg',fileType:'POST_IMAGE',s3Key:`POST_IMAGE/${owner}/product-attachment-input/${row.id}/fixture.jpg`,status:'USED',expiresAt:new Date(Date.now()+60_000),finalizedAt:new Date()}});
   for (const primary of [true,false]) {
-    const target = await make(), extra = {...files[0], id: randomUUID(), s3Key: randomUUID(), s3Url: `https://example.invalid/${randomUUID()}.jpg`};
-    await prisma.fileUpload.create({data: extra});
+    const target = await make(), extra = stageFile();
+    await prisma.fileUpload.create({data: {...extra, productAttachmentPendingAt: new Date()}});
+    await recordStagedIntent(extra);
     storage.uploadFile = async () => ({id: extra.id, url: extra.s3Url});
     const expectedIds = files.map(file => file.id);
     const desiredIds = [expectedIds[0], ...expectedIds.slice(1).reverse()];
@@ -169,6 +173,9 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
     const current = await prisma.product.findUniqueOrThrow({where: {id: target.id}});
     assert.equal(current.images.length, 5); assert(current.images.includes(extra.s3Url));
     assert.equal(await prisma.productMedia.count({where: {productId: target.id}}), 5);
+    assert.equal((await prisma.fileUpload.findUniqueOrThrow({where: {id: extra.id}})).productAttachmentPendingAt, null, 'Attachment clears marker atomically');
+    const admittedProcessing = await prisma.presignedUpload.findUniqueOrThrow({where:{id:extra.id}});
+    assert(admittedProcessing.processingRequestedAt instanceof Date); assert.equal(admittedProcessing.processingEnqueuedAt, null);
     if (primary) {assert.equal(changes[1].status, 'fulfilled'); assert.equal(current.thumbnail, files[1].s3Url);}
     else {
       if (changes[1].status === 'rejected') assert.match(changes[1].reason.message, /Saved image order changed/);
@@ -263,6 +270,178 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
     assert.equal((await delegate.findUniqueOrThrow({where: {id: restored}})).deletedAt, null);
     cases.push(store ? 'a real store-collection deletion lock waiter observes a committed restore and refuses permanent deletion' : 'a real design deletion lock waiter observes a committed restore and refuses permanent deletion');
   }
+  // Characterization: a staged product upload succeeds but the guarded replacement is stale.
+  // The only HTTP endpoint is an in-process loopback fixture; no real file or provider is used.
+  const rejectedReplacement = await make();
+  await decide(rejectedReplacement.submission);
+  await prisma.product.update({where: {id: rejectedReplacement.id}, data: {publicationStatus: 'DRAFT', isActive: false}});
+  const readReplacementState = async () => ({
+    product: await prisma.product.findUniqueOrThrow({where: {id: rejectedReplacement.id}}),
+    media: await prisma.productMedia.findMany({where: {productId: rejectedReplacement.id}, orderBy: {orderIndex: 'asc'}}),
+    history: await prisma.contentSubmission.findUniqueOrThrow({where: {id: rejectedReplacement.submission.id}}),
+    oldFiles: await prisma.fileUpload.findMany({where: {id: {in: files.map(file => file.id)}}, orderBy: {id: 'asc'}}),
+    oldDeletionIntents: await prisma.storageObjectDeletion.count({where: {s3Key: {in: files.map(file => file.s3Key)}}}),
+  });
+  const existing = await readReplacementState();
+  const staged = stageFile({productAttachmentPendingAt: new Date()});
+  let loopbackRequests = 0;
+  const syntheticBytes = Buffer.from('synthetic product upload characterization');
+  const server = require('node:http').createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (req.method !== 'POST' || req.url !== '/stage' || !Buffer.concat(chunks).equals(syntheticBytes)) {
+      res.writeHead(400); res.end(); return;
+    }
+    loopbackRequests++;
+    res.writeHead(200, {'content-type': 'application/json'});
+    res.end(JSON.stringify({id: staged.id, url: staged.s3Url}));
+  });
+  await new Promise((resolve, reject) => {server.once('error', reject); server.listen(0, '127.0.0.1', resolve);});
+  try {
+    const stagedCatalog = new (require('../src/store/store.service').StoreService)(prisma, {}, {
+      uploadFile: async (_input, actorId, fileType, options) => {
+        assert.equal(actorId, owner);
+        assert.equal(fileType, 'POST_IMAGE');
+        assert.equal(options.productAttachmentPending, true);
+        const result = await fetch(`http://127.0.0.1:${server.address().port}/stage`, {method: 'POST', body: syntheticBytes, redirect: 'error'});
+        assert.equal(result.status, 200);
+        const receipt = await result.json();
+        assert.deepEqual(receipt, {id: staged.id, url: staged.s3Url});
+        await prisma.fileUpload.create({data: staged});
+        await recordStagedIntent(staged);
+        return receipt;
+      },
+    }, {});
+    stagedCatalog.contentIntegrity = service;
+    await assert.rejects(stagedCatalog.uploadProductMedia(owner, rejectedReplacement.id,
+      {originalname: 'synthetic.jpg', buffer: syntheticBytes}, false, 'FRONT', randomUUID()), /selected image changed/);
+    assert.equal(loopbackRequests, 1);
+    assert.deepEqual(await readReplacementState(), existing, 'Rejected replacement preserves original cover, slots, stock, review history and original uploads');
+    assert.equal(await prisma.productMedia.count({where: {fileUploadId: staged.id}}), 0);
+    assert.equal(await prisma.collectionMedia.count({where: {fileUploadId: staged.id}}), 0);
+    const stagedRow = await prisma.fileUpload.findUnique({where: {id: staged.id}});
+    const cleanupIntent = await prisma.storageObjectDeletion.count({where: {s3Key: staged.s3Key}});
+    assert.equal((await prisma.presignedUpload.findUniqueOrThrow({where:{id:staged.id}})).processingRequestedAt,null);
+    assert.equal(providerCalls, 0);
+    assert.equal(stagedRow, null, 'Idle staged file metadata is removed only with durable cleanup intent');
+    // No deletion-provider mock is invoked in this fixture. Durable intent is
+    // therefore the only admissible evidence of recovery of the exact staged key.
+    // Merely removing FileUpload metadata must not let orphaned bytes pass.
+    assert.equal(cleanupIntent, 1,
+      'Successful synthetic staged transfer followed by stale replacement must durably queue the exact staged key; original media/history unchanged');
+    cases.push('stale replacement after successful synthetic staged transfer preserves original media/history and does not leave an untracked upload');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+  // Recovery covers process death or an active image-processing lease without
+  // classifying any unmarked upload or shared reference as abandoned.
+  const {deletePendingProductAttachment, deleteAbandonedProductAttachments} = require('../src/upload/file-deletion-query');
+  const oldMarker = new Date(Date.now() - 2 * 60 * 60_000);
+  const makeCleanupFile = stageFile;
+  const busy = makeCleanupFile({productAttachmentPendingAt: oldMarker, processingLeaseToken: randomUUID(), processingLeaseUntil: new Date(Date.now()+60_000)});
+  const crash = makeCleanupFile({productAttachmentPendingAt: oldMarker});
+  const unmarked = makeCleanupFile();
+  const referenced = makeCleanupFile({productAttachmentPendingAt: oldMarker});
+  const fresh = makeCleanupFile({productAttachmentPendingAt: new Date()});
+  const legacyUrl = makeCleanupFile({productAttachmentPendingAt: oldMarker});
+  await prisma.fileUpload.createMany({data:[busy,crash,unmarked,referenced,fresh,legacyUrl]});
+  const legacyProduct = randomUUID();
+  await prisma.product.create({data:{id:legacyProduct,brandId,name:'Legacy URL attachment fixture',price:1000,publicationStatus:'DRAFT',isActive:false,images:[legacyUrl.s3Url],thumbnail:legacyUrl.s3Url}});
+  await prisma.fileVariant.create({data:{id:randomUUID(),fileUploadId:busy.id,variantKind:'CARD',format:'WEBP',assetVersion:1,width:100,height:100,sizeBytes:100,quality:95,s3Key:`${busy.s3Key}/card`,s3Url:`https://example.invalid/${busy.s3Key}/card`}});
+  const referenceDesign = randomUUID();
+  await prisma.collection.create({data:{id:referenceDesign,ownerId:owner,title:'Shared marked reference fixture'}});
+  await prisma.collectionMedia.create({data:{id:randomUUID(),collectionId:referenceDesign,fileUploadId:referenced.id,viewSlot:'FRONT',orderIndex:0,mediaType:'POST_IMAGE'}});
+  // Non-FK legacy representations must conservatively retain existing references.
+  const legacyPost = makeCleanupFile({productAttachmentPendingAt: oldMarker});
+  const legacyFeatured = makeCleanupFile({productAttachmentPendingAt: oldMarker});
+  const legacySnapshot = makeCleanupFile({productAttachmentPendingAt: oldMarker});
+  await prisma.fileUpload.createMany({data:[legacyPost, legacyFeatured, legacySnapshot]});
+  await prisma.post.create({data:{id:randomUUID(),userId:owner,imageIds:[legacyPost.id]}});
+  await prisma.featuredItem.create({data:{id:randomUUID(),entityType:'PRODUCT',entityId:legacyProduct,brandId,startsAt:new Date(),expiresAt:new Date(Date.now()+60_000),featuredById:admin,displayImages:[legacyFeatured.s3Url]}});
+  await prisma.contentSubmission.create({data:{id:randomUUID(),entityType:'PRODUCT',productId:legacyProduct,brandId,submittedById:owner,targetStatus:'PUBLISHED',contentSnapshot:{media:[{fileUploadId:legacySnapshot.id}]}}});
+  const cutoff = new Date(Date.now() - 60 * 60_000);
+  const sweep = () => prisma.$transaction(tx => deleteAbandonedProductAttachments(tx, cutoff, 100));
+  assert.equal(await prisma.$transaction(tx=>deletePendingProductAttachment(tx,busy.id,owner)),0);
+  assert.equal(await prisma.$transaction(tx=>deletePendingProductAttachment(tx,unmarked.id,owner)),0);
+  assert.equal(await prisma.$transaction(tx=>deletePendingProductAttachment(tx,crash.id,admin)),0);
+  assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:busy.s3Key}}),0);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "StorageObjectDeletion" ADD CONSTRAINT staged_cleanup_failure_fixture CHECK ("s3Key"<>'${crash.s3Key}')`);
+  try {await assert.rejects(sweep());} finally {await prisma.$executeRawUnsafe('ALTER TABLE "StorageObjectDeletion" DROP CONSTRAINT staged_cleanup_failure_fixture');}
+  assert((await prisma.fileUpload.findUniqueOrThrow({where:{id:crash.id}})).productAttachmentPendingAt);
+  assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:crash.s3Key}}),0);
+  // Real service admissions reject a staged ID on both sides of a concurrent cleanup.
+  const { PostsService } = require('../src/posts/posts.service');
+  const posts = new PostsService(prisma);
+  const reuse = makeCleanupFile({productAttachmentPendingAt:oldMarker});
+  await prisma.fileUpload.create({data:reuse});
+  const {assertCommittedProductAttachmentReferences} = require('../src/upload/product-attachment-reference');
+  const tryReuse = () => Promise.all([
+    assert.rejects(posts.create(owner,{imageIds:[reuse.id]}), /not found or not owned/),
+    assert.rejects(assertCommittedProductAttachmentReferences(prisma,[reuse.s3Url],owner), /Product media is not available/),
+    assert.rejects(service.validateProductMediaInputs({actorUserId:owner,ownerUserId:owner,entries:[{fileUploadId:reuse.id,viewSlot:'FRONT'}],requireComplete:false}), /media files were not found/),
+  ]);
+  await tryReuse();
+  await Promise.all([sweep(),tryReuse()]);
+  await tryReuse();
+  assert.equal(await prisma.fileUpload.findUnique({where:{id:reuse.id}}),null);
+  assert.equal(await prisma.post.count({where:{imageIds:{has:reuse.id}}}),0);
+  assert.equal(await prisma.productMedia.count({where:{fileUploadId:reuse.id}}),0);
+  for(const retained of [legacyPost,legacyFeatured,legacySnapshot]) {
+    assert(await prisma.fileUpload.findUnique({where:{id:retained.id}}));
+    assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:retained.s3Key}}),0);
+  }
+  assert.equal(await prisma.fileUpload.findUnique({where:{id:crash.id}}),null);
+  assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:crash.s3Key}}),1);
+  for(const retained of [busy,unmarked,referenced,fresh,legacyUrl]) {assert(await prisma.fileUpload.findUnique({where:{id:retained.id}}));assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:retained.s3Key}}),0);}
+  await prisma.fileUpload.update({where:{id:busy.id},data:{processingLeaseUntil:null,processingLeaseToken:null}});
+  await Promise.all([sweep(),sweep()]);
+  assert.equal(await prisma.fileUpload.findUnique({where:{id:busy.id}}),null);
+  assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:{in:[busy.s3Key,`${busy.s3Key}/card`]}}}),2);
+  assert(await prisma.fileUpload.findUnique({where:{id:referenced.id}}));
+  assert(await prisma.fileUpload.findUnique({where:{id:legacyUrl.id}}));
+  // Attachment and cleanup serialize through the same FileUpload row. A sweep
+  // cannot claim an in-flight attachment; once attached, the marker is gone.
+  const attaching = makeCleanupFile({productAttachmentPendingAt: oldMarker});
+  await prisma.fileUpload.create({data:attaching});
+  await recordStagedIntent(attaching);
+  const attachTarget = await make();
+  await prisma.product.update({where:{id:attachTarget.id},data:{publicationStatus:'DRAFT',isActive:false}});
+  let releaseAttachment, signalAttachment;
+  const attachmentReady = new Promise(resolve=>{signalAttachment=resolve;});
+  const attachmentRelease = new Promise(resolve=>{releaseAttachment=resolve;});
+  const attachment = prisma.$transaction(async tx=>{
+    const claimed = await tx.fileUpload.updateMany({where:{id:attaching.id,userId:owner,fileType:'POST_IMAGE',productAttachmentPendingAt:{not:null}},data:{productAttachmentPendingAt:null}});
+    assert.equal(claimed.count,1);
+    assert.equal((await tx.presignedUpload.updateMany({where:{id:attaching.id,userId:owner,status:'USED',processingRequestedAt:null,processingEnqueuedAt:null},data:{processingRequestedAt:new Date()}})).count,1);
+    await tx.productMedia.create({data:{id:randomUUID(),productId:attachTarget.id,fileUploadId:attaching.id,brandId,createdById:owner,viewSlot:'DETAIL',orderIndex:4,reviewStatus:'APPROVED'}});
+    await tx.product.update({where:{id:attachTarget.id},data:{images:[...files.map(f=>f.s3Url),attaching.s3Url]}});
+    signalAttachment(); await attachmentRelease;
+  },{timeout:15000});
+  attachment.catch(()=>{});
+  await Promise.race([attachmentReady,attachment]);
+  try {await sweep();assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:attaching.s3Key}}),0);}
+  finally {releaseAttachment();}
+  await attachment;
+  assert.equal((await prisma.fileUpload.findUniqueOrThrow({where:{id:attaching.id}})).productAttachmentPendingAt,null);
+  await assertCommittedProductAttachmentReferences(prisma,[attaching.s3Url],owner);
+  assert((await prisma.presignedUpload.findUniqueOrThrow({where:{id:attaching.id}})).processingRequestedAt instanceof Date);
+  await sweep();
+  assert.equal(await prisma.productMedia.count({where:{fileUploadId:attaching.id}}),1);
+  assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:attaching.s3Key}}),0);
+
+  const expiredStage = makeCleanupFile({productAttachmentPendingAt:oldMarker});
+  await prisma.fileUpload.create({data:expiredStage}); await sweep();
+  assert.equal(await prisma.fileUpload.findUnique({where:{id:expiredStage.id}}),null);
+  const cleanupWins = await make();
+  await prisma.product.update({where:{id:cleanupWins.id},data:{publicationStatus:'DRAFT',isActive:false}});
+  const originalCleanupWins = await prisma.product.findUniqueOrThrow({where:{id:cleanupWins.id}});
+  storage.uploadFile = async () => ({id:expiredStage.id,url:expiredStage.s3Url});
+  await assert.rejects(catalog.uploadProductMedia(owner,cleanupWins.id,{originalname:'fixture.jpg'},false,'DETAIL'),/new image is no longer available/);
+  assert.deepEqual(await prisma.product.findUniqueOrThrow({where:{id:cleanupWins.id}}),originalCleanupWins);
+  assert.equal(await prisma.productMedia.count({where:{productId:cleanupWins.id}}),4);
+  cases.push('attachment marker lock protects an in-flight and committed attach; cleanup winner causes a safe explicit conflict with original product unchanged');
+  cases.push('bounded staged-product recovery retains unmarked, fresh, shared and actively processed files; durable-intent failure rolls back, then exact original and variant keys queue once after idle');
+
   assert.equal(providerCalls, 0);
   return {cases, providerCalls};
 };
