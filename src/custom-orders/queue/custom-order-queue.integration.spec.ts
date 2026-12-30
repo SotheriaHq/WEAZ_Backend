@@ -1,4 +1,6 @@
 import { AdminBrandsService } from 'src/admin/brands/admin-brands.service';
+import { AdminUsersService } from 'src/admin/users/admin-users.service';
+import { resolveDecisionDueAt } from '../custom-order-dispute-resolution.policy';
 import { QueryDisputeQueueDto } from 'src/custom-order-admin/dto/custom-order-dispute-admin.dto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
@@ -1054,10 +1056,10 @@ integration('paid queue PostgreSQL transaction integration', () => {
         amount: 2300, currency: 'NGN', buyerId, subjectType: 'UNIFIED_CHECKOUT',
         paystackMerchantId: 'fixture', paystackEnvironment: 'test',
       } });
-      const make = (jump: number) => prisma.customOrder.create({ data: {
+      const make = (jump: number, paymentReference = reference) => prisma.customOrder.create({ data: {
         brandId: priorityBrandId, buyerId, configurationId: cfg.id, configurationVersionId: version.id,
         sourceType: 'DESIGN', sourceId, sourceTitleSnapshot: 'Priority activation fixture',
-        paymentStatus: 'PAID', paymentMethod: 'PAYSTACK', paymentReference: reference,
+        paymentStatus: 'PAID', paymentMethod: 'PAYSTACK', paymentReference,
         baseProductionChargeSnapshot: 1000, fabricCostPerYardSnapshot: 0, computedYards: 0,
         internalPriceBreakdownJson: {}, buyerPriceSummaryJson: { outfitTotal: '1000.00', delivery: '50.00',
           queueJumpFee: jump.toFixed(2), grandTotal: (1050 + jump).toFixed(2) },
@@ -1199,8 +1201,162 @@ integration('paid queue PostgreSQL transaction integration', () => {
         journals[0].entries.map(e => [e.account.code, e.direction, Number(e.amount)]).sort(),
       );
       expect(await financialJournal()).toEqual(beforeDispute);
+
+      // DISP-01: continue the exact live-method-created dispute, not a seeded
+      // claimant or fabricated resolution. All actors and balances are disposable.
+      const claimAdmin = randomUUID(), nextAdmin = randomUUID(), reviewerAdmin = randomUUID();
+      await prisma.user.createMany({ data: [
+        { id: claimAdmin, username: 'dispute-claim-'+claimAdmin, email: claimAdmin+'@example.invalid',
+          type: 'REGULAR', status: 'ACTIVE', role: 'Admin' },
+        { id: nextAdmin, username: 'dispute-next-'+nextAdmin, email: nextAdmin+'@example.invalid',
+          type: 'REGULAR', status: 'ACTIVE', role: 'Admin' },
+        { id: reviewerAdmin, username: 'dispute-review-'+reviewerAdmin, email: reviewerAdmin+'@example.invalid',
+          type: 'REGULAR', status: 'ACTIVE', role: 'SuperAdmin' },
+      ] });
+      const issueCase = await prisma.customOrderDispute.findFirstOrThrow({
+        where: { customOrderId: priority.id, reasonType: 'NON_DELIVERY' },
+      });
+      expect(issueCase.buyerStatement).toBe(issue.description);
+      const recordedIssue = await prisma.customOrderIssue.findFirstOrThrow({
+        where: { customOrderId: priority.id, issueType: 'NON_DELIVERY' },
+      });
+      expect(recordedIssue).toMatchObject({ openedById: buyerId, description: issue.description,
+        evidenceJson: { photos: [], files: [], basis: 'DELIVERY' } });
+      expect(issueCase.brandRespondByAt).not.toBeNull();
+      expect(issueCase.claimDueAt).not.toBeNull();
+      expect(issueCase.brandRespondByAt!.getTime() - issueCase.claimDueAt!.getTime()).toBe(19 * 3600000);
+      const heldAllocation = await finalHeld();
+      const assertDisputeFundsUnchanged = async () => {
+        expect(await finalHeld()).toEqual(heldAllocation);
+        expect(await financialJournal()).toEqual(beforeDispute);
+        expect(await prisma.customOrderQueueRefund.count({ where: { customOrderId: priority.id } })).toBe(0);
+        expect(await prisma.ledgerTransaction.count({ where: {
+          idempotencyKey: `ledger:custom-order:${priority.id}:final_release`,
+        } })).toBe(0);
+        expect((await find(priority.id)).completedAt).toBeNull();
+      };
+      const realDisputes = new CustomOrderDisputeService(db, refundService, { enqueueNotification: notice } as any);
+      await expect(orders.respondToBrandDispute(ownerId, priorityBrandId, priority.id, issueCase.id,
+        { response: 'Unrelated maker cannot reply' })).rejects.toThrow();
+      await orders.respondToBrandDispute(priorityOwnerId, priorityBrandId, priority.id, issueCase.id,
+        { response: 'Synthetic maker response to the delivery concern' });
+      await expect(orders.respondToBrandDispute(priorityOwnerId, priorityBrandId, priority.id, issueCase.id,
+        { response: 'Duplicate response' })).rejects.toThrow('already submitted');
+      await realDisputes.claim(issueCase.id, claimAdmin);
+      await expect(realDisputes.claim(issueCase.id, nextAdmin)).rejects.toThrow('CUSTOM_ORDER_DISPUTE_CLAIMED_BY_ANOTHER_ADMIN');
+      const claimed = await prisma.customOrderDispute.findUniqueOrThrow({ where: { id: issueCase.id } });
+      expect(claimed.claimedByAdminId).toBe(claimAdmin);
+      expect(claimed.decisionDueAt).toEqual(resolveDecisionDueAt(claimed.claimedAt!));
+      expect((await realDisputes.getDispute(issueCase.id)).data.decisionDueAt).toEqual(claimed.decisionDueAt);
+      await realDisputes.requestHandover(issueCase.id, claimAdmin, nextAdmin, 'Independent synthetic handover');
+      await expect(realDisputes.decideHandover(issueCase.id, claimAdmin, { approve: true }))
+        .rejects.toThrow('CUSTOM_ORDER_DISPUTE_HANDOVER_SELF_APPROVAL');
+      await realDisputes.decideHandover(issueCase.id, reviewerAdmin, { approve: true });
+      const assigned = await prisma.customOrderDispute.findUniqueOrThrow({ where: { id: issueCase.id } });
+      expect(assigned).toMatchObject({ claimedByAdminId: nextAdmin, assignedAdminId: nextAdmin,
+        handoverApprovedById: reviewerAdmin, decisionDueAt: claimed.decisionDueAt });
+      await expect(realDisputes.proposeResolution(issueCase.id, claimAdmin,
+        { resolution: 'NO_ACTION' }, { canRefund: false })).rejects.toThrow('CUSTOM_ORDER_DISPUTE_NOT_YOURS');
+      await expect(realDisputes.proposeResolution(issueCase.id, nextAdmin,
+        { resolution: 'CANCEL_AND_REFUND' }, { canRefund: false })).rejects.toThrow('MISSING_PERMISSION_DISPUTES_REFUND');
+      await assertDisputeFundsUnchanged();
+
+      // Genuine service calls against a synthetic owner. Mail/token delivery
+      // are stubbed; this is not a live authorization/MFA or device test.
+      const request = { socket: {}, headers: {} } as any;
+      const sanctions = new AdminBrandsService(db, {} as any, {} as any, {} as any);
+      const localEmail = { getAppName: () => 'Synthetic test', send: jest.fn(async () => undefined) };
+      const revoke = jest.fn(async () => undefined);
+      const users = new AdminUsersService(db, {} as any, {} as any,
+        { revokeAllRefreshTokens: revoke } as any, {} as any, localEmail as any);
+      await sanctions.suspendBrand(priorityBrandId, 'Synthetic dispute suspension', reviewerAdmin, request);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: priorityOwnerId } })).status).toBe('SUSPENDED');
+      expect((await prisma.brand.findUniqueOrThrow({ where: { id: priorityBrandId } })).isStoreOpen).toBe(false);
+      await cron.autoCompleteExpiredAcceptanceWindows();
+      await assertDisputeFundsUnchanged();
+      await users.updateStatus(priorityOwnerId, 'ACTIVE', 'Synthetic dispute reactivation', reviewerAdmin, 'SuperAdmin', request);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: priorityOwnerId } })).status).toBe('ACTIVE');
+      // Reactivation does not fabricate an operator's separate store reopen.
+      expect((await prisma.brand.findUniqueOrThrow({ where: { id: priorityBrandId } })).isStoreOpen).toBe(false);
+      await cron.autoCompleteExpiredAcceptanceWindows();
+      await assertDisputeFundsUnchanged();
+      expect(await prisma.adminAuditLog.count({ where: { actorUserId: reviewerAdmin,
+        action: 'ADMIN_BRAND_SUSPEND', targetType: 'Brand', targetId: priorityBrandId } })).toBe(1);
+      expect(await prisma.adminAuditLog.count({ where: { actorUserId: reviewerAdmin,
+        action: 'ADMIN_USER_STATUS_UPDATE', targetType: 'User', targetId: priorityOwnerId } })).toBe(1);
+
+      // Close the administrative review only, without releasing or refunding funds.
+      await realDisputes.proposeResolution(issueCase.id, nextAdmin, { resolution: 'NO_ACTION',
+        note: 'Synthetic non-money resolution; no provider' }, { canRefund: false });
+      const outcome = await prisma.customOrderDispute.findUniqueOrThrow({ where: { id: issueCase.id } });
+      expect(outcome).toMatchObject({ status: 'RESOLVED', resolution: 'NO_ACTION',
+        resolvedByAdminId: nextAdmin, decisionDueAt: claimed.decisionDueAt });
+      expect(outcome.resolvedAt).not.toBeNull();
+      await expect(realDisputes.proposeResolution(issueCase.id, nextAdmin,
+        { resolution: 'NO_ACTION' }, { canRefund: false })).rejects.toThrow('CUSTOM_ORDER_DISPUTE_NOT_ACTIVE');
+      const audit = await prisma.adminAuditLog.findMany({ where: { targetType: 'CustomOrderDispute',
+        targetId: issueCase.id } });
+      expect(audit.map(row => [row.actorUserId, row.action, (row.metadata as any)?.step]).sort()).toEqual([
+        [claimAdmin, 'ADMIN_DISPUTE_CLAIM', 'CLAIMED'],
+        [claimAdmin, 'ADMIN_DISPUTE_ASSIGN', 'HANDOVER_REQUESTED'],
+        [reviewerAdmin, 'ADMIN_DISPUTE_ASSIGN', 'HANDOVER_APPROVED'],
+        [nextAdmin, 'ADMIN_DISPUTE_RESOLVE', 'RESOLVED'],
+      ].sort());
+      await assertDisputeFundsUnchanged();
+
+      // Separate paid waiting cancellations are an internal request only. Each
+      // has its own synthetic capture, no Paystack worker/dispatch or settlement.
+      await prisma.brand.update({ where: { id: priorityBrandId }, data: { activeOrderCapOverride: 0 } });
+      const permissionQueue = new CustomOrderQueueService(db, permission, finance, ledger, balance);
+      const cancellationRows = [];
+      for (const actor of ['BUYER','BRAND','SYSTEM'] as const) {
+        const newReference = 'dispute-cancel-'+actor+'-'+randomUUID();
+        const capture = await prisma.paymentAttempt.create({ data: {
+          reference: newReference, provider: 'PAYSTACK', providerMode: 'test', paymentMethod: 'PAYSTACK',
+          status: 'PAID', amount: 1050, currency: 'NGN', buyerId, subjectType: 'UNIFIED_CHECKOUT',
+          paystackMerchantId: 'fixture', paystackEnvironment: 'test',
+        } });
+        const row = await make(0, newReference);
+        await prisma.$transaction(tx => permissionQueue.admitPaid(tx, row.id));
+        const waiting = await find(row.id);
+        expect(['UP_NEXT','PENDING']).toContain(waiting.lane);
+        expect(waiting.status).toBe('QUEUED');
+        expect(await prisma.customOrderQueueRefund.count({ where: { customOrderId: row.id } })).toBe(0);
+        const initialJournal = await prisma.ledgerTransaction.findMany({ where: { referenceId: row.id }, orderBy: { id: 'asc' } });
+        await expect(permissionQueue.cancel(ownerId, row.id, 'Foreign brand')).rejects.toThrow();
+        if (actor === 'SYSTEM') {
+          await permissionQueue.cancel(undefined, row.id, 'Premature system expiry', undefined, 'SYSTEM');
+          expect((await find(row.id)).status).toBe('QUEUED');
+          // Age this exact disposable wait only; invoke the real scheduler.
+          await prisma.customOrder.update({ where: { id: row.id }, data: { queueExpiresAt: late } });
+          await permissionQueue.sweep();
+          await permissionQueue.sweep();
+        } else {
+          const actorId = actor === 'BUYER' ? buyerId : priorityOwnerId;
+          await permissionQueue.cancel(actorId, row.id, 'Synthetic '+actor+' cancellation');
+          await permissionQueue.cancel(actorId, row.id, 'Synthetic repeated cancellation');
+        }
+        const cancelled = await find(row.id);
+        expect(cancelled).toMatchObject({ lane: 'TERMINAL', status: 'REFUND_IN_PROGRESS',
+          cancellationActorType: actor });
+        const requested = await prisma.customOrderQueueRefund.findMany({ where: { customOrderId: row.id } });
+        expect(requested).toHaveLength(1);
+        expect(requested[0]).toMatchObject({ paymentAttemptId: capture.id,
+          currency: 'NGN', status: 'REQUESTED', providerRefundId: null, attempts: 0 });
+        expect(Number(requested[0].amount)).toBe(950); // 1050 captured - 100 disclosed garment charge
+        expect(await prisma.customOrderLedgerAllocation.count({ where: { customOrderId: row.id,
+          allocationType: 'PLACEMENT_CAPTURE', status: 'REVERSED' } })).toBe(1);
+        expect((await prisma.paymentAttempt.findUniqueOrThrow({ where: { id: capture.id } })).status).toBe('PAID');
+        expect(await prisma.ledgerTransaction.findMany({ where: { referenceId: row.id }, orderBy: { id: 'asc' } }))
+          .toEqual(initialJournal);
+        expect(await prisma.customOrderTimelineEvent.count({ where: { customOrderId: row.id,
+          eventType: 'QUEUE_CANCELLED', actorType: actor } })).toBe(1);
+        cancellationRows.push(row.id);
+      }
+      expect(new Set(cancellationRows).size).toBe(3);
+      await assertDisputeFundsUnchanged();
       expect(forbiddenFetch).not.toHaveBeenCalled();
     } finally { global.fetch = previousFetch; }
-  }, 60000);
+  }, 90000);
 
 });
