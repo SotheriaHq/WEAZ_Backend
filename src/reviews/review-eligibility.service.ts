@@ -484,6 +484,17 @@ export class ReviewEligibilityService {
       throw new BadRequestException(REVIEW_ERRORS.NOT_ELIGIBLE);
     }
 
+    // A ready-made order proves only its own piece, collection and brand.
+    if (
+      target.orderItemId &&
+      (target.targetType === ReviewTargetType.DESIGN ||
+        target.targetType === ReviewTargetType.CUSTOM_ORDER ||
+        target.designId ||
+        target.legacyCollectionId)
+    ) {
+      throw new BadRequestException(REVIEW_ERRORS.NOT_ELIGIBLE);
+    }
+
     if (target.orderItemId) {
       const item = await this.prisma.orderItem.findUnique({
         where: { id: target.orderItemId },
@@ -554,7 +565,11 @@ export class ReviewEligibilityService {
             order.sourceId !== target.productId)) ||
         (target.designId &&
           (order.sourceType !== CustomOrderSourceType.DESIGN ||
-            order.sourceId !== target.designId))
+            order.sourceId !== target.designId)) ||
+        (target.targetType === ReviewTargetType.PRODUCT &&
+          order.sourceType !== CustomOrderSourceType.PRODUCT) ||
+        (target.targetType === ReviewTargetType.DESIGN &&
+          order.sourceType !== CustomOrderSourceType.DESIGN)
       ) {
         throw new BadRequestException(REVIEW_ERRORS.NOT_ELIGIBLE);
       }
