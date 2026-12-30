@@ -26,3 +26,12 @@ export function requiresStrictStandardDeliveryPilotMfa(method: string, route: st
   const path = ('/' + route).replace(/\/+/g, '/').replace(/\/$/, '');
   return method.toUpperCase() === 'POST' && (path === '/admin/finance/standard-delivery-pilot' || path === '/admin/finance/standard-delivery-pilot/:id/revoke');
 }
+
+export function requiresStrictScopedPilotIssuerMfa(method: string, route: string): boolean {
+  const path = ('/' + route).replace(/\/+/g, '/').replace(/\/$/, '');
+  return method.toUpperCase() === 'POST' && (
+    path === '/admin/users/scoped-sit-pilot-operator' ||
+    path === '/admin/users/scoped-sit-pilot-operator/:id/activate' ||
+    path === '/admin/users/scoped-sit-pilot-operator/:id/revoke'
+  );
+}
