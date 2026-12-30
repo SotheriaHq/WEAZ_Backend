@@ -5,7 +5,7 @@ import { validateSync } from 'class-validator';
 import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient, Prisma } from '@prisma/client';
+import { PrismaClient, Prisma, CustomOrderIssueType, CustomOrderProgressStage, CustomOrderStatus } from '@prisma/client';
 import { LedgerService } from 'src/finance/ledger.service';
 import { SettlementSnapshotService } from 'src/finance/settlement-snapshot.service';
 import { CustomOrderFinanceSyncService } from 'src/finance/custom-order-finance-sync.service';
@@ -16,6 +16,9 @@ import { CustomOrderQueueService } from './custom-order-queue.service';
 import { CustomOrderQueueRefundsService } from './custom-order-queue-refunds.service';
 import { CustomOrderDisputeService } from '../custom-order-dispute.service';
 import { CustomOrderRefundService } from '../custom-order-refund.service';
+import { CustomOrdersService } from '../custom-orders.service';
+import { CustomOrderAccessService } from '../custom-order-access.service';
+import { BrandPermissionService } from '../../brands/permissions/brand-permission.service';
 import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import { BrandCommerceAccessService } from '../../brands/brand-commerce-access.service';
 import { BrandCustomersService } from '../../brands/brand-customers.service';
@@ -1020,7 +1023,7 @@ integration('paid queue PostgreSQL transaction integration', () => {
     }
   }, 30000);
 
-  it('releases a paid priority fee once only when the protected queue slot activates', async () => {
+  it('releases a paid priority fee once only when the protected queue slot activates, then holds the late delivery dispute without a separate jump refund', async () => {
     const priorityBrandId = randomUUID(), priorityOwnerId = randomUUID();
     const reference = `priority-activation-fixture-${randomUUID()}`;
     const previousFetch = global.fetch;
@@ -1121,8 +1124,83 @@ integration('paid queue PostgreSQL transaction integration', () => {
       ].sort());
       expect((await find(priority.id)).activatedAt).toEqual(activated.activatedAt);
       expect(await prisma.customOrderQueueRefund.count({ where: { customOrderId: priority.id } })).toBe(0);
+
+      // Continue the SAME paid-priority fixture through ordinary fulfillment. A paid jump
+      // buys queue activation, not a separate post-activation refund or delivery guarantee.
+      const db = prisma as any;
+      const ledger = new LedgerService(db), balance = new BrandBalanceService(db);
+      const notice = jest.fn(async () => undefined);
+      const permission = new BrandPermissionService(db);
+      const refundService = new CustomOrderRefundService(queue);
+      const orders = new CustomOrdersService(db, null as any, { enqueueNotification: notice } as any,
+        refundService, ledger, new CustomOrderAccessService(db, permission), null as any, balance,
+        undefined, undefined, queue);
+      const cron = new CustomOrderOpsCronService(db, { enqueueNotification: notice } as any,
+        refundService, null as any, null as any, ledger, queue);
+      const finalHeld = () => prisma.customOrderLedgerAllocation.findFirstOrThrow({
+        where: { customOrderId: priority.id, allocationType: 'FINAL_COMPLETION_PORTION' },
+      });
+      const financialJournal = () => prisma.ledgerTransaction.findMany({
+        where: { referenceId: priority.id }, orderBy: { id: 'asc' },
+      });
+      for (const stage of [
+        CustomOrderProgressStage.FABRIC_AND_PIECE_PURCHASE_GATHERING,
+        CustomOrderProgressStage.DESIGN_MODE,
+        CustomOrderProgressStage.FINAL_TOUCHES_AND_PACKAGING,
+        CustomOrderProgressStage.READY_FOR_DELIVERY,
+      ]) await orders.updateBrandProgressStage(priorityOwnerId, priorityBrandId, priority.id, { stage });
+      await orders.updateLifecycleStatus(priorityOwnerId, priorityBrandId, priority.id, { status: CustomOrderStatus.IN_TRANSIT });
+      expect((await find(priority.id)).lane).toBe('IN_DELIVERY');
+      const issue = { issueType: CustomOrderIssueType.NON_DELIVERY,
+        description: 'Synthetic paid-priority order missed its delivery promise', evidenceJson: { photos: [] } };
+      await expect(orders.reportIssue(buyerId, priority.id, issue)).rejects.toThrow('CUSTOM_ORDER_DELAY_DISPUTE_NOT_LATE_YET');
+
+      // Age only this disposable order's delivery promise; never alter a live clock or record.
+      const late = new Date(Date.now() - 3600000);
+      await prisma.customOrder.update({ where: { id: priority.id }, data: { promisedDeliveryAt: late } });
+      const beforeDispute = await financialJournal();
+      expect((await finalHeld()).status).toBe('HELD');
+      await expect(orders.reportIssue(ownerId, priority.id, issue)).rejects.toThrow('Custom order not found');
+      await expect(orders.reportIssue(buyerId, priority.id, issue)).resolves.toMatchObject({ statusCode: 201 });
+      await expect(orders.reportIssue(buyerId, priority.id, issue)).rejects.toThrow('CUSTOM_ORDER_DELAY_DISPUTE_ALREADY_DISPUTED');
+      const held = await find(priority.id);
+      expect(held).toMatchObject({ status: 'IN_TRANSIT', lane: 'IN_DELIVERY', paymentStatus: 'PAID',
+        retentionHoldType: 'SUPPORT', adminInterventionReason: 'DELIVERY_OVERDUE', completedAt: null });
+      expect(held.promisedDeliveryAt).toEqual(late);
+      expect(await prisma.customOrderDispute.count({ where: { customOrderId: priority.id, reasonType: 'NON_DELIVERY' } })).toBe(1);
+      expect(await prisma.customOrderIssue.count({ where: { customOrderId: priority.id, issueType: 'NON_DELIVERY' } })).toBe(1);
+      expect(await prisma.customOrderTimelineEvent.count({ where: { customOrderId: priority.id,
+        eventType: 'DISPUTE_CREATED', payloadJson: { path: ['basis'], equals: 'DELIVERY' },
+      } })).toBe(1);
+      expect(await financialJournal()).toEqual(beforeDispute);
+      expect((await finalHeld()).status).toBe('HELD');
+
+      // Rehearse a stale delivered projection while the same dispute is still open.
+      // The real buyer confirmation and expiration sweep must both refuse completion.
+      await prisma.customOrder.update({ where: { id: priority.id }, data: {
+        status: 'DELIVERED_PENDING_BUYER_CONFIRMATION', lane: 'IN_DELIVERY',
+        deliveredAt: new Date(Date.now() - 86400000), buyerAcceptanceWindowEndsAt: late,
+      } });
+      await expect(orders.confirmDelivery(buyerId, priority.id, {})).rejects.toThrow('CUSTOM_ORDER_ACTIVE_DISPUTE');
+      await cron.autoCompleteExpiredAcceptanceWindows();
+      await cron.autoCompleteExpiredAcceptanceWindows();
+      const stillHeld = await find(priority.id);
+      expect(stillHeld.status).toBe('DELIVERED_PENDING_BUYER_CONFIRMATION');
+      expect(stillHeld.completedAt).toBeNull();
+      expect((await finalHeld()).status).toBe('HELD');
+      expect((await finalHeld()).paidOutAt).toBeNull();
+      expect(await prisma.ledgerTransaction.count({ where: { idempotencyKey: `ledger:custom-order:${priority.id}:final_release` } })).toBe(0);
+      expect(await prisma.customOrderQueueRefund.count({ where: { customOrderId: priority.id } })).toBe(0);
+      expect(await jumpAllocations()).toEqual(allocations);
+      const replayedJumpJournals = await jumpJournals();
+      expect(replayedJumpJournals).toHaveLength(1);
+      expect(replayedJumpJournals[0].id).toBe(journals[0].id);
+      expect(replayedJumpJournals[0].entries.map(e => [e.account.code, e.direction, Number(e.amount)]).sort()).toEqual(
+        journals[0].entries.map(e => [e.account.code, e.direction, Number(e.amount)]).sort(),
+      );
+      expect(await financialJournal()).toEqual(beforeDispute);
       expect(forbiddenFetch).not.toHaveBeenCalled();
     } finally { global.fetch = previousFetch; }
-  }, 30000);
+  }, 60000);
 
 });
