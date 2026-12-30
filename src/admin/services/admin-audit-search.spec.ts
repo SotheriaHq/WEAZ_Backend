@@ -37,6 +37,13 @@ describe('Admin audit free text search', () => {
     await controller.list(undefined,'30',undefined,undefined,undefined,undefined,q);
     expect(findMany.mock.calls[0][0].where.OR).toContainEqual({action:{in:expect.arrayContaining([action])}});
   });
+  it('finds password reset by its visible wording without searching private audit state', async () => {
+    const {findMany,controller}=fixture();
+    await controller.list(undefined,'30',undefined,undefined,undefined,undefined,'password reset');
+    const where=findMany.mock.calls[0][0].where;
+    expect(where.OR).toContainEqual({action:{in:expect.arrayContaining([AdminAuditAction.ADMIN_USER_FORCE_PASSWORD_RESET])}});
+    expect(JSON.stringify(where)).not.toMatch(/actorUserId|metadata|previousState|newState|ipAddress|userAgent/);
+  });
   it('retains exact filters, bounded pagination and stable cursor order', async () => {
     const {findMany,controller}=fixture();
     await controller.list(cursor,'30',undefined,AdminAuditAction.ADMIN_DISPUTE_RESOLVE,'Dispute',undefined,'resolve');
