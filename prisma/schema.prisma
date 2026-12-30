@@ -6692,6 +6692,7 @@ model Dispute {
   @@index([reporterId, createdAt])
   @@index([type, status])
   @@index([assignedToId, status])
+  @@index([targetId, status])
 }
 
 enum PasswordResetPurpose {
