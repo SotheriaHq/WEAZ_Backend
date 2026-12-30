@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { assertOrdinaryRuntimeAllowed } from 'src/finance/isolated-refund-profile';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from 'src/prisma/prisma.module';
 import { ClockModule } from 'src/common/clock/clock.module';
@@ -34,11 +35,15 @@ import { MarketIntelligenceWorkerModule } from '../market/intelligence/market-in
 import { MARKET_LEXICON_REBUILDER } from '../market/intelligence/market-intelligence.contracts';
 import { SearchLexiconRebuilder } from '../search/lexicon/search-lexicon.rebuilder';
 
+// Dedicated exact refund runs must never boot the ordinary API or worker/schedulers.
+assertOrdinaryRuntimeAllowed();
+
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: '.env',
+      validate: (config) => { assertOrdinaryRuntimeAllowed(config); return config; },
     }),
     ClockModule,
     PrismaModule,

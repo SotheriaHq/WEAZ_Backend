@@ -1,3 +1,4 @@
+import { assertOrdinaryRuntimeAllowed, assertIsolatedRefundRow, readIsolatedRefundScope, type IsolatedRefundScope } from 'src/finance/isolated-refund-profile';
 import { consumeTestRefundPermit, authorizeConsumedPermitPost, type ExactTestFeeRefundAdmission } from 'src/finance/sit-test-fee-refund-permit';
 import {
   ConflictException,
@@ -68,6 +69,7 @@ export class CustomOrderQueueRefundsService {
   async processPending(
     limit = 20,
   ): Promise<{ processed: number; attention: number }> {
+    assertOrdinaryRuntimeAllowed();
     const take = Math.max(
       1,
       Math.min(Number.isFinite(limit) ? Math.floor(limit) : 20, 20),
@@ -116,6 +118,40 @@ export class CustomOrderQueueRefundsService {
     return { processed, attention };
   }
 
+  /**
+   * Narrow worker entry: no discovery scans, webhook or reconciliation route.
+   * The operator must already have issued the canonical permit and resolved
+   * the exact synthetic dispute through the normal authority checks.
+   */
+  async processIsolatedRefund(): Promise<boolean> {
+    const scope = readIsolatedRefundScope();
+    const [row] = await loadQueueRefundContexts(this.prisma, { id: scope.refundId });
+    if (!row) throw new ConflictException('ISOLATED_REFUND_CONTEXT_MISSING');
+    assertIsolatedRefundRow(scope, row);
+    // A disposable pilot ledger must contain only this capture and canonical
+    // custom refund. Do not discover/process any other row.
+    const [captureCount, customCount, standardCount, otherCaptureRefunds, recoveries, permit] = await Promise.all([
+      this.prisma.paymentAttempt.count(),
+      this.prisma.customOrderQueueRefund.count(),
+      this.prisma.standardOrderRefund.count(),
+      this.prisma.paymentCaptureRefund.count(),
+      this.prisma.lateCaptureRecovery.count(),
+      this.prisma.paystackTestRefundPermit.findUnique({ where: { id: scope.permitId } }),
+    ]);
+    if (captureCount !== 1 || customCount !== 1 || standardCount !== 0 ||
+        otherCaptureRefunds !== 0 || recoveries !== 0 || !permit || permit.revokedAt ||
+        permit.paymentAttemptId !== row.paymentAttemptId || permit.reference !== scope.reference ||
+        permit.customOrderId !== scope.orderId || permit.buyerId !== scope.buyerId ||
+        permit.merchantId !== scope.merchantId || permit.netMinor !== scope.netMinor ||
+        permit.grossMinor !== scope.grossMinor ||
+        (scope.stage === 'SUBMIT'
+          ? permit.consumedAt !== null || permit.expiresAt.getTime() <= Date.now()
+          : !permit.consumedAt || permit.consumedRefundId !== scope.refundId)) {
+      throw new ConflictException('ISOLATED_REFUND_CONTEXT_MISMATCH');
+    }
+    return this.processOne(scope.refundId, scope);
+  }
+
   private async lockParents(
     tx: Tx,
     row: Refund,
@@ -156,7 +192,7 @@ export class CustomOrderQueueRefundsService {
     );
   }
 
-  private async claim(row: Refund, owner: string): Promise<Refund | null> {
+  private async claim(row: Refund, owner: string, scope?: IsolatedRefundScope): Promise<Refund | null> {
     return this.prisma.$transaction(
       async (tx) => {
         if (
@@ -170,6 +206,7 @@ export class CustomOrderQueueRefundsService {
           current.customOrderId !== row.customOrderId
         )
           throw new ConflictException('REFUND_CONTEXT_CHANGED');
+        if (scope) assertIsolatedRefundRow(scope, current, true);
         if (this.money(current.amount).gt(0)) {
           try {
             await assertReservedCaptureRefundCeiling(tx, {
@@ -192,21 +229,31 @@ export class CustomOrderQueueRefundsService {
         if(process.env.APP_ENV?.trim().toLowerCase()==='sit' && process.env.PAYSTACK_DEPLOYMENT?.trim().toLowerCase()==='sit') {
           try {
             const admission=await consumeTestRefundPermit(tx,current,owner);
-            if(admission)return {...current,exactTestFeeAdmission:admission};
+            if(admission) {
+              if (scope && (admission.permitId !== scope.permitId ||
+                  admission.netMinor !== scope.netMinor || admission.grossMinor !== scope.grossMinor)) {
+                throw new GatewayFailure('ISOLATED_REFUND_PERMIT_MISMATCH', true);
+              }
+              return {...current,exactTestFeeAdmission:admission};
+            }
+            if (scope) throw new GatewayFailure('ISOLATED_REFUND_PERMIT_REQUIRED', true);
           } catch {
             throw new GatewayFailure('SIT_EXACT_TEST_REFUND_PERMIT_INVALID',true);
           }
         }
+        if (scope) throw new GatewayFailure('ISOLATED_REFUND_PERMIT_REQUIRED', true);
         return current;
       },
       { timeout: 15_000 },
     );
   }
 
-  private async processOne(id: string): Promise<boolean> {
+  private async processOne(id: string, scope?: IsolatedRefundScope): Promise<boolean> {
+    if (!scope) assertOrdinaryRuntimeAllowed();
     const [head] = await loadQueueRefundContexts(this.prisma, { id });
     if (!head) return false;
-    if (head.status === 'PROCESSING') return this.poll(head);
+    if (scope) assertIsolatedRefundRow(scope, head);
+    if (head.status === 'PROCESSING') return this.poll(head, scope);
     if (head.status === 'FAILED' && head.lastError === CAPTURE_VERIFICATION_MISMATCH) {
       await this.attentionUnclaimed(head, CAPTURE_VERIFICATION_MISMATCH);
       return false;
@@ -214,7 +261,7 @@ export class CustomOrderQueueRefundsService {
     const owner = randomUUID();
     let row: Refund | null;
     try {
-      row = await this.claim(head, owner);
+      row = await this.claim(head, owner, scope);
     } catch (error) {
       if (error instanceof RefundProviderError)
         await this.attentionUnclaimed(head, error.code);
@@ -418,11 +465,12 @@ export class CustomOrderQueueRefundsService {
     return (await this.attention(row, owner, code, ['SUBMITTING'])) === true;
   }
 
-  private async poll(row: Refund): Promise<boolean> {
+  private async poll(row: Refund, scope?: IsolatedRefundScope): Promise<boolean> {
     const owner = randomUUID();
     if (!(await claimRefundPoll(this.prisma, row.id, owner, POLL_MS, TABLE)))
       return false;
     const current = await this.currentRefund(this.prisma, row.id);
+    if (scope) assertIsolatedRefundRow(scope, current);
     let result: ProviderRefund;
     try {
       result = await this.provider.fetch(
@@ -446,6 +494,7 @@ export class CustomOrderQueueRefundsService {
   }
 
   async handleWebhook(gateway: Gateway, payload: unknown, merchant?: string | null): Promise<boolean> {
+    assertOrdinaryRuntimeAllowed();
     const identity = this.provider.webhookIdentity(gateway, payload);
     if (gateway === 'PAYSTACK' && !merchant) return false;
     if (!identity) return false;
@@ -522,6 +571,7 @@ export class CustomOrderQueueRefundsService {
   }
 
   async reconcile(refundId: string, providerRefundId: string, actorId: string) {
+    assertOrdinaryRuntimeAllowed();
     if (!/^[A-Za-z0-9_-]{1,120}$/.test(providerRefundId))
       throw new ConflictException('REFUND_PROVIDER_ID_INVALID');
     const row = await this.currentRefund(this.prisma, refundId);
