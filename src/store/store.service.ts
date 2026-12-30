@@ -10600,7 +10600,7 @@ export class StoreService {
 
     let brand = await this.prisma.brand.findUnique({
       where: { ownerId },
-      select: { id: true, responseTimeSla: true },
+      select: { id: true, ownerId: true, responseTimeSla: true },
     });
 
     if (!brand) {
@@ -10613,7 +10613,7 @@ export class StoreService {
         );
         brand = await this.prisma.brand.findUnique({
           where: { id: resolved.id },
-          select: { id: true, responseTimeSla: true },
+          select: { id: true, ownerId: true, responseTimeSla: true },
         });
       }
     }
