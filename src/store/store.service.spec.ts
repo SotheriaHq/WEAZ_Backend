@@ -842,6 +842,28 @@ describe('direct staged media display fallback', () => {
   });
 });
 
+describe('thumbnail-only direct staging legacy display', () => {
+  it('suppresses pending or unknown staged thumbnail and signs only a committed exact row', async () => {
+    const s3Key='POST_IMAGE/owner/product-attachment-staging/id/token.jpg';
+    const thumbnail='https://example.invalid/'+s3Key;
+    const committed={id:'id',s3Key,s3Url:thumbnail,productAttachmentPendingAt:null,isPublic:false};
+    const findFirst=jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({...committed,productAttachmentPendingAt:new Date()}).mockResolvedValueOnce(committed);
+    const sign=jest.fn().mockResolvedValue('signed');
+    const service=Object.assign(Object.create(StoreService.prototype),{
+      prisma:{productMedia:{findMany:jest.fn().mockResolvedValue([])},fileUpload:{findFirst}},
+      transformProduct:(product:any)=>product,blockedPublicTags:async()=>new Set(),
+      attachProductFiltersToView:async(product:any)=>product,resolveProductDisplayUrl:sign,
+    });
+    const product={id:'product',images:[],thumbnail,tags:[]};
+    await expect(service.attachProductMedia(product)).resolves.toEqual(expect.objectContaining({thumbnail:null,media:[]}));
+    await expect(service.attachProductMedia(product)).resolves.toEqual(expect.objectContaining({thumbnail:null,media:[]}));
+    await expect(service.attachProductMedia(product)).resolves.toEqual(expect.objectContaining({thumbnail:'signed',media:[]}));
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({where:{s3Url:thumbnail,productAttachmentPendingAt:null}}));
+    expect(sign).toHaveBeenCalledTimes(1);expect(sign).toHaveBeenCalledWith(committed);
+    await expect(service.attachProductMedia({...product,thumbnail:'https://legacy.invalid/photo.jpg'})).resolves.toEqual(expect.objectContaining({thumbnail:'https://legacy.invalid/photo.jpg'}));
+  });
+});
+
 describe('atomic product media replacement', () => {
   const file = { originalname: 'replacement.jpg' } as Express.Multer.File;
   const make = (uploadError = false, previousMissing = false) => {

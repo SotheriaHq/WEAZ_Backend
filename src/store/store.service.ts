@@ -898,14 +898,13 @@ export class StoreService {
       orderBy: [{ orderIndex: 'asc' }, { createdAt: 'asc' }],
     });
     if (Array.isArray(structuredMedia) && structuredMedia.length > 0) {
-      const fileIds = structuredMedia
-        .map((entry: any) => entry.fileUploadId || entry.file?.id)
-        .filter(Boolean);
-      const cardUrls = await this.resolveCardVariantUrlsByFileId(fileIds);
-
       const displayableMedia = structuredMedia.filter(
         (entry: any) => entry.file?.s3Url && !entry.file.productAttachmentPendingAt && (!isProductAttachmentReference(entry.file.s3Url) || entry.file.productAttachmentPendingAt === null),
       );
+      const fileIds = displayableMedia
+        .map((entry: any) => entry.fileUploadId || entry.file?.id)
+        .filter(Boolean);
+      const cardUrls = await this.resolveCardVariantUrlsByFileId(fileIds);
 
       const thumbnailIndex = product?.thumbnail
         ? displayableMedia.findIndex(
@@ -955,7 +954,12 @@ export class StoreService {
       : [];
 
     if (images.length === 0) {
-      return { ...baseWithFilters, media: [], mediaIds: [] };
+      if (!isProductAttachmentReference(product?.thumbnail)) return { ...baseWithFilters, media: [], mediaIds: [] };
+      const committedThumbnail = await this.prisma.fileUpload.findFirst({
+        where: { s3Url: product.thumbnail, productAttachmentPendingAt: null },
+        select: { id: true, s3Url: true, s3Key: true, isPublic: true, productAttachmentPendingAt: true },
+      });
+      return { ...baseWithFilters, thumbnail: committedThumbnail?.productAttachmentPendingAt === null ? await this.resolveProductDisplayUrl(committedThumbnail) : null, media: [], mediaIds: [] };
     }
 
     const uploads = await this.prisma.fileUpload.findMany({
