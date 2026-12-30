@@ -27,6 +27,7 @@ function database(over: Record<string, unknown> = {}) {
   return {
     order: { findMany: none() },
     customOrder: { findMany: none() },
+    sizingDispute: { findMany: none() },
     standardOrderRefund: { findMany: none() },
     customOrderQueueRefund: { findMany: none() },
     payout: { count: zero() },
@@ -135,6 +136,37 @@ describe('what stops an account from being deleted', () => {
       'a dispute or delivery issue is still open (#CO-3E613056); a refund is still on its way (#CO-97414DA0)',
     );
   });
+
+  it.each([
+    ['shopper', null, 'OPEN'],
+    ['shopper', null, 'IN_PROGRESS'],
+    ['brand', BRAND, 'OPEN'],
+    ['brand', BRAND, 'IN_PROGRESS'],
+  ] as const)(
+    'blocks a %s account for a %s brand with a %s standard sizing dispute after the delivery inspection window',
+    async (_audience, brandId, status) => {
+      // The standard order is older than 72h and thus absent from the
+      // openOrders scan. Only its still-live sizing dispute should block.
+      const sizingDispute = {
+        id: id('12345678'),
+        buyerId: brandId ? id('aaaaaaaa') : USER,
+        brandId: brandId ?? id('bbbbbbbb'),
+        status,
+        orderItem: { orderId: id('c49a3319') },
+      };
+      const findMany = jest.fn().mockResolvedValue([sizingDispute]);
+      const tx = database({ sizingDispute: { findMany } });
+      const blockers = await findAccountDeletionBlockers(
+        tx,
+        { userId: USER, brandId },
+        NOW,
+      );
+      expect(blockers).toContainEqual(
+        expect.objectContaining({ code: 'OPEN_DISPUTES', count: 1 }),
+      );
+      expect(findMany).toHaveBeenCalled();
+    },
+  );
 
   it('stops a brand with money still to come, but not over a balance too small to pay out', async () => {
     const rich = database({
