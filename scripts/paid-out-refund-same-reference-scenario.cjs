@@ -36,6 +36,12 @@ module.exports = async function verifyPaidOutRefund({ prisma, balance, sync, ref
     assert.equal(receipt.orderId,funding.order.id);
     assert.equal(receipt.grossAmount.toFixed(2),'100000.00');
     assert.deepEqual(receipt.metadataJson.orderIds,[funding.order.id]);
+    // Drain earlier synthetic settlements before measuring this exact shopper notice.
+    const priorNotices=await prisma.standardOrderRefund.count({where:{status:'SETTLED',buyerNotifiedAt:null}});
+    let drained=0;
+    while(drained<priorNotices){const sent=await refunds.notifySettled();assert(sent>0);drained+=sent;assert(drained<=priorNotices);}
+    assert.equal(drained,priorNotices);
+    assert.equal(await refunds.notifySettled(),0);
     const noticeCount=buyerNotices.length;
     const refundId=(await request(funding.order.id,'ADMIN')).id;
     assert.equal((await request(funding.order.id,'ADMIN')).id,refundId);
@@ -80,6 +86,9 @@ module.exports = async function verifyPaidOutRefund({ prisma, balance, sync, ref
     assert.equal((await prisma.escrowHold.findUniqueOrThrow({where:{id:funding.hold.id}})).status,'REFUNDED');
     assert.equal(await prisma.financialDocument.count({where:receiptWhere}),1);
     assert.equal((await prisma.financialDocument.findFirstOrThrow({where:receiptWhere})).id,receipt.id);
+    // The production scheduler invokes settled notifications separately from settlement.
+    assert.equal(await refunds.notifySettled(),1);
+    assert.equal(await refunds.notifySettled(),0);
     assert.deepEqual(buyerNotices.slice(noticeCount).map(x=>[x.recipientId,x.notificationId,x.payload.refundStatus]),[[buyer,refundId,'PROCESSED']]);
     await wallet('-20000.00');
     const later1=await paid({brandId,amount:50000});
