@@ -5390,6 +5390,7 @@ model SettlementSnapshot {
   finalReleaseCommissionAmount   Decimal                       @db.Decimal(18, 2)
   finalReleaseNetBrandAmount     Decimal                       @db.Decimal(18, 2)
   settlementDelayHours           Int
+  buyerConfirmationImmediate     Boolean                       @default(false)
   autoReleaseDays                Int
   finalReleaseTrigger            SettlementFinalReleaseTrigger
   calculatedAt                   DateTime

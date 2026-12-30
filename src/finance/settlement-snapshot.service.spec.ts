@@ -182,6 +182,18 @@ describe('SettlementSnapshotService', () => {
     await expect(service.getByCustomOrderId('custom_1')).resolves.toBe(custom);
   });
 
+  it('opts only a newly created marked standard snapshot into immediate buyer confirmation', async () => {
+    const standard = calculation({orderType: SettlementOrderType.STANDARD_ORDER, orderId: 'prospective', customOrderId: null});
+    const old = await service.createFromCalculation(standard);
+    const replay = await service.createFromCalculation({...standard, buyerConfirmationImmediate:true});
+    expect(old.buyerConfirmationImmediate).toBe(false);
+    expect(replay.buyerConfirmationImmediate).toBe(false);
+    const next = await service.createFromCalculation({...standard, orderId:'new', buyerConfirmationImmediate:true});
+    expect(next.buyerConfirmationImmediate).toBe(true);
+    const custom = await service.createFromCalculation(calculation({buyerConfirmationImmediate:true}));
+    expect(custom.buyerConfirmationImmediate).toBe(false);
+  });
+
   it('does not change an old snapshot after SettlementPolicy update', async () => {
     const original = await service.createFromCalculation(calculation());
 

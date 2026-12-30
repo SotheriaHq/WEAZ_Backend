@@ -171,6 +171,7 @@ export class SettlementSnapshotService {
         calculation.finalReleaseNetBrandAmount,
       ),
       settlementDelayHours: calculation.settlementDelayHours,
+      buyerConfirmationImmediate: calculation.orderType === SettlementOrderType.STANDARD_ORDER && calculation.buyerConfirmationImmediate === true,
       autoReleaseDays: calculation.autoReleaseDays,
       finalReleaseTrigger: calculation.finalReleaseTrigger,
       calculatedAt: calculation.calculatedAt,

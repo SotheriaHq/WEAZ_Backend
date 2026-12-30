@@ -78,6 +78,7 @@ export class StandardOrderEscrowService {
     orders: OrderSettlementInput[],
     settlementAmount: Prisma.Decimal | number,
     currency: string,
+    buyerConfirmationImmediate = false,
   ) {
     const settlement = new Prisma.Decimal(String(settlementAmount));
     if (!orders.length || !settlement.greaterThan(0)) {
@@ -129,7 +130,7 @@ export class StandardOrderEscrowService {
     );
     const snapshots =
       await this.settlementSnapshotService.createFromCalculations(
-        calculations,
+        buyerConfirmationImmediate ? calculations.map(calculation => ({ ...calculation, buyerConfirmationImmediate: true })) : calculations,
         tx,
       );
     const ordered = orders
@@ -248,6 +249,44 @@ export class StandardOrderEscrowService {
       },
     );
     return updated;
+  }
+
+  /** Lock the exact current capture/order/dispute context before the buyer CAS.
+   * Historical and unknown snapshots keep their original timing and branch. */
+  async prepareBuyerDeliveryConfirmation(tx: Prisma.TransactionClient, orderId: string) {
+    const snapshot = await this.settlementSnapshotService.getByOrderId(orderId, tx);
+    if (snapshot?.buyerConfirmationImmediate !== true || snapshot.orderType !== SettlementOrderType.STANDARD_ORDER) return false;
+    await this.lockFinalReleaseContext(tx, orderId);
+    return true;
+  }
+
+  /** Called only after the explicit, actor-bound buyer receipt CAS in the same transaction. */
+  async releaseBuyerConfirmedFinalPortion(tx: Prisma.TransactionClient, orderId: string, buyerId: string) {
+    if (!(await this.prepareBuyerDeliveryConfirmation(tx, orderId))) {
+      throw new ConflictException('ORDER_CONFIRMATION_SETTLEMENT_POLICY_CHANGED');
+    }
+    const order = await tx.order.findUnique({ where: { id: orderId }, select: {
+      buyerId: true, status: true, paymentStatus: true, buyerConfirmedDeliveryAt: true, paymentReference: true,
+    } });
+    if (!order || order.buyerId !== buyerId || order.status !== OrderStatus.DELIVERED ||
+      order.paymentStatus !== PaymentStatus.PAID || !order.buyerConfirmedDeliveryAt || !order.paymentReference) {
+      throw new ConflictException('ORDER_CONFIRMATION_SETTLEMENT_REQUIRED');
+    }
+    const capture = await tx.paymentAttempt.findUnique({where:{reference:order.paymentReference},select:{
+      buyerId:true, orderIds:true, subjectType:true, unifiedCheckoutManifestJson:true,
+    }});
+    const manifest = capture?.unifiedCheckoutManifestJson;
+    if (!capture || capture.buyerId !== buyerId || !capture.orderIds.includes(orderId) ||
+      capture.subjectType !== 'UNIFIED_CHECKOUT' || manifest === null || typeof manifest !== 'object' ||
+      Array.isArray(manifest) || manifest.standardSettlementAdmission !== 'BUYER_CONFIRMATION_IMMEDIATE_V1') {
+      throw new ConflictException('ORDER_CONFIRMATION_CAPTURE_CHANGED');
+    }
+    if (!(await this.lockHoldByOrderId(tx, orderId))) {
+      throw new ConflictException('ORDER_SETTLEMENT_REQUIRES_REVIEW');
+    }
+    // Existing release path already checks actor, captured payment, refund, order/sizing/provider
+    // disputes, frozen holds and exactly-once ledger posting; no provider call is made.
+    return this.releaseFinalPortionNow(tx, orderId, EscrowReleaseCondition.BUYER_DELIVERY_CONFIRMED);
   }
 
   async markBuyerDeliveryConfirmed(
