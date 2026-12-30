@@ -13,6 +13,9 @@ import {
 } from '@prisma/client';
 import { createHmac } from 'crypto';
 import { PaymentService } from './payment.service';
+import { validateSync } from 'class-validator';
+import { UnifiedCheckoutQuoteDto } from './payment.types';
+import { CUSTOM_QUEUE_DISCLOSURE_VERSION, resolveStoredQueueDisclosureVersion } from './custom-queue-disclosure';
 
 describe('PaymentService', () => {
   let originalPaymentsMode: string | undefined;
@@ -651,9 +654,7 @@ describe('PaymentService', () => {
       } as any,
     );
 
-    await expect(
-      target.initializeUnifiedCheckout(
-        {
+    const checkoutDto: Parameters<PaymentService["initializeUnifiedCheckout"]>[0] = {
           customerName: 'Ada Okafor',
           shippingAddress: {
             firstName: 'Ada',
@@ -678,16 +679,31 @@ describe('PaymentService', () => {
             savedCardId: null,
             savedCardDisplay: null,
           },
-        },
-        'buyer_1',
-        'corr-existing',
-      ),
-    ).resolves.toMatchObject({
+    };
+    const settle=jest.spyOn(target as any,'settleAttemptBeforeReplacement').mockRejectedValue(new Error('unexpected recovery provider verification'));
+    const initializeGateway=jest.spyOn(target as any,'initializeGateway').mockRejectedValue(new Error('unexpected recovery provider initialization'));
+    const mutateStatus=jest.spyOn(target as any,'applyAttemptStatus').mockRejectedValue(new Error('unexpected recovery status mutation'));
+    const replay=await target.initializeUnifiedCheckout(checkoutDto,'buyer_1','corr-existing');
+    expect(replay).toMatchObject({
       paymentAttemptId: 'attempt-1',
       reference: 'TH-UC-existing',
       checkoutSessionId: 'checkout-session-1',
       status: 'REQUIRES_ACTION',
+      reused:true,
+      nextAction:{type:'PENDING_CONFIRMATION'},
     });
+
+    expect(replay).not.toHaveProperty('providerAccessCode');
+    expect(replay).not.toHaveProperty('authorizationUrl');
+    expect(replay).not.toHaveProperty('bankAccount');
+    const admitted=await prisma.checkoutSession.findFirst.mock.results[0].value;
+    admitted.paymentAttempt.expiresAt=new Date(Date.now()-1000);
+    const expiredReplay=await target.initializeUnifiedCheckout(checkoutDto,'buyer_1','corr-expired-recovery');
+    expect(expiredReplay).toMatchObject({reference:'TH-UC-existing',reused:true,status:'REQUIRES_ACTION',nextAction:{type:'PENDING_CONFIRMATION'}});
+    expect(expiredReplay).not.toHaveProperty('authorizationUrl');
+    expect(settle).not.toHaveBeenCalled();
+    expect(initializeGateway).not.toHaveBeenCalled();
+    expect(mutateStatus).not.toHaveBeenCalled();
 
     expect(prisma.checkoutSession.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2246,12 +2262,19 @@ describe('PaymentService', () => {
         .spyOn(target as any, 'loadUnifiedCustomLineDrafts')
         .mockResolvedValue({ lines: [], blocked: [] });
 
+      const reuseGateway=jest.spyOn(target as any,'initializeGateway').mockRejectedValue(new Error('unexpected active reuse provider initialization'));
+      const reuseSettlement=jest.spyOn(target as any,'settleAttemptBeforeReplacement').mockRejectedValue(new Error('unexpected active reuse provider verification'));
       const result = await target.initializeUnifiedCheckout(
         baseDto as any,
         'buyer_1',
         'corr-reuse',
       );
-      expect(result.reference).toBe('TH-UC-active-1');
+      expect(reuseGateway).not.toHaveBeenCalled();
+      expect(reuseSettlement).not.toHaveBeenCalled();
+      expect(result).toMatchObject({reference:'TH-UC-active-1',reused:true,nextAction:{type:'PENDING_CONFIRMATION'}});
+      expect(result).not.toHaveProperty('providerAccessCode');
+      expect(result).not.toHaveProperty('authorizationUrl');
+      expect(result).not.toHaveProperty('bankAccount');
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -3957,6 +3980,68 @@ describe('PaymentService', () => {
         const mixed = await target.quoteUnifiedCheckout('buyer-1', 'Lagos', selection);
         expect(mixed).toMatchObject({ payable: false, standardDelivery: { status: 'UNAVAILABLE' } });
         expect(target.prisma.standardDeliveryCheckoutQuote.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps standard-only checkout and never-modern legacy quote absent with default-off consent', async () => {
+        const prior=process.env.CUSTOM_QUEUE_DISCLOSURE_REQUIRED;
+        delete process.env.CUSTOM_QUEUE_DISCLOSURE_REQUIRED;
+        try {
+          const standard=await quoteService([standardLine('b1',1000)],[]).quoteUnifiedCheckout('buyer-1','Lagos',undefined,'CUSTOM_QUEUE_WAIT_V1');
+          expect(standard).toMatchObject({payable:true,shippingBrandCount:1});
+          expect(standard).not.toHaveProperty('customQueueDisclosure');
+          const legacy=await quoteService([],[customLine(1000)]).quoteUnifiedCheckout('buyer-1','Lagos');
+          expect(legacy).toMatchObject({payable:true,grandTotal:1000});
+          expect(legacy).not.toHaveProperty('customQueueDisclosure');
+        } finally {
+          if(prior===undefined) delete process.env.CUSTOM_QUEUE_DISCLOSURE_REQUIRED;
+          else process.env.CUSTOM_QUEUE_DISCLOSURE_REQUIRED=prior;
+        }
+      });
+
+      it('binds modern disclosed checkout to the canonical exact destination and authoritative standard lines', () => {
+        const target=quoteService([],[]);
+        const address={street:'Fixture road',city:'Ikeja',state:'Lagos',country:'Nigeria'};
+        const one=standardLine('b1',1000), two={...one,productId:'different-product',brandId:'b1'};
+        const digest=(lines:unknown[],destination:unknown)=>target.customQueueContextDigest(lines,destination,'Lagos','NGN',2500,0,4500,null);
+        const original=digest([one],address);
+        expect(original).toMatch(/^[a-f0-9]{64}$/);
+        expect(digest([one],{...address,street:' FIXTURE  ROAD ',apartment:'',postalCode:null})).toBe(original);
+        expect(digest([one],{...address,street:'Different road'})).not.toBe(original);
+        expect(digest([two],address)).not.toBe(original);
+        expect(digest([one],{...address,street:''})).toBeNull();
+        expect(digest([one],{...address,state:'Ogun'})).toBeNull();
+      });
+
+      it('accepts only truly omitted legacy capability and refuses to downgrade unknown stored markers', () => {
+        const dto=(fields:Record<string,unknown>)=>Object.assign(new UnifiedCheckoutQuoteDto(),{shippingState:'Lagos'},fields);
+        expect(validateSync(dto({}))).toHaveLength(0);
+        expect(validateSync(dto({customQueueDisclosureVersion:CUSTOM_QUEUE_DISCLOSURE_VERSION}))).toHaveLength(0);
+        for (const malformed of [null,'','FUTURE_VERSION',false,123])
+          expect(validateSync(dto({customQueueDisclosureVersion:malformed})).map(error=>error.property)).toContain('customQueueDisclosureVersion');
+        expect(resolveStoredQueueDisclosureVersion(null,undefined)).toBeNull();
+        expect(resolveStoredQueueDisclosureVersion(CUSTOM_QUEUE_DISCLOSURE_VERSION,null)).toBe(CUSTOM_QUEUE_DISCLOSURE_VERSION);
+        expect(resolveStoredQueueDisclosureVersion(null,CUSTOM_QUEUE_DISCLOSURE_VERSION)).toBe(CUSTOM_QUEUE_DISCLOSURE_VERSION);
+        expect(resolveStoredQueueDisclosureVersion(CUSTOM_QUEUE_DISCLOSURE_VERSION,'FUTURE_VERSION')).toBe('FUTURE_VERSION');
+        expect(resolveStoredQueueDisclosureVersion('FUTURE_VERSION',CUSTOM_QUEUE_DISCLOSURE_VERSION)).toBe('FUTURE_VERSION');
+        expect(resolveStoredQueueDisclosureVersion('',CUSTOM_QUEUE_DISCLOSURE_VERSION)).toBe('');
+      });
+
+      it('returns an uncertain initial attempt as status-only without mislabeling it as reused', () => {
+        const target=quoteService([],[]);
+        const attempt={id:'attempt-fixture',reference:'TH-UC-uncertain',provider:'PAYSTACK',status:'PROCESSING',currency:'NGN',
+          settlementCurrency:'NGN',settlementAmount:1000,providerAccessCode:'fixture-code',authorizationUrl:'https://example.invalid/hosted',
+          bankAccount:{accountNumber:'fixture'},nextAction:{type:'REDIRECT'}};
+        const uncertain=target.buildRecoveryOnlyInitResult(attempt,false);
+        expect(uncertain).toMatchObject({reused:false,reference:'TH-UC-uncertain',status:'PROCESSING',nextAction:{type:'PENDING_CONFIRMATION'}});
+        expect(uncertain).not.toHaveProperty('authorizationUrl');
+        expect(uncertain).not.toHaveProperty('providerAccessCode');
+        expect(uncertain).not.toHaveProperty('bankAccount');
+        const paid=target.buildRecoveryOnlyInitResult({...attempt,status:'PAID'},true);
+        expect(paid).toMatchObject({reused:true,status:'PAID',reference:'TH-UC-uncertain'});
+        expect(paid).not.toHaveProperty('nextAction');
+        expect(paid).not.toHaveProperty('authorizationUrl');
+        const initial=target.buildInitResultFromAttempt(attempt);
+        expect(initial).toMatchObject({reused:false,providerAccessCode:'fixture-code',authorizationUrl:'https://example.invalid/hosted'});
       });
 
       it('returns a non-payable zero quote for an empty bag', async () => {
