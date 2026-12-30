@@ -58,6 +58,8 @@ describe('checkout stock balance report', () => {
         const text = Array.isArray(query) ? query.join('?') : String(query.sql);
         if (text.includes("s.status IN ('PAID', 'COMPLETED')")) {
           expect(query.values).toContain(100);
+          // Pieces a shopper cancelled are back in stock on purpose.
+          expect(query.values).toContain('SHOPPER_CANCELLED');
           return [{ id: 'r-oversold', units: 1, total_rows: 1n, total_units: 1n }];
         }
         return [];

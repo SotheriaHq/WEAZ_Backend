@@ -81,6 +81,7 @@ export async function releaseCheckoutReservations(
   now: Date,
   reason: string,
   parseSizeStock: (value: unknown) => Record<string, number> | null,
+  heldAs: 'RESERVED' | 'COMMITTED' = 'RESERVED',
 ) {
   if (!reservations.length) return;
   const products = await lockCheckoutProducts(
@@ -164,9 +165,57 @@ export async function releaseCheckoutReservations(
         id: {
           in: eligible.slice(offset, offset + PAGE_SIZE).map((row) => row.id),
         },
-        status: 'RESERVED',
+        status: heldAs,
       },
       data: { status: 'RELEASED', releasedAt: now, releaseReason: reason },
     });
   }
+}
+
+export function parseSizeStock(value: unknown): Record<string, number> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+
+  const parsed: Record<string, number> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    const numeric = Number(raw);
+    if (Number.isFinite(numeric)) {
+      parsed[key] = numeric;
+    }
+  }
+
+  return Object.keys(parsed).length > 0 ? parsed : null;
+}
+
+/** Marks stock that was sold and came back because the shopper cancelled. */
+export const SHOPPER_CANCELLED_RELEASE = 'SHOPPER_CANCELLED';
+
+/**
+ * Puts the pieces of an order the shopper cancelled before dispatch back in
+ * stock. Call it once, in the transaction that cancels the order.
+ */
+export async function returnCancelledOrderStock(
+  tx: Prisma.TransactionClient,
+  orderId: string,
+  now: Date,
+) {
+  const sold = await tx.inventoryReservation.findMany({
+    where: { checkoutSessionLine: { is: { orderId } }, status: 'COMMITTED' },
+    select: {
+      id: true,
+      productId: true,
+      productVariantId: true,
+      quantity: true,
+      reservedSize: true,
+    },
+  });
+  await releaseCheckoutReservations(
+    tx,
+    sold,
+    now,
+    SHOPPER_CANCELLED_RELEASE,
+    parseSizeStock,
+    'COMMITTED',
+  );
 }
