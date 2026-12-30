@@ -1,3 +1,4 @@
+import { CUSTOM_QUEUE_DISCLOSURE_VERSION, type QueueDisclosureResponse } from './custom-queue-disclosure';
 import type { PaymentBreakdown } from './payment-breakdown';
 import { PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
@@ -20,7 +21,9 @@ import {
   IsString,
   Max,
   MaxLength,
+  Matches,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import {
@@ -181,6 +184,18 @@ export class StandardDeliverySelectionDto extends StandardDeliveryAddressDto {
   sellers: StandardDeliverySellerSelectionDto[];
 }
 
+class CustomQueueDisclosureAcceptanceDto {
+  @IsUUID()
+  quoteId: string;
+  @Equals(CUSTOM_QUEUE_DISCLOSURE_VERSION)
+  version: typeof CUSTOM_QUEUE_DISCLOSURE_VERSION;
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  digest: string;
+  @Equals(true)
+  accepted: true;
+}
+
 class StandardDeliveryAcceptanceDto {
   @IsUUID()
   quoteId: string;
@@ -190,6 +205,12 @@ class StandardDeliveryAcceptanceDto {
 }
 
 export class InitializeUnifiedCheckoutDto {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CustomQueueDisclosureAcceptanceDto)
+  customQueueDisclosureAcceptance?: CustomQueueDisclosureAcceptanceDto;
+
   @IsOptional()
   @IsObject()
   @ValidateNested()
@@ -265,7 +286,44 @@ export class InitializeUnifiedCheckoutDto {
   acceptPaystackProviderFee?: boolean;
 }
 
+export class CustomQueueDisclosureDestinationDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(160)
+  street: string;
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  apartment?: string;
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  city: string;
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  state: string;
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  postalCode?: string;
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  country: string;
+}
+
 export class UnifiedCheckoutQuoteDto {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CustomQueueDisclosureDestinationDto)
+  customQueueDisclosureDestination?: CustomQueueDisclosureDestinationDto;
+
+  @ValidateIf((_dto, value)=>value!==undefined)
+  @Equals(CUSTOM_QUEUE_DISCLOSURE_VERSION)
+  customQueueDisclosureVersion?: typeof CUSTOM_QUEUE_DISCLOSURE_VERSION;
+
   @IsOptional()
   @IsObject()
   @ValidateNested()
@@ -291,9 +349,14 @@ export interface UnifiedCheckoutQuoteLine {
   quantity: number;
   unitPrice: number;
   lineTotal: number;
+  // Present for custom items with an authoritative disclosure draft.
+  lineTotalMinor?: number;
+  queueJumpFeeMinor?: number;
+  prioritySelected?: boolean;
 }
 
 export interface UnifiedCheckoutQuote {
+  customQueueDisclosure?: QueueDisclosureResponse;
   standardDelivery?: { status: 'UNAVAILABLE'; reason: string } | {
     status: 'AVAILABLE'; quoteId: string; expiresAt: string; currency: string;
     shippingMinor: number; netMinor: number; feeMinor: number; grossMinor: number; feeEstimated: true;
@@ -364,6 +427,8 @@ export type PaymentAttemptStatus =
   | 'EXPIRED';
 
 export interface PaymentInitResult {
+  // True only when an already admitted exact checkout attempt is reused.
+  reused: boolean;
   paymentAttemptId: string;
   reference: string;
   correlationId?: string;

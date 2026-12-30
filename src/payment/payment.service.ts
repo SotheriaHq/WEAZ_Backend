@@ -117,6 +117,9 @@ import {
   toExactMinorUnits,
 } from 'src/common/utils/money.util';
 import { CustomOrderQueueService } from 'src/custom-orders/queue/custom-order-queue.service';
+import { CUSTOM_QUEUE_DISCLOSURE_VERSION, assertQueueDisclosure, buildQueueDisclosureOffer, consumeQueueDisclosure, customQueueDisclosureRequired,
+  issueQueueDisclosure, queueDisclosureRequote, requireQueueDisclosureOffer, resolveStoredQueueDisclosureVersion, unavailableQueueDisclosure,
+  type CustomQueueDisclosureLine, type QueueDisclosureOffer } from './custom-queue-disclosure';
 import { CustomOrderQueueRefundsService } from 'src/custom-orders/queue/custom-order-queue-refunds.service';
 import { StandardOrderRefundsService } from 'src/finance/standard-order-refunds.service';
 import { SubscriptionsService } from 'src/subscriptions/subscriptions.service';
@@ -352,6 +355,9 @@ type UnifiedCheckoutStandardLineDraft = {
 type UnifiedCheckoutCustomLineDraft = {
   sessionId: string;
   checkoutIntentId: string;
+  brandId: string;
+  disclosure?: CustomQueueDisclosureLine;
+  queueDisclosureVersion?: string | null;
   sourceTitle: string;
   sourceType: string;
   sourceId: string;
@@ -629,42 +635,16 @@ export class PaymentService implements OnModuleInit {
         if (existingSession?.paymentAttempt) {
           const quoteFromExisting = this.asObject(existingSession.summaryJson).standardDeliveryQuoteId;
           if ((quoteFromExisting ?? null) !== (deliveryAcceptance?.quoteId ?? null)) throw deliveryRequote();
-          let existingAttempt = existingSession.paymentAttempt;
+          this.assertExistingQueueDisclosure(existingSession.summaryJson, dto);
+          const existingAttempt = existingSession.paymentAttempt;
+          // Same-key recovery is always status-only, including expired active
+          // attempts. The dedicated status/reconciliation route owns provider
+          // verification and transitions; initialize must not invoke either.
           if (
             ACTIVE_UNIFIED_ATTEMPT_STATUSES.includes(
               existingAttempt.status as PaymentAttemptStatus,
             ) &&
-            existingAttempt.expiresAt &&
-            existingAttempt.expiresAt <= now
-          ) {
-            const disposition = await this.settleAttemptBeforeReplacement(
-              existingAttempt,
-              userId,
-              correlationId,
-            );
-            existingAttempt =
-              disposition === 'CLEAR'
-                ? await this.applyAttemptStatus(
-                    existingAttempt.reference,
-                    userId,
-                    'EXPIRED',
-                    'verify',
-                    {
-                      eventPayload: {
-                        reason: 'UNIFIED_ATTEMPT_REUSED_AFTER_EXPIRY',
-                      },
-                      responseSnapshotPatch: {
-                        expiredAt: new Date().toISOString(),
-                      },
-                    },
-                  )
-                : await this.prisma.paymentAttempt.findUniqueOrThrow({
-                    where: { reference: existingAttempt.reference },
-                  });
-          } else if (
-            ACTIVE_UNIFIED_ATTEMPT_STATUSES.includes(
-              existingAttempt.status as PaymentAttemptStatus,
-            )
+            (!existingAttempt.expiresAt || existingAttempt.expiresAt > now)
           ) {
             this.assertExistingSessionMatchesRequest(
               existingSession,
@@ -727,7 +707,7 @@ export class PaymentService implements OnModuleInit {
           );
 
           return {
-            ...this.buildInitResultFromAttempt(existingAttempt),
+            ...this.buildRecoveryOnlyInitResult(existingAttempt,true),
             checkoutSessionId: existingSession.id,
             summary: this.asObject(
               existingSession.summaryJson,
@@ -892,6 +872,9 @@ export class PaymentService implements OnModuleInit {
           throw new BadRequestException({ code: 'CHECKOUT_TOTAL_LIMIT_EXCEEDED', message: 'The maximum checkout total, including shipping, is NGN 5,000,000.' });
         }
 
+        const queueContextDigest = customLineDrafts.length ? this.customQueueContextDigest(standardLineDrafts,shippingAddress,shippingState,
+          currency,shippingCost,discountAmount,grandTotal,deliveryAcceptance?.quoteId ?? null) : null;
+
         if (activeSession?.paymentAttempt) {
           const activeAttempt = activeSession.paymentAttempt;
           const validationSessionChanged = Boolean(
@@ -908,12 +891,14 @@ export class PaymentService implements OnModuleInit {
               currentSnapshot,
             )
           ) {
+            if (this.queueDisclosureRequiredForLines(customLineDrafts) && !dto.customQueueDisclosureAcceptance) throw queueDisclosureRequote();
+            this.assertExistingQueueDisclosure(activeSession.summaryJson, dto);
             this.logger.log(
               `Unified checkout reused matching active session ${activeSession.id} for ${activeAttempt.reference} (corr=${correlationId})`,
             );
 
             return {
-              ...this.buildInitResultFromAttempt(activeAttempt),
+              ...this.buildRecoveryOnlyInitResult(activeAttempt,true),
               checkoutSessionId: activeSession.id,
               summary: this.asObject(
                 activeSession.summaryJson,
@@ -924,6 +909,7 @@ export class PaymentService implements OnModuleInit {
             };
           }
 
+          await this.preflightCustomQueueDisclosure(dto,userId,customLineDrafts,currency,grandTotal,queueContextDigest);
           const disposition = await this.settleAttemptBeforeReplacement(
             activeAttempt,
             userId,
@@ -958,6 +944,7 @@ export class PaymentService implements OnModuleInit {
           );
         }
 
+        await this.preflightCustomQueueDisclosure(dto,userId,customLineDrafts,currency,grandTotal,queueContextDigest);
         await this.assertBuyerReservationAllowance(userId);
 
         const validatedCardSession =
@@ -992,6 +979,23 @@ export class PaymentService implements OnModuleInit {
             userId,
             validatedCardSession,
           );
+
+          const reservedLines = standardLineDrafts.filter(line => line.reserveInventory);
+          const lockCurrentInventory = async () => {
+            const inventory = await lockCheckoutProducts(tx, standardLineDrafts.map(line => line.productId));
+            const unavailable = standardLineDrafts.find(line => !isSellableAfterLock(inventory.get(line.productId.toLowerCase()) ?? inventory.get(line.productId)));
+            if (unavailable) {
+              throw new BadRequestException(`Product is no longer available: ${unavailable.productName}`);
+            }
+            await lockCheckoutVariants(tx, reservedLines.flatMap(line => line.variantId ? [line.variantId] : []));
+            return inventory;
+          };
+          // Mixed checkout must acquire product/variant locks before the new
+          // brand and intent locks; standard-only keeps its original order.
+          const mixedInventory = customLineDrafts.length ? await lockCurrentInventory() : null;
+          const acceptedQueueOffer = await this.lockAndValidateCustomQueueDisclosure(tx,dto,userId,customLineDrafts,currency,grandTotal,
+            queueContextDigest,{standardLineDrafts,shippingAddress,shippingState,discountAmount,shippingCost,deliveryQuoteId:deliveryAcceptance?.quoteId ?? null});
+          const queueAcceptedAt = acceptedQueueOffer ? new Date() : null;
 
           const checkoutSession = await tx.checkoutSession.create({
             data: {
@@ -1029,6 +1033,11 @@ export class PaymentService implements OnModuleInit {
                 shippingState,
                 snapshotDigest,
                 ...(deliveryAcceptance ? { standardDeliveryQuoteId: deliveryAcceptance.quoteId } : {}),
+                ...(acceptedQueueOffer ? { customQueueDisclosureQuoteId: dto.customQueueDisclosureAcceptance!.quoteId,
+                  customQueueDisclosureDigest: acceptedQueueOffer.digest,
+                  customQueueDisclosureVersion: acceptedQueueOffer.version,
+                  customQueueDisclosurePaymentPolicyVersion: acceptedQueueOffer.paymentPolicyVersion,
+                  customQueueDisclosureAcceptedAt: queueAcceptedAt!.toISOString() } : {}),
               } as Prisma.InputJsonValue,
               blockedLinesJson: {
                 items: blockedCustomLines,
@@ -1037,13 +1046,11 @@ export class PaymentService implements OnModuleInit {
             },
           });
 
-          const reservedLines = standardLineDrafts.filter(line => line.reserveInventory);
-          const lockedInventory = await lockCheckoutProducts(tx, standardLineDrafts.map(line => line.productId));
-          const unavailable = standardLineDrafts.find(line => !isSellableAfterLock(lockedInventory.get(line.productId.toLowerCase()) ?? lockedInventory.get(line.productId)));
-          if (unavailable) {
-            throw new BadRequestException(`Product is no longer available: ${unavailable.productName}`);
-          }
-          await lockCheckoutVariants(tx, reservedLines.flatMap(line => line.variantId ? [line.variantId] : []));
+          const acceptedQueueEvidence = acceptedQueueOffer ? await consumeQueueDisclosure(tx,acceptedQueueOffer,
+            dto.customQueueDisclosureAcceptance!,checkoutSession.id,queueAcceptedAt!) : null;
+
+          const lockedInventory = mixedInventory ?? await lockCurrentInventory();
+
           let pilotPermitId: string | null = null;
           if (deliverySelection && deliveryAcceptance) {
             const sellerIds = [...new Set(standardLineDrafts.map(line => line.brandId))].sort();
@@ -1224,6 +1231,11 @@ export class PaymentService implements OnModuleInit {
               ),
             },
           });
+          if (acceptedQueueEvidence) await tx.paymentEvent.create({data:{
+            paymentAttemptId: createdAttempt.id,type:'CUSTOM_QUEUE_DISCLOSURE_ACCEPTED',
+            source:'initialize',correlationId,processedAt:new Date(),
+            payload:acceptedQueueEvidence as unknown as Prisma.InputJsonValue,
+          }});
           if (pilotPermitId) await tx.paymentEvent.create({ data: {
             paymentAttemptId: createdAttempt.id, type: 'STANDARD_DELIVERY_PILOT_BOUND', source: 'standard-delivery-pilot',
             correlationId, processedAt: new Date(), payload: { pilotPermitId, reference, quoteId: deliveryAcceptance!.quoteId },
@@ -1327,7 +1339,7 @@ export class PaymentService implements OnModuleInit {
               correlationId,
             );
             return {
-              ...this.buildInitResultFromAttempt(uncertainAttempt),
+              ...this.buildRecoveryOnlyInitResult(uncertainAttempt,false),
               checkoutSessionId: created.checkoutSession.id,
               summary: this.asObject(
                 created.checkoutSession.summaryJson,
@@ -6878,10 +6890,27 @@ export class PaymentService implements OnModuleInit {
     return updatedAttempt;
   }
 
+  private buildRecoveryOnlyInitResult(attempt: NonNullable<PaymentAttemptRecord>, reused: boolean): PaymentInitResult {
+    // Recovery is status-only for the exact admitted reference. Do not return
+    // another hosted action, bank transfer destination, or access credential.
+    const active=ACTIVE_UNIFIED_ATTEMPT_STATUSES.includes(attempt.status as PaymentAttemptStatus);
+    return {
+      reused,
+      paymentAttemptId:attempt.id,reference:attempt.reference,correlationId:attempt.correlationId ?? undefined,
+      gateway:attempt.provider,status:attempt.status as PaymentAttemptStatus,currency:attempt.currency,
+      settlementCurrency:attempt.settlementCurrency,settlementAmount:Number(attempt.settlementAmount ?? attempt.amount ?? 0),
+      exchangeRateSnapshotId:attempt.exchangeRateSnapshotId ?? undefined,channel:(attempt.channel as PaymentChannel | null) ?? undefined,
+      ...(active ? {nextAction:{type:'PENDING_CONFIRMATION' as const,title:'Payment status',
+        description:'Check the status of this existing payment before taking any further action.',
+        instructions:['Do not pay again while this payment is unresolved.']}} : {}),
+    };
+  }
+
   private buildInitResultFromAttempt(
     attempt: NonNullable<PaymentAttemptRecord>,
   ): PaymentInitResult {
     return {
+      reused: false,
       paymentAttemptId: attempt.id,
       reference: attempt.reference,
       correlationId: attempt.correlationId ?? undefined,
@@ -10283,20 +10312,25 @@ export class PaymentService implements OnModuleInit {
     });
   }
 
-  private async loadUnifiedCustomLineDrafts(userId: string): Promise<{
+  private async loadUnifiedCustomLineDrafts(userId: string, db: Prisma.TransactionClient | PrismaService = this.prisma): Promise<{
     lines: UnifiedCheckoutCustomLineDraft[];
     blocked: UnifiedCheckoutBlockedCustomLine[];
   }> {
-    const sessions = await this.prisma.customOrderCheckoutSession.findMany({
+    const sessions = await db.customOrderCheckoutSession.findMany({
       where: {
         buyerId: userId,
         customOrderId: null,
+        // Both sides must belong to the authenticated buyer, including legacy
+        // or inconsistent session rows. Never enrich another buyer's intent.
+        checkoutIntent: { buyerId: userId },
       },
       include: {
         checkoutIntent: {
           select: {
             id: true,
             configurationId: true,
+            configurationVersionId: true,
+            queueDisclosureVersion: true,
             currency: true,
             requestSnapshotJson: true,
             buyerPriceSummaryJson: true,
@@ -10320,7 +10354,7 @@ export class PaymentService implements OnModuleInit {
         sessions.map((session) => session.checkoutIntent.configurationId),
       ),
     );
-    const configurations = await this.prisma.customOrderConfiguration.findMany({
+    const configurations = await db.customOrderConfiguration.findMany({
       where: {
         id: {
           in: configurationIds,
@@ -10328,6 +10362,7 @@ export class PaymentService implements OnModuleInit {
       },
       select: {
         id: true,
+        brandId: true,
         sourceType: true,
         sourceId: true,
         title: true,
@@ -10423,9 +10458,29 @@ export class PaymentService implements OnModuleInit {
         continue;
       }
 
+      const lineCurrency = String(session.checkoutIntent.currency || 'NGN').trim().toUpperCase();
+      const jumpFee = Number(summary.queueJumpFee ?? 0);
+      let disclosure: CustomQueueDisclosureLine | undefined;
+      try {
+        disclosure = Number.isFinite(jumpFee) && jumpFee >= 0 && configuration.brandId
+        ? { lineId: session.id, intentId: session.checkoutIntent.id, brandId: configuration.brandId,
+            brandName: configuration.brand?.name ?? null, currency: lineCurrency,
+            lineTotalMinor: Number(toExactMinorUnits(grandTotal, lineCurrency)),
+            jumpFeeMinor: Number(toExactMinorUnits(jumpFee, lineCurrency, { allowZero: true })),
+            prioritySelected: requestSnapshot.queueJumpSelected === true,
+            intentExpiresAt: session.checkoutIntent.expiresAt,
+            intentDigest: createHash('sha256').update(this.stableJsonSerialize({
+              configurationId: session.checkoutIntent.configurationId,
+              configurationVersionId: session.checkoutIntent.configurationVersionId,
+              request: requestSnapshot, price: summary,
+            })).digest('hex') } : undefined;
+      } catch { disclosure = undefined; }
       lines.push({
         sessionId: session.id,
         checkoutIntentId: session.checkoutIntent.id,
+        brandId: configuration.brandId,
+        disclosure,
+        queueDisclosureVersion: resolveStoredQueueDisclosureVersion(session.queueDisclosureVersion, session.checkoutIntent.queueDisclosureVersion),
         sourceTitle,
         sourceType: configuration.sourceType,
         sourceId: configuration.sourceId,
@@ -10443,6 +10498,194 @@ export class PaymentService implements OnModuleInit {
       lines,
       blocked,
     };
+  }
+
+  private async buildCurrentCustomQueueDisclosure(
+    db: Prisma.TransactionClient | PrismaService,
+    userId: string,
+    lines: UnifiedCheckoutCustomLineDraft[],
+    currency: string,
+    total: number,
+    now: Date,
+    expiresAt: Date,
+    contextDigest: string | null,
+  ): Promise<QueueDisclosureOffer | null> {
+    const paymentPolicyVersion = this.legalService?.getDocument?.(LegalDocumentKey.PAYMENT_POLICY)?.version;
+    if (!contextDigest || !this.customOrderQueue || !paymentPolicyVersion || lines.some(line => !line.disclosure || (line.queueDisclosureVersion != null && line.queueDisclosureVersion!==CUSTOM_QUEUE_DISCLOSURE_VERSION))) return null;
+    return buildQueueDisclosureOffer(db, this.customOrderQueue, {
+      buyerId: userId, lines: lines.map(line => line.disclosure!), currency,
+      totalMinor: Number(toExactMinorUnits(total, currency)), paymentPolicyVersion, contextDigest, now, expiresAt,
+    });
+  }
+
+  private queueDisclosureRequiredForLines(lines: UnifiedCheckoutCustomLineDraft[]) {
+    return lines.length > 0 && (customQueueDisclosureRequired() || lines.some(line => line.queueDisclosureVersion != null));
+  }
+
+  // Admitted attempts keep original immutable acceptance; never consume a second
+  // nonce or replace an active checkout on the strength of a different quote.
+  private assertExistingQueueDisclosure(summaryJson: unknown, dto: InitializeUnifiedCheckoutDto) {
+    const saved = this.asObject(summaryJson);
+    const acceptance = dto.customQueueDisclosureAcceptance;
+    if (!saved.customQueueDisclosureQuoteId && !acceptance) return;
+    if (!acceptance || acceptance.accepted !== true ||
+      saved.customQueueDisclosureQuoteId !== acceptance.quoteId ||
+      saved.customQueueDisclosureVersion !== acceptance.version ||
+      saved.customQueueDisclosureDigest !== acceptance.digest) throw queueDisclosureRequote();
+  }
+
+  private async preflightCustomQueueDisclosure(
+    dto: InitializeUnifiedCheckoutDto,
+    userId: string,
+    customLines: UnifiedCheckoutCustomLineDraft[],
+    currency: string,
+    total: number,
+    contextDigest: string | null,
+  ) {
+    if (!customLines.length) {
+      if (dto.customQueueDisclosureAcceptance) throw queueDisclosureRequote();
+      return null;
+    }
+    if (!this.queueDisclosureRequiredForLines(customLines) && !dto.customQueueDisclosureAcceptance) return null;
+    if (!dto.customQueueDisclosureAcceptance) throw queueDisclosureRequote();
+    const now = new Date();
+    const offer = await this.buildCurrentCustomQueueDisclosure(this.prisma, userId, customLines,
+      currency,total,now,new Date(now.getTime()+UNIFIED_QUOTE_TTL_MS),contextDigest);
+    await assertQueueDisclosure(this.prisma, offer, dto.customQueueDisclosureAcceptance, now);
+    return requireQueueDisclosureOffer(offer);
+  }
+
+  private async lockAndValidateCustomQueueDisclosure(
+    tx: Prisma.TransactionClient, dto: InitializeUnifiedCheckoutDto, userId: string,
+    expectedLines: UnifiedCheckoutCustomLineDraft[], currency: string, total: number,
+    contextDigest: string | null,
+    checkoutContext?: {standardLineDrafts:UnifiedCheckoutStandardLineDraft[];shippingAddress:Record<string,any>;
+      shippingState:string;discountAmount:number;shippingCost:number;deliveryQuoteId:string|null},
+  ) {
+    if (!expectedLines.length) {
+      if (dto.customQueueDisclosureAcceptance) throw queueDisclosureRequote();
+      return null;
+    }
+    const acceptance = dto.customQueueDisclosureAcceptance;
+    // Order brand locks before intent locks, matching paid settlement. Legacy
+    // attempts need the intent lock too so a concurrent modern quote cannot
+    // mark an intent between validation and attempt admission.
+    const brandIds = [...new Set(expectedLines.map(line => line.brandId))].sort();
+    if (acceptance) {
+      if (!this.customOrderQueue || expectedLines.some(line => !line.disclosure)) throw queueDisclosureRequote();
+      for (const brandId of brandIds) await this.customOrderQueue.lockBrand(tx, brandId);
+    }
+    await this.lockDisclosureIntents(tx, userId, expectedLines);
+    const fresh = (await this.loadUnifiedCustomLineDrafts(userId, tx)).lines;
+    this.assertSameDisclosureLines(expectedLines,fresh);
+    if (!acceptance) {
+      if (this.queueDisclosureRequiredForLines(fresh)) throw queueDisclosureRequote();
+      return null;
+    }
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM "CustomQueueDisclosureQuote"
+      WHERE id=${acceptance.quoteId}::uuid AND "buyerId"=${userId}::uuid FOR UPDATE`);
+    const now = new Date();
+    if (!checkoutContext || !contextDigest) throw queueDisclosureRequote();
+    // Re-read the authoritative standard bag after product/variant locks.
+    // Cart rows bound to the exact actor are locked so a same-value swap is
+    // not accepted between verification and admission.
+    if (checkoutContext.standardLineDrafts.length) {
+      const ids=checkoutContext.standardLineDrafts.map(line=>line.cartItemId).sort();
+      const cartRows=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`SELECT "_id" AS id FROM "CartItem"
+        WHERE "userId"=${userId}::uuid AND "_id" IN (${Prisma.join(ids.map(id=>Prisma.sql`${id}::uuid`))})
+        ORDER BY "_id" FOR UPDATE`);
+      if(cartRows.length!==ids.length || cartRows.some((row,i)=>row.id!==ids[i])) throw queueDisclosureRequote();
+    }
+    const freshStandard = await this.loadUnifiedStandardLineDrafts(userId,null,tx);
+    const freshContext = this.customQueueContextDigest(freshStandard,checkoutContext.shippingAddress,checkoutContext.shippingState,currency,
+      checkoutContext.shippingCost,checkoutContext.discountAmount,total,checkoutContext.deliveryQuoteId);
+    if (freshContext !== contextDigest) throw queueDisclosureRequote();
+    const offer = await this.buildCurrentCustomQueueDisclosure(tx, userId, fresh, currency,total,
+      now,new Date(now.getTime()+UNIFIED_QUOTE_TTL_MS),freshContext);
+    await assertQueueDisclosure(tx, offer, acceptance, now);
+    return requireQueueDisclosureOffer(offer);
+  }
+
+  private async lockDisclosureIntents(
+    tx: Prisma.TransactionClient, userId: string, lines: UnifiedCheckoutCustomLineDraft[],
+  ) {
+    const ids = [...new Set(lines.map(line => line.checkoutIntentId))].sort();
+    if (!ids.length || ids.length !== lines.length) throw queueDisclosureRequote();
+    const locked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT id FROM "CustomOrderCheckoutIntent"
+      WHERE "buyerId"=${userId}::uuid AND id IN (${Prisma.join(ids.map(id=>Prisma.sql`${id}::uuid`))})
+      ORDER BY id FOR UPDATE`);
+    if (locked.length !== ids.length || locked.some((row,i)=>row.id!==ids[i])) throw queueDisclosureRequote();
+    const sessions = [...new Set(lines.map(line=>line.sessionId))].sort();
+    if (sessions.length !== lines.length) throw queueDisclosureRequote();
+    const lockedSessions = await tx.$queryRaw<Array<{id:string;checkoutIntentId:string}>>(Prisma.sql`SELECT id,"checkoutIntentId" FROM "CustomOrderCheckoutSession"
+      WHERE "buyerId"=${userId}::uuid AND "customOrderId" IS NULL AND id IN (${Prisma.join(sessions.map(id=>Prisma.sql`${id}::uuid`))})
+      ORDER BY id FOR UPDATE`);
+    const expected = new Map(lines.map(line=>[line.sessionId,line.checkoutIntentId]));
+    if (lockedSessions.length!==sessions.length || lockedSessions.some(row=>expected.get(row.id)!==row.checkoutIntentId))
+      throw queueDisclosureRequote();
+  }
+
+  private assertSameDisclosureLines(expected: UnifiedCheckoutCustomLineDraft[], fresh: UnifiedCheckoutCustomLineDraft[]) {
+    const material = (lines: UnifiedCheckoutCustomLineDraft[]) => lines.map(line => ({
+      sessionId:line.sessionId, intentId:line.checkoutIntentId,brandId:line.brandId,
+      currency:line.currency,lineTotal:line.lineTotal,digest:line.disclosure?.intentDigest ?? null,
+    })).sort((a,b)=>a.intentId.localeCompare(b.intentId));
+    if (JSON.stringify(material(expected)) !== JSON.stringify(material(fresh))) throw queueDisclosureRequote();
+  }
+
+  private customQueueContextDigest(
+    standard: UnifiedCheckoutStandardLineDraft[], rawDestination: unknown, shippingState: string,
+    currency: string, shippingCost: number, discount: number, total: number, deliveryQuoteId: string | null,
+  ): string | null {
+    const raw=this.asObject(rawDestination);
+    const clean=(value: unknown) => typeof value==='string' ? value.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase() : '';
+    const destination={street:clean(raw.street),apartment:clean(raw.apartment),city:clean(raw.city),
+      state:clean(raw.state),postalCode:clean(raw.postalCode),country:clean(raw.country)};
+    if (!destination.street || !destination.city || !destination.state || !destination.country ||
+      destination.state!==clean(shippingState) || deliveryQuoteId) return null;
+    const standardLines=standard.map(line=>({
+      cartItemId:line.cartItemId,productId:line.productId,brandId:line.brandId,variantId:line.variantId,
+      quantity:line.quantity,selectedSize:line.selectedSize,selectedColor:line.selectedColor,
+      currency:line.currency,unitPriceMinor:Number(toExactMinorUnits(line.unitPrice,line.currency,{allowZero:true})),
+      lineTotalMinor:Number(toExactMinorUnits(line.lineTotal,line.currency,{allowZero:true})),
+      sizingMode:line.sizingMode,requiredMeasurementKeys:[...line.requiredMeasurementKeys].sort(),
+      sizeFitData:line.sizeFitData,sizeRecommendationSnapshot:line.sizeRecommendationSnapshot,
+    })).sort((left,right)=>left.cartItemId.localeCompare(right.cartItemId));
+    return createHash('sha256').update(this.stableJsonSerialize({
+      destination,standardLines,currency,shippingCostMinor:Number(toExactMinorUnits(shippingCost,currency,{allowZero:true})),
+      discountMinor:Number(toExactMinorUnits(discount,currency,{allowZero:true})),
+      totalMinor:Number(toExactMinorUnits(total,currency)),deliveryQuoteId,
+    })).digest('hex');
+  }
+
+  private async quoteCurrentCustomDisclosure(
+    buyerId: string, expected: UnifiedCheckoutCustomLineDraft[], currency: string,
+    total: number, quotedAt: Date, expiresAt: Date, requestedModern: boolean, contextDigest: string | null,
+  ) {
+    // Mark exact actor-owned selected intents in the same transaction as
+    // issuing a modern quote (including an explicit unavailable response).
+    return this.prisma.$transaction(async tx => {
+      await this.lockDisclosureIntents(tx,buyerId,expected);
+      const fresh = (await this.loadUnifiedCustomLineDrafts(buyerId,tx)).lines;
+      this.assertSameDisclosureLines(expected,fresh);
+      if (!requestedModern && !this.queueDisclosureRequiredForLines(fresh)) return undefined;
+      if (fresh.some(line=>line.queueDisclosureVersion != null && line.queueDisclosureVersion!==CUSTOM_QUEUE_DISCLOSURE_VERSION))
+        return unavailableQueueDisclosure();
+      await tx.customOrderCheckoutIntent.updateMany({
+        where:{id:{in:fresh.map(line=>line.checkoutIntentId)},buyerId,queueDisclosureVersion:null},
+        data:{queueDisclosureVersion:CUSTOM_QUEUE_DISCLOSURE_VERSION},
+      });
+      await tx.customOrderCheckoutSession.updateMany({
+        where:{id:{in:fresh.map(line=>line.sessionId)},buyerId,queueDisclosureVersion:null},
+        data:{queueDisclosureVersion:CUSTOM_QUEUE_DISCLOSURE_VERSION},
+      });
+      let offer: QueueDisclosureOffer | null = null;
+      // Capability persists even if capacity cannot currently be quoted.
+      // A failed database write is not swallowed as a legacy quote.
+      try { offer=await this.buildCurrentCustomQueueDisclosure(tx,buyerId,fresh,currency,total,quotedAt,expiresAt,contextDigest); }
+      catch { return unavailableQueueDisclosure(); }
+      return offer ? issueQueueDisclosure(tx,offer,quotedAt) : unavailableQueueDisclosure();
+    });
   }
 
   private normalizeSizingModeValue(value: unknown): SizingMode {
@@ -12535,6 +12778,8 @@ export class PaymentService implements OnModuleInit {
     userId: string,
     shippingStateInput: string,
     standardDeliverySelection?: StandardDeliverySelectionDto,
+    customQueueDisclosureVersion?: typeof CUSTOM_QUEUE_DISCLOSURE_VERSION,
+    customQueueDisclosureDestination?: import("./payment.types").CustomQueueDisclosureDestinationDto,
   ): Promise<UnifiedCheckoutQuote> {
     const shippingState = String(shippingStateInput ?? '').trim();
     if (!shippingState) {
@@ -12633,9 +12878,21 @@ export class PaymentService implements OnModuleInit {
       standardLineDrafts.map((line) => line.brandId),
     ).size;
     const exceedsCheckoutLimit = snapshot.grandTotal > MAX_CHECKOUT_TOTAL_NGN;
+    const queueContextDigest = customLineDrafts.length && customQueueDisclosureDestination && !standardDeliverySelection
+      ? this.customQueueContextDigest(standardLineDrafts,customQueueDisclosureDestination,shippingState,snapshot.currency,
+          snapshot.shippingCost,snapshot.discountAmount,snapshot.grandTotal,null)
+      : null;
+    const customQueueDisclosure = customLineDrafts.length &&
+      (customQueueDisclosureVersion===CUSTOM_QUEUE_DISCLOSURE_VERSION || this.queueDisclosureRequiredForLines(customLineDrafts))
+      ? await this.quoteCurrentCustomDisclosure(userId,customLineDrafts,snapshot.currency,
+          snapshot.grandTotal,quotedAt,expiresAt,customQueueDisclosureVersion===CUSTOM_QUEUE_DISCLOSURE_VERSION,queueContextDigest)
+      : undefined;
+    const disclosedLines = new Map(customQueueDisclosure?.status==='AVAILABLE' ? customQueueDisclosure.lines.map(line=>[line.lineId,line]) : []);
     return {
       currency: snapshot.currency,
-      payable: !exceedsCheckoutLimit && (!standardDeliverySelection || !!deliveryOffer),
+      payable: !exceedsCheckoutLimit && (!standardDeliverySelection || !!deliveryOffer) &&
+        customQueueDisclosure?.status !== 'UNAVAILABLE',
+      ...(customQueueDisclosure ? {customQueueDisclosure} : {}),
       ...(standardDeliverySelection ? { standardDelivery } : {}),
       items: [
         ...standardLineDrafts.map((line) => ({
@@ -12656,8 +12913,13 @@ export class PaymentService implements OnModuleInit {
           lineType: 'CUSTOM_ORDER' as const,
           lineId: line.sessionId,
           productId: null,
-          brandId: null,
-          brandName: line.sourceBrandName,
+          brandId: customQueueDisclosure ? line.brandId : null,
+          brandName: disclosedLines.has(line.sessionId) ? disclosedLines.get(line.sessionId)!.brandName : line.sourceBrandName,
+          ...(customQueueDisclosure && line.disclosure ? {
+            lineTotalMinor: line.disclosure.lineTotalMinor,
+            queueJumpFeeMinor: line.disclosure.jumpFeeMinor,
+            prioritySelected: line.disclosure.prioritySelected,
+          } : {}),
           name: line.sourceTitle,
           thumbnail: line.sourcePrimaryMediaUrl,
           selectedSize: null,
