@@ -92,6 +92,15 @@ describe('ImageService', () => {
     expect(getSignedUrl).not.toHaveBeenCalled();
   });
 
+  it('signs a committed staged original and variant only with explicit committed marker', async () => {
+    const s3Key = 'POST_IMAGE/owner/product-attachment-staging/id/token.jpg';
+    await expect(service.getTemporarySignedDisplayUrl({id:'id',s3Key,productAttachmentPendingAt:new Date()})).resolves.toBeNull();
+    await expect(service.getTemporarySignedDisplayUrl({id:'id',s3Key})).resolves.toBeNull();
+    await expect(service.getTemporarySignedDisplayUrl({id:'id',s3Key,productAttachmentPendingAt:null})).resolves.toBe('signed-url');
+    await expect(service.getTemporarySignedDisplayUrl({id:'id',s3Key:s3Key+'/card',productAttachmentPendingAt:null})).resolves.toBe('signed-url');
+    expect(getSignedUrl).toHaveBeenCalledTimes(2);
+  });
+
   it('never lets an oversized configured value weaken the endpoint hard limit', async () => {
     (service as any).systemConfigService.getMaxFileSize.mockResolvedValue(
       500 * 1024 * 1024,

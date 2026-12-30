@@ -158,6 +158,14 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   const stageKey = id => `POST_IMAGE/${owner}/product-attachment-staging/${id}/${randomUUID()}.jpg`;
   const stageFile = (overrides = {}) => { const id = randomUUID(), s3Key = stageKey(id); return {...files[0], id, s3Key, s3Url: `https://example.invalid/${s3Key}`, ...overrides}; };
   const recordStagedIntent = row => prisma.presignedUpload.create({data:{id:row.id,userId:owner,originalName:'fixture.jpg',contentType:'image/jpeg',fileType:'POST_IMAGE',s3Key:`POST_IMAGE/${owner}/product-attachment-input/${row.id}/fixture.jpg`,status:'USED',expiresAt:new Date(Date.now()+60_000),finalizedAt:new Date()}});
+  let postCommitProcessing = 0;
+  storage.dispatchPresignedImageProcessing = async id => {
+    const file = await prisma.fileUpload.findUniqueOrThrow({where:{id}});
+    const intent = await prisma.presignedUpload.findUniqueOrThrow({where:{id}});
+    assert.equal(file.productAttachmentPendingAt,null); assert(intent.processingRequestedAt instanceof Date);
+    assert.equal(await prisma.productMedia.count({where:{fileUploadId:id}}),1);
+    postCommitProcessing++;
+  };
   for (const primary of [true,false]) {
     const target = await make(), extra = stageFile();
     await prisma.fileUpload.create({data: {...extra, productAttachmentPendingAt: new Date()}});
@@ -189,6 +197,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
     cases.push(primary ? 'primary selection uses the current locked image list and cannot overwrite a concurrent upload' : 'a stale reorder cannot silently drop a concurrent upload; a complete reorder that wins first remains valid');
   }
 
+  assert.equal(postCommitProcessing,2,'Direct attach dispatch observes only committed marker, intent and product link');
   const design = randomUUID();
   await prisma.collection.create({data: {id: design, ownerId: owner, title: 'Protected published design', status: 'PUBLISHED', visibility: 'PUBLIC'}});
   const designMedia = slots.map((viewSlot, orderIndex) => ({id: randomUUID(), collectionId: design, fileUploadId: files[orderIndex].id, viewSlot, orderIndex, mediaType: 'POST_IMAGE'}));
@@ -375,7 +384,16 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   const reuse = makeCleanupFile({productAttachmentPendingAt:oldMarker});
   await prisma.fileUpload.create({data:reuse});
   const {assertCommittedProductAttachmentReferences} = require('../src/upload/product-attachment-reference');
+  const {UserProfileService} = require('../src/users/user-profile.service');
+  const profile = Object.assign(Object.create(UserProfileService.prototype),{prisma});
+  const {ReviewsService} = require('../src/reviews/reviews.service');
+  const reviews = Object.assign(Object.create(ReviewsService.prototype),{prisma});
+  const {MessagingAttachmentService} = require('../src/messaging/messaging-attachment.service');
+  const messaging = Object.assign(Object.create(MessagingAttachmentService.prototype),{prisma});
   const tryReuse = () => Promise.all([
+    assert.rejects(profile.assertOwnedProfileMediaId(owner,reuse.id,'profileImageId'), /must reference a file you uploaded/),
+    assert.rejects(reviews.validateMedia(owner,[reuse.id])),
+    assert.rejects(messaging.resolveValidatedAttachments(owner,[reuse.id]), /attachments are invalid or not owned/),
     assert.rejects(posts.create(owner,{imageIds:[reuse.id]}), /not found or not owned/),
     assert.rejects(assertCommittedProductAttachmentReferences(prisma,[reuse.s3Url],owner), /Product media is not available/),
     assert.rejects(service.validateProductMediaInputs({actorUserId:owner,ownerUserId:owner,entries:[{fileUploadId:reuse.id,viewSlot:'FRONT'}],requireComplete:false}), /media files were not found/),

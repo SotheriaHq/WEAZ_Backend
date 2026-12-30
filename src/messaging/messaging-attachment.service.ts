@@ -27,7 +27,7 @@ export class MessagingAttachmentService {
     }
 
     const files = await this.prisma.fileUpload.findMany({
-      where: { id: { in: fileIds }, userId },
+      where: { id: { in: fileIds }, userId, productAttachmentPendingAt: null },
       select: { id: true, fileType: true, size: true, mimeType: true, scanStatus: true },
     });
 

@@ -56,7 +56,7 @@ import { retryProductCreation } from './product-creation-transaction';
 import { refreshCollectionPriceRanges } from './collection-price-range.util';
 import { withCartTransaction } from '../bagging/cart-transaction.util';
 import { deleteOwnedFile, deletePendingProductAttachment } from '../upload/file-deletion-query';
-import { assertCommittedProductAttachmentReferences } from '../upload/product-attachment-reference';
+import { assertCommittedProductAttachmentReferences, isProductAttachmentReference } from '../upload/product-attachment-reference';
 import { lockContentReviewTarget } from '../content-integrity/content-review-lock';
 import { assertMediaAdditionAllowed } from '../content-integrity/published-media-policy';
 import { REQUIRED_CONTENT_MEDIA_VIEW_SLOTS } from '../content-integrity/content-integrity.constants';
@@ -767,7 +767,9 @@ export class StoreService {
     s3Url?: string | null;
     s3Key?: string | null;
     isPublic?: boolean | null;
+    productAttachmentPendingAt?: Date | null;
   }): Promise<string | null> {
+    if (file.productAttachmentPendingAt || ((isProductAttachmentReference(file.s3Key) || isProductAttachmentReference(file.s3Url)) && file.productAttachmentPendingAt !== null)) return null;
     const raw = typeof file?.s3Url === 'string' ? file.s3Url.trim() : '';
     try {
       const publicUrl = this.uploadService.getPublicDisplayUrl(file);
@@ -849,6 +851,7 @@ export class StoreService {
           s3Url: best.s3Url,
           s3Key: best.s3Key,
           isPublic: true,
+          productAttachmentPendingAt: null,
         });
         if (url) {
           out.set(fileId, url);
@@ -890,7 +893,7 @@ export class StoreService {
     );
 
     const structuredMedia = await (this.prisma as any).productMedia.findMany({
-      where: { productId: product.id },
+      where: { productId: product.id, file: { productAttachmentPendingAt: null } },
       include: { file: true },
       orderBy: [{ orderIndex: 'asc' }, { createdAt: 'asc' }],
     });
@@ -901,7 +904,7 @@ export class StoreService {
       const cardUrls = await this.resolveCardVariantUrlsByFileId(fileIds);
 
       const displayableMedia = structuredMedia.filter(
-        (entry: any) => entry.file?.s3Url,
+        (entry: any) => entry.file?.s3Url && !entry.file.productAttachmentPendingAt && (!isProductAttachmentReference(entry.file.s3Url) || entry.file.productAttachmentPendingAt === null),
       );
 
       const thumbnailIndex = product?.thumbnail
@@ -936,8 +939,12 @@ export class StoreService {
           };
         }),
       );
+      const allowedStageUrls = new Set(displayableMedia.map((entry: any) => entry.file.s3Url));
+      const safeReference = (url: string) => !isProductAttachmentReference(url) || allowedStageUrls.has(url);
       return {
         ...baseWithFilters,
+        images: Array.isArray(product.images) ? product.images.filter(safeReference) : [],
+        thumbnail: safeReference(product.thumbnail) ? product.thumbnail : null,
         media,
         mediaIds: media.map((m) => m.fileUploadId),
       };
@@ -952,11 +959,12 @@ export class StoreService {
     }
 
     const uploads = await this.prisma.fileUpload.findMany({
-      where: { s3Url: { in: images } },
+      where: { s3Url: { in: images }, productAttachmentPendingAt: null },
       select: {
         id: true,
         s3Url: true,
         s3Key: true,
+        productAttachmentPendingAt: true,
         isPublic: true,
         mimeType: true,
         width: true,
@@ -971,7 +979,7 @@ export class StoreService {
     );
 
     const media = await Promise.all(
-      images.map(async (url) => {
+      images.filter(url => !isProductAttachmentReference(url) || uploadByUrl.get(url)?.productAttachmentPendingAt === null).map(async (url) => {
         const upload = uploadByUrl.get(url);
         const cardUrl = upload?.id ? cardUrls.get(upload.id) : undefined;
         return {
@@ -991,6 +999,8 @@ export class StoreService {
 
     return {
       ...baseWithFilters,
+      images: images.filter(url => !isProductAttachmentReference(url) || uploadByUrl.get(url)?.productAttachmentPendingAt === null),
+      thumbnail: !isProductAttachmentReference(product.thumbnail) || uploadByUrl.get(product.thumbnail)?.productAttachmentPendingAt === null ? product.thumbnail : null,
       media,
       mediaIds: media.map((m) => m.id),
     };
@@ -1188,6 +1198,9 @@ export class StoreService {
       },
     );
 
+    // A nested critical/admin security transaction may still own the commit.
+    // In that case the durable processing request is recovered only after commit.
+    const enclosingTransaction = Boolean(getLiveSecurityContext()?.transaction);
     try {
       await withSecurityTransaction(this.prisma, async (tx) => {
         await tx.$queryRaw`
@@ -1353,6 +1366,10 @@ export class StoreService {
       throw error;
     }
 
+    if (!enclosingTransaction) {
+      try { await this.uploadService.dispatchPresignedImageProcessing(uploaded.id); }
+      catch { this.logger?.warn('Deferred product image processing to durable recovery'); }
+    }
     return { id: uploaded.id, url: uploaded.url };
   }
 
@@ -5847,6 +5864,7 @@ export class StoreService {
         id: string;
         s3Url: string;
         s3Key: string | null;
+        productAttachmentPendingAt: Date | null;
         isPublic: boolean;
         width: number | null;
         height: number | null;
@@ -5854,11 +5872,12 @@ export class StoreService {
     >();
     if (urls.length > 0) {
       const uploads = await this.prisma.fileUpload.findMany({
-        where: { s3Url: { in: urls } },
+        where: { s3Url: { in: urls }, productAttachmentPendingAt: null },
         select: {
           id: true,
           s3Url: true,
           s3Key: true,
+          productAttachmentPendingAt: true,
           isPublic: true,
           width: true,
           height: true,
@@ -5879,7 +5898,7 @@ export class StoreService {
 
     const itemsWithMedia = baseItems.map((base: any) => {
       const images: string[] = Array.isArray(base.images)
-        ? base.images.filter(Boolean)
+        ? base.images.filter((url: string) => Boolean(url) && (!isProductAttachmentReference(url) || uploadByUrl.get(url)?.productAttachmentPendingAt === null))
         : [];
       const filterPayload = productFilterMap.get(base.id) ?? {
         filters: [],
@@ -5890,6 +5909,8 @@ export class StoreService {
         return {
           ...base,
           ...filterPayload,
+          images,
+          thumbnail: !isProductAttachmentReference(base.thumbnail) || uploadByUrl.get(base.thumbnail)?.productAttachmentPendingAt === null ? base.thumbnail : null,
           media: [],
           mediaIds: [],
         };
@@ -5911,11 +5932,12 @@ export class StoreService {
       return {
         ...base,
         ...filterPayload,
+        images,
         media,
         mediaIds: media.map((m) => m.id),
-        thumbnail: base.thumbnail
+        thumbnail: base.thumbnail && (!isProductAttachmentReference(base.thumbnail) || uploadByUrl.get(base.thumbnail)?.productAttachmentPendingAt === null)
           ? (displayUrlByRawUrl.get(base.thumbnail) ?? base.thumbnail)
-          : base.thumbnail,
+          : (isProductAttachmentReference(base.thumbnail) ? null : base.thumbnail),
       };
     });
 

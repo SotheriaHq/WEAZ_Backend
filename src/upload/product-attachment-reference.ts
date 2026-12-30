@@ -5,6 +5,13 @@ import type { Prisma } from '@prisma/client';
  * Committed keys remain compatible with existing draft and display references.
  * The private namespace is never exposed to a caller before the attach commits.
  */
+export function isProductAttachmentReference(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  let decoded = value;
+  try { decoded = decodeURIComponent(value); } catch { /* invalid escape is not a known key */ }
+  return decoded.includes('/product-attachment-staging/') || decoded.includes('/product-attachment-input/');
+}
+
 export async function assertCommittedProductAttachmentReferences(
   db: Pick<Prisma.TransactionClient, 'fileUpload'>,
   values: readonly unknown[],

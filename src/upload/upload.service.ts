@@ -1277,7 +1277,7 @@ export class UploadService {
           s3Url: row?.s3Url ?? null,
           isPublic: true,
         }) ??
-        (await this.getTemporarySignedDisplayUrl({ id, s3Key: key }, 3600));
+        (await this.getTemporarySignedDisplayUrl({ id, s3Key: key, productAttachmentPendingAt: parent.productAttachmentPendingAt }, 3600));
       if (url) {
         urlMap.set(id, url);
       }
@@ -1935,7 +1935,7 @@ export class UploadService {
       this.rememberFileRead(file, false, { id: userId }, row.s3Key);
       (variants as any)[mapped] = {
         url: await this.getTemporarySignedDisplayUrl(
-          { s3Key: row.s3Key },
+          { s3Key: row.s3Key, productAttachmentPendingAt: file.productAttachmentPendingAt },
           3600,
         ),
         width: row.width,
