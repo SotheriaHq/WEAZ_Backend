@@ -58,7 +58,7 @@ integration('original capture recovery PostgreSQL fences', () => {
     await admin?.end();
   });
 
-  async function fixture(transactionId = randomUUID(), wrongPayment = false) {
+  async function fixture(transactionId = randomUUID(), wrongPayment = false, scenario: 'normal' | 'legacy' | 'changed-price' | 'stock' = 'normal') {
     const attemptId = randomUUID(), sessionId = randomUUID(), buyerId = randomUUID(), sellerId = randomUUID();
     const reference = 'TH-UC-fixture-' + randomUUID();
     const terms: StandardRecoveryTermsV2 = {
@@ -79,10 +79,11 @@ integration('original capture recovery PostgreSQL fences', () => {
       INSERT INTO "PaymentAttempt" (id,reference,"buyerId","checkoutSessionId",status,"subjectType",provider,"providerMode",
         "paystackEnvironment","paystackMerchantId",currency,"holdReleasedAt","requestSnapshot","responseSnapshot")
       VALUES (${attemptId}::uuid,${reference},${buyerId}::uuid,${sessionId}::uuid,'EXPIRED','UNIFIED_CHECKOUT','PAYSTACK','test',
-        'test','fixture-merchant','NGN',now(),${JSON.stringify({standardRecoveryV2:original})}::jsonb,'{}'::jsonb)
+        'test','fixture-merchant','NGN',now(),${JSON.stringify(scenario === 'legacy' ? { legacySnapshot: { totalMinor: 9750000 } } : {standardRecoveryV2:original})}::jsonb,'{}'::jsonb)
     `;
+    const current = scenario === 'changed-price' ? { ...terms, subtotalMinor: 9600000, netMinor: 9850000, grossMinor: 10008630, lines: terms.lines.map(line => ({...line,unitMinor:9600000})) } : terms;
     const db = prismaStandardRecoveryDatabase(prisma, {
-      readCurrentAndLock: async () => ({terms, sellerEligible:true,shopperEligible:true,exactStockAvailable:true}),
+      readCurrentAndLock: async () => ({terms:current, sellerEligible:true,shopperEligible:true,exactStockAvailable:scenario !== 'stock'}),
       placeFromLockedOriginal: async (tx, attempt, {verified}) => {
         const orderId = randomUUID();
         await tx.$executeRaw`
@@ -105,7 +106,9 @@ integration('original capture recovery PostgreSQL fences', () => {
       `;
       return result;
     };
-    return {run,counts};
+    const snapshot = async () => (await prisma.$queryRaw<Array<{requestSnapshot:unknown;status:string;providerTransactionId:string|null;orderIds:string[]}>>`
+      SELECT "requestSnapshot",status,"providerTransactionId","orderIds" FROM "PaymentAttempt" WHERE id=${attemptId}::uuid`)[0];
+    return {run,counts,snapshot};
   }
 
   it('binds one exact checkout, rejects stale terms, proves provider fee, and retires only after the order promise is stored', async () => {
@@ -289,6 +292,19 @@ integration('original capture recovery PostgreSQL fences', () => {
     const counts = await Promise.all([first.counts(), second.counts()]);
     expect(counts.reduce((sum, row) => sum + row.orders, 0n)).toBe(1n);
     expect(counts.reduce((sum, row) => sum + row.captures, 0n)).toBe(1n);
+  });
+
+  it('leaves legacy, changed-price and unavailable-stock attempts review-only across repeated arrivals, without claiming or reconstructing', async () => {
+    for (const [scenario, reason] of [
+      ['legacy','UNKNOWN_TERMS'], ['changed-price','CAPTURE_MISMATCH'], ['stock','UNAVAILABLE'],
+    ] as const) {
+      const item = await fixture(randomUUID(), false, scenario);
+      const before = await item.snapshot();
+      const outcomes = await Promise.all([item.run(),item.run(),item.run()]);
+      expect(outcomes).toEqual(Array(3).fill({kind:'REVIEW',reason}));
+      expect(await item.counts()).toEqual({orders:0n,captures:0n});
+      expect(await item.snapshot()).toEqual(before);
+    }
   });
 
   it('rolls back the candidate order, attempt transition and uniquely claimed evidence on original-total mismatch', async () => {
