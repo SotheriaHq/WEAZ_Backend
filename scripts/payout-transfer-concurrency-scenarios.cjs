@@ -268,7 +268,7 @@ module.exports = async function verifyPayoutTransfers({ prisma, ledger, balance,
     assert.equal(claims.filter(result => result.status === 'rejected' && result.reason.status === 409).length, 1);
     cases.push('opposing administrative claims read the locked current owner and exactly one admin wins');
     assert.equal(unexpectedRequests, 0);
-    return { cases, payoutProof: { cases: cases.length, transferPosts: [...posts.values()].reduce((a,b) => a+b, 0), providerTransfers: transfers.size, liveProviderCalls: 0 } };
+    return { cases, refundFunding: { payoutId: otp.id, brandId: otp.brandId, funding: otp.funding, providerReference: otp.reference, providerId: String(provider.id), providerCode: provider.transfer_code, sourceIds: sources.map(source => source.id), payoutJournalId: journals[0].id }, payoutProof: { cases: cases.length, transferPosts: [...posts.values()].reduce((a,b) => a+b, 0), providerTransfers: transfers.size, liveProviderCalls: 0 } };
   } finally {
     for (const item of gates.values()) item.release.resolve();
     await Promise.allSettled(active);

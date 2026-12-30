@@ -14,6 +14,9 @@ import { CustomOrdersService } from '../custom-orders.service';
 import { CustomOrderDisputeService } from '../custom-order-dispute.service';
 import { disputeOverdueWhere } from '../custom-order-dispute-resolution.policy';
 import { CustomOrderOpsCronService } from 'src/custom-order-ops/custom-order-ops.cron.service';
+import { ReviewEligibilityService } from 'src/reviews/review-eligibility.service';
+import { ReviewsService } from 'src/reviews/reviews.service';
+import { REVIEW_FEATURE_FLAGS } from 'src/reviews/review.constants';
 
 const databaseUrl = process.env.QUEUE_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
@@ -28,7 +31,7 @@ integration('owned custom order delivery and consent hold against disposable Pos
   const brandId = randomUUID(), ownerId = randomUUID(), buyerId = randomUUID(), foreignId = randomUUID();
   const externalFetch = global.fetch;
   const deniedFetch = jest.fn(async () => { throw new Error('External provider/network denied in lifecycle fixture'); });
-  let configurationId: string, configurationVersionId: string;
+  let configurationId: string, configurationVersionId: string, configurationSourceId: string;
   const notice = jest.fn(async () => undefined);
 
   beforeAll(async () => {
@@ -79,6 +82,7 @@ integration('owned custom order delivery and consent hold against disposable Pos
       deliveryScope:'NG',revisionPolicy:'Fixture',returnPolicy:'Fixture',defectPolicy:'Fixture',fabricSourcingMode:'BRAND_SOURCED',
     }});
     configurationId=configuration.id;
+    configurationSourceId=configuration.sourceId;
     configurationVersionId=(await prisma.customOrderConfigurationVersion.create({data:{
       configurationId,version:1,snapshotJson:{},createdById:ownerId,
     }})).id;
@@ -101,7 +105,7 @@ integration('owned custom order delivery and consent hold against disposable Pos
     where:{customOrderId:id,eventType:'BUYER_CONFIRMED_DELIVERY'},
   });
 
-  async function queuePaidOrder(tx?: Prisma.TransactionClient) {
+  async function queuePaidOrder(tx?: Prisma.TransactionClient, exactSourceId?: string) {
     const db=tx??prisma;
     const reference = 'consent-lifecycle-'+randomUUID();
     await db.paymentAttempt.create({data:{
@@ -109,7 +113,7 @@ integration('owned custom order delivery and consent hold against disposable Pos
       amount:1050,currency:'NGN',buyerId,subjectType:'UNIFIED_CHECKOUT',paystackMerchantId:'fixture',paystackEnvironment:'test',
     }});
     const row=await db.customOrder.create({data:{
-      brandId,buyerId,configurationId,configurationVersionId,sourceType:'DESIGN',sourceId:randomUUID(),
+      brandId,buyerId,configurationId,configurationVersionId,sourceType:'DESIGN',sourceId:exactSourceId??randomUUID(),
       sourceTitleSnapshot:'Consent lifecycle fixture',paymentStatus:'PAID',paymentMethod:'PAYSTACK',paymentReference:reference,
       baseProductionChargeSnapshot:1000,fabricCostPerYardSnapshot:0,computedYards:0,internalPriceBreakdownJson:{},
       buyerPriceSummaryJson:{outfitTotal:'1000.00',delivery:'50.00',queueJumpFee:'0.00',grandTotal:'1050.00'},
@@ -145,12 +149,30 @@ integration('owned custom order delivery and consent hold against disposable Pos
     await expect(service.confirmDelivery(foreignId,id,{})).rejects.toThrow('Custom order not found');
   }
 
-  it('runs ordinary brand progress/dispatch/delivery with real authorization and buyer confirmation once',async()=>{
-    const id=await queuePaidOrder();
+  it('runs ordinary brand progress/dispatch/delivery with real authorization, buyer confirmation once and verified private review',async()=>{
+    // Keep one genuinely completed custom order, with its real fixture design and
+    // configuration matching the exact source. No extra order/payment flow.
+    await prisma.collection.create({data:{id:configurationSourceId,ownerId,title:'Synthetic completed design',status:'PUBLISHED'}});
+    const id=await queuePaidOrder(undefined,configurationSourceId);
+    const reviewFlags={isEnabled:async(key:string)=>[
+      REVIEW_FEATURE_FLAGS.CAPTURE,REVIEW_FEATURE_FLAGS.PROMPT_AFTER_COMPLETION,
+      REVIEW_FEATURE_FLAGS.MODERATION_REQUIRED,REVIEW_FEATURE_FLAGS.ADMIN_MODERATION,
+    ].includes(key as any)};
+    const eligibility=new ReviewEligibilityService(prisma as any,reviewFlags as any);
+    const reviews=new ReviewsService(prisma as any,null as any,reviewFlags as any,null as any,null as any,
+      {recordWrite:()=>undefined} as any,{getNumber:async()=>24} as any,eligibility,null as any);
+    // Use the same real service dependencies with actual completed-order prompt
+    // creation enabled only in this one fixture.
+    const reviewingService=Object.assign(Object.create(CustomOrdersService.prototype),service,{reviewEligibilityService:eligibility}) as CustomOrdersService;
+    expect(await eligibility.createPromptsForCompletedCustomOrder(id)).toEqual([]);
+    expect((await reviews.getReviewEligibility(buyerId,{customOrderId:id})).targets.some(target=>target.eligible)).toBe(false);
+    const designDto={targetType:'DESIGN',customOrderId:id,brandId,designId:configurationSourceId,
+      rating:4,satisfaction:'HAPPY',reviewText:'Synthetic verified custom design review'} as any;
+    await expect(reviews.submitLifecycleReview(buyerId,designDto)).rejects.toThrow();
     await deliver(id);
     const attempts=await Promise.allSettled([
-      service.confirmDelivery(buyerId,id,{note:'Synthetic delivery accepted'}),
-      service.confirmDelivery(buyerId,id,{note:'Synthetic repeat receipt'}),
+      reviewingService.confirmDelivery(buyerId,id,{note:'Synthetic delivery accepted'}),
+      reviewingService.confirmDelivery(buyerId,id,{note:'Synthetic repeat receipt'}),
     ]);
     expect(attempts.filter(result=>result.status==='fulfilled')).toHaveLength(1);
     expect((await current(id)).status).toBe(CustomOrderStatus.COMPLETED);
@@ -159,6 +181,45 @@ integration('owned custom order delivery and consent hold against disposable Pos
     expect((await finalAllocation(id)).paidOutAt).toBeNull();
     expect((await finalAllocation(id)).payoutId).toBeNull();
     await expect(service.confirmDelivery(buyerId,id,{})).rejects.toThrow('CUSTOM_ORDER_INVALID_STATE');
+    expect(await journals(id)).toBe(1);
+    expect(await completeEventCount(id)).toBe(1);
+    const releasedAllocation=await finalAllocation(id);
+    const releasedJournals=await prisma.ledgerTransaction.findMany({where:{referenceId:id},orderBy:{id:'asc'}});
+    // Delivery confirmation invokes real prompt creation; replay leaves exactly
+    // one source prompt and one brand prompt for this completed order.
+    const prompts=await prisma.reviewPrompt.findMany({where:{customOrderId:id,buyerId},orderBy:{targetType:'asc'}});
+    expect(prompts).toHaveLength(2);
+    expect(prompts.map(prompt=>prompt.targetType).sort()).toEqual(['BRAND','DESIGN']);
+    const sourcePrompt=prompts.find(prompt=>prompt.targetType==='DESIGN')!;
+    expect(sourcePrompt.designId).toBe(configurationSourceId);
+    expect(sourcePrompt.status).toBe('PENDING');
+    await eligibility.createPromptsForCompletedCustomOrder(id);
+    expect(await prisma.reviewPrompt.count({where:{customOrderId:id,buyerId}})).toBe(2);
+    expect((await reviews.getReviewEligibility(buyerId,{customOrderId:id})).targets.every(target=>target.eligible)).toBe(true);
+    await expect(reviews.getReviewEligibility(foreignId,{customOrderId:id})).rejects.toThrow('Custom order not found');
+    await expect(reviews.submitLifecycleReview(foreignId,{...designDto,promptId:sourcePrompt.id})).rejects.toThrow();
+    const sourceReview=await reviews.submitLifecycleReview(buyerId,{...designDto,promptId:sourcePrompt.id});
+    expect(sourceReview).toMatchObject({customOrderId:id,targetType:'DESIGN',verifiedPurchase:true,status:'PENDING_MODERATION'});
+    await expect(reviews.submitLifecycleReview(buyerId,{...designDto,promptId:sourcePrompt.id})).rejects.toThrow();
+    const brandPrompt=prompts.find(prompt=>prompt.targetType==='BRAND')!;
+    const brandReview=await reviews.submitLifecycleReview(buyerId,{targetType:'BRAND',customOrderId:id,brandId,
+      rating:5,satisfaction:'HAPPY',reviewText:'Synthetic maker review',promptId:brandPrompt.id} as any);
+    expect(brandReview).toMatchObject({customOrderId:id,targetType:'BRAND',verifiedPurchase:true,status:'PENDING_MODERATION'});
+    const reviewIds=[sourceReview.id,brandReview.id];
+    expect(await prisma.review.count({where:{customOrderId:id,reviewerId:buyerId}})).toBe(2);
+    expect(await prisma.reviewPrompt.count({where:{customOrderId:id,buyerId,status:'SUBMITTED',submittedReviewId:{in:reviewIds}}})).toBe(2);
+    expect((await reviews.getReviewEligibility(buyerId,{customOrderId:id})).targets.some(target=>target.eligible)).toBe(false);
+    const buyerReviews=await reviews.getMyLifecycleReviews(buyerId,{});
+    const foreignReviews=await reviews.getMyLifecycleReviews(foreignId,{});
+    const brandReviews=await reviews.getBrandLifecycleDashboard(ownerId,{});
+    for(const reviewId of reviewIds){
+      expect(buyerReviews.items.find(item=>item.id===reviewId)).toMatchObject({customOrderId:id,verifiedPurchase:true,status:'PENDING_MODERATION',canEdit:true});
+      expect(brandReviews.items.find(item=>item.id===reviewId)).toMatchObject({customOrderId:id,verifiedPurchase:true,status:'PENDING_MODERATION',canEdit:false});
+      expect(await reviews.adminGetLifecycleReview(reviewId)).toMatchObject({customOrderId:id,verifiedPurchase:true,status:'PENDING_MODERATION'});
+      expect(foreignReviews.items.some(item=>item.id===reviewId)).toBe(false);
+    }
+    expect(await finalAllocation(id)).toEqual(releasedAllocation);
+    expect(await prisma.ledgerTransaction.findMany({where:{referenceId:id},orderBy:{id:'asc'}})).toEqual(releasedJournals);
     expect(await journals(id)).toBe(1);
     expect(await completeEventCount(id)).toBe(1);
     expect(deniedFetch).not.toHaveBeenCalled();
