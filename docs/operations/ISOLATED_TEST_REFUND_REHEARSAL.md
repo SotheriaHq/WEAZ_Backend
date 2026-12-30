@@ -1,0 +1,16 @@
+# Isolated exact refund rehearsal — preparation only
+
+The shared SIT refund operation is intentionally disabled. This preparation does not modify that switch, create a permit in shared SIT, refund a live or TEST transaction, contact a provider, copy a shared record into an independent ledger, or access credentials.
+
+## Runnable proof
+
+The GitHub Quality gate provisions an ephemeral PostgreSQL service already used for financial verification. The additional dedicated runner creates a randomly named empty loopback database, migrates it without seeding, and selects only the existing exact one-use permit integration case. That case generates a synthetic unique capture/reference, separate SuperAdmin and refund claimant, verified gross/net amount, applied evidence, case and canonical refund; mocks provider gross verification, complete empty refund history, and one net submission; checks issuance causes no refund, expiry/reissue before use, one-use and no replay, final settlement via existing ledger worker.
+
+The subprocess receives only ordinary executable/path/locale environment fields plus the isolated database URL and test-only controls. It inherits no payment credentials, no external provider config, and no shared DB URL; refuses .env files and non-dedicated endpoints; runner only accepts the ephemeral CI service (`127.0.0.1:5432/postgres`) with explicit rehearsal CI consent. Node socket guard denies non-fixture connections and default fetch denies all real network requests. The exact test replaces fetch with its synthetic provider. No cron or general worker starts. Database and test-result file are removed on completion; nested cleanup closes the admin connection and removes the temporary report even if database cleanup fails, and reports failure. This is a mocked provider proof, not a real Paystack TEST refund or necessarily a full OS egress firewall.
+
+## Preconditions for a real isolated TEST demonstration (not provisioned here)
+
+- Dedicated isolated runtime, datastore, worker/queue and network with no shared SIT production or staging access, dedicated test merchant credentials provided through an approved secret store by an authorized operator, default refund operation disabled.
+- Create new synthetic buyer, seller and two independent admin roles in the isolated ledger; fresh authenticated TEST payment within that environment, exact saved capture identity and fee evidence. Do not copy a shared SIT order/reference and then refund from a disconnected ledger.
+- A separate operator-approved exact isolated-run configuration must keep all other refund/worker paths disabled, enforce sandbox merchant identity and only the minted reference, stage expiry, current role/claim proof, independent approval and action-bound MFA, existing canonical liability/ledger/identity/idempotency/audit checks, fail closed on ambiguous history. No external provider call until a verified approved deployment and personal action-time approval.
+- Provisioning, merchant authentication, payment capture, permit issuance and provider refund are separate actions; none is performed by this preparation. If isolated infrastructure or dedicated credentials cannot be provisioned, remain in mock proof rather than relax the shared kill switch.
