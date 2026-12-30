@@ -18,6 +18,9 @@ export const SEO_DISALLOWED_PATH_PREFIXES = [
   '/forgot-password',
   '/reset-password',
   '/verify-email',
+  '/email/verify',
+  '/email/sign-in',
+  '/email/reset',
   '/change-email',
   '/account',
   '/settings',
@@ -40,7 +43,8 @@ export const SEO_DISALLOWED_PATH_PREFIXES = [
 export const SEO_STATIC_INDEXABLE_PATHS = [
   '/',
   '/market',
-  '/market',
+  '/size-charts',
+  '/help',
   '/legal',
   '/terms',
   '/privacy',
@@ -65,6 +69,7 @@ export const SEO_LEGAL_LABELS: Record<string, string> = {
   '/payment-policy': 'Payment, Billing, and Subscription Policy',
   '/copyright': 'Content, IP, and Copyright Policy',
   '/account-deletion': 'Account and Data Deletion Policy',
+  '/help': 'Help Center',
   '/help/verified-badge': 'Verified Badge',
 };
 
@@ -81,7 +86,7 @@ export function getSeoSiteBaseUrl(): string {
 }
 
 export function getDefaultSeoImageUrl(): string {
-  return new URL('/brand/wiez-logo-mark.svg', `${getSeoSiteBaseUrl()}/`).toString();
+  return new URL('/brand/aru-og.png', `${getSeoSiteBaseUrl()}/`).toString();
 }
 
 export function getDefaultSiteTitle(): string {

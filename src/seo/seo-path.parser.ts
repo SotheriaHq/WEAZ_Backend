@@ -31,6 +31,7 @@ const LEGAL_PATHS = new Set([
   '/payment-policy',
   '/copyright',
   '/account-deletion',
+  '/help',
   '/help/verified-badge',
 ]);
 
