@@ -3,7 +3,7 @@ import {
   ConflictException,
   Injectable,
 } from '@nestjs/common';
-import { Prisma, SettlementOrderType } from '@prisma/client';
+import { Prisma, SettlementFinalReleaseTrigger, SettlementOrderType } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { SettlementCalculationResult } from './settlement-calculator.service';
 
@@ -171,7 +171,8 @@ export class SettlementSnapshotService {
         calculation.finalReleaseNetBrandAmount,
       ),
       settlementDelayHours: calculation.settlementDelayHours,
-      buyerConfirmationImmediate: calculation.orderType === SettlementOrderType.STANDARD_ORDER && calculation.buyerConfirmationImmediate === true,
+      buyerConfirmationImmediate: calculation.orderType === SettlementOrderType.STANDARD_ORDER &&
+        calculation.finalReleaseTrigger === SettlementFinalReleaseTrigger.BUYER_CONFIRMATION && calculation.buyerConfirmationImmediate === true,
       autoReleaseDays: calculation.autoReleaseDays,
       finalReleaseTrigger: calculation.finalReleaseTrigger,
       calculatedAt: calculation.calculatedAt,

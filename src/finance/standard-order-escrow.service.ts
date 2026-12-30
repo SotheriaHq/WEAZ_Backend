@@ -9,6 +9,7 @@ import {
   OrderStatus,
   PaymentStatus,
   Prisma,
+  SettlementFinalReleaseTrigger,
   SettlementOrderType,
   SettlementReleaseMode,
   SettlementSnapshot,
@@ -255,7 +256,8 @@ export class StandardOrderEscrowService {
    * Historical and unknown snapshots keep their original timing and branch. */
   async prepareBuyerDeliveryConfirmation(tx: Prisma.TransactionClient, orderId: string) {
     const snapshot = await this.settlementSnapshotService.getByOrderId(orderId, tx);
-    if (snapshot?.buyerConfirmationImmediate !== true || snapshot.orderType !== SettlementOrderType.STANDARD_ORDER) return false;
+    if (snapshot?.buyerConfirmationImmediate !== true || snapshot.orderType !== SettlementOrderType.STANDARD_ORDER ||
+      snapshot.finalReleaseTrigger !== SettlementFinalReleaseTrigger.BUYER_CONFIRMATION) return false;
     await this.lockFinalReleaseContext(tx, orderId);
     return true;
   }

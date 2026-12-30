@@ -190,6 +190,10 @@ describe('SettlementSnapshotService', () => {
     expect(replay.buyerConfirmationImmediate).toBe(false);
     const next = await service.createFromCalculation({...standard, orderId:'new', buyerConfirmationImmediate:true});
     expect(next.buyerConfirmationImmediate).toBe(true);
+    for (const finalReleaseTrigger of [SettlementFinalReleaseTrigger.ADMIN_APPROVAL, SettlementFinalReleaseTrigger.DISPUTE_RESOLUTION, SettlementFinalReleaseTrigger.BUYER_TIMEOUT]) {
+      const held = await service.createFromCalculation({...standard, orderId: finalReleaseTrigger, buyerConfirmationImmediate:true, finalReleaseTrigger});
+      expect(held.buyerConfirmationImmediate).toBe(false);
+    }
     const custom = await service.createFromCalculation(calculation({buyerConfirmationImmediate:true}));
     expect(custom.buyerConfirmationImmediate).toBe(false);
   });
