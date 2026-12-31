@@ -136,7 +136,7 @@ async function main(){
     await expectUnavailable(undefined);assert.equal(duringHydration,false,'actual hydration race executed');
     await prisma.collection.update({where:{id:old.id},data:{visibility:'PUBLIC'}});
     proofPhase='media-readiness';
-    await prisma.fileUpload.update({where:{id:anchorFile},data:{processingStatus:'PROCESSING'}});
+    await prisma.fileUpload.update({where:{id:anchorFile},data:{processingStatus:'PENDING'}});
     assert.equal(await service.resumeAnchorEligible(where,undefined,'discover',old.id),false);await expectUnavailable(undefined);
   } finally {
     try { if(prisma) await prisma.$disconnect(); }
