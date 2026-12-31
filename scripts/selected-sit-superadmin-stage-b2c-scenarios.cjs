@@ -3,6 +3,7 @@ const { randomUUID, randomBytes, createHash } = require('node:crypto');
 const { ConfigService } = require('@nestjs/config');
 const { JwtService } = require('@nestjs/jwt');
 const { TOTP, Secret } = require('otpauth');
+const { encryptFactor } = require('../src/auth/access/security-factor-crypto');
 const { EmailService } = require('../src/email/email.service');
 const { selectedSitSetupProofStillDeliverable } = require('../src/email/selected-sit-setup-outbox-policy');
 const { EmailOutboxDispatcherService } = require('../src/notifications/email-outbox-dispatcher.service');
@@ -103,17 +104,89 @@ module.exports = async ({ prisma, database }) => {
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_NORMAL_TOKEN_DENIAL');
     await assert.rejects(async () => tokens.generateTokens(await getPrincipal(), request, response), denied);
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_CANCEL_RESTART');
-    assert.deepEqual(await setup.cancel(firstCap), { next: 'RESTART_SETUP' });
+    const firstCapId = firstCap.split('.')[1];
+    const firstCapRow = await prisma.selectedSitSuperAdminSetupCapability.findUniqueOrThrow({ where: { id: firstCapId } });
+    const firstFactorBefore = await prisma.securityFactor.findUniqueOrThrow({ where: { id: first.factorId } });
+    // A genuine DB failure during retirement must roll back the cap revocation.
+    await prisma.$executeRawUnsafe(`ALTER TABLE "SecurityFactor" ADD CONSTRAINT selected_factor_retire_rollback_fixture
+      CHECK ("id" <> '${first.factorId}'::uuid OR "revokedAt" IS NULL)`);
+    try { await assert.rejects(() => setup.cancel(firstCap)); }
+    finally { await prisma.$executeRawUnsafe('ALTER TABLE "SecurityFactor" DROP CONSTRAINT selected_factor_retire_rollback_fixture'); }
+    assert.deepEqual(await prisma.selectedSitSuperAdminSetupCapability.findUniqueOrThrow({ where: { id: firstCapId } }), firstCapRow);
+    assert.deepEqual(await prisma.securityFactor.findUniqueOrThrow({ where: { id: first.factorId } }), firstFactorBefore);
+    assert.deepEqual(await prisma.selectedSitSuperAdminSetupFactorAttempt.findUniqueOrThrow({ where: { factorId: first.factorId } }), attempt);
+    // Two concurrent cancellations may claim the exact same setup lease only once.
+    const cancelled = await Promise.allSettled([setup.cancel(firstCap), setup.cancel(firstCap)]);
+    assert.deepEqual(cancelled.filter(row => row.status === 'fulfilled').map(row => row.value), [{ next: 'RESTART_SETUP' }]);
+    assert.equal(cancelled.filter(row => row.status === 'rejected').length, 1);
+    const firstRetired = await prisma.securityFactor.findUniqueOrThrow({ where: { id: first.factorId } });
+    assert(firstRetired.revokedAt && firstRetired.secretCiphertext === null && firstRetired.verifiedAt === null);
+    assert.deepEqual(await prisma.selectedSitSuperAdminSetupFactorAttempt.findUniqueOrThrow({ where: { factorId: first.factorId } }), attempt);
     await assert.rejects(() => setup.cancel(firstCap));
     await assert.rejects(() => factor.beginTotp(firstCap, firstPassword));
+
+    // Unrelated non-selected pending factor is not eligible for selected setup cleanup.
+    const unrelatedId = randomUUID();
+    const unrelatedFactor = await prisma.securityFactor.create({ data: { id: unrelatedId, userId: incumbent.id, kind: 'TOTP',
+      label: 'Synthetic unrelated pending factor', createdBySessionId: randomUUID(),
+      secretCiphertext: encryptFactor(config, incumbent.id, unrelatedId, new Secret({size:20}).base32),
+      expiresAt: new Date(Date.now()+300_000) } });
+    // Simulate legacy abandoned pending rows in this disposable DB: first a revoked cap,
+    // then an expired cap. Real fresh password proof must retire each without touching the attempt history.
+    const seedAbandoned = async revoked => {
+      const prior = await prisma.user.findUniqueOrThrow({where:{id:marker.userId},select:{authVersion:true}});
+      const capId = randomUUID(), factorId = randomUUID(), now = Date.now();
+      const issuedAt = new Date(now-120_000);
+      const expiresAt = new Date(now+(revoked ? 120_000 : -60_000));
+      await prisma.selectedSitSuperAdminSetupCapability.create({data:{id:capId,bindingId:marker.id,
+        tokenHash:digest(randomUUID()),authVersion:prior.authVersion,emailDigest:firstCapRow.emailDigest,
+        issuedAt,expiresAt,revokedAt:revoked?new Date(now-30_000):null}});
+      await prisma.securityFactor.create({data:{id:factorId,userId:marker.userId,kind:'TOTP',label:'Synthetic abandoned factor',
+        createdBySessionId:capId,secretCiphertext:encryptFactor(config,marker.userId,factorId,new Secret({size:20}).base32),expiresAt}});
+      return prisma.selectedSitSuperAdminSetupFactorAttempt.create({data:{id:randomUUID(),capabilityId:capId,factorId,issuedAt,expiresAt}});
+    };
+    const assertRetired = async oldAttempt => {
+      const retired = await prisma.securityFactor.findUniqueOrThrow({where:{id:oldAttempt.factorId}});
+      assert(retired.revokedAt && retired.secretCiphertext===null && retired.verifiedAt===null);
+      assert.deepEqual(await prisma.selectedSitSuperAdminSetupFactorAttempt.findUniqueOrThrow({where:{id:oldAttempt.id}}),oldAttempt);
+      assert.deepEqual(await prisma.securityFactor.findUniqueOrThrow({where:{id:unrelatedId}}),unrelatedFactor);
+    };
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_RESTART_REVOKED_CAP_RETIREMENT');
+    const revokedAttempt=await seedAbandoned(true);
+    const intermediatePassword='IntermediateFixtureVault95!';
+    await setup.requestPasswordProof(intent.email);
+    const restartProof=await mailboxProof('auth.selected_sit_superadmin.password_setup','saspassword1');
+    const restartProofBefore=await prisma.selectedSitSuperAdminSetupProof.findUniqueOrThrow({where:{id:restartProof.split('.')[1]}});
+    const restartUserBefore=await prisma.user.findUniqueOrThrow({where:{id:marker.userId}});
+    const abandonedBefore=await prisma.securityFactor.findUniqueOrThrow({where:{id:revokedAttempt.factorId}});
+    await prisma.$executeRawUnsafe(`ALTER TABLE "SecurityFactor" ADD CONSTRAINT selected_factor_restart_rollback_fixture
+      CHECK ("id" <> '${revokedAttempt.factorId}'::uuid OR "revokedAt" IS NULL)`);
+    try { await assert.rejects(()=>setup.confirmPasswordProof(restartProof,intermediatePassword)); }
+    finally { await prisma.$executeRawUnsafe('ALTER TABLE "SecurityFactor" DROP CONSTRAINT selected_factor_restart_rollback_fixture'); }
+    assert.deepEqual(await prisma.selectedSitSuperAdminSetupProof.findUniqueOrThrow({where:{id:restartProofBefore.id}}),restartProofBefore);
+    assert.deepEqual(await prisma.user.findUniqueOrThrow({where:{id:marker.userId}}),restartUserBefore);
+    assert.deepEqual(await prisma.securityFactor.findUniqueOrThrow({where:{id:revokedAttempt.factorId}}),abandonedBefore);
+    const {setupCapability:intermediateCap}=await setup.confirmPasswordProof(restartProof,intermediatePassword);
+    await setup.requestMailboxProof(intermediateCap);
+    await setup.confirmMailboxProof(intermediateCap,await mailboxProof('auth.selected_sit_superadmin.mailbox_verify','sasmailbox1'));
+    await assertRetired(revokedAttempt);
+    await assert.rejects(()=>factor.confirmTotp(intermediateCap,revokedAttempt.factorId,'000000',intermediatePassword));
+    await setup.cancel(intermediateCap);
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_RESTART_EXPIRED_CAP_RETIREMENT');
+    const expiredAttempt=await seedAbandoned(false);
     const secondPassword = 'NewFixtureVault94!';
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_PASSWORD_MAILBOX_SECOND');
     const cap = await setupPasswordAndMailbox(secondPassword);
+    await assertRetired(expiredAttempt);
+    await assertRetired(revokedAttempt);
+    assert.equal(await prisma.refreshToken.count({where:{userId:marker.userId}}),0);
     await assert.rejects(() => factor.beginTotp(firstCap, secondPassword));
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_FACTOR_REPLACEMENT_ATTEMPT');
     const pending = await factor.beginTotp(cap, secondPassword);
     const otp = new TOTP({ issuer: 'ARU', secret: Secret.fromBase32(pending.secret), algorithm: 'SHA1', digits: 6, period: 30 });
     await assert.rejects(() => factor.confirmTotp(cap, first.factorId, otp.generate(), secondPassword));
+    await assert.rejects(() => factor.confirmTotp(cap, expiredAttempt.factorId, otp.generate(), secondPassword));
+    await assert.rejects(() => factor.confirmTotp(cap, revokedAttempt.factorId, otp.generate(), secondPassword));
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_NOTICE_ROLLBACK');
     const failedNotice = new SelectedSitSuperAdminFirstFactorStageB2c(prisma, config, passwords, {
       canDeliverSelectedSitSetupProof: () => true, send: async () => ({ dispatchStatus: 'FAILED' }),
@@ -224,6 +297,10 @@ module.exports = async ({ prisma, database }) => {
       ownerAuthorizationDigest, trustedDeploymentVerified: true, ownerAuthorizationVerified: true });
     assert.equal(await prisma.refreshToken.count({ where: { userId: marker.userId } }), 0);
     await assert.rejects(async () => tokens.generateTokens(await getPrincipal(), request, response), denied);
+    for (const oldAttempt of [attempt, revokedAttempt, expiredAttempt]) {
+      assert.deepEqual(await prisma.selectedSitSuperAdminSetupFactorAttempt.findUniqueOrThrow({where:{id:oldAttempt.id}}),oldAttempt);
+    }
+    assert.deepEqual(await prisma.securityFactor.findUniqueOrThrow({where:{id:unrelatedId}}),unrelatedFactor);
     assert.deepEqual(await prisma.user.findUniqueOrThrow({ where: { id: incumbent.id } }), incumbent);
     assert.equal(await prisma.user.count({ where: { role: 'SuperAdmin' } }), 2);
   } finally {

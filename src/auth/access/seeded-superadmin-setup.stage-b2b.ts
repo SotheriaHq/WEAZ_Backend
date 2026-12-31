@@ -130,6 +130,29 @@ function validProof(proof: { bindingId: string; capabilityId: string | null; pur
     proof.emailDigest === digest('email', current.user.email) && !proof.consumedAt && !proof.revokedAt && proof.expiresAt > current.now);
 }
 
+// A selected setup may be restarted only after its abandoned pending factor is retired.
+// The caller already owns the selected binding/security-account lock. Follow the immutable
+// attempt to its exact same-binding capability; never sweep ordinary, verified or recovery factors.
+async function retireAbandonedSelectedFactors(tx: Prisma.TransactionClient, current: Current, now: Date, capabilityId?: string) {
+  const attempts = await tx.selectedSitSuperAdminSetupFactorAttempt.findMany({
+    where: {
+      confirmedAt: null, ...(capabilityId ? { capabilityId } : {}),
+      capability: {
+        bindingId: current.binding.id, consumedAt: null,
+        OR: [{ revokedAt: { not: null } }, { expiresAt: { lte: now } }],
+      },
+    },
+    select: { factorId: true, capabilityId: true },
+  });
+  for (const attempt of attempts) {
+    await tx.securityFactor.updateMany({
+      where: { id: attempt.factorId, userId: current.user.id, createdBySessionId: attempt.capabilityId,
+        kind: 'TOTP', verifiedAt: null, revokedAt: null, replacesFactorId: null, recoveryRequestId: null },
+      data: { revokedAt: now, secretCiphertext: null },
+    });
+  }
+}
+
 export class SelectedSitSuperAdminSetupStageB2b {
   constructor(private readonly prisma: PrismaService, private readonly password: PasswordPort, private readonly email: MailPort) {}
 
@@ -170,6 +193,7 @@ export class SelectedSitSuperAdminSetupStageB2b {
       if (claim.count !== 1) throw denied();
       await tx.selectedSitSuperAdminSetupCapability.updateMany({ where: { bindingId: current.binding.id, consumedAt: null, revokedAt: null },
         data: { revokedAt: now } });
+      await retireAbandonedSelectedFactors(tx, current, now);
       await tx.selectedSitSuperAdminSetupProof.updateMany({ where: { bindingId: current.binding.id, consumedAt: null, revokedAt: null },
         data: { revokedAt: now } });
       await tx.refreshToken.deleteMany({ where: { userId: current.user.id } });
@@ -225,6 +249,7 @@ export class SelectedSitSuperAdminSetupStageB2b {
         bindingId: current.binding.id, authVersion: current.user.authVersion, consumedAt: null, revokedAt: null,
         expiresAt: { gt: current.now } }, data: { revokedAt: current.now } });
       if (count.count !== 1) throw denied();
+      await retireAbandonedSelectedFactors(tx, current, current.now, current.cap.id);
       await tx.selectedSitSuperAdminSetupProof.updateMany({ where: { bindingId: current.binding.id,
         capabilityId: current.cap.id, consumedAt: null, revokedAt: null }, data: { revokedAt: current.now } });
       return { next: 'RESTART_SETUP' as const };
