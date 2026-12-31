@@ -50,6 +50,10 @@ export class RetryBulkUploadRowsDto {
 
 export class DraftSessionDto {
   @IsOptional()
+  @IsBoolean()
+  manifestEdit?: boolean;
+
+  @IsOptional()
   @IsString()
   @MaxLength(120)
   deviceName?: string;

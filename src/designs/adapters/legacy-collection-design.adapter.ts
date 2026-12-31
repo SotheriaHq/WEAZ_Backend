@@ -32,7 +32,7 @@ export class LegacyCollectionDesignAdapter {
 
     return {
       completions: dto.completions as any,
-      mediaManifest: dto.mediaManifest,
+      ...(dto.mediaManifest ? { mediaManifest: dto.mediaManifest } : {}),
       shouldPublish: dto.shouldPublish,
       action: dto.action,
       coverMediaId: dto.coverMediaId,

@@ -34,8 +34,7 @@ export async function assertDesignManifestAuthority(tx:Prisma.TransactionClient,
   const staleAfter=Math.max(1,parseInt(process.env.DRAFT_SESSION_STALE_MINUTES||'3',10))*60_000;
   if(!Number.isFinite(staleAfter))throw stale();
   const live=sessions.filter(s=>now.getTime()-s.lastHeartbeatAt.getTime()<=staleAfter);
-  if(live.length>1||(current.status===CollectionStatus.DRAFT&&!live.length)||
-      (live.length===1&&(live[0].sessionToken!==sessionToken||live[0].ownerId!==actorId))||(sessionToken&&!live.length))throw stale();
+  if(live.length!==1||!sessionToken||live[0].sessionToken!==sessionToken||live[0].ownerId!==actorId)throw stale();
   const brand=await tx.brand.findUnique({where:{ownerId:current.ownerId},select:{id:true}});
   if(!brand)throw new ForbiddenException('Design brand not found');
   await assertBrandPermissionInTransaction(tx,actorId,brand.id,BRAND_PERMISSIONS.CATALOG_WRITE);

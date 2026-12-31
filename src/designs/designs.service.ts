@@ -130,16 +130,12 @@ export class DesignsService {
   async startDesignDraftSession(
     designId: string,
     userId: string,
-    body: { deviceName?: string; forceNew?: boolean; existingToken?: string },
+    body: { deviceName?: string; forceNew?: boolean; existingToken?: string; manifestEdit?: boolean },
   ) {
     this.assertPersistedDesignId(designId);
-    const result = await this.collectionsService.checkDraftConflict(
-      designId,
-      userId,
-      body?.deviceName,
-      body?.forceNew,
-      body?.existingToken,
-    );
+    const result = body?.manifestEdit === true
+      ? await this.collectionsService.checkDraftConflict(designId,userId,body?.deviceName,body?.forceNew,body?.existingToken,true)
+      : await this.collectionsService.checkDraftConflict(designId,userId,body?.deviceName,body?.forceNew,body?.existingToken);
     return this.legacyAdapter.fromLegacyDraftSessionResponse(result);
   }
 
@@ -149,14 +145,9 @@ export class DesignsService {
     dto: InitializeDesignMediaUploadDto,
   ) {
     this.assertPersistedDesignId(designId);
-    const result =
-      await this.collectionsService.initializeCollectionMediaUploads(
-        designId,
-        userId,
-        dto.files,
-        'design',
-        dto.manifestEdit,
-      );
+    const result = dto.manifestEdit
+      ? await this.collectionsService.initializeCollectionMediaUploads(designId,userId,dto.files,'design',dto.manifestEdit)
+      : await this.collectionsService.initializeCollectionMediaUploads(designId,userId,dto.files,'design');
     return this.legacyAdapter.fromLegacyInitializeResponse(result);
   }
 

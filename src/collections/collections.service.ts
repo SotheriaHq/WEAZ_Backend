@@ -42,6 +42,7 @@ import { refreshCollectionPriceRanges } from '../store/collection-price-range.ut
 import { attachFinalizedMedia } from './finalized-media-query';
 import { assertDesignManifestAuthority, assertDesignManifestInitialization, reconcileDesignMediaManifest, validateDesignManifestShape } from './design-media-manifest';
 import { DesignMediaEditDto } from './dto/create-collection.dto';
+import { assertBrandPermissionInTransaction } from '../brands/permissions/brand-permission-tx';
 import {
   clearUploadIncomplete,
   designSizingFields,
@@ -3948,7 +3949,7 @@ export class CollectionsService {
         ? sanitizeTags(metadata.tags, 30)
         : (collection.tags ?? []);
       if (
-        this.tagIndex &&
+        !dto.mediaManifest && this.tagIndex &&
         Array.isArray(metadata.tags) &&
         resolvedNextTags.length > 0
       ) {
@@ -4045,9 +4046,7 @@ export class CollectionsService {
               : null;
           const publicationDecision =
             action === 'publish' && this.contentIntegrity
-              ? await this.contentIntegrity.resolvePublicationDecision(
-                  brand?.id,
-                )
+              ? (dto.mediaManifest ? await this.contentIntegrity.resolvePublicationDecision(brand?.id,tx) : await this.contentIntegrity.resolvePublicationDecision(brand?.id))
               : null;
           const nextStatus =
             action === 'publish'
@@ -4057,6 +4056,8 @@ export class CollectionsService {
           let manifestCover: string | undefined;
           if(dto.mediaManifest){
             await this.ensureAdminRepublishUnlocked('Collection',collectionId,tx);
+            if(this.tagIndex&&Array.isArray(metadata.tags)&&resolvedNextTags.length>0)
+              await this.tagIndex.registerPendingCreatorTags(resolvedNextTags,userId,30,tx);
             if(action==='publish')await this.assertDesignCustomOrderPublishReady(collectionId,current.ownerId,tx);
             if(shouldUpdateFilters&&this.categoriesService)await this.categoriesService.setEntityFilters('COLLECTION',collectionId,validatedFilterValueIds,tx);
             const result=await reconcileDesignMediaManifest(tx,current,userId,[],dto.mediaManifest,dto.coverIndex,dto.draftVersion,dto.draftSessionToken,this.contentIntegrity,action==='publish');
@@ -4432,13 +4433,13 @@ export class CollectionsService {
             select: { id: true },
           })
         : null;
-    const completionPublicationDecision =
-      completionAction === 'publish' && this.contentIntegrity
+    let completionPublicationDecision =
+      !dto.mediaManifest && completionAction === 'publish' && this.contentIntegrity
         ? await this.contentIntegrity.resolvePublicationDecision(
             completionBrand?.id,
           )
         : null;
-    const newStatus =
+    let newStatus =
       completionAction === 'publish'
         ? (completionPublicationDecision?.publicationStatus ??
           CollectionStatus.PUBLISHED)
@@ -4448,7 +4449,7 @@ export class CollectionsService {
       ? sanitizeTags(completionMetadata.tags, 30)
       : (collection.tags ?? []);
     if (
-      this.tagIndex &&
+      !dto.mediaManifest && this.tagIndex &&
       Array.isArray(completionMetadata.tags) &&
       completionResolvedTags.length > 0
     ) {
@@ -4550,12 +4551,13 @@ export class CollectionsService {
       );
       if(dto.mediaManifest){
         await this.ensureAdminRepublishUnlocked('Collection',collectionId,tx);
+        if(this.tagIndex&&Array.isArray(completionMetadata.tags)&&completionResolvedTags.length>0)
+          await this.tagIndex.registerPendingCreatorTags(completionResolvedTags,userId,30,tx);
         if(completionAction==='publish'){
           await this.assertDesignCustomOrderPublishReady(collectionId,current.ownerId,tx);
           if(!this.contentIntegrity)throw new Error('Content integrity service unavailable');
-          const currentDecision=await this.contentIntegrity.resolvePublicationDecision(completionBrand?.id);
-          if(currentDecision.publicationStatus!==completionPublicationDecision?.publicationStatus||currentDecision.reviewMode!==completionPublicationDecision?.reviewMode||currentDecision.requiresPreReview!==completionPublicationDecision?.requiresPreReview)
-            throw new ConflictException('Design publication policy changed. Refresh before retrying.');
+          completionPublicationDecision=await this.contentIntegrity.resolvePublicationDecision(completionBrand?.id,tx);
+          newStatus=completionPublicationDecision.publicationStatus;
         }
         if(Array.isArray(completionMetadata.filterValueIds)&&this.categoriesService)
           await this.categoriesService.setEntityFilters('COLLECTION',collectionId,validatedCompletionFilterValueIds,tx);
@@ -10590,7 +10592,9 @@ export class CollectionsService {
     deviceName?: string,
     forceNew?: boolean,
     existingToken?: string,
+    manifestEdit=false,
   ) {
+    if(manifestEdit)return this.startManifestDraftSession(draftId,ownerId,deviceName,forceNew,existingToken);
     await this.assertOwner(draftId, ownerId);
 
     const draft = (await this.prisma.collection.findUnique({
@@ -10715,6 +10719,45 @@ export class CollectionsService {
         sessionToken,
         hasConflict: false,
       };
+    });
+  }
+
+  /** Explicit manifest-only session admission for editable review-return states. Legacy draft route unchanged. */
+  private async startManifestDraftSession(id:string,actorId:string,deviceName?:string,forceNew?:boolean,existingToken?:string){
+    await this.assertOwner(id,actorId,'DESIGN');
+    const observed=await this.prisma.collection.findUnique({where:{id}});
+    if(!observed)throw new NotFoundException('Design not found');
+    return this.prisma.$transaction(async tx=>{
+      const current=await this.lockDesignMutation(tx,id,observed);
+      assertMediaAdditionAllowed(current.status);
+      if(![CollectionStatus.DRAFT,CollectionStatus.CHANGES_REQUESTED,CollectionStatus.REJECTED,CollectionStatus.FAILED].some(status=>status===current.status))
+        throw new ConflictException('Withdraw this design from review before changing its media.');
+      await this.ensureAdminRepublishUnlocked('Collection',id,tx);
+      await lockForTransaction(tx,`draft-session-${id}`);
+      const brand=await tx.brand.findUnique({where:{ownerId:current.ownerId},select:{id:true}});
+      if(!brand)throw new ForbiddenException('Design brand not found');
+      await assertBrandPermissionInTransaction(tx,actorId,brand.id,BRAND_PERMISSIONS.CATALOG_WRITE);
+      const now=new Date(), ttl=Math.max(5,parseInt(process.env.DRAFT_SESSION_TTL_MINUTES||'30',10))*60_000;
+      const staleAfter=Math.max(1,parseInt(process.env.DRAFT_SESSION_STALE_MINUTES||'3',10))*60_000;
+      if(!Number.isFinite(ttl)||!Number.isFinite(staleAfter))throw new Error('Draft session settings unavailable');
+      const expiresAt=new Date(now.getTime()+ttl);
+      const sessions=await tx.collectionDraftSession.findMany({where:{collectionId:id,isActive:true,expiresAt:{gt:now}},orderBy:{lastHeartbeatAt:'desc'}});
+      const live=sessions.filter(session=>now.getTime()-session.lastHeartbeatAt.getTime()<=staleAfter);
+      if(live.length>1||live.some(session=>session.ownerId!==actorId))
+        throw new ConflictException('Another active draft session currently holds the lock.');
+      const active=live[0];
+      if(active&&existingToken===active.sessionToken){
+        await tx.collectionDraftSession.update({where:{id:active.id},data:{lastHeartbeatAt:now,expiresAt}});
+        return {collectionId:id,sessionToken:active.sessionToken,hasConflict:false};
+      }
+      if(active&&!forceNew)return {collectionId:id,sessionToken:active.sessionToken,hasConflict:true,
+        conflictDetails:{existingSessionToken:active.sessionToken,deviceName:active.deviceName??'Unknown device',deviceType:active.deviceType??'desktop',startedAt:active.startedAt.toISOString(),userId:actorId}};
+      if(sessions.length)await tx.collectionDraftSession.updateMany({where:{id:{in:sessions.map(session=>session.id)}},data:{isActive:false}});
+      const sessionToken=uuidv4(),device=(deviceName??'').toLowerCase();
+      await tx.collectionDraftSession.create({data:{id:uuidv4(),collectionId:id,ownerId:actorId,sessionToken,
+        deviceName:deviceName??null,deviceType:device.includes('ipad')||device.includes('tablet')?'tablet':device.includes('iphone')||device.includes('android')||device.includes('mobile')?'mobile':'desktop',
+        lastHeartbeatAt:now,expiresAt}});
+      return {collectionId:id,sessionToken,hasConflict:false};
     });
   }
 

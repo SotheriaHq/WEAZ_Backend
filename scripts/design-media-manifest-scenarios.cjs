@@ -2,6 +2,8 @@ const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const {CollectionsService}=require('../src/collections/collections.service');
 const {DESIGN_MAX_MEDIA_COUNT}=require('../src/collections/dto/create-collection.dto');
+const {TagIndexService}=require('../src/tags/tag-index.service');
+const {CategoriesService}=require('../src/categories/categories.service');
 
 module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   const [{name}]=await prisma.$queryRaw`SELECT current_database() AS name`;
@@ -41,6 +43,8 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   const helpers={validateFileSpec:async()=>{},determineFileType:()=> 'POST_IMAGE'};
   const service=new CollectionsService(prisma,helpers,{},storage,{});
   service.contentIntegrity=integrity;
+  service.tagIndex=new TagIndexService(prisma);
+  service.categoriesService=new CategoriesService(prisma,{});
   const base=rows.map(row=>row.id);
   const edit={baseMediaIds:base,retainedMediaIds:base.slice(2),draftVersion:0,draftSessionToken:token};
   const specs=slots.slice(0,2).map(viewSlot=>({name:'fixture.jpg',type:'image/jpeg',size:100,fileType:'POST_IMAGE',viewSlot}));
@@ -91,17 +95,33 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   await prisma.collection.update({where:{id},data:{status:'PUBLISHED'}});
   await assert.rejects(run(),/Current media was kept/);
   await prisma.collection.update({where:{id},data:{status:'DRAFT'}});
+  for(const status of ['CHANGES_REQUESTED','REJECTED','FAILED']){
+    await prisma.collection.update({where:{id},data:{status}});
+    await assert.rejects(run({...dto,draftSessionToken:undefined}),/Design media changed/);
+    await assert.rejects(service.checkDraftConflict(id,owner,'fixture',false,token),/not a draft/);
+    await prisma.collectionDraftSession.updateMany({where:{sessionToken:token},data:{isActive:false}});
+    const session=await service.checkDraftConflict(id,owner,'fixture',false,undefined,true);
+    assert.notEqual(session.sessionToken,token);assert.equal(session.hasConflict,false);
+    assert.equal(await authority(owner,session.sessionToken,false),brandId);
+    await prisma.collectionDraftSession.updateMany({where:{sessionToken:session.sessionToken},data:{isActive:false}});
+    await prisma.collectionDraftSession.updateMany({where:{sessionToken:token},data:{isActive:true,lastHeartbeatAt:new Date()}});
+  }
+  await prisma.collection.update({where:{id},data:{status:'DRAFT'}});
   const moderationId=randomUUID();
   await prisma.adminAuditLog.create({data:{id:moderationId,actorUserId:admin,action:'ADMIN_COLLECTION_MODERATE',targetType:'Collection',targetId:id,newState:{action:'UNPUBLISH',status:'ARCHIVED'}}});
   await assert.rejects(run(),/unpublished by admin/);
   await prisma.adminAuditLog.delete({where:{id:moderationId}});
   const stable=await before();
-  failTransfer=true;try{await assert.rejects(run(),/Synthetic transfer validation failed/);}finally{failTransfer=false;}
+  const rollbackTag='fixtureatomic'+randomUUID().replaceAll('-','').slice(0,10);
+  const taggedFailure={...dto,collectionMetadata:{title:'Atomic design replacement',tags:[rollbackTag]}};
+  failTransfer=true;try{await assert.rejects(run(taggedFailure),/Synthetic transfer validation failed/);}finally{failTransfer=false;}
+  assert.equal(await prisma.tag.count({where:{normalizedName:rollbackTag}}),0);
   assert.deepEqual(await before(),stable);
   await assert.rejects(run({...dto,completions:[{...completions[0],actualSize:99},completions[1]]}),/Invalid design media manifest/);
   assert.deepEqual(await before(),stable);
   await prisma.$executeRawUnsafe(`ALTER TABLE "Collection" ADD CONSTRAINT design_manifest_rollback_fixture CHECK ("_id"<>'${id}'::uuid OR title<>'Atomic design replacement')`);
-  try{await assert.rejects(run());}finally{await prisma.$executeRawUnsafe('ALTER TABLE "Collection" DROP CONSTRAINT design_manifest_rollback_fixture');}
+  try{await assert.rejects(run(taggedFailure));}finally{await prisma.$executeRawUnsafe('ALTER TABLE "Collection" DROP CONSTRAINT design_manifest_rollback_fixture');}
+  assert.equal(await prisma.tag.count({where:{normalizedName:rollbackTag}}),0,'Failed transaction cannot register pending tags');
   assert.deepEqual(await before(),stable);
   assert.equal(await prisma.fileUpload.count({where:{id:{in:originals.map(file=>file.id)}}}),6);
   const concurrent=await Promise.allSettled([run(),run()]);
@@ -119,6 +139,58 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   await assert.rejects(run(),/Design media changed/);
   assert.deepEqual(await before(),final);
   assert.equal(await prisma.contentSubmission.count({where:{legacyCollectionId:id}}),1,'No duplicate review submissions created');
+  // Retain-only reorder/cover branch: same six files, exact new order, no upload or old-file mutation.
+  const reorderRows=[final.media[2],final.media[0],final.media[1],...final.media.slice(3)];
+  const beforeReorderCalls=uploadCalls;
+  const reorder={action:'draft',draftVersion:1,draftSessionToken:token,coverIndex:2,
+    mediaManifest:{baseMediaIds:final.media.map(row=>row.id),items:reorderRows.map(row=>({mediaId:row.id,viewSlot:row.viewSlot}))}};
+  await run(reorder); const reordered=await before();
+  assert.equal(uploadCalls,beforeReorderCalls);
+  assert.deepEqual(reordered.media.map(row=>row.id),reorderRows.map(row=>row.id));
+  assert.equal(reordered.collection.coverMediaId,reorderRows[2].id);assert.equal(reordered.collection.draftVersion,2);
+  await assert.rejects(run(reorder),/Design media changed/);assert.deepEqual(await before(),reordered);
+
+  // Actual pre-review manifest publish: valid synthetic category/type/filter, active custom configuration and approved store capability.
+  const category=randomUUID(),categoryType=randomUUID(),dimension=randomUUID(),filter=randomUUID(),basis=randomUUID();
+  await prisma.collectionCategory.create({data:{id:category,slug:'fixture-'+category,name:'Synthetic garment category'}});
+  await prisma.collectionCategoryType.create({data:{id:categoryType,categoryId:category,slug:'fixture-'+categoryType,name:'Synthetic garment type'}});
+  await prisma.filterDimension.create({data:{id:dimension,slug:'fixture-'+dimension,name:'Synthetic style',appliesTo:['COLLECTION']}});
+  await prisma.filterValue.create({data:{id:filter,dimensionId:dimension,slug:'fixture-'+filter,name:'Synthetic style value'}});
+  await prisma.customFabricRuleBasis.create({data:{id:basis,label:'Synthetic measurement basis',brandId}});
+  await prisma.customOrderConfiguration.create({data:{id:randomUUID(),brandId,sourceType:'DESIGN',sourceId:id,isActive:true,title:'Synthetic configuration',
+    fabricRuleBasisId:basis,baseProductionCharge:1000,fabricCostPerYard:500,productionLeadDays:3,deliveryMinDays:4,deliveryMaxDays:5,
+    deliveryScope:'Synthetic',revisionPolicy:'Synthetic revision',returnPolicy:'Synthetic return',defectPolicy:'Synthetic defect',fabricSourcingMode:'BRAND_SOURCED'}});
+  await prisma.storePolicy.upsert({where:{brandId},create:{id:randomUUID(),brandId,shippingRules:{customOrderSettings:{customOrdersEnabled:true}}},
+    update:{shippingRules:{customOrderSettings:{customOrdersEnabled:true}}}});
+  await prisma.brand.update({where:{id:brandId},data:{contentReviewModeOverride:'PRE_REVIEW_REQUIRED'}});
+  const publishFile=makeFile();newFiles.push(publishFile);
+  const publishKey='POST_IMAGE/'+owner+'/input/'+publishFile.id+'/fixture.jpg';sourceKeys.push(publishKey);
+  await prisma.fileUpload.create({data:publishFile});
+  const replacedRow=reordered.media[0];
+  await prisma.presignedUpload.create({data:{id:publishFile.id,userId:owner,collectionId:id,originalName:'fixture.jpg',contentType:'image/jpeg',
+    fileType:'POST_IMAGE',s3Key:publishKey,status:'USED',viewSlot:replacedRow.viewSlot,expiresAt:new Date(Date.now()+600000),finalizedAt:new Date()}});
+  const publishTag='fixturepublish'+randomUUID().replaceAll('-','').slice(0,10),trustBefore=await prisma.brandTrustEvent.count({where:{brandId}});
+  const publish={action:'publish',draftVersion:2,draftSessionToken:token,coverIndex:0,
+    mediaManifest:{baseMediaIds:reordered.media.map(row=>row.id),items:[{uploadId:publishFile.id,viewSlot:replacedRow.viewSlot},...reordered.media.slice(1).map(row=>({mediaId:row.id,viewSlot:row.viewSlot}))]},
+    completions:[{fileId:publishFile.id,s3Key:publishKey,actualSize:100,actualMimeType:'image/jpeg',viewSlot:replacedRow.viewSlot}],
+    collectionMetadata:{title:'Atomic design submitted',type:'EVERYBODY',categoryId:category,categoryTypeId:categoryType,tags:[publishTag],filterValueIds:[filter]}};
+  await run(publish);
+  const submitted=await before();assert.equal(submitted.collection.status,'IN_REVIEW');assert.equal(submitted.collection.draftVersion,3);
+  assert.equal(submitted.collection.coverMediaId,submitted.media[0].id);assert.equal(submitted.media[0].fileUploadId,publishFile.id);
+  const submission=await prisma.contentSubmission.findFirstOrThrow({where:{legacyCollectionId:id,status:'IN_REVIEW'}});
+  assert.equal(await prisma.contentSubmission.count({where:{legacyCollectionId:id,status:'IN_REVIEW'}}),1);
+  const notice=await prisma.notification.findFirstOrThrow({where:{payload:{path:['submissionId'],equals:submission.id}}});
+  assert.equal(await prisma.notification.count({where:{payload:{path:['submissionId'],equals:submission.id}}}),1);
+  assert.equal(await prisma.notificationChannelOutbox.count({where:{id:notice.id}}),1);
+  assert.equal(await prisma.brandTrustEvent.count({where:{brandId}}),trustBefore+1);
+  assert.equal(await prisma.tag.count({where:{normalizedName:publishTag}}),1);
+  assert.equal(await prisma.entityFilter.count({where:{entityType:'COLLECTION',entityId:id,filterValueId:filter}}),1);
+  const staleCalls=uploadCalls;
+  await assert.rejects(run(publish));assert.equal(uploadCalls,staleCalls);assert.deepEqual(await before(),submitted);
+  assert.equal(await prisma.contentSubmission.count({where:{legacyCollectionId:id,status:'IN_REVIEW'}}),1);
+  assert.equal(await prisma.notification.count({where:{payload:{path:['submissionId'],equals:submission.id}}}),1);
+  assert.equal(await prisma.notificationChannelOutbox.count({where:{id:notice.id}}),1);
+  assert.equal(await prisma.brandTrustEvent.count({where:{brandId}}),trustBefore+1);
   assert.equal(providerCalls,0);
   return 'atomic at-cap Design replacement: exact session/version/cover/order, rollback, replay/concurrency, moderation and historical reference protection; zero provider calls';
 };
