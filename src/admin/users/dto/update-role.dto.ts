@@ -1,7 +1,7 @@
-import { IsEnum } from 'class-validator';
+import { IsIn } from 'class-validator';
 import { Role } from '@prisma/client';
 
 export class UpdateRoleDto {
-  @IsEnum(Role)
+  @IsIn([Role.Admin, Role.User])
   role: Role;
 }
