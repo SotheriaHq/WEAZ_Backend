@@ -52,7 +52,7 @@ export class AdminAlertsService {
     const where = this.buildWhere(query);
     const items = await (this.prisma as any).operationalAlert.findMany({
       where,
-      orderBy: [{ lastSeenAt: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ lastSeenAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
       take: take + 1,
       ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {}),
     });
