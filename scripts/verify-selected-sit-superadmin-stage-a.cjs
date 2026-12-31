@@ -5,6 +5,8 @@ const { spawnSync } = require('node:child_process');
 const { Client } = require('pg');
 const path = require('node:path');
 
+// Fixed diagnostic phase only: never emit exception strings, DB addresses, URLs or record values.
+let phase = 'PREFLIGHT';
 async function main() {
   assert.equal(process.env.SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST, '1', 'Explicit disposable test opt-in required');
   assert(process.env.GITHUB_ACTIONS === 'true', 'Official isolated CI runner required');
@@ -22,8 +24,11 @@ async function main() {
     SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED: process.env.SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED };
   let prisma, created = false, passed = false, cleanupPassed = false;
   try {
+    phase = 'ADMIN_CONNECT';
     await admin.connect();
+    phase = 'TEMP_DB_CREATE';
     await admin.query('CREATE DATABASE "' + database + '"'); created = true;
+    phase = 'MIGRATION_DEPLOY';
     const result = spawnSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
       cwd: path.resolve(__dirname, '..'),
       env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, SystemRoot: process.env.SystemRoot,
@@ -31,6 +36,7 @@ async function main() {
       encoding: 'utf8', timeout: 300_000,
     });
     assert.equal(result.status, 0, 'Disposable migrations must succeed (logs withheld to avoid connection details)');
+    phase = 'PRISMA_BOOTSTRAP';
     process.env.DATABASE_URL = testUrl.toString();
     process.env.APP_ENV = 'sit';
     process.env.SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED = 'true';
@@ -39,8 +45,13 @@ async function main() {
     const { PrismaService } = require('../src/prisma/prisma.service');
     const { reserveSelectedSitSuperAdminStageA, seedReservationDigest } = require('../src/auth/access/seeded-superadmin-reservation.stage-a');
     prisma = new PrismaService(); await prisma.onModuleInit();
+    phase = 'TEMP_DB_IDENTITY_QUERY';
     const [db] = await prisma.$queryRaw`SELECT current_database() AS name, host(inet_server_addr()) AS addr`;
-    assert.equal(db.name, database); assert(['127.0.0.1', '::1'].includes(db.addr), 'Disposable loopback DB identity mismatch');
+    phase = 'TEMP_DB_NAME_FENCE';
+    assert.equal(db.name, database);
+    phase = 'SERVER_LOOPBACK_ADDRESS_FENCE';
+    assert(['127.0.0.1', '::1'].includes(db.addr), 'Disposable loopback DB identity mismatch');
+    phase = 'SYNTHETIC_FIXTURE_SETUP';
     const digest = (s) => createHash('sha256').update(s).digest('hex');
     const makeIntent = (email, cap = 2) => ({ email, configuredCap: cap, expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
       nonceDigest: digest(randomUUID()), deploymentActorDigest: digest('synthetic-deployment'), ownerAuthorityDigest: digest('synthetic-owner') });
@@ -62,6 +73,7 @@ async function main() {
     const baselineAudit = await prisma.adminAuditLog.findMany({ orderBy: { id: 'asc' } });
     const baselineEmailChanges = await prisma.adminEmailChangeRequest.findMany({ orderBy: { id: 'asc' } });
 
+    phase = 'RESERVATION_NEGATIVE_CASES';
     const good = makeIntent('selected@example.invalid');
     process.env.SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED = 'false';
     await assert.rejects(() => reserve(good));
@@ -80,6 +92,7 @@ async function main() {
     await assert.rejects(() => reserve({ ...makeIntent('invalid@example.invalid'), expiresAt: new Date(Date.now() - 1000).toISOString() }));
     assert.equal(await rows.count(), 0);
 
+    phase = 'RESERVATION_ATOMIC_ROLLBACK';
     // Actual database rejection rolls back the atomic reservation/audit insert; no user writes.
     await prisma.$executeRawUnsafe(`CREATE FUNCTION "fixtureDenySeedReservation"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
       IF NEW."normalizedEmail" = 'rollback@example.invalid' THEN RAISE EXCEPTION 'Synthetic rollback'; END IF; RETURN NEW; END; $$`);
@@ -90,6 +103,7 @@ async function main() {
     await prisma.$executeRawUnsafe(`DROP TRIGGER "fixture_deny_seed_reservation" ON "SelectedSitSuperAdminReservation"`);
     await prisma.$executeRawUnsafe(`DROP FUNCTION "fixtureDenySeedReservation"()`);
 
+    phase = 'RESERVATION_CONCURRENT_CAP';
     // With a deactivated incumbent consuming slot 1, concurrent requests can reserve at most slot 2.
     const pair = [makeIntent('selected-a@example.invalid'), makeIntent('selected-b@example.invalid')];
     const outcomes = await Promise.allSettled(pair.map(intent => reserve(intent)));
@@ -98,12 +112,14 @@ async function main() {
     const selected = await rows.findFirstOrThrow();
     assert.equal(selected.slot, 2); assert.equal(selected.state, 'UNBOUND_QUARANTINE');
     const selectedIntent = pair.find(intent => intent.email === selected.normalizedEmail);
+    phase = 'RESERVATION_IMMUTABILITY';
     await assert.rejects(() => reserve(selectedIntent));
     await assert.rejects(() => reserve({ ...makeIntent('other@example.invalid'), nonceDigest: selected.nonceDigest }));
     await assert.rejects(() => reserve(makeIntent('third@example.invalid')));
     await assert.rejects(() => rows.update({ where: { id: selected.id }, data: { normalizedEmail: 'overwrite@example.invalid' } }));
     await assert.rejects(() => rows.delete({ where: { id: selected.id } }));
     assert.deepEqual(await rows.findFirstOrThrow(), selected);
+    phase = 'NO_MUTATION_BASELINE';
     assert.deepEqual(await prisma.user.findMany({ orderBy: { id: 'asc' } }), baseline);
     assert.equal(await prisma.refreshToken.count(), baselineSessions);
     assert.equal(await prisma.securityFactor.count(), baselineFactors);
@@ -111,9 +127,13 @@ async function main() {
     assert.deepEqual(await prisma.adminAuditLog.findMany({ orderBy: { id: 'asc' } }), baselineAudit);
     assert.deepEqual(await prisma.adminEmailChangeRequest.findMany({ orderBy: { id: 'asc' } }), baselineEmailChanges);
     assert.equal(await prisma.user.count({ where: { email: selected.normalizedEmail } }), 0);
+    phase = 'B1_B2B_SCENARIOS';
     await require('./selected-sit-superadmin-stage-b1-scenarios.cjs')({ prisma, reservation: selected, intent: selectedIntent, baseline });
     passed = true;
   } finally {
+    // Preserve the last scenario phase unless cleanup itself throws.
+    const priorPhase = phase;
+    phase = 'DISPOSABLE_CLEANUP';
     try { if (prisma) await prisma.$disconnect(); }
     finally {
       try {
@@ -129,9 +149,11 @@ async function main() {
         }
       }
     }
+    phase = priorPhase;
   }
+  phase = 'CLEANUP_VERIFICATION';
   assert.equal(cleanupPassed, true, 'Disposable database cleanup unverified');
   console.log(JSON.stringify({ proof: 'SELECTED_SIT_SUPERADMIN_STAGE_A_B1_B2B_DISPOSABLE_SETUP_ONLY', passed, cleanupPassed,
     disposableBoundPrincipal: true, liveAccountCreated: false, liveCredentialIssued: false, liveRoleChanged: false, providerActions: 0 }));
 }
-main().catch(() => { console.error('Disposable Stage-A reservation scenarios failed (no credential or database details emitted).'); process.exitCode = 1; });
+main().catch(() => { console.error(JSON.stringify({proof:'SELECTED_SIT_SUPERADMIN_STAGE_A_FAILURE_PHASE',phase,passed:false})); process.exitCode = 1; });
