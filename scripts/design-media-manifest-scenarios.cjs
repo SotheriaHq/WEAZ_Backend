@@ -114,10 +114,26 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
     await prisma.collectionDraftSession.updateMany({where:{sessionToken:token},data:{isActive:true,lastHeartbeatAt:new Date()}});
   }
   await prisma.collection.update({where:{id},data:{status:'DRAFT'}});
-  const moderationId=randomUUID();
-  await prisma.adminAuditLog.create({data:{id:moderationId,actorUserId:admin,action:'ADMIN_COLLECTION_MODERATE',targetType:'Collection',targetId:id,newState:{action:'UNPUBLISH',status:'ARCHIVED'}}});
-  await assert.rejects(run(),/unpublished by admin/);
-  await prisma.adminAuditLog.delete({where:{id:moderationId}});
+  // The audit table is append-only: keep a separate permanently blocked
+  // synthetic design so the main eligible manifest need not fake a release.
+  const moderationId=randomUUID(),blockedId=randomUUID(),blockedToken=randomUUID(),blockedMediaId=randomUUID();
+  const blockedFile=makeFile(),blockedUpload=makeFile();
+  const blockedKey='POST_IMAGE/'+owner+'/input/'+blockedUpload.id+'/fixture.jpg';
+  await prisma.fileUpload.createMany({data:[blockedFile,blockedUpload]});
+  await prisma.collection.create({data:{id:blockedId,ownerId:owner,domain:'DESIGN',title:'Moderation locked manifest fixture',status:'DRAFT',draftVersion:0}});
+  await prisma.collectionMedia.create({data:{id:blockedMediaId,collectionId:blockedId,fileUploadId:blockedFile.id,viewSlot:'FRONT',orderIndex:0,mediaType:'POST_IMAGE',reviewStatus:'APPROVED',createdById:owner,brandId}});
+  await prisma.collection.update({where:{id:blockedId},data:{coverMediaId:blockedMediaId}});
+  await prisma.collectionDraftSession.create({data:{id:randomUUID(),collectionId:blockedId,ownerId:owner,sessionToken:blockedToken,isActive:true,lastHeartbeatAt:new Date(),expiresAt:new Date(Date.now()+600000)}});
+  await prisma.presignedUpload.create({data:{id:blockedUpload.id,userId:owner,collectionId:blockedId,originalName:'fixture.jpg',contentType:'image/jpeg',fileType:'POST_IMAGE',s3Key:blockedKey,status:'USED',viewSlot:'FRONT',expiresAt:new Date(Date.now()+600000),finalizedAt:new Date()}});
+  const audit=await prisma.adminAuditLog.create({data:{id:moderationId,actorUserId:admin,action:'ADMIN_COLLECTION_MODERATE',targetType:'Collection',targetId:blockedId,newState:{action:'UNPUBLISH',status:'ARCHIVED'}}});
+  const blockedSnapshot=async()=>({collection:await prisma.collection.findUniqueOrThrow({where:{id:blockedId}}),media:await prisma.collectionMedia.findMany({where:{collectionId:blockedId},orderBy:[{orderIndex:'asc'},{id:'asc'}]})});
+  const blockedBefore=await blockedSnapshot();
+  await assert.rejects(service.finalizeCollection(blockedId,owner,{action:'draft',draftVersion:0,draftSessionToken:blockedToken,coverIndex:0,
+    mediaManifest:{baseMediaIds:[blockedMediaId],items:[{uploadId:blockedUpload.id,viewSlot:'FRONT'}]},
+    completions:[{fileId:blockedUpload.id,s3Key:blockedKey,actualMimeType:'image/jpeg',actualSize:100,viewSlot:'FRONT'}]},'design'),/unpublished by admin/);
+  assert.equal(uploadCalls,0,'Moderation rejection precedes file transfer');
+  assert.deepEqual(await blockedSnapshot(),blockedBefore);
+  assert.deepEqual(await prisma.adminAuditLog.findUniqueOrThrow({where:{id:moderationId}}),audit,'Immutable moderation denial remains in fixture history');
   const stable=await before();
   const rollbackTag='fixtureatomic'+randomUUID().replaceAll('-','').slice(0,10);
   const taggedFailure={...dto,collectionMetadata:{title:'Atomic design replacement',tags:[rollbackTag]}};
