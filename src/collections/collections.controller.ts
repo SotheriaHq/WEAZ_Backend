@@ -14,6 +14,7 @@ import {
   UseInterceptors,
   UploadedFile,
   ParseUUIDPipe,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -391,7 +392,27 @@ export class CollectionsController {
     @Query('anchorDesignId') anchorDesignId?: string,
     @Query('anchorMediaId') anchorMediaId?: string,
     @Req() req?: any,
+    @Query('resumeAnchorId') resumeAnchorId?: string,
+    @Query('resumeViewer') resumeViewer?: string,
   ) {
+    // Native-only opt-in. Web CORS is intentionally unchanged; no Web adoption
+    // until separately reviewed. Expected viewer is a non-authoritative precondition.
+    const expectedViewer = req?.headers?.['x-runway-resume-proof'];
+    if (resumeAnchorId !== undefined || resumeViewer !== undefined || expectedViewer !== undefined) {
+      if (typeof resumeAnchorId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(resumeAnchorId) ||
+          (resumeViewer !== 'authenticated' && resumeViewer !== 'guest') || cursor || feedMode || query || anchorDesignId || anchorMediaId) {
+        throw new BadRequestException('Invalid Runway resume request');
+      }
+      const authenticated = Boolean(req?.user?.id);
+      const cookieName = process.env.ACCESS_TOKEN_COOKIE ?? 'accessToken';
+      // This is an expected viewer precondition, not authorization. Only the verified
+      // optional JWT principal supplies authority. Never echo/log the supplied identity.
+      if (authenticated !== (resumeViewer === 'authenticated') ||
+          typeof expectedViewer !== 'string' || expectedViewer !== (authenticated ? req.user.id : 'guest') ||
+          (!authenticated && (req?.headers?.authorization || req?.cookies?.[cookieName]))) {
+        throw new UnauthorizedException('Runway viewer session is unavailable');
+      }
+    }
     if (feedMode === 'searchPinned') {
       return this.collectionsService.getRunwayPinnedFeed({
         query,
@@ -411,6 +432,7 @@ export class CollectionsController {
       feedKey,
       countsPolicy: countsPolicy === 'combined' ? 'combined' : undefined,
       requesterId: req?.user?.id, // Pass userId if authenticated
+      ...(resumeAnchorId ? {resumeAnchorId:resumeAnchorId.toLowerCase()} : {}),
     });
   }
 

@@ -11,7 +11,37 @@ permissions:
   contents: read
 
 jobs:
+  runway-resume-private-disposable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Runway resume mounted HTTP exact viewer precondition
+        env:
+          WEB_APP_URL: https://fixture.example.invalid
+        run: npm test -- src/collections/runway-resume.controller.spec.ts --runInBand
+      - name: Runway current anchor isolated genuine loopback PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+          RUNWAY_RESUME_DISPOSABLE_TEST: "1"
+          THREADLY_PRISMA_SKIP_SEED: "true"
+          WEB_APP_URL: https://fixture.example.invalid
+        run: bash scripts/run-runway-resume-disposable-ci.sh
+
   backend-quality-gate:
+    needs: runway-resume-private-disposable
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -308,3 +338,9 @@ jobs:
 
       - name: Performance and media privacy regression guard
         run: npm run check:perf-regressions
+
+      - name: Require isolated Runway resume proof
+        if: ${{ always() && !cancelled() }}
+        env:
+          RUNWAY_RESUME_RESULT: ${{ needs.runway-resume-private-disposable.result }}
+        run: test "$RUNWAY_RESUME_RESULT" = success
