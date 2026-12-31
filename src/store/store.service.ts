@@ -8054,6 +8054,8 @@ export class StoreService {
 
     const previousStatus = order.status;
     await withSecurityTransaction(this.prisma, async (tx) => {
+      const immediate = this.standardOrderEscrowService
+        ? await this.standardOrderEscrowService.prepareBuyerDeliveryConfirmation(tx, orderId) : false;
       const moved = await tx.order.updateMany({
         where: {
           id: orderId,
@@ -8073,10 +8075,8 @@ export class StoreService {
       }
 
       if (this.standardOrderEscrowService) {
-        await this.standardOrderEscrowService.markBuyerDeliveryConfirmed(
-          tx,
-          orderId,
-        );
+        if (immediate) await this.standardOrderEscrowService.releaseBuyerConfirmedFinalPortion(tx, orderId, userId);
+        else await this.standardOrderEscrowService.markBuyerDeliveryConfirmed(tx, orderId);
       }
     });
 

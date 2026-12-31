@@ -1211,6 +1211,7 @@ export class PaymentService implements OnModuleInit {
               orderIds: [],
               unifiedCheckoutManifestJson: {
                 standardLineCount: standardLineDrafts.length,
+                ...(standardLineDrafts.length ? { standardSettlementAdmission: 'BUYER_CONFIRMATION_IMMEDIATE_V1' } : {}),
                 customLineCount: customLineDrafts.length,
                 blockedLines: blockedCustomLines,
               } as Prisma.InputJsonValue,

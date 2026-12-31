@@ -248,7 +248,7 @@ async function main() {
     });
 
     let transactionSequence = 5000;
-    const paid = async ({ brandId, amount = 100, status = 'PROCESSING', productId = null, mode = 'test', currency = 'NGN', settlementAmount = amount }) => {
+    const paid = async ({ brandId, amount = 100, status = 'PROCESSING', productId = null, mode = 'test', currency = 'NGN', settlementAmount = amount, prospectiveConfirmation = false }) => {
       const id = randomUUID(),
         reference = `refund-fixture-${randomUUID()}`,
         providerTransactionId = String(++transactionSequence);
@@ -264,12 +264,15 @@ async function main() {
         data: {
           buyerId: buyer, provider: 'PAYSTACK', providerMode: mode, paymentMethod: 'PAYSTACK', status: 'PAID', reference,
           providerTransactionId, amount, currency, settlementAmount, settlementCurrency: 'NGN',
-          orderIds: [id], subjectType: 'STANDARD_ORDER',
+          orderIds: [id], subjectType: prospectiveConfirmation ? 'UNIFIED_CHECKOUT' : 'STANDARD_ORDER',
+          ...(prospectiveConfirmation ? { unifiedCheckoutManifestJson: { standardLineCount: 1, customLineCount: 0, standardSettlementAdmission: 'BUYER_CONFIRMATION_IMMEDIATE_V1' } } : {}),
           ...(mode === 'test' ? { paystackMerchantId: 'fixture', paystackEnvironment: 'test' } : {}),
         },
       });
       simulator.state.transactions.set(reference, { id: Number(providerTransactionId), amount: Math.round(amount * 100), currency });
-      await prisma.$transaction((tx) => escrow.ensureHoldsForPaidOrders(tx, [order], settlementAmount, 'NGN'), { timeout: 20000 });
+      await prisma.$transaction((tx) => prospectiveConfirmation
+        ? sync.ensureHoldsForReferenceInTransaction(tx, reference)
+        : escrow.ensureHoldsForPaidOrders(tx, [order], settlementAmount, 'NGN'), { timeout: 20000 });
       return { order, capture, reference, hold: await prisma.escrowHold.findUniqueOrThrow({ where: { orderId: id } }) };
     };
     const request = (orderId, trigger = 'ADMIN') =>
@@ -959,6 +962,7 @@ async function main() {
 
     const standardCrossActorReview=await require('./standard-order-cross-actor-review-scenarios.cjs')({prisma,paid,sync,escrow,buyer,foreignOwnerId:owner2,posts});
     evidence.cases.push(standardCrossActorReview);
+    evidence.cases.push(await require('./standard-immediate-confirmation-scenarios.cjs')({prisma,paid,sync,escrow,buyer,foreignOwnerId:owner2,posts}));
 
     }
     evidence.paystackSimulator = {
