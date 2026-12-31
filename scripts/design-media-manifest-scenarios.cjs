@@ -197,7 +197,9 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   const replacedRow=reordered.media[0];
   await prisma.presignedUpload.create({data:{id:publishFile.id,userId:owner,collectionId:id,originalName:'fixture.jpg',contentType:'image/jpeg',
     fileType:'POST_IMAGE',s3Key:publishKey,status:'USED',viewSlot:replacedRow.viewSlot,expiresAt:new Date(Date.now()+600000),finalizedAt:new Date()}});
-  const publishTag='fixturepublish'+randomUUID().replaceAll('-','').slice(0,10),trustBefore=await prisma.brandTrustEvent.count({where:{brandId}});
+  const publishTag='fixturepublish'+randomUUID().replaceAll('-','').slice(0,10);
+  const trustEvents=()=>prisma.brandTrustEvent.findMany({where:{brandId},orderBy:{id:'asc'},select:{id:true,eventType:true,actorUserId:true,reviewMode:true,metadata:true}});
+  const trustBefore=await trustEvents();
   const publish={action:'publish',draftVersion:2,draftSessionToken:token,coverIndex:0,
     mediaManifest:{baseMediaIds:reordered.media.map(row=>row.id),items:[{uploadId:publishFile.id,viewSlot:replacedRow.viewSlot},...reordered.media.slice(1).map(row=>({mediaId:row.id,viewSlot:row.viewSlot}))]},
     completions:[{fileId:publishFile.id,s3Key:publishKey,actualSize:100,actualMimeType:'image/jpeg',viewSlot:replacedRow.viewSlot}],
@@ -211,7 +213,19 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   const notice=await prisma.notification.findFirstOrThrow({where:{payload:{path:['submissionId'],equals:submission.id}}});
   assert.equal(await prisma.notification.count({where:{payload:{path:['submissionId'],equals:submission.id}}}),1);
   assert.equal(await prisma.notificationChannelOutbox.count({where:{id:notice.id}}),1);
-  assert.equal(await prisma.brandTrustEvent.count({where:{brandId}}),trustBefore+1);
+  const trustAfter=await trustEvents();
+  const priorTrustIds=new Set(trustBefore.map(event=>event.id));
+  assert.deepEqual(trustAfter.filter(event=>priorTrustIds.has(event.id)),trustBefore,'Existing brand trust evidence remains unchanged');
+  const addedTrust=trustAfter.filter(event=>!priorTrustIds.has(event.id));
+  assert.deepEqual(addedTrust.map(event=>event.eventType).sort(),['CONTENT_SUBMITTED','TRUST_EVALUATED'],'Exactly one submission event and one policy evaluation, no duplicate event');
+  const evaluation=addedTrust.find(event=>event.eventType==='TRUST_EVALUATED');
+  assert.equal(evaluation.reviewMode,'PRE_REVIEW_REQUIRED');assert.equal(evaluation.actorUserId,null);
+  const submittedTrust=addedTrust.find(event=>event.eventType==='CONTENT_SUBMITTED');
+  assert.notEqual(evaluation.id,submittedTrust.id);
+  assert.equal(submittedTrust.actorUserId,owner);
+  assert.equal(submittedTrust.metadata.submissionId,submission.id);
+  assert.equal(submittedTrust.metadata.entityType,'DESIGN');
+  assert.equal(submittedTrust.metadata.legacyCollectionId,id);
   assert.equal(await prisma.tag.count({where:{normalizedName:publishTag}}),1);
   assert.equal(await prisma.entityFilter.count({where:{entityType:'COLLECTION',entityId:id,filterValueId:filter}}),1);
   markStage('manifest:publication-replay');
@@ -220,7 +234,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   assert.equal(await prisma.contentSubmission.count({where:{legacyCollectionId:id,status:'IN_REVIEW'}}),1);
   assert.equal(await prisma.notification.count({where:{payload:{path:['submissionId'],equals:submission.id}}}),1);
   assert.equal(await prisma.notificationChannelOutbox.count({where:{id:notice.id}}),1);
-  assert.equal(await prisma.brandTrustEvent.count({where:{brandId}}),trustBefore+1);
+  assert.deepEqual(await trustEvents(),trustAfter,'Stale replay cannot add or change trust evaluation or exact submission event');
   // Explicit publication uses the content lock then the exact current Brand policy row lock.
   // An actual admin override update must wait while that verified decision can still commit.
   let ready,release;
