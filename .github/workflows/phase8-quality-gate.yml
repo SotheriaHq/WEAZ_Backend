@@ -36,8 +36,28 @@ jobs:
           WEB_APP_URL: https://fixture.example.invalid
         run: bash scripts/run-selected-sit-superadmin-disposable-ci.sh
 
+  selected-sit-private-phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+      - name: Selected SIT SuperAdmin private mounted phone lifecycle
+        env:
+          SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
+        run: |
+          npm ci --prefix docs/operations --ignore-scripts --no-audit --no-fund
+          node docs/operations/node_modules/@playwright/test/cli.js install --with-deps chromium
+          node docs/operations/node_modules/@playwright/test/cli.js test --config docs/operations/selected-sit-setup-playwright.config.cjs
+
   backend-quality-gate:
-    needs: selected-sit-private-disposable
+    needs: [selected-sit-private-disposable, selected-sit-private-phone]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     services:
@@ -330,14 +350,6 @@ jobs:
       - name: Public brand identity and search projection boundaries
         run: npm test -- src/users/saved-items.service.spec.ts src/users/patching.service.spec.ts src/messaging/public-messaging-identity.spec.ts src/collections/collection-public-profile-fields.spec.ts src/commentsv2/comment-delete-concurrency.spec.ts src/search/search.service.spec.ts --runInBand
 
-      - name: Selected SIT SuperAdmin private mounted phone lifecycle
-        env:
-          SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
-        run: |
-          npm ci --prefix docs/operations --ignore-scripts --no-audit --no-fund
-          node docs/operations/node_modules/@playwright/test/cli.js install --with-deps chromium
-          node docs/operations/node_modules/@playwright/test/cli.js test --config docs/operations/selected-sit-setup-playwright.config.cjs
-
       - name: Build
         run: npm run build
 
@@ -349,3 +361,9 @@ jobs:
         env:
           SELECTED_PRIVATE_RESULT: ${{ needs.selected-sit-private-disposable.result }}
         run: test "$SELECTED_PRIVATE_RESULT" = success
+
+      - name: Require isolated selected SIT mounted phone lifecycle result
+        if: ${{ always() }}
+        env:
+          SELECTED_PHONE_RESULT: ${{ needs.selected-sit-private-phone.result }}
+        run: test "$SELECTED_PHONE_RESULT" = success
