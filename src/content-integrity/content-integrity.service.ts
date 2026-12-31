@@ -578,8 +578,12 @@ export class ContentIntegrityService {
     }
   }
 
-  async evaluateBrandGate(brandId: string): Promise<ReviewGate> {
-    const brand = await this.prisma.brand.findUnique({
+  async evaluateBrandGate(brandId: string, tx?: Prisma.TransactionClient): Promise<ReviewGate> {
+    const client=tx??this.prisma;
+    // Explicit manifest publication already holds the design row; keep policy immutable until commit.
+    // Existing admin review-mode setters update this row directly, without a design row lock.
+    if(tx)await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id"=${brandId}::uuid FOR SHARE`;
+    const brand = await client.brand.findUnique({
       where: { id: brandId },
       select: {
         id: true,
@@ -596,14 +600,14 @@ export class ContentIntegrityService {
     }
 
     const [publishedProducts, publishedDesigns] = await Promise.all([
-      this.prisma.product.count({
+      client.product.count({
         where: {
           brandId,
           publicationStatus: CollectionStatus.PUBLISHED,
           deletedAt: null,
         },
       }),
-      this.prisma.collection.count({
+      client.collection.count({
         where: {
           ownerId: brand.ownerId,
           domain: 'DESIGN',
@@ -630,7 +634,7 @@ export class ContentIntegrityService {
       tier,
     );
 
-    await this.recordBrandTrustEvent({
+    const event = {
       brandId,
       eventType: BrandTrustEventType.TRUST_EVALUATED,
       tier,
@@ -641,7 +645,9 @@ export class ContentIntegrityService {
         verificationStatus: brand.verificationStatus,
         acknowledgedPolicy: Boolean(brand.contentMediaPolicyAcknowledgedAt),
       },
-    });
+    };
+    if(tx)await this.recordBrandTrustEvent(event,tx);
+    else await this.recordBrandTrustEvent(event);
 
     const publishDisabled =
       reviewMode === BrandContentReviewMode.PUBLISH_DISABLED;
@@ -687,7 +693,7 @@ export class ContentIntegrityService {
       : BrandContentReviewMode.PRE_REVIEW_REQUIRED;
   }
 
-  async resolvePublicationDecision(brandId?: string | null) {
+  async resolvePublicationDecision(brandId?: string | null, tx?: Prisma.TransactionClient) {
     if (!brandId) {
       return {
         publicationStatus: CollectionStatus.IN_REVIEW,
@@ -697,7 +703,7 @@ export class ContentIntegrityService {
         publishDisabled: false,
       };
     }
-    const gate = await this.evaluateBrandGate(brandId);
+    const gate = tx ? await this.evaluateBrandGate(brandId, tx) : await this.evaluateBrandGate(brandId);
     if (gate.publishDisabled) {
       this.emitIntegrityAlert('content_publish_disabled_attempt', {
         brandId,

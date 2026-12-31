@@ -8,6 +8,7 @@ type Scope =
       kind: 'DETACHED';
       files: ReadonlyArray<{ id: string; userId: string }>;
       requireIdle: boolean;
+      protectHistoricalReferences: boolean;
     }
   | { kind: 'ORPHAN_MESSAGE'; cutoff: Date; take: number }
   | { kind: 'PENDING_PRODUCT_ATTACHMENT'; fileId: string; userId: string }
@@ -65,7 +66,7 @@ function eligible(scope: Scope) {
 async function deleteFiles(tx: Db, scope: Scope) {
   const owned = scope.kind === 'OWNED';
   const serial = scope.kind !== 'ORPHAN_MESSAGE' && scope.kind !== 'ORPHAN_PRODUCT_ATTACHMENT';
-  const referencePaths = scope.kind === 'PENDING_PRODUCT_ATTACHMENT' || scope.kind === 'ORPHAN_PRODUCT_ATTACHMENT'
+  const referencePaths = scope.kind === 'PENDING_PRODUCT_ATTACHMENT' || scope.kind === 'ORPHAN_PRODUCT_ATTACHMENT' || (scope.kind === 'DETACHED' && scope.protectHistoricalReferences)
     ? stagedReferences : references;
   const claimed = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     SELECT f."_id" AS id FROM "FileUpload" f WHERE ${eligible(scope)}
@@ -134,7 +135,7 @@ export async function deleteOwnedFile(
 export async function deleteDetachedContentFiles(
   tx: Db,
   files: ReadonlyArray<{ id: string; userId: string }>,
-  options: { requireIdle?: boolean } = {},
+  options: { requireIdle?: boolean; protectHistoricalReferences?: boolean } = {},
 ) {
   if (!files.length) return 0;
   if (files.length > 500)
@@ -143,6 +144,7 @@ export async function deleteDetachedContentFiles(
     kind: 'DETACHED',
     files,
     requireIdle: options.requireIdle ?? false,
+    protectHistoricalReferences: options.protectHistoricalReferences ?? false,
   });
 }
 

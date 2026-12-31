@@ -7,6 +7,13 @@ const { NotificationRegistry } = require('../src/notifications/notifications.reg
 const { DEFAULT_NOTIFICATION_SETTINGS } = require('../src/notifications/notifications.types');
 
 module.exports = async function verifyContentReviewConcurrency({prisma}) {
+  // Disposable-fixture diagnostics only: fixed names and allowlisted classifications.
+  let stage = 'content-review:setup';
+  const markStage = next => { stage = next; console.log('CONTENT_REVIEW_STAGE', stage); };
+  const prismaCodes = new Set(['P2000','P2002','P2003','P2004','P2010','P2025','P2028','P2034','P2039','ERR_ASSERTION']);
+  const sqlStates = new Set(['23502','23503','23505','23514','22P02','22001','25P02','40001','40P01','55P03','57014','42601','42703','42P01','42883','0A000','08003','08006','53300']);
+  try {
+  markStage('content-review:setup');
   const [database] = await prisma.$queryRaw`SELECT current_database() AS name`;
   assert(/^wiez_checkout_media_[a-f0-9]{32}$/.test(database.name));
   const cases = [], owner = randomUUID(), admin = randomUUID(), brandId = randomUUID(); let providerCalls = 0;
@@ -30,6 +37,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   const decide = (submission, extra={}) => service.reviewSubmission({submissionId: submission.id, adminUserId: admin, action: 'approve', ...extra});
   const notices = id => prisma.notification.count({where: {payload: {path: ['submissionId'], equals: id}}});
   const audits = id => prisma.adminAuditLog.count({where: {action: 'ADMIN_CONTENT_REVIEW_ACTION', metadata: {path: ['submissionId'], equals: id}}});
+  markStage('content-review:competing-decisions');
   const first = await make();
   const results = await Promise.allSettled(Array.from({length: 26}, (_, i) => decide(first.submission, i%2 ? {action: 'reject', reasonCode: 'OTHER', reasonNote: 'Review fixture rejection'} : {})));
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
@@ -44,6 +52,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert.equal(await prisma.brandTrustEvent.count({where: {brandId, eventType: {in: ['CONTENT_APPROVED','CONTENT_REJECTED','CONTENT_CHANGES_REQUESTED']}, metadata: {path: ['submissionId'], equals: first.submission.id}}}), 1);
   cases.push('26 competing approve/reject decisions yield one current source/submission decision, one audit, one trust event and one durable inbox/channel intent');
 
+  markStage('content-review:withdrawn-draft');
   const draft = await make();
   await prisma.product.update({where: {id: draft.id}, data: {publicationStatus: 'DRAFT'}});
   await assert.rejects(decide(draft.submission), /withdrawn, changed or already reviewed/);
@@ -51,12 +60,14 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert.equal((await prisma.product.findUniqueOrThrow({where: {id: draft.id}})).publicationStatus, 'DRAFT');
   cases.push('a saved draft cannot be published by a still-open old submission');
 
+  markStage('content-review:changed-fingerprint');
   const changed = await make();
   await prisma.product.update({where: {id: changed.id}, data: {name: 'A different submitted version'}});
   await assert.rejects(decide(changed.submission), /changed after submission/);
   assert.equal(await audits(changed.submission.id), 0);
   cases.push('a changed review fingerprint refuses an old approval until the current source is resubmitted');
 
+  markStage('content-review:media-readiness');
   const unready = await make();
   await prisma.fileUpload.update({where: {id: files[0].id}, data: {processingStatus: 'PENDING'}});
   await assert.rejects(decide(unready.submission), /fully processed/);
@@ -65,6 +76,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   await prisma.fileUpload.update({where: {id: files[0].id}, data: {processingStatus: 'READY'}});
   cases.push('approval rechecks required media readiness and rolls back without notification when processing is incomplete');
 
+  markStage('content-review:self-or-deleted');
   const own = await make();
   await assert.rejects(decide(own.submission, {adminUserId: owner}), /own content/);
   assert.equal(await audits(own.submission.id), 0);
@@ -73,6 +85,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   await assert.rejects(decide(deleted.submission), /no longer exists/);
   cases.push('self-review and a deleted source cannot produce a decision or review audit');
 
+  markStage('content-review:channel-rollback');
   const atomic = await make();
   const {v5} = require('uuid'), notificationId = v5(`content-reviewed:${atomic.submission.id}:${owner}`, v5.URL);
   await prisma.$executeRawUnsafe(`ALTER TABLE "NotificationChannelOutbox" ADD CONSTRAINT review_failure_fixture CHECK (id<>'${notificationId}'::uuid)`);
@@ -96,6 +109,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
     assert.fail('Review did not wait on the real source row lock');
   };
   for (const resubmit of [false,true]) {
+    markStage(resubmit ? 'content-review:resubmit-lock' : 'content-review:withdrawal-lock');
     const target = await make(); let release, ready;
     const readyPromise = new Promise(resolve => {ready=resolve;}), releasePromise = new Promise(resolve => {release=resolve;});
     let replacement;
@@ -118,6 +132,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
     }
     cases.push(resubmit ? 'a real lock waiter sees the superseding submission and refuses its stale decision while the current review can be approved' : 'a real lock waiter reads a committed withdrawal and preserves the saved draft');
   }
+  markStage('content-review:concurrent-resubmits');
   const concurrent = await make();
   await Promise.all(Array.from({length: 26}, () => prisma.$transaction(tx => service.createSubmission(tx, {entityType: 'PRODUCT', productId: concurrent.id, brandId, submittedById: owner}), {timeout: 15000})));
   assert.equal(await prisma.contentSubmission.count({where: {productId: concurrent.id, status: 'IN_REVIEW'}}), 1);
@@ -129,6 +144,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   catalog.contentIntegrity = service;
   const collections = new (require('../src/collections/collections.service').CollectionsService)(prisma, {}, {}, storage, catalog);
   collections.contentIntegrity = service;
+  markStage('content-review:product-approval-removal');
   const removal = await make();
   const deleteVsApprove = await Promise.allSettled([decide(removal.submission), catalog.deleteProductMedia(owner, removal.id, files[0].id)]);
   assert.equal(deleteVsApprove.filter(row => row.status === 'fulfilled').length, 1);
@@ -136,6 +152,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert(removalState.publicationStatus !== 'PUBLISHED' || await prisma.productMedia.count({where: {productId: removal.id}}) === 4);
   cases.push('competing product approval and required-media deletion serialize; an approved product retains all required slots, otherwise deletion wins and approval is refused');
 
+  markStage('content-review:product-clear-reorder');
   const clear = await make();
   const clearVsApprove = await Promise.allSettled([decide(clear.submission), catalog.reorderProductMedia(owner, clear.id, [], files.map(file => file.id))]);
   assert.equal(clearVsApprove[0].status, 'fulfilled');
@@ -148,6 +165,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert.equal(await prisma.productMedia.count({where: {productId: clear.id}}), 4);
   cases.push('clear-all reorder is rejected even while approval proceeds, retaining all published media and cover');
 
+  markStage('content-review:product-concurrent-removal');
   const twoDeletes = await make();
   await Promise.all([0,1].map(i => catalog.deleteProductMedia(owner, twoDeletes.id, files[i].id)));
   assert.deepEqual((await prisma.product.findUniqueOrThrow({where: {id: twoDeletes.id}})).images.sort(), files.slice(2).map(file => file.s3Url).sort());
@@ -167,6 +185,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
     postCommitProcessing++;
   };
   for (const primary of [true,false]) {
+    markStage(primary ? 'content-review:primary-upload' : 'content-review:reorder-upload');
     const target = await make(), extra = stageFile();
     await prisma.fileUpload.create({data: {...extra, productAttachmentPendingAt: new Date()}});
     await recordStagedIntent(extra);
@@ -198,6 +217,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   }
 
   assert.equal(postCommitProcessing,2,'Direct attach dispatch observes only committed marker, intent and product link');
+  markStage('content-review:published-design-removal');
   const design = randomUUID();
   await prisma.collection.create({data: {id: design, ownerId: owner, title: 'Protected published design', status: 'PUBLISHED', visibility: 'PUBLIC'}});
   const designMedia = slots.map((viewSlot, orderIndex) => ({id: randomUUID(), collectionId: design, fileUploadId: files[orderIndex].id, viewSlot, orderIndex, mediaType: 'POST_IMAGE'}));
@@ -207,6 +227,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   await assert.rejects(collections.deleteCollectionItem(design, files[0].id, owner), /Published designs cannot remove required/);
   assert.equal(await prisma.collectionMedia.count({where: {collectionId: design}}), 4);
   cases.push('both collection deletion entry points preserve required published-design media and perform no storage I/O');
+  markStage('content-review:draft-design-removal');
   await prisma.collection.update({where: {id: design}, data: {status: 'DRAFT'}});
   const detached = await collections.deleteCollectionMedia(design, designMedia[0].id, owner);
   assert(detached.coverReassigned); assert(!detached.deletedCollection);
@@ -214,6 +235,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert.equal(await prisma.storageObjectDeletion.count({where: {s3Key: files[0].s3Key}}), 0);
   cases.push('draft design removal reassigns its cover atomically while preserving media shared with another source');
 
+  markStage('content-review:detach-rollback');
   const onlyDesign = randomUUID(), onlyFile = {...files[0], id: randomUUID(), s3Key: randomUUID(), s3Url: `https://example.invalid/${randomUUID()}.jpg`}, onlyMedia = randomUUID();
   await prisma.fileUpload.create({data: onlyFile});
   await prisma.collection.create({data: {id: onlyDesign, ownerId: owner, title: 'Atomic detach design', status: 'DRAFT'}});
@@ -231,6 +253,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert.equal(await prisma.storageObjectDeletion.count({where: {s3Key: onlyFile.s3Key}}), 1);
   assert.equal(providerCalls, 0);
   cases.push('a storage-queue CHECK failure preserves design, cover, file and media; retry queues the key exactly once and soft-deletes the now-empty design without a storage request');
+  markStage('content-review:permanent-detach');
   const permanent = randomUUID(), unique = {...files[0], id: randomUUID(), s3Key: randomUUID(), s3Url: `https://example.invalid/${randomUUID()}.jpg`};
   await prisma.fileUpload.create({data: unique});
   await prisma.fileVariant.create({data: {id: randomUUID(), fileUploadId: unique.id, variantKind: 'CARD', format: 'WEBP', assetVersion: 1, width: 100, height: 100, sizeBytes: 100, quality: 95, s3Key: `${unique.s3Key}/card`, s3Url: `https://example.invalid/${unique.s3Key}/card`}});
@@ -253,6 +276,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   cases.push('permanent design deletion rolls back on storage-queue failure; six competitors produce one deletion, preserve shared files and queue the unused original plus its variant once');
 
   for (const store of [false,true]) {
+    markStage(store ? 'content-review:store-restore-lock' : 'content-review:design-restore-lock');
     const restored = randomUUID(), delegate = store ? prisma.storeCollection : prisma.collection;
     await delegate.create({data: {id: restored, ownerId: owner, title: 'Restore wins', deletedAt: new Date()}});
     let release, ready;
@@ -281,6 +305,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   }
   // Characterization: a staged product upload succeeds but the guarded replacement is stale.
   // The only HTTP endpoint is an in-process loopback fixture; no real file or provider is used.
+  markStage('content-review:staged-transfer-rejection');
   const rejectedReplacement = await make();
   await decide(rejectedReplacement.submission);
   await prisma.product.update({where: {id: rejectedReplacement.id}, data: {publicationStatus: 'DRAFT', isActive: false}});
@@ -344,6 +369,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   }
   // Recovery covers process death or an active image-processing lease without
   // classifying any unmarked upload or shared reference as abandoned.
+  markStage('content-review:staged-cleanup-setup');
   const {deletePendingProductAttachment, deleteAbandonedProductAttachments} = require('../src/upload/file-deletion-query');
   const oldMarker = new Date(Date.now() - 2 * 60 * 60_000);
   const makeCleanupFile = stageFile;
@@ -369,6 +395,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   await prisma.featuredItem.create({data:{id:randomUUID(),entityType:'PRODUCT',entityId:legacyProduct,brandId,startsAt:new Date(),expiresAt:new Date(Date.now()+60_000),featuredById:admin,displayImages:[legacyFeatured.s3Url]}});
   await prisma.contentSubmission.create({data:{id:randomUUID(),entityType:'PRODUCT',productId:legacyProduct,brandId,submittedById:owner,targetStatus:'PUBLISHED',contentSnapshot:{media:[{fileUploadId:legacySnapshot.id}]}}});
   const cutoff = new Date(Date.now() - 60 * 60_000);
+  markStage('content-review:staged-cleanup-rollback');
   const sweep = () => prisma.$transaction(tx => deleteAbandonedProductAttachments(tx, cutoff, 100));
   assert.equal(await prisma.$transaction(tx=>deletePendingProductAttachment(tx,busy.id,owner)),0);
   assert.equal(await prisma.$transaction(tx=>deletePendingProductAttachment(tx,unmarked.id,owner)),0);
@@ -379,6 +406,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert((await prisma.fileUpload.findUniqueOrThrow({where:{id:crash.id}})).productAttachmentPendingAt);
   assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:crash.s3Key}}),0);
   // Real service admissions reject a staged ID on both sides of a concurrent cleanup.
+  markStage('content-review:staged-reference-admission');
   const { PostsService } = require('../src/posts/posts.service');
   const posts = new PostsService(prisma);
   const reuse = makeCleanupFile({productAttachmentPendingAt:oldMarker});
@@ -411,6 +439,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert.equal(await prisma.fileUpload.findUnique({where:{id:crash.id}}),null);
   assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:crash.s3Key}}),1);
   for(const retained of [busy,unmarked,referenced,fresh,legacyUrl]) {assert(await prisma.fileUpload.findUnique({where:{id:retained.id}}));assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:retained.s3Key}}),0);}
+  markStage('content-review:staged-cleanup-concurrency');
   await prisma.fileUpload.update({where:{id:busy.id},data:{processingLeaseUntil:null,processingLeaseToken:null}});
   await Promise.all([sweep(),sweep()]);
   assert.equal(await prisma.fileUpload.findUnique({where:{id:busy.id}}),null);
@@ -419,6 +448,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert(await prisma.fileUpload.findUnique({where:{id:legacyUrl.id}}));
   // Attachment and cleanup serialize through the same FileUpload row. A sweep
   // cannot claim an in-flight attachment; once attached, the marker is gone.
+  markStage('content-review:attachment-cleanup-lock');
   const attaching = makeCleanupFile({productAttachmentPendingAt: oldMarker});
   await prisma.fileUpload.create({data:attaching});
   await recordStagedIntent(attaching);
@@ -442,6 +472,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   await attachment;
   assert.equal((await prisma.fileUpload.findUniqueOrThrow({where:{id:attaching.id}})).productAttachmentPendingAt,null);
   await assertCommittedProductAttachmentReferences(prisma,[attaching.s3Url],owner);
+  markStage('content-review:delegated-attachment');
   const delegate=randomUUID();
   await prisma.user.create({data:{id:delegate,username:delegate,email:`${delegate}@example.invalid`,type:'REGULAR',notificationSettings:DEFAULT_NOTIFICATION_SETTINGS}});
   const delegateFile=stageFile({userId:delegate,productAttachmentPendingAt:null});
@@ -457,6 +488,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   assert.equal(await prisma.productMedia.count({where:{fileUploadId:attaching.id}}),1);
   assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:attaching.s3Key}}),0);
 
+  markStage('content-review:expired-attachment');
   const expiredStage = makeCleanupFile({productAttachmentPendingAt:oldMarker});
   await prisma.fileUpload.create({data:expiredStage}); await sweep();
   assert.equal(await prisma.fileUpload.findUnique({where:{id:expiredStage.id}}),null);
@@ -470,6 +502,17 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   cases.push('attachment marker lock protects an in-flight and committed attach; cleanup winner causes a safe explicit conflict with original product unchanged');
   cases.push('bounded staged-product recovery retains unmarked, fresh, shared and actively processed files; durable-intent failure rolls back, then exact original and variant keys queue once after idle');
 
+  markStage('manifest:entry');
+  cases.push(await require('./design-media-manifest-scenarios.cjs')({prisma,integrity:service,owner,admin,brandId,markStage}));
+  markStage('content-review:complete');
   assert.equal(providerCalls, 0);
   return {cases, providerCalls};
+  } catch (error) {
+    const driver = error?.meta?.driverAdapterError?.cause;
+    const candidates = [driver?.originalCode, driver?.code, error?.meta?.code, error?.cause?.code, error?.code];
+    const sqlState = candidates.find(code => sqlStates.has(code)) ?? 'OTHER';
+    const prismaCode = prismaCodes.has(error?.code) ? error.code : 'OTHER';
+    console.log('CONTENT_REVIEW_FAILURE', JSON.stringify({stage, prismaCode, sqlState}));
+    throw error;
+  }
 };

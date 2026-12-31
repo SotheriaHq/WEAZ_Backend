@@ -18,6 +18,9 @@ import {
   Min,
   IsUUID,
   IsIn,
+  IsInt,
+  ArrayUnique,
+  ArrayMinSize,
 } from 'class-validator';
 
 const normalizeSizingMode = ({ value }: { value: unknown }) =>
@@ -284,7 +287,63 @@ export class CollectionMetadataDto {
   targetAgeGroup?: 'ADULT' | 'CHILD';
 }
 
+/** Explicit at-cap replacement opt-in; existing append uploads are unchanged. */
+export class DesignMediaEditDto {
+  @IsArray()
+  @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  baseMediaIds!: string[];
+
+  @IsArray()
+  @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  retainedMediaIds!: string[];
+
+  @IsInt()
+  @Min(0)
+  draftVersion!: number;
+
+  @IsOptional()
+  @IsUUID('4')
+  draftSessionToken?: string;
+}
+
+export class DesignMediaManifestItemDto {
+  @IsOptional()
+  @IsUUID('4')
+  mediaId?: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  uploadId?: string;
+
+  @IsEnum(ContentMediaViewSlot)
+  viewSlot!: ContentMediaViewSlot;
+}
+
+export class DesignMediaManifestDto {
+  @IsArray()
+  @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  baseMediaIds!: string[];
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
+  @ValidateNested({ each: true })
+  @Type(() => DesignMediaManifestItemDto)
+  items!: DesignMediaManifestItemDto[];
+}
+
 export class FinalizeCollectionDto {
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => DesignMediaManifestDto)
+  mediaManifest?: DesignMediaManifestDto;
+
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
