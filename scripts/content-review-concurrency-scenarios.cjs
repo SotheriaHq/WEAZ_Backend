@@ -470,6 +470,7 @@ module.exports = async function verifyContentReviewConcurrency({prisma}) {
   cases.push('attachment marker lock protects an in-flight and committed attach; cleanup winner causes a safe explicit conflict with original product unchanged');
   cases.push('bounded staged-product recovery retains unmarked, fresh, shared and actively processed files; durable-intent failure rolls back, then exact original and variant keys queue once after idle');
 
+  cases.push(await require('./design-media-manifest-scenarios.cjs')({prisma,integrity:service,owner,admin,brandId}));
   assert.equal(providerCalls, 0);
   return {cases, providerCalls};
 };
