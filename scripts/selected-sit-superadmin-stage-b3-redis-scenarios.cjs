@@ -7,6 +7,17 @@ const { SelectedSitSetupRequestLimiter, SelectedSitSetupRequestBoundary } = requ
 const { SelectedSitSetupController } = require('../src/auth/access/selected-sit-setup.controller');
 const { SelectedSitSetupIngressLimiter } = require('../src/auth/access/selected-sit-setup-ingress');
 
+async function cleanupCounters(direct, keys) {
+  if (!keys.size) return;
+  assert([...keys].every(key=>/^wiez:throttle:v1:[a-f0-9]{64}$/.test(key)),'Only exact test counter keys may be cleaned');
+  // Fail closed rather than reconnect to an unverified instance or silently skip cleanup.
+  assert.equal(direct.status,'ready','Redis cleanup connection unavailable');
+  await direct.del(...keys);
+  assert.equal(direct.status,'ready','Redis cleanup connection lost');
+  assert.equal(await direct.exists(...keys),0,'Exact disposable Redis counter cleanup');
+  assert.equal(direct.status,'ready','Redis cleanup verification connection lost');
+}
+
 module.exports = async () => {
   assert.equal(process.env.GITHUB_ACTIONS,'true');
   assert.equal(process.env.SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST,'1');
@@ -35,6 +46,13 @@ module.exports = async () => {
     return { limiter: new SelectedSitSetupRequestLimiter(record,key), key, record };
   };
   try {
+    const negativeKeys=new Set(['wiez:throttle:v1:'+'a'.repeat(64)]);
+    let disconnectedCalls=0;
+    await assert.rejects(cleanupCounters({status:'end',del:async()=>{disconnectedCalls++;},exists:async()=>{disconnectedCalls++;}},negativeKeys),/cleanup connection unavailable/);
+    assert.equal(disconnectedCalls,0,'Disconnected cleanup cannot claim success or issue unknown commands');
+    const loss={status:'ready',del:async()=>{loss.status='end';},exists:async()=>{disconnectedCalls++;}};
+    await assert.rejects(cleanupCounters(loss,negativeKeys),/cleanup connection lost/);
+    assert.equal(disconnectedCalls,0,'Connection loss during deletion must prevent false verification');
     await direct.connect();
     const shared = make(); const second = make(otherStore,shared.key);
     const results = await Promise.all(Array.from({length:12},(_,i)=>(i%2?shared:second).limiter.admit('factor/confirm','127.0.0.'+(i+1),randomUUID())));
@@ -97,14 +115,12 @@ module.exports = async () => {
     assert.deepEqual(await controller.mailboxRequest({...capReq,headers:{...capReq.headers,origin:'https://wrong.example.invalid'}},{}),malformed); assert.equal(calls,2);
     delete process.env.SELECTED_SIT_SUPERADMIN_OWNER_ROUTE_ENABLED;
     assert.deepEqual(await controller.cancel(capReq,{}),malformed); assert.equal(calls,2);
+    assert(cleanup.size>0,'Actual disposable Redis counters must have been created');
     return true;
   } finally {
     store.onModuleDestroy(); otherStore.onModuleDestroy();
     try {
-      if (direct.status==='ready' && cleanup.size) {
-        await direct.del(...cleanup);
-        assert.equal(await direct.exists(...cleanup),0,'Exact disposable Redis counter cleanup');
-      }
+      await cleanupCounters(direct,cleanup);
     } finally {
       direct.disconnect();
       for (const f of flags) if (original[f]===undefined) delete process.env[f]; else process.env[f]=original[f];
