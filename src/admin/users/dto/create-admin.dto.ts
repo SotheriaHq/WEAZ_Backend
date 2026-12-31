@@ -1,6 +1,6 @@
 import {
   IsEmail,
-  IsEnum,
+  IsIn,
   IsOptional,
   IsString,
   MinLength,
@@ -20,6 +20,6 @@ export class CreateAdminDto {
   lastName: string;
 
   @IsOptional()
-  @IsEnum(Role)
+  @IsIn([Role.Admin])
   role?: Role;
 }

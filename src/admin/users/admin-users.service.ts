@@ -70,6 +70,10 @@ export class AdminUsersService {
     actorId: string,
     req: Request,
   ) {
+    if (dto.role !== undefined && dto.role !== Role.Admin) {
+      throw new ForbiddenException('SuperAdmin accounts can only be provisioned through the controlled seed process');
+    }
+
     const normalizedEmail = dto.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -78,8 +82,7 @@ export class AdminUsersService {
       throw new BadRequestException('Email already exists');
     }
 
-    const targetRole =
-      dto.role === Role.SuperAdmin ? Role.SuperAdmin : Role.Admin;
+    const targetRole = Role.Admin;
 
     const tempPassword = randomBytes(16).toString('base64url');
     const hashedPassword =
@@ -121,8 +124,7 @@ export class AdminUsersService {
         },
       });
 
-      const seededPermissions =
-        targetRole === Role.Admin ? BASELINE_ADMIN_PERMISSIONS : [];
+      const seededPermissions = BASELINE_ADMIN_PERMISSIONS;
       if (seededPermissions.length > 0) {
         await tx.adminPermissionGrant.createMany({
           data: seededPermissions.map((code) => ({
@@ -184,26 +186,22 @@ export class AdminUsersService {
     actorId: string,
     req: Request,
   ) {
-    const target = await this.prisma.user.findUnique({
-      where: { id: targetUserId },
-      select: { id: true, role: true, email: true },
-    });
-    if (!target) throw new NotFoundException('User not found');
-
-    if (target.role === Role.SuperAdmin && newRole !== Role.SuperAdmin) {
-      const superAdminCount = await this.prisma.user.count({
-        where: { role: Role.SuperAdmin, status: UserStatus.ACTIVE },
-      });
-      if (superAdminCount <= 1) {
-        throw new ForbiddenException(
-          'Cannot demote the last active SuperAdmin',
-        );
-      }
+    if (newRole !== Role.Admin && newRole !== Role.User) {
+      throw new ForbiddenException('SuperAdmin roles can only be managed through the controlled seed process');
     }
 
-    const previousRole = target.role;
-
     const updated = await withSecurityTransaction(this.prisma, async (tx) => {
+      await lockSecurityAccount(tx, targetUserId);
+      const target = await tx.user.findUnique({
+        where: { id: targetUserId },
+        select: { id: true, role: true, email: true },
+      });
+      if (!target) throw new NotFoundException('User not found');
+      if (target.role === Role.SuperAdmin) {
+        throw new ForbiddenException('SuperAdmin roles can only be managed through the controlled seed process');
+      }
+
+      const previousRole = target.role;
       const user = await tx.user.update({
         where: { id: targetUserId },
         data: {
@@ -213,11 +211,7 @@ export class AdminUsersService {
         select: { id: true, role: true, email: true },
       });
 
-
-      if (
-        previousRole === Role.Admin &&
-        (newRole === Role.User || newRole === Role.SuperAdmin)
-      ) {
+      if (previousRole === Role.Admin && newRole === Role.User) {
         await tx.adminPermissionGrant.deleteMany({
           where: { userId: targetUserId },
         });
