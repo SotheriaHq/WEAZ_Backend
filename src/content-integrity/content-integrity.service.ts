@@ -580,6 +580,9 @@ export class ContentIntegrityService {
 
   async evaluateBrandGate(brandId: string, tx?: Prisma.TransactionClient): Promise<ReviewGate> {
     const client=tx??this.prisma;
+    // Explicit manifest publication already holds the design row; keep policy immutable until commit.
+    // Existing admin review-mode setters update this row directly, without a design row lock.
+    if(tx)await tx.$queryRaw`SELECT "_id" FROM "Brand" WHERE "_id"=${brandId}::uuid FOR SHARE`;
     const brand = await client.brand.findUnique({
       where: { id: brandId },
       select: {

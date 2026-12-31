@@ -191,6 +191,36 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   assert.equal(await prisma.notification.count({where:{payload:{path:['submissionId'],equals:submission.id}}}),1);
   assert.equal(await prisma.notificationChannelOutbox.count({where:{id:notice.id}}),1);
   assert.equal(await prisma.brandTrustEvent.count({where:{brandId}}),trustBefore+1);
+  // Explicit publication uses the content lock then the exact current Brand policy row lock.
+  // An actual admin override update must wait while that verified decision can still commit.
+  let ready,release;
+  const readyPromise=new Promise(resolve=>{ready=resolve;}),releasePromise=new Promise(resolve=>{release=resolve;});
+  const pendingPolicy=prisma.$transaction(async tx=>{
+    await lockContentReviewTarget(tx,{legacyCollectionId:id});
+    const lockedBrand=await service.lockManifestBrand(tx,owner);
+    assert.equal(lockedBrand.id,brandId);
+    const decision=await integrity.resolvePublicationDecision(lockedBrand.id,tx);
+    assert.equal(decision.requiresPreReview,true);assert.equal(decision.publicationStatus,'IN_REVIEW');
+    ready();await releasePromise;
+    assert.equal((await tx.brand.findUniqueOrThrow({where:{id:brandId}})).contentReviewModeOverride,'PRE_REVIEW_REQUIRED');
+  },{timeout:15000});
+  pendingPolicy.catch(()=>{});
+  await Promise.race([readyPromise,pendingPolicy]);
+  const changing=integrity.setBrandTrustOverride({brandId,adminUserId:admin,reviewMode:'PUBLISH_DISABLED',reason:'Synthetic policy ordering'});
+  changing.catch(()=>{});
+  try{
+    const deadline=Date.now()+5000;let waiting=false;
+    while(Date.now()<deadline){
+      const blocked=await prisma.$queryRaw`SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'
+        AND query LIKE '%UPDATE%' AND query LIKE '%Brand%' AND query LIKE '%contentReviewModeOverride%'`;
+      if(blocked.length){waiting=true;break;}
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    assert(waiting,'Actual policy override must wait on the manifest Brand lock');
+  }finally{release();}
+  await pendingPolicy;await changing;
+  assert.equal((await prisma.brand.findUniqueOrThrow({where:{id:brandId}})).contentReviewModeOverride,'PUBLISH_DISABLED');
+  await assert.rejects(prisma.$transaction(tx=>integrity.resolvePublicationDecision(brandId,tx)),/Publishing is disabled/);
   assert.equal(providerCalls,0);
   return 'atomic at-cap Design replacement: exact session/version/cover/order, rollback, replay/concurrency, moderation and historical reference protection; zero provider calls';
 };

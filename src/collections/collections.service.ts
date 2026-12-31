@@ -4039,10 +4039,10 @@ export class CollectionsService {
           );
           const brand =
             action === 'publish'
-              ? await tx.brand.findUnique({
+              ? (dto.mediaManifest ? await this.lockManifestBrand(tx,current.ownerId) : await tx.brand.findUnique({
                   where: { ownerId: collection.ownerId },
                   select: { id: true },
-                })
+                }))
               : null;
           const publicationDecision =
             action === 'publish' && this.contentIntegrity
@@ -4426,8 +4426,8 @@ export class CollectionsService {
 
     const completionAction =
       dto.action ?? (dto.shouldPublish === false ? 'draft' : 'publish');
-    const completionBrand =
-      completionAction === 'publish'
+    let completionBrand =
+      !dto.mediaManifest && completionAction === 'publish'
         ? await this.prisma.brand.findUnique({
             where: { ownerId: collection.ownerId },
             select: { id: true },
@@ -4556,7 +4556,8 @@ export class CollectionsService {
         if(completionAction==='publish'){
           await this.assertDesignCustomOrderPublishReady(collectionId,current.ownerId,tx);
           if(!this.contentIntegrity)throw new Error('Content integrity service unavailable');
-          completionPublicationDecision=await this.contentIntegrity.resolvePublicationDecision(completionBrand?.id,tx);
+          completionBrand=await this.lockManifestBrand(tx,current.ownerId);
+          completionPublicationDecision=await this.contentIntegrity.resolvePublicationDecision(completionBrand.id,tx);
           newStatus=completionPublicationDecision.publicationStatus;
         }
         if(Array.isArray(completionMetadata.filterValueIds)&&this.categoriesService)
@@ -4724,6 +4725,12 @@ export class CollectionsService {
       ...publishedCollection,
       owner: this.mapCollectionOwner(publishedCollection.owner),
     };
+  }
+
+  private async lockManifestBrand(tx:Prisma.TransactionClient,ownerId:string){
+    const [brand]=await tx.$queryRaw<Array<{id:string}>>`SELECT "_id" AS id FROM "Brand" WHERE "ownerId"=${ownerId}::uuid FOR SHARE`;
+    if(!brand)throw new ForbiddenException('Design brand not found');
+    return brand;
   }
 
   private async cleanupManifestDetachedFiles(files:Array<{id:string;userId:string}>){
