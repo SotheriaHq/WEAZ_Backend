@@ -11,7 +11,33 @@ permissions:
   contents: read
 
 jobs:
+  selected-sit-private-disposable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Selected SIT SuperAdmin private disposable setup and strict recovery
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+          REDIS_URL: redis://localhost:6379
+          SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
+          THREADLY_PRISMA_SKIP_SEED: "true"
+        run: bash scripts/run-selected-sit-superadmin-disposable-ci.sh
+
   backend-quality-gate:
+    needs: selected-sit-private-disposable
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -303,17 +329,6 @@ jobs:
       - name: Public brand identity and search projection boundaries
         run: npm test -- src/users/saved-items.service.spec.ts src/users/patching.service.spec.ts src/messaging/public-messaging-identity.spec.ts src/collections/collection-public-profile-fields.spec.ts src/commentsv2/comment-delete-concurrency.spec.ts src/search/search.service.spec.ts --runInBand
 
-      - name: Selected SIT SuperAdmin private disposable setup and strict recovery
-        env:
-          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
-          REDIS_URL: redis://localhost:6379
-          SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
-          THREADLY_PRISMA_SKIP_SEED: "true"
-        run: |
-          node scripts/verify-selected-sit-superadmin-stage-a.cjs
-          node scripts/verify-selected-sit-superadmin-stage-b2c.cjs
-          node scripts/verify-selected-sit-superadmin-stage-b3-b4.cjs
-
       - name: Selected SIT SuperAdmin private mounted phone lifecycle
         env:
           SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
@@ -327,3 +342,9 @@ jobs:
 
       - name: Performance and media privacy regression guard
         run: npm run check:perf-regressions
+
+      - name: Require isolated selected SIT setup and strict recovery result
+        if: ${{ always() }}
+        env:
+          SELECTED_PRIVATE_RESULT: ${{ needs.selected-sit-private-disposable.result }}
+        run: test "$SELECTED_PRIVATE_RESULT" = success
