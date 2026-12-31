@@ -5,7 +5,8 @@ const {DESIGN_MAX_MEDIA_COUNT}=require('../src/collections/dto/create-collection
 const {TagIndexService}=require('../src/tags/tag-index.service');
 const {CategoriesService}=require('../src/categories/categories.service');
 
-module.exports=async({prisma,integrity,owner,admin,brandId})=>{
+module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
+  markStage('manifest:setup');
   const [{name}]=await prisma.$queryRaw`SELECT current_database() AS name`;
   assert(/^wiez_checkout_media_[a-f0-9]{32}$/.test(name));
   assert.equal(DESIGN_MAX_MEDIA_COUNT,6);
@@ -13,6 +14,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   const id=randomUUID(),token=randomUUID();
   const makeFile=()=>{const fileId=randomUUID(),key='POST_IMAGE/'+owner+'/final/'+fileId+'/fixture.jpg';return {id:fileId,userId:owner,
     originalName:'fixture.jpg',fileName:'fixture.jpg',s3Key:key,s3Url:'https://example.invalid/'+key,fileType:'POST_IMAGE',mimeType:'image/jpeg',size:100,processingStatus:'READY'};};
+  markStage('manifest:original-media-and-cover');
   const originals=slots.map(()=>makeFile());
   await prisma.fileUpload.createMany({data:originals});
   await prisma.collection.create({data:{id,ownerId:owner,domain:'DESIGN',title:'Atomic design original',status:'DRAFT',draftVersion:0}});
@@ -24,6 +26,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   // A historical snapshot references one old file, while another is truly detached after replacement.
   await prisma.contentSubmission.create({data:{id:randomUUID(),entityType:'DESIGN',legacyCollectionId:id,brandId,submittedById:owner,status:'SUPERSEDED',
     contentSnapshot:{fixtureFile:originals[0].id,fixtureKey:originals[0].s3Key}}});
+  markStage('manifest:staged-upload-setup');
   const newFiles=[makeFile(),makeFile()];
   await prisma.fileUpload.createMany({data:newFiles});
   const sourceKeys=newFiles.map(file=>'POST_IMAGE/'+owner+'/input/'+file.id+'/fixture.jpg');
@@ -54,6 +57,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   const {assertDesignManifestAuthority}=require('../src/collections/design-media-manifest');
   const {lockContentReviewTarget}=require('../src/content-integrity/content-review-lock');
   const {BRAND_PERMISSIONS}=require('../src/brands/permissions/brand-permissions');
+  markStage('manifest:session-and-delegate-authority');
   const member=await prisma.brandMember.create({data:{id:randomUUID(),brandId,userId:admin,role:'VIEWER',status:'ACTIVE'}});
   await prisma.brandPermissionGrant.create({data:{id:randomUUID(),brandMemberId:member.id,permissionCode:BRAND_PERMISSIONS.CATALOG_WRITE}});
   const delegateToken=randomUUID(),delegateSession=randomUUID();
@@ -71,6 +75,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   await prisma.brandMember.delete({where:{id:member.id}});
   await prisma.collectionDraftSession.updateMany({where:{sessionToken:token},data:{isActive:true}});
   assert.deepEqual(await before(),baseline);
+  markStage('manifest:initialization');
   await assert.rejects(service.initializeCollectionMediaUploads(id,owner,specs,'design'),/exceed/);
   await assert.rejects(service.initializeCollectionMediaUploads(id,owner,specs,'design',{...edit,retainedMediaIds:base}),/Invalid design media manifest/);
   await assert.rejects(service.initializeCollectionMediaUploads(id,owner,specs,'design',{...edit,draftSessionToken:randomUUID()}),/Design media changed/);
@@ -83,6 +88,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   const dto={action:'draft',draftVersion:0,draftSessionToken:token,coverIndex:1,mediaManifest:{baseMediaIds:base,items},completions,
     collectionMetadata:{title:'Atomic design replacement'}};
   const run=(body=dto,actor=owner)=>service.finalizeCollection(id,actor,body,'design');
+  markStage('manifest:finalization-preflight');
   await assert.rejects(run({...dto,mediaManifest:{...dto.mediaManifest,baseMediaIds:[...base].reverse()}}),/Design media changed/);
   await assert.rejects(run({...dto,coverIndex:6}),/Invalid design media manifest/);
   await assert.rejects(run({...dto,draftVersion:1}),/Design media changed/);
@@ -90,6 +96,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   await assert.rejects(run({...dto,mediaManifest:{...dto.mediaManifest,items:[items[0],{...items[1],viewSlot:items[0].viewSlot},...items.slice(2)]}}),/Invalid design media manifest/);
   await assert.rejects(run(dto,admin));
   assert.equal(uploadCalls,0);assert.deepEqual(await before(),baseline);
+  markStage('manifest:status-session-moderation');
   await prisma.collection.update({where:{id},data:{status:'IN_REVIEW'}});
   await assert.rejects(run(),/Withdraw this design from review/);
   await prisma.collection.update({where:{id},data:{status:'PUBLISHED'}});
@@ -114,6 +121,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   const stable=await before();
   const rollbackTag='fixtureatomic'+randomUUID().replaceAll('-','').slice(0,10);
   const taggedFailure={...dto,collectionMetadata:{title:'Atomic design replacement',tags:[rollbackTag]}};
+  markStage('manifest:transfer-and-transaction-rollback');
   failTransfer=true;try{await assert.rejects(run(taggedFailure),/Synthetic transfer validation failed/);}finally{failTransfer=false;}
   assert.equal(await prisma.tag.count({where:{normalizedName:rollbackTag}}),0);
   assert.deepEqual(await before(),stable);
@@ -124,6 +132,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   assert.equal(await prisma.tag.count({where:{normalizedName:rollbackTag}}),0,'Failed transaction cannot register pending tags');
   assert.deepEqual(await before(),stable);
   assert.equal(await prisma.fileUpload.count({where:{id:{in:originals.map(file=>file.id)}}}),6);
+  markStage('manifest:concurrent-replacement');
   const concurrent=await Promise.allSettled([run(),run()]);
   assert.equal(concurrent.filter(r=>r.status==='fulfilled').length,1);
   const final=await before();
@@ -132,6 +141,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   assert.deepEqual(final.media.map(row=>row.orderIndex),[0,1,2,3,4,5]);
   assert.deepEqual(final.media.map(row=>row.fileUploadId),[...newFiles.map(f=>f.id),...originals.slice(2).map(f=>f.id)]);
   assert.equal(final.collection.coverMediaId,final.media[1].id);
+  markStage('manifest:detached-history-cleanup');
   assert.equal(await prisma.fileUpload.count({where:{id:originals[0].id}}),1,'Historical submission reference protects original upload');
   assert.equal(await prisma.storageObjectDeletion.count({where:{s3Key:originals[0].s3Key}}),0);
   assert.equal(await prisma.fileUpload.count({where:{id:originals[1].id}}),0,'Only now-detached idle file removed');
@@ -140,6 +150,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   assert.deepEqual(await before(),final);
   assert.equal(await prisma.contentSubmission.count({where:{legacyCollectionId:id}}),1,'No duplicate review submissions created');
   // Retain-only reorder/cover branch: same six files, exact new order, no upload or old-file mutation.
+  markStage('manifest:retained-only-reorder');
   const reorderRows=[final.media[2],final.media[0],final.media[1],...final.media.slice(3)];
   const beforeReorderCalls=uploadCalls;
   const reorder={action:'draft',draftVersion:1,draftSessionToken:token,coverIndex:2,
@@ -151,6 +162,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   await assert.rejects(run(reorder),/Design media changed/);assert.deepEqual(await before(),reordered);
 
   // Actual pre-review manifest publish: valid synthetic category/type/filter, active custom configuration and approved store capability.
+  markStage('manifest:publish-fixture-setup');
   const category=randomUUID(),categoryType=randomUUID(),dimension=randomUUID(),filter=randomUUID(),basis=randomUUID();
   await prisma.collectionCategory.create({data:{id:category,slug:'fixture-'+category,name:'Synthetic garment category'}});
   await prisma.collectionCategoryType.create({data:{id:categoryType,categoryId:category,slug:'fixture-'+categoryType,name:'Synthetic garment type'}});
@@ -174,6 +186,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
     mediaManifest:{baseMediaIds:reordered.media.map(row=>row.id),items:[{uploadId:publishFile.id,viewSlot:replacedRow.viewSlot},...reordered.media.slice(1).map(row=>({mediaId:row.id,viewSlot:row.viewSlot}))]},
     completions:[{fileId:publishFile.id,s3Key:publishKey,actualSize:100,actualMimeType:'image/jpeg',viewSlot:replacedRow.viewSlot}],
     collectionMetadata:{title:'Atomic design submitted',type:'EVERYBODY',categoryId:category,categoryTypeId:categoryType,tags:[publishTag],filterValueIds:[filter]}};
+  markStage('manifest:pre-review-publication');
   await run(publish);
   const submitted=await before();assert.equal(submitted.collection.status,'IN_REVIEW');assert.equal(submitted.collection.draftVersion,3);
   assert.equal(submitted.collection.coverMediaId,submitted.media[0].id);assert.equal(submitted.media[0].fileUploadId,publishFile.id);
@@ -185,6 +198,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   assert.equal(await prisma.brandTrustEvent.count({where:{brandId}}),trustBefore+1);
   assert.equal(await prisma.tag.count({where:{normalizedName:publishTag}}),1);
   assert.equal(await prisma.entityFilter.count({where:{entityType:'COLLECTION',entityId:id,filterValueId:filter}}),1);
+  markStage('manifest:publication-replay');
   const staleCalls=uploadCalls;
   await assert.rejects(run(publish));assert.equal(uploadCalls,staleCalls);assert.deepEqual(await before(),submitted);
   assert.equal(await prisma.contentSubmission.count({where:{legacyCollectionId:id,status:'IN_REVIEW'}}),1);
@@ -195,6 +209,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   // An actual admin override update must wait while that verified decision can still commit.
   let ready,release;
   const readyPromise=new Promise(resolve=>{ready=resolve;}),releasePromise=new Promise(resolve=>{release=resolve;});
+  markStage('manifest:policy-lock-acquisition');
   const pendingPolicy=prisma.$transaction(async tx=>{
     await lockContentReviewTarget(tx,{legacyCollectionId:id});
     const lockedBrand=await service.lockManifestBrand(tx,owner);
@@ -206,6 +221,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
   },{timeout:15000});
   pendingPolicy.catch(()=>{});
   await Promise.race([readyPromise,pendingPolicy]);
+  markStage('manifest:policy-override-wait');
   const changing=integrity.setBrandTrustOverride({brandId,adminUserId:admin,reviewMode:'PUBLISH_DISABLED',reason:'Synthetic policy ordering'});
   changing.catch(()=>{});
   try{
@@ -218,9 +234,11 @@ module.exports=async({prisma,integrity,owner,admin,brandId})=>{
     }
     assert(waiting,'Actual policy override must wait on the manifest Brand lock');
   }finally{release();}
+  markStage('manifest:policy-lock-release');
   await pendingPolicy;await changing;
   assert.equal((await prisma.brand.findUniqueOrThrow({where:{id:brandId}})).contentReviewModeOverride,'PUBLISH_DISABLED');
   await assert.rejects(prisma.$transaction(tx=>integrity.resolvePublicationDecision(brandId,tx)),/Publishing is disabled/);
+  markStage('manifest:complete');
   assert.equal(providerCalls,0);
   return 'atomic at-cap Design replacement: exact session/version/cover/order, rollback, replay/concurrency, moderation and historical reference protection; zero provider calls';
 };
