@@ -1,14 +1,24 @@
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_BUILTINS');
 const assert = require('node:assert/strict');
 const { randomUUID, randomBytes, createHash } = require('node:crypto');
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_NEST_CONFIG');
 const { ConfigService } = require('@nestjs/config');
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_NEST_JWT');
 const { JwtService } = require('@nestjs/jwt');
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_TOKEN_SERVICE');
 const { TokenService } = require('../src/auth/helper/general.helper');
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_TOKEN_SELECT');
 const { authTokenClaimsSelect } = require('../src/auth/helper/prisma-select.helper');
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_CURRENT_PRINCIPAL');
 const { resolveCurrentPrincipal } = require('../src/auth/access/current-principal');
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_TRANSACTION_ACTOR');
 const { lockCurrentSecurityActor } = require('../src/auth/access/security-actor');
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_RESERVATION_MODULE');
 const { seedReservationDigest } = require('../src/auth/access/seeded-superadmin-reservation.stage-a');
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_BINDING_MODULE');
 const { bindSelectedSitSuperAdminStageB1 } = require('../src/auth/access/seeded-superadmin-binding.stage-b1');
 
+console.error('[SELECTED_SIT_DISPOSABLE_IMPORT] B1_MODULE_READY');
 module.exports = async ({ prisma, reservation, intent, baseline }) => {
   // This module is invoked only by the exact official disposable Stage A runner.
   console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B1_IDENTITY_FENCE');

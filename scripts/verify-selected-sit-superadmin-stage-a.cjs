@@ -156,4 +156,18 @@ async function main() {
   console.log(JSON.stringify({ proof: 'SELECTED_SIT_SUPERADMIN_STAGE_A_B1_B2B_DISPOSABLE_SETUP_ONLY', passed, cleanupPassed,
     disposableBoundPrincipal: true, liveAccountCreated: false, liveCredentialIssued: false, liveRoleChanged: false, providerActions: 0 }));
 }
-main().catch(() => { console.error(JSON.stringify({proof:'SELECTED_SIT_SUPERADMIN_STAGE_A_FAILURE_PHASE',phase,passed:false})); process.exitCode = 1; });
+main().catch(error => {
+  // Fixed category only, never serialize the exception, message, stack or arbitrary code.
+  const kind = error?.code === 'MODULE_NOT_FOUND' || error?.code === 'ERR_MODULE_NOT_FOUND' ? 'MODULE_NOT_FOUND'
+    : error?.code === 'ERR_REQUIRE_ESM' ? 'REQUIRE_ESM'
+    : error?.code === 'ERR_UNKNOWN_FILE_EXTENSION' ? 'UNKNOWN_FILE_EXTENSION'
+    : error?.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' ? 'PACKAGE_EXPORT'
+    : error?.name === 'TSError' ? 'TYPESCRIPT'
+    : error?.code === 'ERR_ASSERTION' ? 'ASSERTION'
+    : error instanceof SyntaxError ? 'SYNTAX'
+    : error instanceof ReferenceError ? 'REFERENCE'
+    : error instanceof TypeError ? 'TYPE'
+    : 'OTHER';
+  console.error(JSON.stringify({proof:'SELECTED_SIT_SUPERADMIN_STAGE_A_FAILURE_PHASE',phase,kind,passed:false}));
+  process.exitCode = 1;
+});
