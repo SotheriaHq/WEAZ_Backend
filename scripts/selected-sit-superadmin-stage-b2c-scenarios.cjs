@@ -23,6 +23,7 @@ const { withSecurityTransaction } = require('../src/auth/access/transactional-en
 const { hasSuperAdminTestMfaException, requiredRecoveryApprovals } = require('../src/auth/access/mfa-environment-policy');
 
 module.exports = async ({ prisma, database }) => {
+  console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_IDENTITY_FENCE');
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
   assert.equal(process.env.SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST, '1');
   const [{ name, addr }] = await prisma.$queryRaw`SELECT current_database() AS name, host(inet_server_addr()) AS addr`;
@@ -34,6 +35,7 @@ module.exports = async ({ prisma, database }) => {
     'EMAIL_OUTBOX_BODY_KEY','EMAIL_OUTBOX_BODY_KEY_PREVIOUS'];
   const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   try {
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_SYNTHETIC_SETUP');
     Object.assign(process.env, { APP_ENV: 'sit', SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED: 'true',
       SELECTED_SIT_SUPERADMIN_BINDING_ENABLED: 'true', SELECTED_SIT_SUPERADMIN_SETUP_ENABLED: 'true',
       SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED: 'true', EMAIL_OUTBOX_ENCRYPT_BODIES: 'true',
@@ -46,9 +48,11 @@ module.exports = async ({ prisma, database }) => {
     const intent = { email: 'selected-factor@example.invalid', configuredCap: 2, expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       nonceDigest: digest(randomUUID()), deploymentActorDigest: digest('synthetic-deployment'), ownerAuthorityDigest: digest('synthetic-owner') };
     const authority = { trustedDeploymentVerified: true, ownerAuthorizationVerified: true, ownerAuthorizedRequestDigest: seedReservationDigest(intent) };
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_RESERVE_BIND');
     const reserve = await reserveSelectedSitSuperAdminStageA(prisma, intent, authority);
     const binding = await bindSelectedSitSuperAdminStageB1(prisma, reserve.id, intent, authority);
     const marker = await prisma.selectedSitSuperAdminBinding.findUniqueOrThrow({ where: { id: binding.id } });
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_OUTBOX_FACTOR_SERVICES');
     const actualOutbox = Object.create(EmailService.prototype);
     actualOutbox.emailConfig = { mode: 'live', resendApiKey: 'synthetic-fixture-not-a-provider-key', from: 'Synthetic <fixture@example.invalid>',
       fromAddress: 'fixture@example.invalid', redirectTo: null, logIntendedRecipient: false };
@@ -77,10 +81,13 @@ module.exports = async ({ prisma, database }) => {
       return setupCapability;
     };
     const firstPassword = 'FixtureBetterVault93!';
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_PASSWORD_MAILBOX_FIRST');
     const firstCap = await setupPasswordAndMailbox(firstPassword);
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_FACTOR_BEGIN_NEGATIVES');
     await assert.rejects(() => factor.beginTotp(firstCap, 'IncorrectFixturePassword'));
     const first = await factor.beginTotp(firstCap, firstPassword);
     await assert.rejects(() => factor.beginTotp(firstCap, firstPassword));
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_ATTEMPT_CEILING');
     for (let i = 0; i < 5; i++) await assert.rejects(() => factor.confirmTotp(firstCap, first.factorId, 'invalid', firstPassword));
     const attempt = await prisma.selectedSitSuperAdminSetupFactorAttempt.findUniqueOrThrow({ where: { factorId: first.factorId } });
     assert.equal(attempt.attempts, 5); assert.equal(attempt.confirmedAt, null);
@@ -93,16 +100,21 @@ module.exports = async ({ prisma, database }) => {
     const response = { cookie() {}, clearCookie() {} };
     const getPrincipal = () => prisma.user.findUniqueOrThrow({ where: { id: marker.userId }, select: authTokenClaimsSelect });
     const denied = error => error?.getStatus?.() === 401 && error.message === 'Account setup is not complete';
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_NORMAL_TOKEN_DENIAL');
     await assert.rejects(async () => tokens.generateTokens(await getPrincipal(), request, response), denied);
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_CANCEL_RESTART');
     assert.deepEqual(await setup.cancel(firstCap), { next: 'RESTART_SETUP' });
     await assert.rejects(() => setup.cancel(firstCap));
     await assert.rejects(() => factor.beginTotp(firstCap, firstPassword));
     const secondPassword = 'NewFixtureVault94!';
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_PASSWORD_MAILBOX_SECOND');
     const cap = await setupPasswordAndMailbox(secondPassword);
     await assert.rejects(() => factor.beginTotp(firstCap, secondPassword));
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_FACTOR_REPLACEMENT_ATTEMPT');
     const pending = await factor.beginTotp(cap, secondPassword);
     const otp = new TOTP({ issuer: 'ARU', secret: Secret.fromBase32(pending.secret), algorithm: 'SHA1', digits: 6, period: 30 });
     await assert.rejects(() => factor.confirmTotp(cap, first.factorId, otp.generate(), secondPassword));
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_NOTICE_ROLLBACK');
     const failedNotice = new SelectedSitSuperAdminFirstFactorStageB2c(prisma, config, passwords, {
       canDeliverSelectedSitSetupProof: () => true, send: async () => ({ dispatchStatus: 'FAILED' }),
     });
@@ -113,6 +125,7 @@ module.exports = async ({ prisma, database }) => {
     assert.equal(await prisma.securityRecoveryCode.count({ where: { userId: marker.userId } }), 0);
     await assert.rejects(async () => tokens.generateTokens(await getPrincipal(), request, response), denied);
 
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_ACTIVATION');
     const activated = await factor.confirmTotp(cap, pending.factorId, otp.generate(), secondPassword);
     assert.deepEqual(Object.keys(activated).sort(), ['expiresAt','next','recoveryCodes']);
     assert.equal(activated.next, 'SIGN_IN_AGAIN');
@@ -121,16 +134,19 @@ module.exports = async ({ prisma, database }) => {
     assert.equal(activation.factorId, pending.factorId);
     assert.equal(await prisma.securityFactor.count({ where: { userId: marker.userId, verifiedAt: { not: null } } }), 1);
     const storedCodes = await prisma.securityRecoveryCode.findMany({ where: { userId: marker.userId } });
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_RECOVERY_CODE_HASH_REPLAY');
     assert.equal(storedCodes.length, 10);
     assert(storedCodes.every(row => /^[a-f0-9]{64}$/.test(row.codeHash) && !activated.recoveryCodes.includes(row.codeHash)));
     assert.equal(await prisma.refreshToken.count({ where: { userId: marker.userId } }), 0);
     await assert.rejects(() => factor.confirmTotp(cap, pending.factorId, otp.generate(), secondPassword));
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_ENCRYPTED_NOTICE');
     const notice = await prisma.emailOutbox.findFirstOrThrow({ where: { recipientUserId: marker.userId,
       scenarioKey: 'auth.selected_sit_superadmin.factor_verified' } });
     assert(notice.html.startsWith('aru-mail:v1.') && notice.text === null);
     const noticeBody = readOutboxBody(notice);
     assert(activated.recoveryCodes.every(code => !noticeBody.text.includes(code)));
     assert.equal(await selectedSitSetupProofStillDeliverable(prisma, notice), true);
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_STALE_NOTICE_DISPATCH');
     delete process.env.SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED;
     try {
       assert.equal(await selectedSitSetupProofStillDeliverable(prisma, notice), false);
@@ -147,6 +163,7 @@ module.exports = async ({ prisma, database }) => {
     } finally { process.env.SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED = 'true'; }
 
     // Normal access begins only after owner signs in anew; selected identity cannot inherit the SIT MFA exemption.
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_FRESH_NORMAL_TOKEN');
     const principal = await getPrincipal();
     const issued = await tokens.generateTokens(principal, request, response);
     const sid = issued.refreshToken.split('.')[0];
@@ -154,6 +171,7 @@ module.exports = async ({ prisma, database }) => {
     assert.equal((await resolveCurrentPrincipal(prisma, { sub: actor.id, sid, authVersion: actor.authVersion,
       role: actor.role, type: principal.type })).id, actor.id);
     assert.equal((await prisma.$transaction(tx => lockCurrentSecurityActor(tx, actor))).user.id, actor.id);
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_STRICT_MFA_POLICY');
     assert.equal(hasSuperAdminTestMfaException('SuperAdmin', 'sit', false), true);
     assert.equal(hasSuperAdminTestMfaException('SuperAdmin', 'sit', true), false);
     assert.equal(requiredRecoveryApprovals('SuperAdmin', true), 2);
@@ -167,6 +185,7 @@ module.exports = async ({ prisma, database }) => {
     };
     const risk = { actorId: actor.id, sessionId: sid, authVersion: actor.authVersion, sequence: 1,
       observedAt: Date.now(), state: 'NORMAL', score: 0, reasons: [] };
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_SENSITIVE_READ_PROOF');
     const read = operation('SENSITIVE_READ','GET','/admin/users');
     let readChallenge;
     try { await access.authorize(read, risk); assert.fail('Selected SA must require strong verification'); }
@@ -174,6 +193,7 @@ module.exports = async ({ prisma, database }) => {
     assert(readChallenge);
     await strong.verify(actor, readChallenge, { recoveryCode: activated.recoveryCodes[0] });
     await access.authorize(read, { ...risk, observedAt: Date.now() });
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_CRITICAL_ACTION_PROOF');
     const critical = operation('CRITICAL_CHANGE','POST','/admin/users/fixture');
     let criticalChallenge;
     try { await access.authorize(critical, risk); assert.fail('Selected SA critical action needs exact proof'); }
@@ -181,17 +201,21 @@ module.exports = async ({ prisma, database }) => {
     assert(criticalChallenge);
     critical.proof = (await strong.verify(actor, criticalChallenge, { recoveryCode: activated.recoveryCodes[1] })).actionProof;
     await access.authorize(critical, { ...risk, observedAt: Date.now() });
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_ACTION_PROOF_CONSUMPTION');
     await securityRequestContext.run({ operation: critical, request: createSecurityLease() },
       () => withSecurityTransaction(prisma, async () => 'fixture-no-effect'));
     const consumed = await prisma.securityStepUpChallenge.findUniqueOrThrow({ where: { id: criticalChallenge } });
     assert(consumed.usedAt && consumed.usedByRequestId === critical.requestId);
 
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_DISTINCT_REVIEWERS_NESTED');
     await require('./selected-sit-superadmin-reviewed-recovery-scenarios.cjs')({prisma,config,passwords,email,tokens,request,response,actor,
       selectedPassword:secondPassword,selectedCodes:activated.recoveryCodes.slice(2),selectedFactorId:pending.factorId,incumbentId:incumbent.id});
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_LEASE_EXPIRY');
     const originalClock = Date.now;
     Date.now = () => marker.expiresAt.getTime() + 1;
     try { await assert.rejects(() => tokens.generateTokens(principal, request, response), denied); }
     finally { Date.now = originalClock; }
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_LEASE_REVOCATION');
     const reasonDigest = digest('synthetic selected lease revocation');
     const ownerAuthorizationDigest = digest(JSON.stringify(['selected-sit-revoke-v1', marker.id, reasonDigest]));
     await assert.rejects(() => revokeSelectedSitSuperAdminStageB2c(prisma, { bindingId: marker.id, reasonDigest,
