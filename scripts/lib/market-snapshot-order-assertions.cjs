@@ -4,6 +4,157 @@ const {
   marketSnapshotPageSql,
 } = require('../../src/market/catalog/market-snapshot-order.sql');
 
+
+// Keep the representative scale probe isolated from the original tiny oracle
+// and its plan assertion, including the tiny tables' physical layout/statistics.
+async function assertRepresentativeSnapshotOrder({ db, now, coverage }) {
+  const schema = 'market_snapshot_scale_fixture';
+  const limit = 7;
+  const products = 20_000;
+  // A tied score group has ten rows. Four pages' worth allows a complete
+  // boundary tie, page results, and spare lookups (not a wall-clock SLA).
+  const maxVisited = limit * 4;
+  // At most 28 candidate/product lookups, with a conservative allowance of
+  // 16 buffer accesses per candidate plus 64 for fixed index/epoch overhead.
+  const maxBuffers = maxVisited * 16 + 64;
+  const epochIds = Array.from({ length: 4 }, (_, n) =>
+    `fab0000${n}-1000-4000-8000-000000000000`,
+  );
+  const originalSearchPath = (await db.query('SHOW search_path')).rows[0].search_path;
+  await db.query('CREATE SCHEMA ' + schema);
+  try {
+    await db.query(`
+      CREATE TABLE ${schema}.market_feature_epochs
+        (LIKE public.market_feature_epochs INCLUDING ALL);
+      CREATE TABLE ${schema}.market_item_feature_snapshots
+        (LIKE public.market_item_feature_snapshots INCLUDING ALL);
+      ALTER TABLE ${schema}.market_item_feature_snapshots
+        ADD FOREIGN KEY ("epochId") REFERENCES ${schema}.market_feature_epochs(id),
+        ADD FOREIGN KEY ("productId") REFERENCES public."Product"("_id") ON DELETE CASCADE;
+      SET search_path TO ${schema}, public
+    `);
+    for (const [n, epochId] of epochIds.entries()) {
+      const offset = n * 20 * 60_000;
+      const source = new Date(now.getTime() - offset);
+      const end = new Date(now.getTime() + 60 * 60_000);
+      const shifted = Object.fromEntries(
+        Object.entries(coverage).map(([name, evidence]) => [
+          name,
+          Object.fromEntries(
+            Object.entries(evidence).map(([field, value]) => [
+              field,
+              /^(requiredWindowStart|requiredWindowEnd|observedFrom|observedThrough)$/.test(field)
+                ? new Date(new Date(value).getTime() - offset).toISOString()
+                : value,
+            ]),
+          ),
+        ]),
+      );
+      await db.query(
+        `INSERT INTO market_feature_epochs VALUES ($1,'READY',$2,$3,$2,$2,1,1)`,
+        [epochId, source, end],
+      );
+      await db.query(
+        `INSERT INTO market_item_feature_snapshots
+        SELECT $1,"_id",1,1,$2,$2,$3::jsonb,
+          (floor((n-1)/10)+$4*10000)::float8,n%3=0,
+          CASE WHEN n%3=0 THEN (n%7)::float8-3 ELSE NULL END,6,(n%8)::int,(n%11)::int
+        FROM (SELECT "_id",row_number() OVER(ORDER BY "_id") n
+          FROM public."Product" ORDER BY "_id" LIMIT 20000) p`,
+        [epochId, source, JSON.stringify(shifted), n],
+      );
+    }
+    await db.query(
+      'ANALYZE public."Product", market_feature_epochs, market_item_feature_snapshots',
+    );
+    const epochId = epochIds[0];
+    const oracle = (
+      await db.query(
+        `SELECT "productId" AS id,"decayedPopularity" AS score
+          FROM market_item_feature_snapshots WHERE "epochId"=$1
+          ORDER BY "decayedPopularity" DESC,"productId" ASC`,
+        [epochId],
+      )
+    ).rows;
+    assert.equal(oracle.length, products);
+    const counts = (
+      await db.query(
+        'SELECT "epochId", count(*)::int AS count FROM market_item_feature_snapshots GROUP BY "epochId"',
+      )
+    ).rows;
+    assert.equal(counts.length, epochIds.length);
+    assert(counts.every(({ count }) => count === products));
+
+    const failures = [];
+    for (const [profile, offset] of [
+      ['first-high-coverage', 0],
+      ['near-start-tied-continuation', limit],
+      ['deep-99%-tied-continuation', Math.floor(products * 0.99) + 3],
+    ]) {
+      const after = offset ? [oracle[offset - 1].score, oracle[offset - 1].id] : undefined;
+      const sql = marketSnapshotPageSql({
+        epochId, sort: 'popular', filters: {}, now, limit,
+        ...(after ? { after } : {}),
+      });
+      const rows = (await db.query(sql.text, sql.values)).rows;
+      assert.deepEqual(rows, oracle.slice(offset, offset + limit), profile + ': exact ordered page');
+      assert.equal(new Set(rows.map(({ id }) => id)).size, limit);
+      const plan = (
+        await db.query('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) ' + sql.text, sql.values)
+      ).rows[0]['QUERY PLAN'][0].Plan;
+      const nodes = [];
+      const visit = (node) => {
+        nodes.push(node);
+        for (const child of node.Plans || []) visit(child);
+      };
+      visit(plan);
+      const snapshots = nodes.filter((node) => node['Relation Name'] === 'market_item_feature_snapshots');
+      const productLookups = nodes.filter((node) => node['Relation Name'] === 'Product');
+      const examined = (node) =>
+        (node['Actual Loops'] || 0) *
+        ((node['Actual Rows'] || 0) + (node['Rows Removed by Filter'] || 0) +
+          (node['Rows Removed by Index Recheck'] || 0));
+      const snapshotVisited = snapshots.reduce((sum, node) => sum + examined(node), 0);
+      const productLoops = productLookups.reduce((sum, node) => sum + (node['Actual Loops'] || 0), 0);
+      const buffers = ['Shared Hit Blocks','Shared Read Blocks','Local Hit Blocks','Local Read Blocks',
+        'Temp Read Blocks','Temp Written Blocks'].reduce((sum, field) => sum + (plan[field] || 0), 0);
+      const ordered = snapshots.length === 1 && snapshots.every((node) =>
+        ['Index Scan', 'Index Only Scan'].includes(node['Node Type']) &&
+        node['Scan Direction'] === 'Forward' &&
+        node['Index Name']?.includes('decayedPopularity') &&
+        node['Index Cond']?.includes('epochId'));
+      const strictBound = snapshots.some((node) => node['Index Cond']?.includes('epochId') &&
+        node['Index Cond']?.includes('decayedPopularity'));
+      const correlated = productLookups.length === 1 && productLookups.every((node) =>
+        node['Index Name'] === 'Product_pkey' && node['Index Cond']?.includes('productId'));
+      const fullSort = nodes.some((node) => node['Node Type'] === 'Sort');
+      console.log(JSON.stringify({
+        fixtureOnly: true, stage: 'representative-frozen-score', profile,
+        productsPerEpoch: products, retainedEpochs: epochIds.length, offset,
+        snapshotVisited, productLoops, buffers, ordered, strictBound, correlated, fullSort,
+        maxVisited, maxBuffers,
+        nodes: nodes.slice(0,32).map((node) => ({
+          type: node['Node Type'], relation: node['Relation Name'], index: node['Index Name'],
+          direction: node['Scan Direction'], indexCond: node['Index Cond']?.slice(0,512),
+          planRows: node['Plan Rows'], actualRows: node['Actual Rows'], actualLoops: node['Actual Loops'],
+          rowsRemoved: node['Rows Removed by Filter'],
+          sharedHit: node['Shared Hit Blocks'], sharedRead: node['Shared Read Blocks'],
+        })),
+      }));
+      if (!ordered || !correlated || fullSort || snapshotVisited > maxVisited ||
+        productLoops > maxVisited || buffers > maxBuffers || (profile.startsWith('deep') && !strictBound)) {
+        failures.push(profile);
+      }
+    }
+    assert.deepEqual(failures, [], 'Representative frozen-score plan must remain bounded and ordered');
+  } finally {
+    await db.query("SELECT set_config('search_path',$1,false)", [originalSearchPath]);
+    await db.query(`DROP TABLE IF EXISTS ${schema}.market_item_feature_snapshots;
+      DROP TABLE IF EXISTS ${schema}.market_feature_epochs;
+      DROP SCHEMA ${schema}`);
+  }
+}
+
 module.exports = async function assertSnapshotOrder({ db, query, now }) {
   await db.query(`
     CREATE TABLE market_feature_epochs (
@@ -116,6 +267,7 @@ module.exports = async function assertSnapshotOrder({ db, query, now }) {
     assert.equal(new Set(ids).size, ids.length);
     checks++;
   }
+  await assertRepresentativeSnapshotOrder({ db, now, coverage });
   // The disposable fixture has just been populated. Collect real table statistics
   // before the plan assertion rather than depend on autovacuum timing or defaults.
   await db.query(
