@@ -101,6 +101,7 @@ describe('AdminDisputesService', () => {
         order: { findUnique: jest.fn().mockResolvedValue({ id: orderId, buyerId, brandId: orderId, brand: { ownerId } }) },
         user: { findMany: jest.fn().mockResolvedValue([{ id: actorId, status: 'ACTIVE', role: Role.Admin }, { id: buyerId, status: 'ACTIVE', role: Role.User }, { id: ownerId, status: 'ACTIVE', role: Role.User }]) },
         $queryRaw: jest.fn().mockResolvedValue([]),
+        adminPermissionGrant: { findMany: jest.fn().mockResolvedValue([{ permissionCode: 'disputes.resolve' }]) },
         dispute: { create },
         adminAuditLog: { create: jest.fn().mockResolvedValue(undefined) },
         $executeRaw: executeRaw,

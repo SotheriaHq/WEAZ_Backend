@@ -75,7 +75,8 @@ export class AdminDisputesService {
     const dispute = await this.prisma.$transaction(async (tx) => {
       let targetId = dto.targetId;
       if (targetKind === 'ORDER' || targetKind === 'CUSTOM_ORDER') {
-        const target = await lockOrderCaseParticipants(tx, targetKind, dto.targetId, actorId, 'admin');
+        const authority = (req as Request & { user?: { role?: Role; authVersion?: number } }).user;
+        const target = await lockOrderCaseParticipants(tx, targetKind, dto.targetId, actorId, 'admin', authority?.role, authority?.authVersion);
         if (isOrderTarget && !target) throw new NotFoundException('Order not found');
         if (target) targetId = target.id;
         if (isOrderTarget) await lockForTransaction(tx, `order-dispute-${targetId.toLowerCase()}`);
@@ -140,7 +141,7 @@ export class AdminDisputesService {
         : dispute.status;
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      await this.lockCurrentOrderCase(tx, dispute, actorId);
+      await this.lockCurrentOrderCase(tx, dispute, actorId, actorRole, req);
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: {
@@ -203,7 +204,7 @@ export class AdminDisputesService {
     this.assertOwnership(dispute.assignedToId, actorId, actorRole);
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      await this.lockCurrentOrderCase(tx, dispute, actorId);
+      await this.lockCurrentOrderCase(tx, dispute, actorId, actorRole, req);
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: {
@@ -301,7 +302,7 @@ export class AdminDisputesService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      await this.lockCurrentOrderCase(tx, dispute, actorId);
+      await this.lockCurrentOrderCase(tx, dispute, actorId, actorRole, req);
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: updateData,
@@ -361,7 +362,7 @@ export class AdminDisputesService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      await this.lockCurrentOrderCase(tx, dispute, actorId);
+      await this.lockCurrentOrderCase(tx, dispute, actorId, actorRole, req);
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: {
@@ -397,10 +398,13 @@ export class AdminDisputesService {
     tx: Prisma.TransactionClient,
     dispute: { id: string; targetType: string; targetId: string; status: AdminDisputeStatus; assignedToId: string | null },
     actorId: string,
+    actorRole: Role,
+    req: Request,
   ) {
     const kind = dispute.targetType?.trim().toUpperCase();
     if (kind !== 'ORDER' && kind !== 'CUSTOM_ORDER') return;
-    await lockOrderCaseParticipants(tx, kind, dispute.targetId, actorId, 'admin');
+    const authority = (req as Request & { user?: { authVersion?: number } }).user;
+    await lockOrderCaseParticipants(tx, kind, dispute.targetId, actorId, 'admin', actorRole, authority?.authVersion);
     if (kind === 'ORDER') await lockForTransaction(tx, `order-dispute-${dispute.targetId.toLowerCase()}`);
     const current = await tx.dispute.findUnique({ where: { id: dispute.id } });
     if (!current) throw new NotFoundException('Dispute not found');

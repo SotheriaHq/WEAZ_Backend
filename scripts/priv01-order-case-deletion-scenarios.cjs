@@ -169,6 +169,54 @@ module.exports = async ({ prisma, record, make, snapshot, remove, auth, deferred
     }
     record('PRIV01 actual case/delete race ' + mode + ' exact blocker observed; no stale participant write; Admin historical support preserved');
   }
+  for (const change of ['role-downgrade', 'grant-revocation', 'grant-revocation-same-version']) {
+    const { buyer, target } = await actorAndOrder(false);
+    const assigned = await createCase(buyer, target);
+    const staleActorId = randomUUID();
+    const claimedRole = change === 'role-downgrade' ? 'SuperAdmin' : 'Admin';
+    const stale = await prisma.user.create({ data: { id: staleActorId, username: 'stale-case-' + staleActorId,
+      email: staleActorId + '@example.invalid', role: claimedRole, status: 'ACTIVE' } });
+    await prisma.adminPermissionGrant.create({ data: { id: randomUUID(), userId: staleActorId,
+      grantedById: adminId, permissionCode: 'disputes.resolve' } });
+    await new AdminDisputesService(prisma).update(assigned.id, {
+      status: 'RESOLVED', assignedToId: change === 'role-downgrade' ? adminId : staleActorId,
+    }, adminId, 'SuperAdmin', req);
+    const before = await prisma.dispute.findUniqueOrThrow({ where: { id: assigned.id } });
+    const ownerReady = deferred(), releaseOwner = deferred(), ownerStarted = deferred(), caseStarted = deferred();
+    let ownerTask, caseTask, failure;
+    try {
+      ownerTask = prisma.$transaction(async tx => {
+        ownerStarted.resolve(await backendPid(tx));
+        if (change === 'role-downgrade') await tx.user.update({ where: { id: staleActorId },
+          data: { role: 'Admin', authVersion: { increment: 1 } } });
+        else {
+          await tx.adminPermissionGrant.deleteMany({ where: { userId: staleActorId, permissionCode: 'disputes.resolve' } });
+          await tx.user.update({ where: { id: staleActorId }, data: {
+            // The unchanged-version fixture isolates the live-grant check itself.
+            ...(change === 'grant-revocation' ? { authVersion: { increment: 1 } } : { status: 'ACTIVE' }),
+          } });
+        }
+        ownerReady.resolve(); await releaseOwner.promise;
+      }, { isolationLevel: 'ReadCommitted', maxWait: 2000, timeout: 10000 });
+      ownerTask.catch(() => {});
+      await Promise.race([ownerReady.promise, ownerTask.then(() => { throw Error('authority writer did not hold actor lock'); })]);
+      const client = instrument(caseStarted, null, null, 'dispute', 'update');
+      const staleReq = { ...req, user: { id: staleActorId, role: claimedRole, authVersion: stale.authVersion } };
+      caseTask = new AdminDisputesService(client).reopen(assigned.id, 'Synthetic stale authorization', staleActorId, claimedRole, staleReq);
+      caseTask.catch(() => {});
+      await Promise.race([caseStarted.promise, caseTask.then(() => { throw Error('case did not enter transaction'); })]);
+      await waitBlocked(await caseStarted.promise, await ownerStarted.promise);
+    } catch (error) { failure = error; }
+    finally { releaseOwner.resolve(); }
+    const [ownerResult, caseResult] = await Promise.allSettled([ownerTask, caseTask]);
+    if (failure) throw failure;
+    assert.equal(ownerResult.status, 'fulfilled');
+    assert.equal(caseResult.status, 'rejected');
+    assert.equal(caseResult.reason.getStatus?.(), 403);
+    assert.deepEqual(await prisma.dispute.findUniqueOrThrow({ where: { id: assigned.id } }), before);
+    assert.equal(await prisma.adminAuditLog.count({ where: { actorUserId: staleActorId, targetId: assigned.id } }), 0);
+    record('PRIV01 actual ' + change + ' while case waits on actor lock denies stale reopen with no case/audit write');
+  }
   const { buyer, actor, target } = await actorAndOrder(false);
   const rollbackClient = instrument(null, null, null, 'adminAuditLog', 'create', true);
   await assert.rejects(createCase(buyer, target, rollbackClient), /fixture case audit rollback/);
