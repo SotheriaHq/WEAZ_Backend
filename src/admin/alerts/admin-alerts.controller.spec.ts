@@ -38,7 +38,7 @@ describe('AdminAlertsController', () => {
     const controller = new AdminAlertsController(alertsService as any);
 
     controller.list(
-      undefined,
+      '00000000-0000-4000-8000-000000000001',
       '25',
       'PAYMENT',
       'CRITICAL',
@@ -52,7 +52,7 @@ describe('AdminAlertsController', () => {
     );
 
     expect(alertsService.list).toHaveBeenCalledWith({
-      cursor: undefined,
+      cursor: '00000000-0000-4000-8000-000000000001',
       limit: 25,
       category: 'PAYMENT',
       severity: 'CRITICAL',

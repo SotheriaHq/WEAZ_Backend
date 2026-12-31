@@ -89,6 +89,36 @@ describe('AdminAlertsService', () => {
     });
   });
 
+  it('uses a deterministic third-order ID cursor without changing alerts', async () => {
+    const { prisma, audit, service } = buildService();
+    const rows = Array.from({ length: 51 }, (_, i) => ({ ...alertRow, id: `alert-${51 - i}` }));
+    prisma.operationalAlert.findMany.mockResolvedValueOnce(rows);
+    const first = await service.list({ status: 'open', limit: 50 });
+    expect(first.items.map((item) => item.id)).toEqual(rows.slice(0, 50).map((item) => item.id));
+    expect(first.nextCursor).toBe('alert-2');
+    expect(prisma.operationalAlert.findMany).toHaveBeenLastCalledWith({
+      where: { status: 'OPEN' },
+      orderBy: [{ lastSeenAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+      take: 51,
+    });
+    prisma.operationalAlert.findMany.mockResolvedValueOnce([rows[50]]);
+    const next = await service.list({ status: 'open', limit: 50, cursor: 'alert-2' });
+    expect(next.items.map((item) => item.id)).toEqual(['alert-1']);
+    expect(next.nextCursor).toBeNull();
+    expect(prisma.operationalAlert.findMany).toHaveBeenLastCalledWith({
+      where: { status: 'OPEN' },
+      orderBy: [{ lastSeenAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+      take: 51,
+      cursor: { id: 'alert-2' },
+      skip: 1,
+    });
+    prisma.operationalAlert.findMany.mockResolvedValueOnce([]);
+    await expect(service.list({ cursor: 'missing' })).resolves.toEqual({ items: [], nextCursor: null });
+    expect(prisma.operationalAlert.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(audit.logInTransaction).not.toHaveBeenCalled();
+  });
+
   it('acknowledges an alert with actor tracking', async () => {
     const { prisma, service } = buildService();
 

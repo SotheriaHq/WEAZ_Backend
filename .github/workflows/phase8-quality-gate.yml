@@ -244,6 +244,13 @@ jobs:
           ADMIN_SIGNUP_TREND_TEST_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
         run: node scripts/test-admin-signup-trend-postgres.cjs
 
+      - name: Admin alert stable cursor pagination (disposable PostgreSQL)
+        env:
+          ADMIN_ALERT_PAGINATION_TEST_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+        run: |
+          npx jest src/admin/alerts/admin-alerts.service.spec.ts src/admin/alerts/admin-alerts.controller.spec.ts --runInBand
+          node scripts/test-admin-alert-pagination-postgres.cjs
+
       - name: Database-gated financial integration suites (real PostgreSQL)
         env:
           DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
