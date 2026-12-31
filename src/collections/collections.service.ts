@@ -826,6 +826,32 @@ export class CollectionsService {
     }
   }
 
+
+  // Explicit manifest finalization replaces the editor's old PATCH+finalize pair.
+  // Preserve that PATCH's omitted/null/zero semantics, but validate and write
+  // only against the current locked design in the single manifest transaction.
+  private resolveDesignManifestPrices(
+    metadata: FinalizeCollectionDto['collectionMetadata'],
+    current: { minPrice: number | null; maxPrice: number | null },
+  ): { minPrice: number | null; maxPrice: number | null } {
+    // DesignMetadataDto already validates these fields and the design adapter
+    // forwards them. Do not broaden the generic collection-finalize DTO.
+    const submitted = (metadata ?? {}) as { minPrice?: unknown; maxPrice?: unknown };
+    const value = (field: 'minPrice' | 'maxPrice') => {
+      const proposed = submitted[field];
+      if (proposed === undefined) return current[field];
+      if (proposed === null) return null;
+      if (typeof proposed !== 'number' || !Number.isFinite(proposed) || proposed < 0) {
+        throw new BadRequestException({ message: 'Price must be a non-negative number or null', field, code: 'PRICE_RANGE_INVALID' });
+      }
+      return proposed;
+    };
+    const minPrice = value('minPrice');
+    const maxPrice = value('maxPrice');
+    this.assertValidPriceRange(minPrice,maxPrice);
+    return { minPrice,maxPrice };
+  }
+
   private isReadyFeedFile(file: any): boolean {
     if (!file) return false;
     if (file.originalDeletedAt) return false;
@@ -3916,6 +3942,7 @@ export class CollectionsService {
         const current=await this.lockDesignMutation(tx,collectionId,collection);
         await this.ensureAdminRepublishUnlocked('Collection',collectionId,tx);
         await assertDesignManifestAuthority(tx,current,userId,dto.draftVersion,dto.draftSessionToken,shape.retained.length<dto.mediaManifest!.baseMediaIds.length);
+        this.resolveDesignManifestPrices(dto.collectionMetadata,current);
         const rows=await tx.collectionMedia.findMany({where:{collectionId},select:{id:true},orderBy:[{orderIndex:'asc'},{id:'asc'}]});
         if(rows.length!==dto.mediaManifest!.baseMediaIds.length||rows.some((row,index)=>row.id!==dto.mediaManifest!.baseMediaIds[index]))
           throw new ConflictException('Design media changed. Reopen the editor before retrying.');
@@ -4030,6 +4057,7 @@ export class CollectionsService {
           if (action === 'publish') {
             await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
           }
+          const manifestPrices = dto.mediaManifest ? this.resolveDesignManifestPrices(metadata,current) : undefined;
           const taxonomy = await resolveDesignTaxonomy(
             tx,
             metadata,
@@ -4103,8 +4131,7 @@ export class CollectionsService {
               domain: 'DESIGN',
               isAvailableInStore: false,
               tags: resolvedNextTags,
-              minPrice: collection.minPrice,
-              maxPrice: collection.maxPrice,
+              ...(manifestPrices ?? {minPrice: collection.minPrice, maxPrice: collection.maxPrice}),
               saleMinPrice: collection.saleMinPrice,
               saleMaxPrice: collection.saleMaxPrice,
               ...designSizingFields(),
@@ -4542,6 +4569,7 @@ export class CollectionsService {
       if (completionAction === 'publish') {
         await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
       }
+      const manifestPrices = dto.mediaManifest ? this.resolveDesignManifestPrices(completionMetadata,current) : undefined;
       const taxonomy = await resolveDesignTaxonomy(
         tx,
         completionMetadata,
@@ -4577,6 +4605,7 @@ export class CollectionsService {
           type: completionMetadata.type ?? collection.type,
           ...taxonomy,
           tags: completionResolvedTags,
+          ...(manifestPrices ?? {}),
           ...designSizingFields(),
           ...clearUploadIncomplete(collection.draftReason),
           customGender:
