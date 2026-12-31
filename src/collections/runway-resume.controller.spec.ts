@@ -4,7 +4,7 @@ import { PassportModule } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
-import cookieParser from 'cookie-parser';
+import * as cookieParser from 'cookie-parser';
 import { CollectionsController } from './collections.controller';
 import { CollectionsService } from './collections.service';
 import { CollectionSchedulerService } from './collection-scheduler.service';
