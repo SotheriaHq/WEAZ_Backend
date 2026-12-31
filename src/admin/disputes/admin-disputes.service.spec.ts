@@ -84,6 +84,9 @@ describe('AdminDisputesService', () => {
 
   it('stores the canonical order id under the shared dispute lock', async () => {
     const orderId = '3f2c1a40-9b7e-4d55-8c11-aa10bb20cc30';
+    const actorId = '00000000-0000-4000-8000-000000000001';
+    const buyerId = '00000000-0000-4000-8000-000000000002';
+    const ownerId = '00000000-0000-4000-8000-000000000003';
     const calls: string[] = [];
     const create = jest.fn().mockImplementation(async () => {
       calls.push('create');
@@ -95,7 +98,9 @@ describe('AdminDisputesService', () => {
     });
     prisma.$transaction.mockImplementation(async (callback: any) =>
       callback({
-        order: { findUnique: jest.fn().mockResolvedValue({ id: orderId }) },
+        order: { findUnique: jest.fn().mockResolvedValue({ id: orderId, buyerId, brandId: orderId, brand: { ownerId } }) },
+        user: { findMany: jest.fn().mockResolvedValue([{ id: actorId, status: 'ACTIVE', role: Role.Admin }, { id: buyerId, status: 'ACTIVE', role: Role.User }, { id: ownerId, status: 'ACTIVE', role: Role.User }]) },
+        $queryRaw: jest.fn().mockResolvedValue([]),
         dispute: { create },
         adminAuditLog: { create: jest.fn().mockResolvedValue(undefined) },
         $executeRaw: executeRaw,
@@ -110,7 +115,7 @@ describe('AdminDisputesService', () => {
         targetId: orderId.toUpperCase(),
         description: 'Item never arrived',
       } as any,
-      'admin_1',
+      actorId,
       req,
     );
 

@@ -1,4 +1,5 @@
 import { assertBrandPermissionInTransaction } from 'src/brands/permissions/brand-permission-tx';
+import { lockOrderCaseParticipants } from 'src/auth/access/order-case-participant-lock';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
 import {
   forwardRef,
@@ -2224,7 +2225,14 @@ export class MessagingService {
       brandId,
     );
 
-    const dispute = await this.prisma.dispute.create({
+    const dispute = await this.prisma.$transaction(async tx => {
+      const locked = await lockOrderCaseParticipants(tx, 'CUSTOM_ORDER', customOrderId, actorId, 'participant');
+      if (!locked || locked.brandId !== resolved.brandId || locked.buyerId !== resolved.buyerId ||
+          locked.brand.ownerId !== resolved.brandOwnerUserId) {
+        throw new ForbiddenException('Not allowed to report this order');
+      }
+      await assertBrandPermissionInTransaction(tx, actorId, locked.brandId, BRAND_PERMISSIONS.MESSAGES_REPLY);
+      return tx.dispute.create({
       data: {
         id: randomUUID(),
         type: DisputeType.ORDER,
@@ -2235,6 +2243,7 @@ export class MessagingService {
         status: AdminDisputeStatus.OPEN,
       },
       select: { id: true },
+      });
     });
 
     const message = await this.createActionMessageForContext({
@@ -4247,10 +4256,16 @@ export class MessagingService {
       ? `${deliveryProblem === 'NON_DELIVERY' ? 'Non-delivery' : 'Damage'}: ${detail}`
       : detail;
     const dispute = await this.prisma.$transaction(async (tx) => {
-      // Match escrow's order-row -> canonical dispute lock ordering. Explicit
-      // delivery reporting must revalidate actor/status/payment after acquiring both.
-      if (deliveryReport) {
-        await tx.$queryRaw`SELECT "_id" FROM "Order" WHERE "_id" = ${context.orderId}::uuid FOR UPDATE`;
+      // Preserve escrow's order-row -> canonical dispute lock order, with
+      // deletion's deterministic participant-account locks before case admission.
+      const locked = await lockOrderCaseParticipants(tx, 'ORDER', context.orderId, actorId, 'participant');
+      if (!locked || locked.brandId !== context.brandId || locked.buyerId !== context.buyerId ||
+          locked.brand.ownerId !== context.brandOwnerUserId ||
+          (origin === 'BUYER' && locked.buyerId !== actorId)) {
+        throw new ForbiddenException('Not allowed to report this order');
+      }
+      if (origin === 'BRAND') {
+        await assertBrandPermissionInTransaction(tx, actorId, locked.brandId, BRAND_PERMISSIONS.MESSAGES_REPLY);
       }
       await lockForTransaction(tx, `order-dispute-${context.orderId.toLowerCase()}`);
       if (deliveryReport) {
