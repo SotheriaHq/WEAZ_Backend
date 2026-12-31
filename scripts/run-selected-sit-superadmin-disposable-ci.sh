@@ -6,6 +6,8 @@ set +x
 [[ "${SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST:-}" == 1 && "${THREADLY_PRISMA_SKIP_SEED:-}" == true ]]
 [[ "${DATABASE_URL:-}" == 'postgresql://postgres:ci-disposable-only@localhost:5432/postgres' ]]
 [[ "${REDIS_URL:-}" == 'redis://localhost:6379' ]]
+# Required non-local SIT URL config is synthetic and never used for external transport.
+[[ "${WEB_APP_URL:-}" == 'https://fixture.example.invalid' ]]
 [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
 readonly pg_image='docker.io/library/postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
 readonly redis_image='docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe'

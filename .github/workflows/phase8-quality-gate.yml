@@ -33,6 +33,7 @@ jobs:
           REDIS_URL: redis://localhost:6379
           SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
           THREADLY_PRISMA_SKIP_SEED: "true"
+          WEB_APP_URL: https://fixture.example.invalid
         run: bash scripts/run-selected-sit-superadmin-disposable-ci.sh
 
   backend-quality-gate:
