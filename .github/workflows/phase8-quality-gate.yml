@@ -303,6 +303,25 @@ jobs:
       - name: Public brand identity and search projection boundaries
         run: npm test -- src/users/saved-items.service.spec.ts src/users/patching.service.spec.ts src/messaging/public-messaging-identity.spec.ts src/collections/collection-public-profile-fields.spec.ts src/commentsv2/comment-delete-concurrency.spec.ts src/search/search.service.spec.ts --runInBand
 
+      - name: Selected SIT SuperAdmin private disposable setup and strict recovery
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+          REDIS_URL: redis://localhost:6379
+          SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
+          THREADLY_PRISMA_SKIP_SEED: "true"
+        run: |
+          node scripts/verify-selected-sit-superadmin-stage-a.cjs
+          node scripts/verify-selected-sit-superadmin-stage-b2c.cjs
+          node scripts/verify-selected-sit-superadmin-stage-b3-b4.cjs
+
+      - name: Selected SIT SuperAdmin private mounted phone lifecycle
+        env:
+          SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
+        run: |
+          npm ci --prefix docs/operations --ignore-scripts --no-audit --no-fund
+          node docs/operations/node_modules/@playwright/test/cli.js install --with-deps chromium
+          node docs/operations/node_modules/@playwright/test/cli.js test --config docs/operations/selected-sit-setup-playwright.config.cjs
+
       - name: Build
         run: npm run build
 

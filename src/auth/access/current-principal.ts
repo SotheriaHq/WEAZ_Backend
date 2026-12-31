@@ -1,6 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import type { PrismaService } from 'src/prisma/prisma.service';
 import type { AuthJwtClaims } from '../dto/auth-response.dto';
+import { selectedSitSuperAdminBindingAuthSelect, selectedSitSuperAdminNormalAuthorityAllowed } from './selected-sit-superadmin-normal-authority';
 import { evaluatePrincipalPolicy } from './principal-policy';
 
 export async function resolveCurrentPrincipal(prisma: PrismaService, claims: AuthJwtClaims) {
@@ -13,6 +14,7 @@ export async function resolveCurrentPrincipal(prisma: PrismaService, claims: Aut
     select: {
       id: true, role: true, username: true, type: true, status: true,
       mustResetPassword: true, authVersion: true,
+      selectedSitSuperAdminBinding: selectedSitSuperAdminBindingAuthSelect,
       refreshTokens: {
         where: { id: claims.sid, sessionVersion: 1, issuedAuthVersion: claims.authVersion, riskState: { not: 'REVOKED' }, expiresAt: { gt: now },
           OR: [{ parentSessionId: null }, { parentSession: { userId: claims.sub, sessionVersion: 1, issuedAuthVersion: claims.authVersion, riskState: { not: 'REVOKED' }, expiresAt: { gt: now } } }] },
@@ -28,6 +30,7 @@ export async function resolveCurrentPrincipal(prisma: PrismaService, claims: Aut
   if (decision.outcome !== 'allow' || !actor || actor.refreshTokens.length !== 1) {
     throw new UnauthorizedException('Session is no longer valid');
   }
+  if (!selectedSitSuperAdminNormalAuthorityAllowed(actor.selectedSitSuperAdminBinding)) throw new UnauthorizedException('Account setup is not complete');
   return {
     id: actor.id, sub: actor.id, sid: claims.sid, role: actor.role, username: actor.username,
     type: actor.type, authVersion: actor.authVersion,

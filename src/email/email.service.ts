@@ -15,6 +15,7 @@ import {
   type ResolvedEmailConfig,
 } from './email.config';
 import { protectOutboxBody, readOutboxBody, validateOutboxBodySettings } from './email-outbox-body';
+import { isSelectedSitSetupEmail, selectedSitSetupProofStillDeliverable } from './selected-sit-setup-outbox-policy';
 import { maskEmailForLog } from 'src/common/utils/sensitive-log';
 import {
   claimEmailOutbox,
@@ -50,6 +51,7 @@ export type EnqueueEmailResult = {
 
 type SendNowOptions = {
   idempotencyKey?: string | null;
+  selectedSitSetupProof?: boolean;
 };
 
 type SendNowResult = {
@@ -107,6 +109,10 @@ export class EmailService {
     let outboxRowId: string | null = null;
     const id = randomUUID();
     const scenarioKey = options?.scenarioKey ?? 'legacy.direct';
+    if (isSelectedSitSetupEmail(scenarioKey) &&
+        (!tx || options?.dispatchImmediately || !this.canDeliverSelectedSitSetupProof(to))) {
+      return { outboxId: null, dispatchStatus: 'FAILED', providerMessageId: null, errorMessage: 'Selected setup delivery unavailable' };
+    }
     const { html: storedHtml, text: storedText } = this.emailConfig.mode === 'log_only'
       ? { html: '<p>Email body omitted in log_only mode.</p>', text: 'Email body omitted in log_only mode.' }
       : protectOutboxBody({ id, scenarioKey, recipientEmailSnapshot: to, subject }, { html, text: text ?? null });
@@ -211,6 +217,9 @@ export class EmailService {
   ): Promise<SendNowResult> {
     const subject = toSingleLineEmailSubject(rawSubject);
     const normalizedEmail = to.trim().toLowerCase();
+    if (options?.selectedSitSetupProof && !this.canDeliverSelectedSitSetupProof(normalizedEmail)) {
+      throw new Error('Selected setup delivery unavailable');
+    }
 
     if (this.emailConfig.mode === 'log_only') {
       const actionLink = this.extractFirstActionLink(html);
@@ -270,12 +279,24 @@ export class EmailService {
         intendedRecipientLabel: outbound.intendedRecipientLabel,
       };
     } catch (error) {
-      const message = this.formatSafeEmailError(error);
+      const message = options?.selectedSitSetupProof ? 'SELECTED_SETUP_DELIVERY_FAILED' : this.formatSafeEmailError(error);
       this.logger.error(
         `Failed to send email via Resend mode=${this.emailConfig.mode} to=${maskEmailForLog(outbound.transportRecipient)} intended=${outbound.intendedRecipientLabel ?? 'n/a'} error=${message}`,
       );
       throw new Error(message);
     }
+  }
+
+  /** Selected setup mail may never be log-only or redirected to a different mailbox. */
+  canDeliverSelectedSitSetupProof(address: string): boolean {
+    const intended = address.trim().toLowerCase();
+    if (!intended || process.env.APP_ENV !== 'sit' || process.env.EMAIL_OUTBOX_ENCRYPT_BODIES !== 'true' ||
+        this.emailConfig.mode === 'log_only' ||
+        (this.emailConfig.mode === 'redirect' &&
+          (this.emailConfig.redirectTo?.trim().toLowerCase() !== intended || this.emailConfig.logIntendedRecipient === true)) ||
+        !['live', 'redirect'].includes(this.emailConfig.mode)) return false;
+    try { this.assertResendTransportConfig(); validateOutboxBodySettings(); return true; }
+    catch { return false; }
   }
 
   getAppName(): string {
@@ -431,6 +452,15 @@ export class EmailService {
         };
       }
 
+      const selectedSetup = isSelectedSitSetupEmail(row.scenarioKey);
+      if (selectedSetup && (!this.canDeliverSelectedSitSetupProof(normalizedEmail) ||
+          !(await selectedSitSetupProofStillDeliverable(this.prisma, row)))) {
+        await finishEmailOutboxClaim(this.prisma, row,
+          { status: EmailOutboxStatus.COMPLETED, lastError: 'SELECTED_SETUP_PROOF_UNAVAILABLE' },
+          { emailOutboxId: row.id, attemptNo, provider: 'OUTBOX_POLICY', result: 'SKIPPED',
+            errorCode: 'SELECTED_SETUP_PROOF_UNAVAILABLE', errorMessage: 'Selected setup proof was not delivered' });
+        return skipped;
+      }
       const body = readOutboxBody(row);
       const providerResult = await withEmailDeliveryTimeout(
         this.sendNow(
@@ -440,6 +470,7 @@ export class EmailService {
           body.text ?? undefined,
           {
             idempotencyKey: row.idempotencyKey ?? `outbox:${outboxRowId}`,
+            ...(selectedSetup ? { selectedSitSetupProof: true } : {}),
           },
         ),
       );
@@ -477,7 +508,7 @@ export class EmailService {
         errorMessage: null,
       };
     } catch (error) {
-      const message = this.formatSafeEmailError(error);
+      const message = isSelectedSitSetupEmail(row.scenarioKey) ? 'SELECTED_SETUP_DELIVERY_FAILED' : this.formatSafeEmailError(error);
       const exhausted = attemptNo >= EMAIL_OUTBOX_MAX_ATTEMPTS;
       const delay = exhausted
         ? 86400

@@ -125,6 +125,63 @@ describe('AuthService password reset hardening', () => {
     process.env = ORIGINAL_ENV;
   });
 
+
+  describe('selected seed identity uses no generic password reset', () => {
+    const selected = { ...activeResetUser, role: Role.SuperAdmin, email: 'selected@example.invalid',
+      mustResetPassword: true, passwordCredentialStatus: PasswordCredentialStatus.ENABLED,
+      selectedSitSuperAdminBinding: { id: 'synthetic-binding' } };
+
+    const noResetWrites = () => {
+      expect(mockPrisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
+      expect(mockPrisma.passwordResetToken.create).not.toHaveBeenCalled();
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+      expect(mockPrisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+      expect(mockEmailService.send).not.toHaveBeenCalled();
+    };
+
+    it('returns the identical neutral request response for a selected active SuperAdmin; no reset or mail', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue(selected);
+      await expect(service.requestAdminPasswordReset(selected.email)).resolves.toEqual(genericPasswordResetResponse);
+      expect(mockPrisma.user.findUnique.mock.calls[1][0].select.selectedSitSuperAdminBinding).toEqual({ select: { id: true } });
+      expect(mockPasswordService.hashPassword).not.toHaveBeenCalled();
+      noResetWrites();
+    });
+
+    it('rejects a previously valid selected admin reset proof before password checks or writes', async () => {
+      mockPrisma.passwordResetToken.findFirst.mockResolvedValue(boundProof(selected, PasswordResetPurpose.ADMIN));
+      await expect(service.resetAdminPassword('fixture-token', 'BetterVault93!')).rejects.toThrow('Invalid or expired reset token');
+      expect(mockPasswordService.verifyPassword).not.toHaveBeenCalled();
+      expect(mockPasswordService.hashPassword).not.toHaveBeenCalled();
+      noResetWrites();
+    });
+
+    it('rechecks the marker under the identity lock before consuming a previously unmarked proof', async () => {
+      const unmarked = { ...selected, selectedSitSuperAdminBinding: null };
+      mockPrisma.passwordResetToken.findFirst.mockResolvedValue(boundProof(unmarked, PasswordResetPurpose.ADMIN));
+      mockPrisma.user.findUnique.mockResolvedValue(selected);
+      mockPasswordService.verifyPassword.mockResolvedValue(false);
+      mockPasswordService.hashPassword.mockResolvedValue('synthetic-new-hash');
+      await expect(service.resetAdminPassword('fixture-token', 'BetterVault93!')).rejects.toThrow('Invalid or expired reset token');
+      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      noResetWrites();
+    });
+
+    it('rejects generic first-login temporary password rotation for a selected principal', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue(selected);
+      await expect(service.completeAdminFirstLoginReset(selected.email, 'FixtureTemporary_8', 'BetterVault93!'))
+        .rejects.toThrow('Invalid account or credentials');
+      expect(mockPasswordService.verifyPassword).not.toHaveBeenCalled();
+      expect(mockPasswordService.hashPassword).not.toHaveBeenCalled();
+      noResetWrites();
+    });
+
+    it('rejects a selected marker even if a malformed fixture has an ordinary User role', async () => {
+      mockPrisma.passwordResetToken.findFirst.mockResolvedValue(boundProof({ ...selected, role: Role.User }));
+      await expect(service.checkPasswordReset('fixture-token')).resolves.toEqual({ usable: false });
+      noResetWrites();
+    });
+  });
+
   describe('checking a link before a new password is typed', () => {
     it('takes a live link and changes nothing', async () => {
       mockPrisma.passwordResetToken.findFirst.mockResolvedValue(boundProof());

@@ -9,6 +9,7 @@ datasource db {
 }
 
 model User {
+  selectedSitSuperAdminBinding SelectedSitSuperAdminBinding?
   identityCandidates BrandIdentityApplicant[] @relation("IdentityCandidate")
   identityNominations BrandIdentityApplicant[] @relation("IdentityNominator")
   identityCustomers IdentityCustomer[]
@@ -7658,4 +7659,103 @@ model CustomQueueDisclosureQuote {
   createdAt         DateTime @default(now())
   @@index([buyerId, expiresAt])
   @@index([expiresAt])
+}
+
+
+// Stage-A design: immutable reservation only. No User principal or credential is created.
+model SelectedSitSuperAdminReservation {
+  binding SelectedSitSuperAdminBinding?
+  id String @id @db.Uuid
+  slot Int @unique
+  configuredCap Int
+  normalizedEmail String @unique
+  requestDigest String @unique
+  nonceDigest String @unique
+  deploymentActorDigest String
+  ownerAuthorityDigest String
+  issuedAt DateTime @db.Timestamptz(6)
+  expiresAt DateTime @db.Timestamptz(6)
+  state String @default("UNBOUND_QUARANTINE")
+}
+
+model SelectedSitSuperAdminBinding {
+  activation SelectedSitSuperAdminActivation?
+  revocation SelectedSitSuperAdminRevocation?
+  setupCapabilities SelectedSitSuperAdminSetupCapability[]
+  setupProofs SelectedSitSuperAdminSetupProof[]
+  id String @id @db.Uuid
+  reservationId String @unique @db.Uuid
+  reservation SelectedSitSuperAdminReservation @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  userId String @unique @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  boundAt DateTime @db.Timestamptz(6)
+  expiresAt DateTime @db.Timestamptz(6)
+  state String @default("PENDING_QUARANTINE")
+}
+
+
+// Private B2b: opaque setup credentials, never normal JWT or refresh sessions.
+model SelectedSitSuperAdminSetupCapability {
+  factorAttempt SelectedSitSuperAdminSetupFactorAttempt?
+  activation SelectedSitSuperAdminActivation?
+  id String @id @db.Uuid
+  bindingId String @db.Uuid
+  binding SelectedSitSuperAdminBinding @relation(fields: [bindingId], references: [id], onDelete: Restrict)
+  tokenHash String @unique
+  authVersion Int
+  emailDigest String
+  issuedAt DateTime @db.Timestamptz(6)
+  expiresAt DateTime @db.Timestamptz(6)
+  consumedAt DateTime? @db.Timestamptz(6)
+  revokedAt DateTime? @db.Timestamptz(6)
+  proofs SelectedSitSuperAdminSetupProof[]
+  @@index([bindingId, expiresAt])
+}
+
+model SelectedSitSuperAdminSetupProof {
+  id String @id @db.Uuid
+  bindingId String @db.Uuid
+  binding SelectedSitSuperAdminBinding @relation(fields: [bindingId], references: [id], onDelete: Restrict)
+  capabilityId String? @db.Uuid
+  capability SelectedSitSuperAdminSetupCapability? @relation(fields: [capabilityId], references: [id], onDelete: Restrict)
+  purpose String
+  tokenHash String @unique
+  authVersion Int
+  emailDigest String
+  issuedAt DateTime @db.Timestamptz(6)
+  expiresAt DateTime @db.Timestamptz(6)
+  consumedAt DateTime? @db.Timestamptz(6)
+  revokedAt DateTime? @db.Timestamptz(6)
+  @@index([bindingId, purpose, issuedAt])
+}
+
+
+model SelectedSitSuperAdminSetupFactorAttempt {
+  id String @id @db.Uuid
+  capabilityId String @unique @db.Uuid
+  capability SelectedSitSuperAdminSetupCapability @relation(fields: [capabilityId], references: [id], onDelete: Restrict)
+  factorId String @unique @db.Uuid
+  attempts Int @default(0)
+  issuedAt DateTime @db.Timestamptz(6)
+  expiresAt DateTime @db.Timestamptz(6)
+  confirmedAt DateTime? @db.Timestamptz(6)
+}
+
+model SelectedSitSuperAdminActivation {
+  id String @id @db.Uuid
+  bindingId String @unique @db.Uuid
+  binding SelectedSitSuperAdminBinding @relation(fields: [bindingId], references: [id], onDelete: Restrict)
+  capabilityId String @unique @db.Uuid
+  capability SelectedSitSuperAdminSetupCapability @relation(fields: [capabilityId], references: [id], onDelete: Restrict)
+  factorId String @unique @db.Uuid
+  authVersion Int
+  activatedAt DateTime @db.Timestamptz(6)
+}
+
+model SelectedSitSuperAdminRevocation {
+  id String @id @db.Uuid
+  bindingId String @unique @db.Uuid
+  binding SelectedSitSuperAdminBinding @relation(fields: [bindingId], references: [id], onDelete: Restrict)
+  revokedAt DateTime @db.Timestamptz(6)
+  ownerAuthorizationDigest String
 }

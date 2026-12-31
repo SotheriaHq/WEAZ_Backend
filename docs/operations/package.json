@@ -1,0 +1,8 @@
+{
+  "name": "aru-selected-sit-setup-private-ci",
+  "version": "0.0.1",
+  "private": true,
+  "devDependencies": {
+    "@playwright/test": "1.57.0"
+  }
+}
