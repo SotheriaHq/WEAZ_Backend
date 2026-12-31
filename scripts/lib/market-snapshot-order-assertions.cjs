@@ -116,6 +116,11 @@ module.exports = async function assertSnapshotOrder({ db, query, now }) {
     assert.equal(new Set(ids).size, ids.length);
     checks++;
   }
+  // The disposable fixture has just been populated. Collect real table statistics
+  // before the plan assertion rather than depend on autovacuum timing or defaults.
+  await db.query(
+    'ANALYZE "Product", market_feature_epochs, market_item_feature_snapshots',
+  );
   const paged = await read('popular');
   const planSql = marketSnapshotPageSql({
     epochId,
@@ -154,12 +159,31 @@ module.exports = async function assertSnapshotOrder({ db, query, now }) {
     ),
     'Frozen-score pagination must not repeatedly traverse the newest-product index',
   );
+  const scoreBoundInIndex = nodes.some(
+    (node) =>
+      node['Relation Name'] === 'market_item_feature_snapshots' &&
+      node['Index Cond']?.includes('decayedPopularity'),
+  );
+  if (!scoreBoundInIndex) {
+    console.error(
+      JSON.stringify({
+        fixtureOnly: true,
+        stage: 'frozen-score-key-bound',
+        nodes: nodes.slice(0, 32).map((node) => ({
+          type: node['Node Type'],
+          relation: node['Relation Name'],
+          index: node['Index Name'],
+          indexCond: node['Index Cond']?.slice(0, 512),
+          filter: node.Filter?.slice(0, 512),
+          planRows: node['Plan Rows'],
+          actualRows: node['Actual Rows'],
+          actualLoops: node['Actual Loops'],
+        })),
+      }),
+    );
+  }
   assert(
-    nodes.some(
-      (node) =>
-        node['Relation Name'] === 'market_item_feature_snapshots' &&
-        node['Index Cond']?.includes('decayedPopularity'),
-    ),
+    scoreBoundInIndex,
     'Frozen-score key bound must participate in the score index',
   );
   checks++;
