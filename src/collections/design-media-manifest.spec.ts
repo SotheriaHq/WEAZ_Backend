@@ -20,6 +20,20 @@ describe('explicit atomic design media edit contract',()=>{
     expect(()=>validateDesignManifestShape({...manifest,items:[{...items[0],mediaId:old[0]},items[1]]},[upload],0)).toThrow();
     expect(()=>validateDesignManifestShape({...manifest,items:[items[0],{mediaId:randomUUID(),viewSlot:ContentMediaViewSlot.BACK}]},[upload],0)).toThrow();
   });
+  it('admits only the explicit zero-row metadata shape, never an empty ordinary replacement',()=>{
+    const empty={mode:'EMPTY_DRAFT_METADATA_ONLY' as const,baseMediaIds:[],items:[]};
+    expect(validateDesignManifestShape(empty,[],undefined)).toEqual({retained:[],uploads:[]});
+    expect(()=>validateDesignManifestShape({baseMediaIds:[],items:[]},[],undefined)).toThrow();
+    expect(()=>validateDesignManifestShape({...empty,baseMediaIds:old},[],undefined)).toThrow();
+    expect(()=>validateDesignManifestShape({...empty,items},[upload],0)).toThrow();
+    expect(()=>validateDesignManifestShape(empty,[upload],undefined)).toThrow();
+    expect(()=>validateDesignManifestShape(empty,[],0)).toThrow();
+    expect(()=>validateDesignManifestShape({...manifest,mode:'UNKNOWN' as never},[upload],0)).toThrow();
+    expect(validateSync(plainToInstance(FinalizeDesignUploadDto,{action:'draft',mediaManifest:empty,draftVersion:0}))).toHaveLength(0);
+    expect(validateSync(plainToInstance(FinalizeDesignUploadDto,{action:'draft',mediaManifest:{baseMediaIds:[],items:[]}})).length).toBeGreaterThan(0);
+    expect(validateSync(plainToInstance(FinalizeDesignUploadDto,{action:'draft',mediaManifest:{...empty,items}})).length).toBeGreaterThan(0);
+    expect(validateSync(plainToInstance(FinalizeDesignUploadDto,{action:'draft',mediaManifest:{...empty,mode:'UNKNOWN'}})).length).toBeGreaterThan(0);
+  });
   it('keeps existing finalize and upload DTOs compatible and validates explicit nested shape',()=>{
     expect(validateSync(plainToInstance(FinalizeDesignUploadDto,{action:'draft'}))).toHaveLength(0);
     expect(validateSync(plainToInstance(FinalizeDesignUploadDto,{action:'draft',mediaManifest:manifest,coverIndex:0,draftVersion:0}))).toHaveLength(0);

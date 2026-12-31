@@ -20,7 +20,8 @@ import {
   IsIn,
   IsInt,
   ArrayUnique,
-  ArrayMinSize,
+  ValidateBy,
+  type ValidationArguments,
 } from 'class-validator';
 
 const normalizeSizingMode = ({ value }: { value: unknown }) =>
@@ -324,6 +325,10 @@ export class DesignMediaManifestItemDto {
 }
 
 export class DesignMediaManifestDto {
+  @IsOptional()
+  @IsIn(['EMPTY_DRAFT_METADATA_ONLY'])
+  mode?: 'EMPTY_DRAFT_METADATA_ONLY';
+
   @IsArray()
   @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
   @ArrayUnique()
@@ -331,7 +336,15 @@ export class DesignMediaManifestDto {
   baseMediaIds!: string[];
 
   @IsArray()
-  @ArrayMinSize(1)
+  @ValidateBy({
+    name: 'designManifestItemsModeMinimum',
+    validator: {
+      validate: (value: unknown, args?: ValidationArguments) =>
+        Array.isArray(value) && ((args?.object as DesignMediaManifestDto | undefined)?.mode === 'EMPTY_DRAFT_METADATA_ONLY'
+          ? value.length === 0 : value.length >= 1),
+      defaultMessage: () => 'Manifest items must be nonempty unless explicitly saving metadata on an empty draft.',
+    },
+  })
   @ArrayMaxSize(DESIGN_MAX_MEDIA_COUNT)
   @ValidateNested({ each: true })
   @Type(() => DesignMediaManifestItemDto)
