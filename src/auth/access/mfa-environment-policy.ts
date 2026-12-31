@@ -1,19 +1,20 @@
 export function hasSuperAdminTestMfaException(
   currentRole: string,
   appEnvironment: string | undefined = process.env.APP_ENV,
+  selectedSeedIdentity = false,
 ): boolean {
   const environment =
     typeof appEnvironment === 'string'
       ? appEnvironment.trim().toLowerCase()
       : '';
   return (
-    currentRole === 'SuperAdmin' &&
+    !selectedSeedIdentity && currentRole === 'SuperAdmin' &&
     (environment === 'sit' || environment === 'uat')
   );
 }
 
-export function requiredRecoveryApprovals(currentRole: string): 0 | 2 {
-  return hasSuperAdminTestMfaException(currentRole) ? 0 : 2;
+export function requiredRecoveryApprovals(currentRole: string, selectedSeedIdentity = false): 0 | 2 {
+  return hasSuperAdminTestMfaException(currentRole, undefined, selectedSeedIdentity) ? 0 : 2;
 }
 
 /** Exact sandbox financial admission always requires the per-action proof. */

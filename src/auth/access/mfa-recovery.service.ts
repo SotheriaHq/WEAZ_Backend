@@ -64,7 +64,7 @@ export class MfaRecoveryService {
           reviewChanged = true;
         }
       }
-      return { request: { ...this.present(request, approvals, requiredRecoveryApprovals(user.role)), reviewChanged } };
+      return { request: { ...this.present(request, approvals, requiredRecoveryApprovals(user.role, Boolean(user.selectedSitSuperAdminBinding))), reviewChanged } };
     });
   }
   async request(actor: SecurityActor, password: string, reason: string) {
@@ -78,7 +78,7 @@ export class MfaRecoveryService {
       if (!(await tx.securityFactor.count({ where: { userId: actor.id, verifiedAt: { not: null }, revokedAt: null } })))
         throw new ConflictException('No verification methods need recovery. Set up your first method instead.');
       await this.expire(tx, actor);
-      const requiredApprovals = requiredRecoveryApprovals(user.role);
+      const requiredApprovals = requiredRecoveryApprovals(user.role, Boolean(user.selectedSitSuperAdminBinding));
       const existing = await tx.securityMfaRecoveryRequest.findFirst({ where: { userId: actor.id, status: { in: [...openStates] } } });
       if (existing) {
         if (requiredApprovals === 0 && existing.status !== 'APPROVED') {
