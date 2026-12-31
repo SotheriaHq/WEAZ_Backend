@@ -109,24 +109,49 @@ export function marketSnapshotPageSql(input: {
     selection = Prisma.sql`${metric} AS score`;
     evidence = Prisma.empty;
   }
-  return Prisma.sql`SELECT ${input.countOnly ? Prisma.sql`count(*)::text AS count` : Prisma.sql`p."_id" AS id,${selection}`}
-    FROM "market_item_feature_snapshots" f
-    JOIN "market_feature_epochs" e ON e.id=f."epochId"
-    JOIN LATERAL (
+  const productLookup = Prisma.sql`
       SELECT p."_id",p."brandId",p."isActive",p."publicationStatus",p."deletedAt",p."archivedAt",
         p."publishAt",p.price,p.currency,p."salePrice",p."saleStartAt",p."saleEndAt",
         p.thumbnail,p.images,p."totalStock",p."customOrderEnabled",p."standardCheckoutEnabled",p."trackInventory",p."firstPublishedAt",
         p."categoryId",p."categoryTypeId",p.gender,p.colors,p."sizeStock",
         p."marketEligibleBase",p."marketCoverReady"
-      FROM "Product" p WHERE p."_id"=f."productId" LIMIT 1
-    ) p ON true
-    WHERE f."epochId"=${epochId}::uuid AND e.status='READY'
+      FROM "Product" p WHERE p."_id"=f."productId" LIMIT 1`;
+  const epochReady = Prisma.sql`e.status='READY'
       AND e."epochStart" <= ${time} AND e."acceptUntil" > ${time}
-      AND e."readyAt" <= ${time} AND e."sourceAsOf" <= ${time}
-      AND f."sourceFeatureSchemaVersion"=e."featureSchemaVersion"
+      AND e."readyAt" <= ${time} AND e."sourceAsOf" <= ${time}`;
+  const frozenCompatible = Prisma.sql`f."sourceFeatureSchemaVersion"=e."featureSchemaVersion"
       AND f."sourcePolicyVersion"=e."policyVersion"
       AND f."sourceAsOf"<=e."sourceAsOf" AND f."sourceComputedAt"<=e."readyAt"
-      AND f."sourceAsOf">${new Date(now.getTime() - MARKET_FEATURE_MAX_SOURCE_AGE_MS).toISOString()}::timestamptz
+      AND f."sourceAsOf">${new Date(now.getTime() - MARKET_FEATURE_MAX_SOURCE_AGE_MS).toISOString()}::timestamptz`;
+
+  // Popular pages consume raw candidates in score/id index order. Keep the
+  // expensive coverage and live-eligibility checks inside a per-candidate
+  // lateral boundary so a sparse page can continue without a fixed raw cap.
+  // The returned cursor still belongs to the last eligible result.
+  if (sort === 'popular' && !input.countOnly && !input.evidence) {
+    return Prisma.sql`SELECT p."_id" AS id,${selection}
+      FROM "market_item_feature_snapshots" f
+      JOIN LATERAL (
+        SELECT p."_id"
+        FROM "market_feature_epochs" e
+        JOIN LATERAL (${productLookup}) p ON true
+        WHERE e.id=f."epochId" AND ${epochReady}
+          AND ${frozenCompatible} AND ${covered} AND ${eligible}
+        LIMIT 1
+      ) p ON true
+      WHERE f."epochId"=${epochId}::uuid
+        AND EXISTS (SELECT 1 FROM "market_feature_epochs" e
+          WHERE e.id=${epochId}::uuid AND ${epochReady})
+        AND ${metric} >= 0 AND ${metric} < 'Infinity'::float8 ${key}
+      ORDER BY ${order} LIMIT ${limit}`;
+  }
+
+  return Prisma.sql`SELECT ${input.countOnly ? Prisma.sql`count(*)::text AS count` : Prisma.sql`p."_id" AS id,${selection}`}
+    FROM "market_item_feature_snapshots" f
+    JOIN "market_feature_epochs" e ON e.id=f."epochId"
+    JOIN LATERAL (${productLookup}) p ON true
+    WHERE f."epochId"=${epochId}::uuid AND ${epochReady}
+      AND ${frozenCompatible}
       AND ${metric} >= 0 AND ${metric} < 'Infinity'::float8
       AND ${covered} ${evidence} AND ${eligible} ${key}
     ${input.countOnly ? Prisma.empty : Prisma.sql`ORDER BY ${order} LIMIT ${limit}`}`;

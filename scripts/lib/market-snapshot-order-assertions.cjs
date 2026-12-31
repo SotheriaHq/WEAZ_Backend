@@ -146,6 +146,42 @@ async function assertRepresentativeSnapshotOrder({ db, now, coverage }) {
         failures.push(profile);
       }
     }
+    // Sparse coverage must not be mistaken for a short final page. These
+    // eligible results include a tied continuation and a tail at the end of
+    // the 20k active epoch, while other retained epochs remain fully covered.
+    const sparse = [0, 1, 8, 9, 10, 100, 19000, 19999].map((n) => oracle[n]);
+    await db.query(
+      `UPDATE market_item_feature_snapshots SET coverage='{}'::jsonb
+        WHERE "epochId"=$1 AND NOT ("productId"=ANY($2::uuid[]))`,
+      [epochId, sparse.map(({ id }) => id)],
+    );
+    const readSparse = async (after, countOnly = false) => {
+      const sql = marketSnapshotPageSql({
+        epochId, sort: 'popular', filters: {}, now, limit: 3,
+        ...(after ? { after } : {}), ...(countOnly ? { countOnly } : {}),
+      });
+      return (await db.query(sql.text, sql.values)).rows;
+    };
+    const actualSparse = [];
+    let cursor;
+    for (let page = 0; page < 4; page++) {
+      const rows = await readSparse(cursor);
+      assert.deepEqual(rows, sparse.slice(page * 3, page * 3 + 3),
+        'Sparse page must continue through uncovered candidates with exact ties');
+      actualSparse.push(...rows);
+      if (!rows.length) break;
+      const last = rows[rows.length - 1];
+      cursor = [last.score, last.id];
+    }
+    assert.deepEqual(actualSparse, sparse);
+    assert.deepEqual(await readSparse(undefined, true), [{ count: '8' }]);
+    await db.query(
+      `UPDATE market_item_feature_snapshots SET coverage='{}'::jsonb WHERE "epochId"=$1`,
+      [epochId],
+    );
+    assert.deepEqual(await readSparse(), [], 'Zero eligible candidates must return no rows');
+    assert.deepEqual(await readSparse(undefined, true), [{ count: '0' }]);
+    console.log('PASS representative sparse/tied continuation, exhaustion, zero and exact count');
     assert.deepEqual(failures, [], 'Representative frozen-score plan must remain bounded and ordered');
   } finally {
     await db.query("SELECT set_config('search_path',$1,false)", [originalSearchPath]);
