@@ -107,6 +107,7 @@ module.exports = async ({ prisma, record }) => {
       } while (Date.now() < deadline);
       assert.fail('Expected precise lock blocker before worker timeout');
     };
+    await require('./priv01-order-case-deletion-scenarios.cjs')({ prisma, record, make, snapshot, remove, auth, deferred, backendPid, waitBlocked });
     for (const workerFirst of [true, false]) {
       const actor = await make(false, false, product.id);
       assert.equal(await prisma.userMarketAffinity.findUnique({ where: { userId: actor.id } }), null);

@@ -27,11 +27,13 @@ function database(over: Record<string, unknown> = {}) {
   return {
     order: { findMany: none() },
     customOrder: { findMany: none() },
+    sizingDispute: { findMany: none() },
     standardOrderRefund: { findMany: none() },
     customOrderQueueRefund: { findMany: none() },
     payout: { count: zero() },
     escrowHold: { count: zero() },
-    $queryRaw: jest.fn().mockResolvedValue(money(0)),
+    $queryRaw: jest.fn((sql: TemplateStringsArray | Prisma.Sql) => Promise.resolve(
+      String(Array.isArray(sql) ? sql.join('') : (sql as Prisma.Sql).sql).includes('account_deletion_dispute') ? [] : money(0))),
     ...over,
     money,
   } as any;
@@ -136,12 +138,29 @@ describe('what stops an account from being deleted', () => {
     );
   });
 
+  it.each([null, BRAND])('uses actual order parties for open sizing cases and deduplicates Admin case targets', async brandId => {
+    const orderId = id('c49a3319');
+    const sizing = jest.fn().mockResolvedValue([{ orderItem: { orderId } }]);
+    const tx = database({ sizingDispute: { findMany: sizing } });
+    tx.$queryRaw.mockImplementation((sql: TemplateStringsArray | Prisma.Sql) => Promise.resolve(
+      String(Array.isArray(sql) ? sql.join('') : (sql as Prisma.Sql).sql).includes('account_deletion_dispute')
+        ? [{ orderId, custom: false }, { orderId: id('95546e8d'), custom: false }] : tx.money(0)));
+    expect(await findAccountDeletionBlockers(tx, { userId: USER, brandId }, NOW)).toEqual([
+      { code: 'OPEN_DISPUTES', count: 2, message: '2 disputes or delivery issues are still open (#C49A3319, #95546E8D)' },
+    ]);
+    expect(sizing).toHaveBeenCalledWith(expect.objectContaining({
+      where: { status: { in: ['OPEN', 'IN_PROGRESS'] },
+        orderItem: { order: { OR: [{ buyerId: USER }, ...(brandId ? [{ brandId }] : [])] } } },
+    }));
+  });
+
   it('stops a brand with money still to come, but not over a balance too small to pay out', async () => {
     const rich = database({
       payout: { count: jest.fn().mockResolvedValue(1) },
       escrowHold: { count: jest.fn().mockResolvedValue(2) },
     });
-    rich.$queryRaw.mockResolvedValue(rich.money(5000));
+    rich.$queryRaw.mockImplementation((sql: TemplateStringsArray | Prisma.Sql) => Promise.resolve(
+      String(Array.isArray(sql) ? sql.join('') : (sql as Prisma.Sql).sql).includes('account_deletion_dispute') ? [] : rich.money(5000)));
     const blockers = await findAccountDeletionBlockers(
       rich,
       { userId: USER, brandId: BRAND },
@@ -154,7 +173,8 @@ describe('what stops an account from being deleted', () => {
     ]);
     expect(blockers[2].message).toBe('your brand has ₦5,000.00 to pay out');
     const small = database();
-    small.$queryRaw.mockResolvedValue(small.money(4999.99));
+    small.$queryRaw.mockImplementation((sql: TemplateStringsArray | Prisma.Sql) => Promise.resolve(
+      String(Array.isArray(sql) ? sql.join('') : (sql as Prisma.Sql).sql).includes('account_deletion_dispute') ? [] : small.money(4999.99)));
     await expect(
       findAccountDeletionBlockers(small, { userId: USER, brandId: BRAND }, NOW),
     ).resolves.toEqual([]);

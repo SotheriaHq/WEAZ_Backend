@@ -1,5 +1,6 @@
 import {
   CustomOrderStatus,
+  DisputeStatus,
   OrderStatus,
   PaymentStatus,
   Prisma,
@@ -48,6 +49,7 @@ type Client = Pick<
   | 'order'
   | 'customOrder'
   | 'customOrderDispute'
+  | 'sizingDispute'
   | 'payout'
   | 'escrowHold'
   | 'standardOrderRefund'
@@ -117,6 +119,28 @@ async function openOrders(
   ];
 }
 
+/** Only actual order-party cases block deletion; unrelated Admin reports do not. */
+async function reportedOrderDisputes(
+  tx: Client,
+  userId: string,
+  brandId: string | null,
+): Promise<Array<{ orderId: string; custom: boolean }>> {
+  return tx.$queryRaw<Array<{ orderId: string; custom: boolean }>>`
+    /* account_deletion_dispute */
+    SELECT o."_id" AS "orderId", FALSE AS custom
+    FROM "Dispute" d JOIN "Order" o ON o."_id" = d."targetId"
+    WHERE upper(btrim(d."targetType")) = 'ORDER'
+      AND d.status IN ('OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED')
+      AND (o."buyerId" = ${userId}::uuid OR o."brandId" = ${brandId}::uuid)
+    UNION ALL
+    SELECT o.id AS "orderId", TRUE AS custom
+    FROM "Dispute" d JOIN "CustomOrder" o ON o.id = d."targetId"
+    WHERE upper(btrim(d."targetType")) = 'CUSTOM_ORDER'
+      AND d.status IN ('OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED')
+      AND (o."buyerId" = ${userId}::uuid OR o."brandId" = ${brandId}::uuid)
+    ORDER BY custom, "orderId"`;
+}
+
 /**
  * What has to be settled before this account may be deleted. Empty when
  * nothing is open. Reads only, inside the caller's transaction.
@@ -131,7 +155,7 @@ export async function findAccountDeletionBlockers(
     { buyerId: userId },
     ...(brandId ? [{ brandId }] : []),
   ];
-  const [asShopper, asBrand, disputed, standardRefunds, customRefunds] =
+  const [asShopper, asBrand, disputed, sizing, reported, standardRefunds, customRefunds] =
     await Promise.all([
       openOrders(tx, { buyerId: userId }, now),
       brandId ? openOrders(tx, { brandId }, now) : [],
@@ -161,6 +185,13 @@ export async function findAccountDeletionBlockers(
         select: { id: true },
         orderBy: { createdAt: 'asc' },
       }),
+      tx.sizingDispute.findMany({
+        where: { status: { in: [DisputeStatus.OPEN, DisputeStatus.IN_PROGRESS] },
+          orderItem: { order: { OR: either } } },
+        select: { orderItem: { select: { orderId: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      reportedOrderDisputes(tx, userId, brandId),
       tx.standardOrderRefund.findMany({
         where: { status: { not: 'SETTLED' }, order: { OR: either } },
         select: { orderId: true },
@@ -200,7 +231,11 @@ export async function findAccountDeletionBlockers(
   );
   add(
     'OPEN_DISPUTES',
-    disputed.map(({ id }) => code(id, true)),
+    [
+      ...sizing.map(({ orderItem }) => code(orderItem.orderId)),
+      ...reported.map(({ orderId, custom }) => code(orderId, custom)),
+      ...disputed.map(({ id }) => code(id, true)),
+    ],
     'a dispute or delivery issue is still open',
     'disputes or delivery issues are still open',
   );
