@@ -127,6 +127,8 @@ export class StandardOrderFinanceSyncService {
         currency: true,
         settlementAmount: true,
         settlementCurrency: true,
+        subjectType: true,
+        unifiedCheckoutManifestJson: true,
       },
     });
 
@@ -167,6 +169,8 @@ export class StandardOrderFinanceSyncService {
           currency: true,
           settlementAmount: true,
           settlementCurrency: true,
+        subjectType: true,
+        unifiedCheckoutManifestJson: true,
         },
       }),
       tx.order.findMany({
@@ -199,6 +203,8 @@ export class StandardOrderFinanceSyncService {
       currency: string;
       settlementAmount: Prisma.Decimal | null;
       settlementCurrency: string;
+      subjectType?: string;
+      unifiedCheckoutManifestJson?: Prisma.JsonValue | null;
     },
     linkedOrders: PaidOrderSnapshot[],
   ) {
@@ -226,12 +232,17 @@ export class StandardOrderFinanceSyncService {
       return;
     }
 
-    await this.standardOrderEscrowService.ensureHoldsForPaidOrders(
-      tx,
-      linkedOrders,
-      settlement,
-      settlementCurrency,
-    );
+    const manifest = attempt.unifiedCheckoutManifestJson;
+    const immediate = attempt.subjectType === 'UNIFIED_CHECKOUT' && manifest !== null &&
+      typeof manifest === 'object' && !Array.isArray(manifest) &&
+      manifest.standardSettlementAdmission === 'BUYER_CONFIRMATION_IMMEDIATE_V1';
+    // Only a newly admitted server-owned checkout manifest can opt in.
+    // Existing and legacy/recovery attempts without this exact marker remain unchanged.
+    if (immediate) {
+      await this.standardOrderEscrowService.ensureHoldsForPaidOrders(tx, linkedOrders, settlement, settlementCurrency, true);
+    } else {
+      await this.standardOrderEscrowService.ensureHoldsForPaidOrders(tx, linkedOrders, settlement, settlementCurrency);
+    }
 
     await this.financialDocumentsService.issueBuyerReceipt(tx, {
       paymentAttemptId: attempt.id,

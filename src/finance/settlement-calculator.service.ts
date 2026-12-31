@@ -42,6 +42,8 @@ export type SettlementCalculationResult = {
   finalReleaseCommissionAmount: number;
   finalReleaseNetBrandAmount: number;
   settlementDelayHours: number;
+  /** Server-owned capture admission, set only when the immutable snapshot is created. */
+  buyerConfirmationImmediate?: boolean;
   autoReleaseDays: number;
   finalReleaseTrigger: SettlementFinalReleaseTrigger;
   calculatedAt: Date;
