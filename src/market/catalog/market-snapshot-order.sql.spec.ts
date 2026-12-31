@@ -68,6 +68,32 @@ describe('frozen catalogue ordering', () => {
     expect(query.text).toContain('completeness');
     expect(query.text).not.toContain('COALESCE(f.');
   });
+  it('keeps Popular raw score traversal separate from live/coverage admission without an early cap', () => {
+    const query = marketSnapshotPageSql({ ...input, after: [4, id] });
+    const boundary = query.text.indexOf('LIMIT 1\n      ) p ON true');
+    const raw = query.text.slice(boundary);
+    expect(boundary).toBeGreaterThan(0);
+    expect(query.text.slice(0, boundary)).toContain("->>'completeness'");
+    expect(query.text.slice(0, boundary)).toContain('p."marketEligibleBase"');
+    expect(raw).toContain('f."decayedPopularity" <=');
+    expect(raw).toContain('f."productId" >');
+    expect(raw).toContain('ORDER BY f."decayedPopularity" DESC,f."productId" ASC LIMIT');
+    expect(raw).not.toContain("->>'completeness'");
+  });
+
+  it('retains the ordinary join for counts, evidence and other frozen sorts', () => {
+    for (const query of [
+      marketSnapshotPageSql({ ...input, countOnly: true }),
+      marketSnapshotPageSql({ ...input, evidence: true }),
+      marketSnapshotPageSql({ ...input, sort: 'trending' }),
+      marketSnapshotPageSql({ ...input, sort: 'best_selling' }),
+      marketSnapshotPageSql({ ...input, sort: 'most_saved' }),
+    ]) {
+      expect(query.text).toContain('JOIN "market_feature_epochs" e ON e.id=f."epochId"');
+      expect(query.text).not.toContain('SELECT p."_id"\n        FROM "market_feature_epochs"');
+    }
+  });
+
   it('has an explicit null-safe transition from trending rows into the popular tail', () => {
     expect(
       marketSnapshotPageSql({
