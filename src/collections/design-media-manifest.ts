@@ -51,9 +51,24 @@ export async function assertDesignManifestInitialization(tx:Prisma.TransactionCl
   return edit.retainedMediaIds.length;
 }
 
+export const isEmptyDraftMetadataManifest=(manifest:DesignMediaManifestDto|undefined)=>manifest?.mode==='EMPTY_DRAFT_METADATA_ONLY';
+
+/** This deliberately separate empty state is not permission to remove media.
+ * Caller has the existing target row lock; no current cover or DB media row may exist. */
+export async function assertEmptyDraftMetadataState(tx:Prisma.TransactionClient,current:Current&{coverMediaId:string|null},actorId:string,version:number|undefined,sessionToken?:string){
+  if(current.status!==CollectionStatus.DRAFT||current.coverMediaId!==null)throw stale();
+  await assertDesignManifestAuthority(tx,current,actorId,version,sessionToken,false);
+  if(await tx.collectionMedia.count({where:{collectionId:current.id}})!==0)throw stale();
+}
+
 /** Validate all references and one explicit final cover before any existing media mutation. */
 export function validateDesignManifestShape(manifest:DesignMediaManifestDto,completionIds:readonly string[],coverIndex:number|undefined){
-  if(!manifest||!validBase(manifest.baseMediaIds)||!Array.isArray(manifest.items)||!manifest.items.length||
+  if(isEmptyDraftMetadataManifest(manifest)){
+    if(!validBase(manifest.baseMediaIds)||manifest.baseMediaIds.length!==0||!Array.isArray(manifest.items)||manifest.items.length!==0||
+      !Array.isArray(completionIds)||completionIds.length!==0||coverIndex!==undefined)throw invalid();
+    return {retained:[],uploads:[]};
+  }
+  if(!manifest||manifest.mode!==undefined||!validBase(manifest.baseMediaIds)||!Array.isArray(manifest.items)||!manifest.items.length||
     manifest.items.length>DESIGN_MAX_MEDIA_COUNT||!Number.isInteger(coverIndex)||coverIndex!<0||coverIndex!>=manifest.items.length||
     !completionIds.every(validId)||!noDuplicates(completionIds))throw invalid();
   const retained:string[]=[],uploads:string[]=[],slots:ContentMediaViewSlot[]=[];
@@ -70,6 +85,7 @@ export function validateDesignManifestShape(manifest:DesignMediaManifestDto,comp
 
 export async function reconcileDesignMediaManifest(tx:Prisma.TransactionClient,current:Current,actorId:string,
   uploaded:Uploaded[],manifest:DesignMediaManifestDto,coverIndex:number|undefined,version:number|undefined,sessionToken:string|undefined,integrity?:Integrity,publish=false){
+  if(isEmptyDraftMetadataManifest(manifest))throw invalid(); // Metadata-only mode cannot enter the media mutator.
   if(!integrity)throw new Error('Content integrity service unavailable');
   const shape=validateDesignManifestShape(manifest,uploaded.map(row=>row.uploadId),coverIndex);
   const brandId=await assertDesignManifestAuthority(tx,current,actorId,version,sessionToken,shape.retained.length<manifest.baseMediaIds.length);

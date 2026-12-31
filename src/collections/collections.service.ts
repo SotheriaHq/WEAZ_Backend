@@ -40,7 +40,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { refreshCollectionPriceRanges } from '../store/collection-price-range.util';
 import { attachFinalizedMedia } from './finalized-media-query';
-import { assertDesignManifestAuthority, assertDesignManifestInitialization, reconcileDesignMediaManifest, validateDesignManifestShape } from './design-media-manifest';
+import { assertDesignManifestAuthority, assertDesignManifestInitialization, assertEmptyDraftMetadataState, isEmptyDraftMetadataManifest, reconcileDesignMediaManifest, validateDesignManifestShape } from './design-media-manifest';
 import { DesignMediaEditDto } from './dto/create-collection.dto';
 import { assertBrandPermissionInTransaction } from '../brands/permissions/brand-permission-tx';
 import {
@@ -3868,6 +3868,10 @@ export class CollectionsService {
       dto.action ?? (dto.shouldPublish === false ? 'draft' : 'publish');
 
     const currentStatus = collection.status as CollectionStatus;
+    const emptyDraftMetadataOnly=isEmptyDraftMetadataManifest(dto.mediaManifest);
+    if(emptyDraftMetadataOnly&&(resolvedScope!=='design'||currentStatus!==CollectionStatus.DRAFT||dto.action!=='draft'||(dto.shouldPublish!==undefined&&dto.shouldPublish!==false)||
+      (dto.completions!==undefined&&(!Array.isArray(dto.completions)||dto.completions.length!==0))||!dto.collectionMetadata))
+      throw new BadRequestException('Empty design metadata mode requires an existing empty draft and no completions.');
 
     if (currentStatus === CollectionStatus.PUBLISHED) {
       if(dto.mediaManifest)assertMediaAdditionAllowed(currentStatus);
@@ -3941,7 +3945,8 @@ export class CollectionsService {
       await this.prisma.$transaction(async tx=>{
         const current=await this.lockDesignMutation(tx,collectionId,collection);
         await this.ensureAdminRepublishUnlocked('Collection',collectionId,tx);
-        await assertDesignManifestAuthority(tx,current,userId,dto.draftVersion,dto.draftSessionToken,shape.retained.length<dto.mediaManifest!.baseMediaIds.length);
+        if(emptyDraftMetadataOnly) await assertEmptyDraftMetadataState(tx,current,userId,dto.draftVersion,dto.draftSessionToken);
+        else await assertDesignManifestAuthority(tx,current,userId,dto.draftVersion,dto.draftSessionToken,shape.retained.length<dto.mediaManifest!.baseMediaIds.length);
         this.resolveDesignManifestPrices(dto.collectionMetadata,current);
         const rows=await tx.collectionMedia.findMany({where:{collectionId},select:{id:true},orderBy:[{orderIndex:'asc'},{id:'asc'}]});
         if(rows.length!==dto.mediaManifest!.baseMediaIds.length||rows.some((row,index)=>row.id!==dto.mediaManifest!.baseMediaIds[index]))
@@ -4057,6 +4062,10 @@ export class CollectionsService {
           if (action === 'publish') {
             await this.ensureAdminRepublishUnlocked('Collection', collectionId, tx);
           }
+          if(emptyDraftMetadataOnly){
+            await this.ensureAdminRepublishUnlocked('Collection',collectionId,tx);
+            await assertEmptyDraftMetadataState(tx,current,userId,dto.draftVersion,dto.draftSessionToken);
+          }
           const manifestPrices = dto.mediaManifest ? this.resolveDesignManifestPrices(metadata,current) : undefined;
           const taxonomy = await resolveDesignTaxonomy(
             tx,
@@ -4088,8 +4097,10 @@ export class CollectionsService {
               await this.tagIndex.registerPendingCreatorTags(resolvedNextTags,userId,30,tx);
             if(action==='publish')await this.assertDesignCustomOrderPublishReady(collectionId,current.ownerId,tx);
             if(shouldUpdateFilters&&this.categoriesService)await this.categoriesService.setEntityFilters('COLLECTION',collectionId,validatedFilterValueIds,tx);
-            const result=await reconcileDesignMediaManifest(tx,current,userId,[],dto.mediaManifest,dto.coverIndex,dto.draftVersion,dto.draftSessionToken,this.contentIntegrity,action==='publish');
-            manifestCover=result.coverMediaId;manifestDetached=result.detached;
+            if(!emptyDraftMetadataOnly){
+              const result=await reconcileDesignMediaManifest(tx,current,userId,[],dto.mediaManifest,dto.coverIndex,dto.draftVersion,dto.draftSessionToken,this.contentIntegrity,action==='publish');
+              manifestCover=result.coverMediaId;manifestDetached=result.detached;
+            }
           }
           if (action === 'publish') {
             if (this.contentIntegrity) {

@@ -213,6 +213,79 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   await prisma.collectionCategoryType.create({data:{id:categoryType,categoryId:category,slug:'fixture-'+categoryType,name:'Synthetic garment type'}});
   await prisma.filterDimension.create({data:{id:dimension,slug:'fixture-'+dimension,name:'Synthetic style',appliesTo:['COLLECTION']}});
   await prisma.filterValue.create({data:{id:filter,dimensionId:dimension,slug:'fixture-'+filter,name:'Synthetic style value'}});
+  // Actual metadata-only mode for an existing truly empty DRAFT; never a deletion path.
+  markStage('manifest:empty-draft-metadata');
+  const emptyId=randomUUID(),emptyToken=randomUUID(),emptySessionId=randomUUID();
+  await prisma.collection.create({data:{id:emptyId,ownerId:owner,domain:'DESIGN',title:'Empty draft original',status:'DRAFT',draftVersion:0,minPrice:100,maxPrice:300}});
+  await prisma.collectionDraftSession.create({data:{id:emptySessionId,collectionId:emptyId,ownerId:owner,sessionToken:emptyToken,isActive:true,lastHeartbeatAt:new Date(),expiresAt:new Date(Date.now()+600000)}});
+  const emptyManifest={mode:'EMPTY_DRAFT_METADATA_ONLY',baseMediaIds:[],items:[]};
+  const emptyTag='fixtureempty'+randomUUID().replaceAll('-','').slice(0,10);
+  const emptyDto={action:'draft',shouldPublish:false,draftVersion:0,draftSessionToken:emptyToken,mediaManifest:emptyManifest,completions:[],
+    collectionMetadata:{title:'Empty draft metadata saved',description:'Synthetic metadata only',categoryId:category,categoryTypeId:categoryType,tags:[emptyTag],filterValueIds:[filter],minPrice:150}};
+  const emptyRun=(body=emptyDto,actor=owner,target=emptyId)=>service.finalizeCollection(target,actor,body,'design');
+  const emptyMapped=(body=emptyDto)=>{
+    const {collectionMetadata,...rest}=body;
+    const incoming=plainToInstance(FinalizeDesignUploadDto,{...rest,designMetadata:collectionMetadata});
+    assert.deepEqual(validateSync(incoming,{whitelist:true,forbidNonWhitelisted:true}),[],'Actual explicit empty metadata DTO validates');
+    return emptyRun(adapter.toLegacyFinalizePayload(incoming));
+  };
+  const emptyState=async()=>({collection:await prisma.collection.findUniqueOrThrow({where:{id:emptyId}}),
+    media:await prisma.collectionMedia.findMany({where:{collectionId:emptyId}}),
+    filters:await prisma.entityFilter.findMany({where:{entityType:'COLLECTION',entityId:emptyId},orderBy:{id:'asc'}}),
+    tagCount:await prisma.tag.count({where:{normalizedName:emptyTag}}),
+    submissions:await prisma.contentSubmission.count({where:{legacyCollectionId:emptyId}}),
+    presigns:await prisma.presignedUpload.count({where:{collectionId:emptyId}})});
+  const emptyBefore=await emptyState(),emptyUploadCalls=uploadCalls,emptyPresignCalls=presignCalls,emptyProviderCalls=providerCalls;
+  for(const body of [
+    {...emptyDto,mediaManifest:{baseMediaIds:[],items:[]}},
+    {...emptyDto,mediaManifest:{...emptyManifest,baseMediaIds:[base[0]]}},
+    {...emptyDto,mediaManifest:{...emptyManifest,items:[{mediaId:base[0],viewSlot:'FRONT'}]}},
+    {...emptyDto,action:'publish'}, {...emptyDto,action:undefined}, {...emptyDto,shouldPublish:true},
+    {...emptyDto,coverIndex:0},{...emptyDto,coverIndex:null},{...emptyDto,coverMediaId:base[0]},
+    {...emptyDto,coverMediaId:null},{...emptyDto,collectionMetadata:{...emptyDto.collectionMetadata,coverMediaId:null}},
+    {...emptyDto,completions}, {...emptyDto,completions:null}, {...emptyDto,collectionMetadata:undefined},
+    {...emptyDto,draftVersion:1},{...emptyDto,draftVersion:undefined},{...emptyDto,draftSessionToken:randomUUID()},
+    {...emptyDto,draftSessionToken:undefined},
+  ])await assert.rejects(emptyRun(body));
+  await assert.rejects(emptyRun(emptyDto,admin));
+  await assert.rejects(emptyMapped({...emptyDto,collectionMetadata:{minPrice:301}}),invalidPrice);
+  await assert.rejects(emptyMapped({...emptyDto,collectionMetadata:{maxPrice:99}}),invalidPrice);
+  await assert.rejects(emptyRun({...emptyDto,collectionMetadata:{minPrice:-1}}),invalidPrice);
+  assert.deepEqual(await emptyState(),emptyBefore);
+  // An actual nonempty target, exact version and exact live session still may not use this mode.
+  await assert.rejects(emptyRun({...emptyDto,draftVersion:2,draftSessionToken:token},owner,id),/Design media changed/);
+  assert.deepEqual(await before(),reordered);
+  await prisma.collectionDraftSession.update({where:{id:emptySessionId},data:{expiresAt:new Date(Date.now()-1000)}});
+  await assert.rejects(emptyRun(),/Design media changed/);
+  await prisma.collectionDraftSession.update({where:{id:emptySessionId},data:{expiresAt:new Date(Date.now()+600000),lastHeartbeatAt:new Date()}});
+  await prisma.collection.update({where:{id:emptyId},data:{status:'CHANGES_REQUESTED'}});
+  await assert.rejects(emptyRun(),/existing empty draft/);
+  await prisma.collection.update({where:{id:emptyId},data:{status:'DRAFT'}});
+  const emptyPreRollback=await emptyState();
+  assert.equal(emptyPreRollback.tagCount,0);assert.deepEqual(emptyPreRollback.filters,[]);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "Collection" ADD CONSTRAINT design_empty_metadata_rollback_fixture CHECK ("_id"<>'${emptyId}'::uuid OR title<>'Empty draft metadata saved')`);
+  try{await assert.rejects(emptyMapped());}finally{await prisma.$executeRawUnsafe('ALTER TABLE "Collection" DROP CONSTRAINT design_empty_metadata_rollback_fixture');}
+  assert.deepEqual(await emptyState(),emptyPreRollback,'Failed metadata transaction leaves prices/tag/filter/media/version unchanged');
+  const emptyConcurrent=await Promise.allSettled([emptyMapped(),emptyMapped()]);
+  assert.equal(emptyConcurrent.filter(result=>result.status==='fulfilled').length,1);
+  assert.equal(emptyConcurrent.filter(result=>result.status==='rejected').length,1);
+  const emptySaved=await emptyState();
+  assert.equal(emptySaved.collection.status,'DRAFT');assert.equal(emptySaved.collection.draftVersion,1);
+  assert.equal(emptySaved.collection.title,'Empty draft metadata saved');assert.equal(emptySaved.collection.description,'Synthetic metadata only');
+  assert.equal(emptySaved.collection.categoryId,category);assert.equal(emptySaved.collection.categoryTypeId,categoryType);
+  assert.equal(emptySaved.collection.minPrice,150);assert.equal(emptySaved.collection.maxPrice,300);
+  assert.equal(emptySaved.collection.coverMediaId,null);assert.deepEqual(emptySaved.media,[]);
+  assert.equal(emptySaved.tagCount,1);assert.deepEqual(emptySaved.filters.map(row=>row.filterValueId),[filter]);
+  assert.equal(emptySaved.submissions,0);assert.equal(emptySaved.presigns,0);
+  await assert.rejects(emptyMapped());assert.deepEqual(await emptyState(),emptySaved,'Stale replay has no metadata/taxonomy side effects');
+  await emptyMapped({...emptyDto,draftVersion:1,collectionMetadata:{minPrice:null,maxPrice:0}});
+  const emptyCleared=await emptyState();
+  assert.equal(emptyCleared.collection.minPrice,null);assert.equal(emptyCleared.collection.maxPrice,0);
+  assert.equal(emptyCleared.collection.draftVersion,2);assert.equal(emptyCleared.collection.coverMediaId,null);
+  assert.deepEqual(emptyCleared.media,[]);assert.deepEqual(emptyCleared.filters,emptySaved.filters);
+  assert.equal(emptyCleared.submissions,0);assert.equal(emptyCleared.presigns,0);
+  assert.equal(uploadCalls,emptyUploadCalls);assert.equal(presignCalls,emptyPresignCalls);assert.equal(providerCalls,emptyProviderCalls);
+
   await prisma.customFabricRuleBasis.create({data:{id:basis,label:'Synthetic measurement basis',brandId}});
   await prisma.customOrderConfiguration.create({data:{id:randomUUID(),brandId,sourceType:'DESIGN',sourceId:id,isActive:true,title:'Synthetic configuration',
     fabricRuleBasisId:basis,baseProductionCharge:1000,fabricCostPerYard:500,productionLeadDays:3,deliveryMinDays:4,deliveryMaxDays:5,
