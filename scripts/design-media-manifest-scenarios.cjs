@@ -4,6 +4,10 @@ const {CollectionsService}=require('../src/collections/collections.service');
 const {DESIGN_MAX_MEDIA_COUNT}=require('../src/collections/dto/create-collection.dto');
 const {TagIndexService}=require('../src/tags/tag-index.service');
 const {CategoriesService}=require('../src/categories/categories.service');
+const {LegacyCollectionDesignAdapter}=require('../src/designs/adapters/legacy-collection-design.adapter');
+const {FinalizeDesignUploadDto}=require('../src/designs/dto/finalize-design-upload.dto');
+const {plainToInstance}=require('class-transformer');
+const {validateSync}=require('class-validator');
 
 module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   markStage('manifest:setup');
@@ -17,7 +21,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   markStage('manifest:original-media-and-cover');
   const originals=slots.map(()=>makeFile());
   await prisma.fileUpload.createMany({data:originals});
-  await prisma.collection.create({data:{id,ownerId:owner,domain:'DESIGN',title:'Atomic design original',status:'DRAFT',draftVersion:0}});
+  await prisma.collection.create({data:{id,ownerId:owner,domain:'DESIGN',title:'Atomic design original',status:'DRAFT',draftVersion:0,minPrice:100,maxPrice:300}});
   const rows=originals.map((file,i)=>({id:randomUUID(),collectionId:id,fileUploadId:file.id,viewSlot:slots[i],orderIndex:i,mediaType:'POST_IMAGE',
     reviewStatus:'APPROVED',createdById:owner,brandId}));
   await prisma.collectionMedia.createMany({data:rows});
@@ -86,8 +90,16 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   const items=[...newFiles.map((f,i)=>({uploadId:f.id,viewSlot:slots[i]})),...rows.slice(2).map(row=>({mediaId:row.id,viewSlot:row.viewSlot}))];
   const completions=newFiles.map((f,i)=>({fileId:f.id,s3Key:sourceKeys[i],actualMimeType:'image/jpeg',actualSize:100,viewSlot:slots[i]}));
   const dto={action:'draft',draftVersion:0,draftSessionToken:token,coverIndex:1,mediaManifest:{baseMediaIds:base,items},completions,
-    collectionMetadata:{title:'Atomic design replacement'}};
+    collectionMetadata:{title:'Atomic design replacement',minPrice:150}};
   const run=(body=dto,actor=owner)=>service.finalizeCollection(id,actor,body,'design');
+  const adapter=new LegacyCollectionDesignAdapter();
+  const runDesign=(body=dto)=>{
+    const {collectionMetadata,...rest}=body;
+    const incoming=plainToInstance(FinalizeDesignUploadDto,{...rest,designMetadata:collectionMetadata});
+    assert.deepEqual(validateSync(incoming,{whitelist:true,forbidNonWhitelisted:true}),[],'Actual Design DTO must validate');
+    return run(adapter.toLegacyFinalizePayload(incoming));
+  };
+  const invalidPrice=error=>error?.getStatus?.()===400&&error?.getResponse?.().code==='PRICE_RANGE_INVALID';
   markStage('manifest:finalization-preflight');
   await assert.rejects(run({...dto,mediaManifest:{...dto.mediaManifest,baseMediaIds:[...base].reverse()}}),/Design media changed/);
   await assert.rejects(run({...dto,coverIndex:6}),/Invalid design media manifest/);
@@ -95,6 +107,12 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   await assert.rejects(run({...dto,draftSessionToken:randomUUID()}),/Design media changed/);
   await assert.rejects(run({...dto,mediaManifest:{...dto.mediaManifest,items:[items[0],{...items[1],viewSlot:items[0].viewSlot},...items.slice(2)]}}),/Invalid design media manifest/);
   await assert.rejects(run(dto,admin));
+  // One-sided price updates must be validated against the locked persisted counterpart.
+  await assert.rejects(runDesign({...dto,collectionMetadata:{minPrice:301}}),invalidPrice);
+  await assert.rejects(runDesign({...dto,collectionMetadata:{maxPrice:99}}),invalidPrice);
+  await assert.rejects(runDesign({...dto,collectionMetadata:{minPrice:250,maxPrice:100}}),invalidPrice);
+  await assert.rejects(run({...dto,collectionMetadata:{minPrice:-1}}),invalidPrice);
+  await assert.rejects(run({...dto,collectionMetadata:{minPrice:Infinity}}),invalidPrice);
   assert.equal(uploadCalls,0);assert.deepEqual(await before(),baseline);
   markStage('manifest:status-session-moderation');
   await prisma.collection.update({where:{id},data:{status:'IN_REVIEW'}});
@@ -136,7 +154,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   assert.deepEqual(await prisma.adminAuditLog.findUniqueOrThrow({where:{id:moderationId}}),audit,'Immutable moderation denial remains in fixture history');
   const stable=await before();
   const rollbackTag='fixtureatomic'+randomUUID().replaceAll('-','').slice(0,10);
-  const taggedFailure={...dto,collectionMetadata:{title:'Atomic design replacement',tags:[rollbackTag]}};
+  const taggedFailure={...dto,collectionMetadata:{title:'Atomic design replacement',tags:[rollbackTag],minPrice:180,maxPrice:400}};
   markStage('manifest:transfer-and-transaction-rollback');
   failTransfer=true;try{await assert.rejects(run(taggedFailure),/Synthetic transfer validation failed/);}finally{failTransfer=false;}
   assert.equal(await prisma.tag.count({where:{normalizedName:rollbackTag}}),0);
@@ -149,10 +167,11 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   assert.deepEqual(await before(),stable);
   assert.equal(await prisma.fileUpload.count({where:{id:{in:originals.map(file=>file.id)}}}),6);
   markStage('manifest:concurrent-replacement');
-  const concurrent=await Promise.allSettled([run(),run()]);
+  const concurrent=await Promise.allSettled([runDesign(),runDesign()]);
   assert.equal(concurrent.filter(r=>r.status==='fulfilled').length,1);
   const final=await before();
   assert.equal(final.collection.title,'Atomic design replacement');assert.equal(final.collection.status,'DRAFT');assert.equal(final.collection.draftVersion,1);
+  assert.equal(final.collection.minPrice,150);assert.equal(final.collection.maxPrice,300,'Omitted maximum retained through actual Design upload DTO/adapter');
   assert.equal(final.media.length,6);assert.deepEqual(final.media.map(row=>row.viewSlot),slots);
   assert.deepEqual(final.media.map(row=>row.orderIndex),[0,1,2,3,4,5]);
   assert.deepEqual(final.media.map(row=>row.fileUploadId),[...newFiles.map(f=>f.id),...originals.slice(2).map(f=>f.id)]);
@@ -170,11 +189,21 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   const reorderRows=[final.media[2],final.media[0],final.media[1],...final.media.slice(3)];
   const beforeReorderCalls=uploadCalls;
   const reorder={action:'draft',draftVersion:1,draftSessionToken:token,coverIndex:2,
-    mediaManifest:{baseMediaIds:final.media.map(row=>row.id),items:reorderRows.map(row=>({mediaId:row.id,viewSlot:row.viewSlot}))}};
-  await run(reorder); const reordered=await before();
+    mediaManifest:{baseMediaIds:final.media.map(row=>row.id),items:reorderRows.map(row=>({mediaId:row.id,viewSlot:row.viewSlot}))},
+    collectionMetadata:{minPrice:null,maxPrice:0}};
+  await assert.rejects(runDesign({...reorder,collectionMetadata:{minPrice:301}}),invalidPrice);
+  await assert.rejects(runDesign({...reorder,collectionMetadata:{maxPrice:149}}),invalidPrice);
+  await assert.rejects(runDesign({...reorder,draftSessionToken:randomUUID()}),/Design media changed/);
+  assert.deepEqual(await before(),final);assert.equal(uploadCalls,beforeReorderCalls);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "Collection" ADD CONSTRAINT design_manifest_price_rollback_fixture CHECK ("_id"<>'${id}'::uuid OR "maxPrice"<>0)`);
+  try{await assert.rejects(runDesign(reorder));}finally{await prisma.$executeRawUnsafe('ALTER TABLE "Collection" DROP CONSTRAINT design_manifest_price_rollback_fixture');}
+  assert.deepEqual(await before(),final);assert.equal(uploadCalls,beforeReorderCalls);
+  await runDesign(reorder); const reordered=await before();
   assert.equal(uploadCalls,beforeReorderCalls);
   assert.deepEqual(reordered.media.map(row=>row.id),reorderRows.map(row=>row.id));
   assert.equal(reordered.collection.coverMediaId,reorderRows[2].id);assert.equal(reordered.collection.draftVersion,2);
+  assert.equal(reordered.collection.minPrice,null,'Explicit minimum null clears through actual Design DTO/adapter');
+  assert.equal(reordered.collection.maxPrice,0,'Explicit zero maximum is not discarded');
   await assert.rejects(run(reorder),/Design media changed/);assert.deepEqual(await before(),reordered);
 
   // Actual pre-review manifest publish: valid synthetic category/type/filter, active custom configuration and approved store capability.
@@ -207,6 +236,7 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   markStage('manifest:pre-review-publication');
   await run(publish);
   const submitted=await before();assert.equal(submitted.collection.status,'IN_REVIEW');assert.equal(submitted.collection.draftVersion,3);
+  assert.equal(submitted.collection.minPrice,null);assert.equal(submitted.collection.maxPrice,0,'Omitted publish prices preserve current locked draft values');
   assert.equal(submitted.collection.coverMediaId,submitted.media[0].id);assert.equal(submitted.media[0].fileUploadId,publishFile.id);
   const submission=await prisma.contentSubmission.findFirstOrThrow({where:{legacyCollectionId:id,status:'IN_REVIEW'}});
   assert.equal(await prisma.contentSubmission.count({where:{legacyCollectionId:id,status:'IN_REVIEW'}}),1);
@@ -270,5 +300,5 @@ module.exports=async({prisma,integrity,owner,admin,brandId,markStage=()=>{}})=>{
   await assert.rejects(prisma.$transaction(tx=>integrity.resolvePublicationDecision(brandId,tx)),/Publishing is disabled/);
   markStage('manifest:complete');
   assert.equal(providerCalls,0);
-  return 'atomic at-cap Design replacement: exact session/version/cover/order, rollback, replay/concurrency, moderation and historical reference protection; zero provider calls';
+  return 'atomic at-cap Design replacement: exact session/version/cover/order, rollback, replay/concurrency, atomic validated min/max price parity, moderation and historical reference protection; zero provider calls';
 };
