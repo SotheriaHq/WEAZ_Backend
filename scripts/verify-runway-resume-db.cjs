@@ -135,6 +135,31 @@ async function main(){
     duringHydration=true;
     await expectUnavailable(undefined);assert.equal(duringHydration,false,'actual hydration race executed');
     await prisma.collection.update({where:{id:old.id},data:{visibility:'PUBLIC'}});
+    // Stock filtering must select/count the same owner rows in real PostgreSQL before pagination.
+    proofPhase='studio-stock-pagination';
+    const {StoreService}=require('../src/store/store.service');
+    const stockOwner=await user(),foreignOwner=await user();
+    const stockBrand=await prisma.brand.create({data:{id:randomUUID(),ownerId:stockOwner.id,name:'Stock fixture',country:'Nigeria',isStoreOpen:true}});
+    const foreignBrand=await prisma.brand.create({data:{id:randomUUID(),ownerId:foreignOwner.id,name:'Foreign stock fixture',country:'Nigeria',isStoreOpen:true}});
+    const stocks=[0,6,5,7,3,4,1,2];
+    const stockProducts=stocks.map((totalStock,i)=>({id:randomUUID(),brandId:stockBrand.id,name:'Stock fixture '+i,price:100,totalStock,trackInventory:i!==2,lowStockThreshold:i===1?10:1,createdAt:new Date(Date.now()-i*1000)}));
+    await prisma.product.createMany({data:[...stockProducts,{id:randomUUID(),brandId:foreignBrand.id,name:'Foreign low stock',price:100,totalStock:2},{id:randomUUID(),brandId:stockBrand.id,name:'Deleted low stock',price:100,totalStock:2,deletedAt:new Date()}]});
+    const stockService=new StoreService(prisma,{},{},{});
+    const low1=await stockService.getBrandProducts(stockBrand.id,{requesterId:stockOwner.id,stock:'low_stock',limit:2,page:1});
+    const low2=await stockService.getBrandProducts(stockBrand.id,{requesterId:stockOwner.id,stock:'low_stock',limit:2,page:2,cursor:low1.nextCursor});
+    const low3=await stockService.getBrandProducts(stockBrand.id,{requesterId:stockOwner.id,stock:'low_stock',limit:2,page:3,cursor:low2.nextCursor});
+    for(const result of [low1,low2,low3]){assert.equal(result.total,5);assert.equal(result.totalPages,3);}
+    assert.deepEqual([...low1.items,...low2.items,...low3.items].map(p=>p.id),[2,4,5,6,7].map(i=>stockProducts[i].id));
+    assert.equal(low1.hasNextPage,true);assert.equal(low3.hasNextPage,false);
+    const out=await stockService.getBrandProducts(stockBrand.id,{requesterId:stockOwner.id,stock:'out_of_stock'});
+    assert.equal(out.total,1);assert.deepEqual(out.items.map(p=>p.id),[stockProducts[0].id]);
+    const inStock=await stockService.getBrandProducts(stockBrand.id,{requesterId:stockOwner.id,stock:'in_stock'});
+    assert.equal(inStock.total,7);
+    const all=await stockService.getBrandProducts(stockBrand.id,{requesterId:stockOwner.id});
+    assert.equal(all.total,8);
+    const nonOwner=await stockService.getBrandProducts(stockBrand.id,{requesterId:foreignOwner.id,stock:'low_stock'});
+    assert.equal(nonOwner.total,0);assert.equal(nonOwner.items.length,0);
+    console.log('STUDIO_STOCK_FILTER_DISPOSABLE: owner predicate, count, cursor, boundaries and role separation passed.');
     proofPhase='media-readiness';
     await prisma.fileUpload.update({where:{id:anchorFile},data:{processingStatus:'PENDING'}});
     assert.equal(await service.resumeAnchorEligible(where,undefined,'discover',old.id),false);await expectUnavailable(undefined);
