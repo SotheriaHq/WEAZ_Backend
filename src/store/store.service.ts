@@ -5616,6 +5616,7 @@ export class StoreService {
       includeDeleted?: boolean;
       onlyDeleted?: boolean;
       publicationStatus?: CollectionStatus;
+      stock?: 'all' | 'in_stock' | 'out_of_stock' | 'low_stock';
     } = {},
   ) {
     const {
@@ -5639,6 +5640,7 @@ export class StoreService {
       requesterId,
       includeDeleted,
       onlyDeleted,
+      stock,
     } = options;
 
     const safePage = Math.max(1, Number(page) || 1);
@@ -5660,6 +5662,15 @@ export class StoreService {
     };
 
     const andFilters: Prisma.ProductWhereInput[] = [];
+
+    // Studio stock labels use aggregate totalStock, with an inclusive fixed
+    // threshold of five (not an individual product's alert threshold).
+    // This owner-only predicate must be shared by count and page.
+    if (isOwner) {
+      if (stock === 'in_stock') where.totalStock = { gt: 0 };
+      else if (stock === 'out_of_stock') where.totalStock = 0;
+      else if (stock === 'low_stock') where.totalStock = { gt: 0, lte: 5 };
+    }
 
     if (isOwner) {
       andFilters.push({ NOT: this.expiredProductDraftWhere() });

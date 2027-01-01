@@ -14,6 +14,7 @@ import {
   UploadedFile,
   UseInterceptors,
   NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -415,7 +416,11 @@ export class StoreController {
     @Query('includeDeleted') includeDeleted?: string,
     @Query('onlyDeleted') onlyDeleted?: string,
     @Query('publicationStatus') publicationStatus?: string,
+    @Query('stock') stock?: string,
   ) {
+    if (stock !== undefined && !['all', 'in_stock', 'out_of_stock', 'low_stock'].includes(stock)) {
+      throw new BadRequestException('Invalid stock filter');
+    }
     const resolvedSortBy = sortBy ?? sort;
     const requestedPublicationStatus =
       typeof publicationStatus === 'string'
@@ -452,6 +457,7 @@ export class StoreController {
       includeDeleted: resolvedIncludeDeleted,
       onlyDeleted: resolvedOnlyDeleted,
       publicationStatus: resolvedPublicationStatus,
+      stock: stock as 'all' | 'in_stock' | 'out_of_stock' | 'low_stock' | undefined,
       requesterId: req.user?.id,
     });
   }
