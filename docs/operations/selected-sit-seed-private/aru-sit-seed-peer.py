@@ -26,7 +26,7 @@ def artifact_digest(root):
             st=os.lstat(path);count+=1;mode=stat.S_IMODE(st.st_mode)
             if st.st_uid!=0 or count>200000:raise ValueError()
             if stat.S_ISLNK(st.st_mode):
-                link=os.readlink(path);target=os.path.realpath(path)
+                link=os.readlink(path);target=os.path.realpath(path,strict=True)
                 if not link.isascii() or os.path.isabs(link) or not target.startswith(root+"/"):raise ValueError()
                 add([rel,"symlink",link])
             elif stat.S_ISDIR(st.st_mode):

@@ -38,8 +38,13 @@ npm prune --omit=dev --ignore-scripts --package-lock=false --no-audit --no-fund
 [[ -f dist/auth/access/selected-sit-seed-broker-runtime.private.js && -d node_modules && ! -e .env ]]
 # Inspect native runtime dependencies on the actual target architecture; do
 # not import the broker entrypoint (no live process, DB or setup invocation).
-node -e 'for (const n of ["@prisma/client","@prisma/adapter-pg","argon2","bcrypt","sharp","module-alias/register"]) require.resolve(n);if(process.arch!=="arm64")process.exit(1)'
 cp -a dist node_modules package.json package-lock.json "$scratch/payload/"
+# Actual inert native require smoke from the final curated payload, never
+# instantiate Prisma, run the broker, make a network call or use a DB.
+(
+  cd "$scratch/payload"
+  node -e 'if(process.arch!=="arm64")process.exit(1);const prisma=require("@prisma/client"),adapter=require("@prisma/adapter-pg"),argon=require("argon2"),bcrypt=require("bcrypt"),sharp=require("sharp");require("@sentry/profiling-node");require("module-alias/register");if(typeof prisma.PrismaClient!=="function"||typeof adapter.PrismaPg!=="function"||typeof argon.hash!=="function"||typeof bcrypt.hash!=="function"||typeof sharp!=="function")process.exit(1);console.log("Actual ARM64 native runtime require smoke passed; no invocation")'
+)
 # All dependency modes normalized without granting new access; preserve
 # owner execution bits. Symlinks remain links, later confined by hash helper.
 find "$scratch/payload" -xdev -type d -exec chmod 0755 -- {} +
@@ -67,7 +72,7 @@ def visit(directory):
         st=p.lstat();count+=1;mode=stat.S_IMODE(st.st_mode)
         if st.st_uid!=0 or count>200000:raise SystemExit(1)
         if stat.S_ISLNK(st.st_mode):
-            link=os.readlink(p);target=os.path.realpath(p)
+            link=os.readlink(p);target=os.path.realpath(p,strict=True)
             if not link.isascii() or os.path.isabs(link) or not target.startswith(str(root)+'/'):raise SystemExit(1)
             add([rel,'symlink',link])
         elif stat.S_ISDIR(st.st_mode):

@@ -22,7 +22,7 @@ def artifact_digest(root):
             x=p.lstat();count+=1;mode=stat.S_IMODE(x.st_mode)
             if x.st_uid!=0 or count>200000:deny()
             if stat.S_ISLNK(x.st_mode):
-                link=os.readlink(p);target=os.path.realpath(p)
+                link=os.readlink(p);target=os.path.realpath(p,strict=True)
                 if not link.isascii() or os.path.isabs(link) or not target.startswith(str(root)+'/'):deny()
                 add([rel,'symlink',link])
             elif stat.S_ISDIR(x.st_mode):
@@ -89,7 +89,7 @@ def main():
         for n,m in members.items():
             if m.issym():os.symlink(m.linkname,STAGE/n)
         for n,m in members.items():
-            if m.issym() and not os.path.realpath(STAGE/n).startswith(str(root)+'/'):deny()
+            if m.issym() and not os.path.realpath(STAGE/n,strict=True).startswith(str(root)+'/'):deny()
     manifest=root/'reviewed-source-manifest.json';root_file(manifest,0o644)
     if digest(manifest)!=expected_manifest:deny()
     meta=json.loads(manifest.read_bytes())
