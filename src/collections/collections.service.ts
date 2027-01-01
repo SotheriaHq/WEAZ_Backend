@@ -2929,8 +2929,10 @@ export class CollectionsService {
     feedKey?: string;
     countsPolicy?: 'combined';
     requesterId?: string; // Add requesterId to check thread status
+    resumeAnchorId?: string;
   }) {
-    const { cursor, limit = 20, tag, category, requesterId } = options ?? {};
+    const { cursor, limit = 20, tag, category, requesterId, resumeAnchorId } = options ?? {};
+    if (resumeAnchorId && (cursor || !isUuid(resumeAnchorId))) throw new BadRequestException('Invalid Runway resume request');
     const requestedLane = options?.feedKey ?? tag;
     const lane =
       requestedLane &&
@@ -2947,7 +2949,7 @@ export class CollectionsService {
       throw new BadRequestException('Invalid Runway cursor');
     const taxonomyTag = lane === tag ? undefined : tag;
     if (taxonomyTag && !(await this.approvedDesignTags([taxonomyTag])).has(taxonomyTag)) {
-      return { items: [], hasNextPage: false, nextCursor: null };
+      return { items: [], hasNextPage: false, nextCursor: null, ...(resumeAnchorId ? {resumeStatus:'UNAVAILABLE' as const} : {}) };
     }
     const take = Number.isFinite(limit)
       ? Math.min(Math.max(Math.floor(limit), 1), 40)
@@ -2988,14 +2990,11 @@ export class CollectionsService {
         : {}),
     } as Prisma.CollectionWhereInput;
 
+    if (resumeAnchorId && !this.runwayFeed) throw new ServiceUnavailableException('Runway resume is temporarily unavailable');
     if (this.runwayFeed && (!cursor || cursor.startsWith('rw_'))) {
-      const page = await this.runwayFeed.page(
-        where,
-        requesterId,
-        lane,
-        cursor,
-        take,
-      );
+      const page = resumeAnchorId
+        ? await this.runwayFeed.page(where, requesterId, lane, cursor, take, resumeAnchorId)
+        : await this.runwayFeed.page(where, requesterId, lane, cursor, take);
       const rows = page.ids.length
         ? await this.prisma.collection.findMany({
             where: { AND: [where, { id: { in: page.ids } }] },
@@ -3004,12 +3003,18 @@ export class CollectionsService {
         : [];
       const byId = new Map(rows.map((row) => [row.id, row]));
       const ordered = page.ids.map((id) => byId.get(id)).filter(Boolean);
+      const items = await this.buildMarketFeedItems(ordered,requesterId,options?.countsPolicy);
+      let restored = false;
+      let visibleItems = items;
+      if (resumeAnchorId) {
+        // Do not trust a prior ranked/session row if eligibility changed during hydration.
+        restored = items[0]?.collectionId === resumeAnchorId &&
+          await this.runwayFeed.resumeAnchorEligible(where,requesterId,lane,resumeAnchorId);
+        if (!restored) visibleItems = items.filter(item=>item.collectionId!==resumeAnchorId);
+      }
       return {
-        items: await this.buildMarketFeedItems(
-          ordered,
-          requesterId,
-          options?.countsPolicy,
-        ),
+        items: visibleItems,
+        ...(resumeAnchorId ? {resumeStatus:restored ? 'RESTORED' as const : 'UNAVAILABLE' as const} : {}),
         hasNextPage: page.hasNextPage,
         nextCursor: page.nextCursor,
         metadata: {

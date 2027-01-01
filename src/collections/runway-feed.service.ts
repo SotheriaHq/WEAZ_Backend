@@ -8,7 +8,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
-import { ownerInGoodStandingSqlFor } from '../brands/permissions/owner-standing';
+import { ownerInGoodStandingSqlFor, ownerInGoodStandingWhere } from '../brands/permissions/owner-standing';
 import {
   RUNWAY_BEHAVIOR_RETENTION_MS,
   RUNWAY_BEHAVIOR_CACHE_VERSION,
@@ -701,13 +701,65 @@ export class RunwayFeedService {
     return result;
   }
 
+
+  /** Opt-in first-page checkpoint validation. No cached candidate can authorize the anchor. */
+  async resumeAnchorEligible(where: Prisma.CollectionWhereInput, userId: string | undefined,
+    category: string | undefined, anchorId: string): Promise<boolean> {
+    if (!isUuid(anchorId)) return false;
+    if (userId) {
+      const actor = await this.prisma.user.findUnique({where:{id:userId},select:{status:true,deactivatedAt:true}});
+      if (actor?.status !== 'ACTIVE' || actor.deactivatedAt !== null) return false;
+    }
+    const anchor = await this.prisma.collection.findFirst({
+      where:{AND:[where,{id:anchorId,domain:'DESIGN',status:'PUBLISHED',visibility:'PUBLIC',deletedAt:null,isFeaturedBlocked:false,
+        medias:{some:{file:{processingStatus:'READY',originalDeletedAt:null,s3Url:{not:''}}}},
+        owner:{AND:[ownerInGoodStandingWhere(),{deactivatedAt:null,OR:[{brand:{is:null}},{brand:{is:{isFeaturedBlocked:false}}}]}]}}]},
+      select:{id:true,tags:true,owner:{select:{brand:{select:{country:true}}}}},
+    });
+    if (!anchor) return false;
+    const key = runwayKey(category);
+    if (key === 'african-casual' || key === 'casual-style') {
+      const filters = await this.prisma.entityFilter.findMany({where:{
+        entityId:anchor.id, entityType:{in:['DESIGN','COLLECTION']},
+        filterValue:{isActive:true,dimension:{isActive:true}},
+      },select:{filterValue:{select:{slug:true}}}});
+      const terms = [...anchor.tags,...filters.map(filter=>filter.filterValue.slug)];
+      if (AFRICAN_COUNTRIES.has(normalized(anchor.owner.brand?.country ?? ''))) terms.push('african');
+      if (!matchesRunwayLane(key,terms)) return false;
+    }
+    if (userId) {
+      const hidden = await this.prisma.$queryRaw<Array<{id:string}>>(Prisma.sql`
+        SELECT c."_id" AS id FROM "Collection" c LEFT JOIN "Brand" b ON b."ownerId"=c."ownerId"
+        WHERE c."_id"=${anchorId}::uuid AND (EXISTS (
+          SELECT 1 FROM user_content_suppressions s
+          WHERE s."userId"=${userId}::uuid AND (s."expiresAt" IS NULL OR s."expiresAt">CURRENT_TIMESTAMP)
+          AND s."suppressionType" IN ('HIDE_ITEM','HIDE_BRAND','HIDE_CATEGORY','NOT_INTERESTED')
+          AND ((s."targetType" IN ('DESIGN','COLLECTION') AND s."targetId"=c."_id"::text)
+            OR (s."suppressionType"='HIDE_BRAND' AND (s."brandId"=b."_id" OR s."targetId" IN (b."_id"::text,c."ownerId"::text)))
+            OR (s."suppressionType"='HIDE_CATEGORY' AND (s."categoryId"=c."categoryId" OR s."targetId"=c."categoryId"::text)))
+        ) OR EXISTS (
+          SELECT 1 FROM user_feed_signals s WHERE s."userId"=${userId}::uuid AND s."targetType"='DESIGN'
+          AND s."targetId"=c."_id"::text AND s."signalType"='NOT_INTERESTED'
+          AND s."createdAt">=GREATEST(${new Date(Date.now()-RUNWAY_BEHAVIOR_RETENTION_MS)},COALESCE((
+            SELECT max(pr."resetAt") FROM personalization_resets pr
+            WHERE pr."userId"=${userId}::uuid AND pr."resetType" IN ('FEED','ALL')
+          ),${new Date(0)}))
+        ))
+      `);
+      if (hidden.length) return false;
+    }
+    return true;
+  }
+
   async page(
     where: Prisma.CollectionWhereInput,
     userId: string | undefined,
     category: string | undefined,
     cursor: string | undefined,
     take: number,
+    resumeAnchorId?: string,
   ) {
+    if (resumeAnchorId && (cursor || !isUuid(resumeAnchorId))) throw new BadRequestException('Invalid Runway resume request');
     if (this.activePages >= MAX_ACTIVE_PAGES) {
       this.logger.warn(
         JSON.stringify({ event: 'runway.busy', limit: MAX_ACTIVE_PAGES }),
@@ -716,7 +768,9 @@ export class RunwayFeedService {
     }
     this.activePages++;
     try {
-      return await this.buildPage(where, userId, category, cursor, take);
+      return resumeAnchorId
+        ? await this.buildPage(where, userId, category, cursor, take, resumeAnchorId)
+        : await this.buildPage(where, userId, category, cursor, take);
     } finally {
       this.activePages--;
     }
@@ -728,6 +782,7 @@ export class RunwayFeedService {
     category: string | undefined,
     cursor: string | undefined,
     take: number,
+    resumeAnchorId?: string,
   ) {
     const startedAt = performance.now();
     const key = runwayKey(category);
@@ -980,6 +1035,12 @@ export class RunwayFeedService {
         affinity,
         now.getTime(),
       ).map((row) => row.id);
+      if (resumeAnchorId) {
+        const eligible = await this.resumeAnchorEligible(where,userId,category,resumeAnchorId);
+        // A fresh ranking remains the authority; only the requested current anchor is pinned.
+        ids = ids.filter(id=>id!==resumeAnchorId);
+        if (eligible) ids.unshift(resumeAnchorId);
+      }
       if (ids.length)
         await this.prisma.runwayFeedSession.create({
           data: {
