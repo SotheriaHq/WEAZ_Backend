@@ -32,5 +32,15 @@ describe('selected SIT setup runtime mount',()=>{
     expect(sentryScrubHooks.beforeSend({request:{url:'https://api.weaz.me/auth/selected-sit-setup/password/confirm'}} as any)).toBeNull();
     expect(sentryScrubHooks.beforeSendTransaction({transaction:'POST /auth/selected-sit-setup/factor/confirm'} as any)).toBeNull();
     expect(sentryScrubHooks.beforeSend({request:{url:'https://api.weaz.me/ordinary'}} as any)).not.toBeNull();
+    const alias='https://api.weaz.me/auth/%252573elected-sit-setup/factor/confirm';
+    const secret='opaque-fixture-secret-not-a-real-proof';
+    expect(sentryScrubHooks.beforeSend({request:{url:alias,data:{password:secret},headers:{'x-aru-selected-setup-capability':secret}}} as any)).toBeNull();
+    expect(sentryScrubHooks.beforeSendTransaction({transaction:'POST '+alias,extra:{proof:secret}} as any)).toBeNull();
+    const span=sentryScrubHooks.beforeSendSpan({description:'POST '+alias,data:{body:secret,capability:secret}} as any);
+    expect(span).toMatchObject({description:'selected-setup-private',data:{}});expect(JSON.stringify(span)).not.toContain(secret);
+    expect(sentryScrubHooks.beforeBreadcrumb({message:'POST '+alias,data:{capability:secret}} as any)).toBeNull();
+    expect(sentryScrubHooks.beforeSendLog({message:'selected request',attributes:{url:alias,capability:secret}} as any)).toBeNull();
+    const ordinary=sentryScrubHooks.beforeSend({request:{url:'https://api.weaz.me/ordinary',data:{password:secret},headers:{'x-aru-selected-setup-capability':secret}},extra:{capability:secret}} as any);
+    expect(JSON.stringify(ordinary)).not.toContain(secret);
   });
 });

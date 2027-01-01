@@ -2,6 +2,7 @@ import * as bodyParser from 'body-parser';
 import { createHmac } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { Request, Response, RequestHandler } from 'express';
+import { selectedSetupPathFamily } from 'src/common/http/selected-sit-setup-path';
 import type { RedisThrottlerStorage } from '../guard/redis-throttler.storage';
 import { SELECTED_SETUP_ROUTES, type SetupRoute, type SelectedSitSetupRequestBoundary } from './selected-sit-setup-request-boundary';
 
@@ -19,29 +20,6 @@ const enabled = () => process.env.APP_ENV === 'sit' &&
   process.env.SELECTED_SIT_SUPERADMIN_OWNER_ROUTE_ENABLED === 'true' &&
   process.env.EMAIL_OUTBOX_ENCRYPT_BODIES === 'true';
 const normalize = (ip: string) => ip.startsWith('::ffff:') && isIP(ip.slice(7)) === 4 ? ip.slice(7) : ip;
-
-// Catch recognizable aliases before common parser/logger; never dispatch a
-// normalized alias. Actual edge must additionally reject ambiguous encodings
-// and prove byte-exact forwarding (no generic route fallback).
-export function selectedSetupPathFamily(rawPath: string, base: 'selected-sit-setup'|'selected-sit-setup-screen'='selected-sit-setup'): boolean {
-  let path = rawPath;
-  const family = new RegExp('^/auth/' + base + '(?:/|$)', 'i');
-  for (let depth = 0; depth <= 4; depth++) {
-    const normalized = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-    const parts: string[] = [];
-    for (const segment of normalized.split('/')) {
-      if (!segment || segment === '.') continue;
-      if (segment === '..') { parts.pop(); continue; }
-      parts.push(segment);
-    }
-    if (family.test(normalized) ||
-        family.test('/' + parts.join('/'))) return true;
-    const decoded = path.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-    if (decoded === path) break;
-    path = decoded;
-  }
-  return false;
-}
 
 type Store = Pick<RedisThrottlerStorage,'increment'>;
 /** Independent pre-parser shared budget. Body limits do not replace the stricter service phase limiter. */

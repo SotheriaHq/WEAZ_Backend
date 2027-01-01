@@ -78,10 +78,11 @@ module.exports = async ({ prisma, database }) => {
     closeMount=installSelectedSitSetupMount({get(k){assert(deps.has(k));return deps.get(k);},use(fn){httpApp.use(fn);}},config);
     httpApp.use((_req,res)=>res.status(299).end());
     mountedServer=await new Promise(resolve=>{const server=httpApp.listen(0,'127.0.0.1',()=>resolve(server));});
-    const requestMounted=(path,method='GET',body,cap,extra={})=>new Promise((resolve,reject)=>{
+    const requestMounted=(path,method='GET',body,cap,extra={},duplicateHost=false)=>new Promise((resolve,reject)=>{
       const encoded=body===undefined?null:JSON.stringify(body);
-      const headers={host:'api.weaz.me','x-forwarded-proto':'https',...(encoded===null?{}:{origin:'https://api.weaz.me','content-type':'application/json','content-length':Buffer.byteLength(encoded)}),...(cap?{'x-aru-selected-setup-capability':cap}:{}),...extra};
-      const req=http.request({host:'127.0.0.1',port:mountedServer.address().port,method,path,headers},res=>{
+      const headers={host:'api.weaz.me','x-forwarded-proto':'https','x-forwarded-host':'api.weaz.me','x-forwarded-for':'127.0.0.1',...(encoded===null?{}:{origin:'https://api.weaz.me','content-type':'application/json','content-length':Buffer.byteLength(encoded)}),...(cap?{'x-aru-selected-setup-capability':cap}:{}),...extra};
+      const wireHeaders=duplicateHost?Object.entries(headers).flatMap(([k,v])=>Array.isArray(v)?v.flatMap(x=>[k,String(x)]):[k,String(v)]).concat(['Host','api.weaz.me']):headers;
+      const req=http.request({host:'127.0.0.1',port:mountedServer.address().port,method,path,headers:wireHeaders},res=>{
         const chunks=[];let total=0;res.on('data',c=>{total+=c.length;if(total>65536){req.destroy(new Error('Mounted response overflow'));return;}chunks.push(c);});
         res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks).toString('utf8')}));
       });req.setTimeout(5000,()=>req.destroy(new Error('Mounted response timeout')));req.on('error',reject);req.end(encoded??undefined);
@@ -96,7 +97,13 @@ module.exports = async ({ prisma, database }) => {
     assert.match(view.body,/Set up your selected test account/);assert.match(view.headers['content-security-policy'],/connect-src 'self'/);
     assert.match(view.headers['cache-control'],/no-store/);assert.equal(view.headers['set-cookie'],undefined);
     for(const path of [screen+'selected-sit-setup-private.js',screen+'selected-sit-setup-private.css'])assert.equal((await requestMounted(path)).status,200);
-    for(const [path,extra] of [[screen+'?proof=fixture',{}],[screen,{cookie:'x=fixture'}],[screen,{'x-forwarded-proto':'http'}],[screen,{host:'foreign.example.invalid'}],['/AUTH/SELECTED-SIT-SETUP-SCREEN/',{}]])assert.equal((await requestMounted(path,'GET',undefined,undefined,extra)).status,404);
+    for(const [path,extra] of [[screen+'?proof=fixture',{}],[screen,{cookie:'x=fixture'}],[screen,{'x-forwarded-proto':'http'}],[screen,{host:'foreign.example.invalid'}],[screen,{'x-forwarded-host':'foreign.example.invalid'}],[screen,{'x-forwarded-proto':['https','https']}],[screen,{'x-forwarded-for':'127.0.0.1, 198.51.100.1'}],[screen,{'x-real-ip':'127.0.0.1'}],[screen,{'forwarded':'proto=https'}],['/AUTH/SELECTED-SIT-SETUP-SCREEN/',{}]])assert.equal((await requestMounted(path,'GET',undefined,undefined,extra)).status,404);
+    for(const extra of [{'x-forwarded-host':'foreign.example.invalid'},{'x-forwarded-proto':['https','https']},{'x-forwarded-for':['127.0.0.1','127.0.0.1']},{host:'foreign.example.invalid'},{'x-forwarded-for':'not-an-ip'},{'x-forwarded-port':'443'},{'x-forwarded-host':['api.weaz.me','api.weaz.me']},{host:'api.weaz.me:443'}]){
+      const rejected=await requestMounted('/auth/selected-sit-setup/password/request','POST',{email:intent.email},undefined,extra);assert.equal(rejected.status,404);
+    }
+    const duplicateHost=await requestMounted('/auth/selected-sit-setup/password/request','POST',{email:intent.email},undefined,{},true);
+    assert([400,404].includes(duplicateHost.status));
+    assert.equal(await prisma.selectedSitSuperAdminSetupProof.count(),0);
     assert.equal((await requestMounted('/ordinary')).status,299);
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_MOUNTED_PRIVATE_SCREEN_AND_EDGE');
 

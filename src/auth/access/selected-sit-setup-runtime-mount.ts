@@ -3,6 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import type { Request, RequestHandler, Response } from 'express';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { isIP } from 'node:net';
+import { selectedSetupPathFamily } from 'src/common/http/selected-sit-setup-path';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { PasswordService } from 'src/auth/helper/password.service';
 import { EmailService } from 'src/email/email.service';
@@ -10,7 +12,7 @@ import { RedisThrottlerStorage } from '../guard/redis-throttler.storage';
 import { SelectedSitSuperAdminSetupStageB2b } from './seeded-superadmin-setup.stage-b2b';
 import { SelectedSitSuperAdminFirstFactorStageB2c } from './seeded-superadmin-factor.stage-b2c';
 import { SelectedSitSetupRequestBoundary, SelectedSitSetupRequestLimiter } from './selected-sit-setup-request-boundary';
-import { createSelectedSitSetupIngress, SelectedSitSetupIngressLimiter, selectedSetupPathFamily } from './selected-sit-setup-ingress';
+import { createSelectedSitSetupIngress, SelectedSitSetupIngressLimiter } from './selected-sit-setup-ingress';
 import { validateOutboxBodySettings } from 'src/email/email-outbox-body';
 
 const ORIGIN = 'https://api.weaz.me';
@@ -49,8 +51,20 @@ function privateHeaders(res:Response) {
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'");
 }
-function trusted(req:Request) {return req.secure===true && normalized(req.socket?.remoteAddress)===PROXY &&
-  req.hostname==='api.weaz.me';}
+function trusted(req:Request) {
+  if(req.secure!==true||normalized(req.socket?.remoteAddress)!==PROXY||req.hostname!=='api.weaz.me')return false;
+  const values=(name:string)=>{
+    const raw=req.rawHeaders??[];const result:string[]=[];
+    for(let i=0;i<raw.length;i+=2)if(raw[i].toLowerCase()===name)result.push(raw[i+1]);
+    return result;
+  };
+  const one=(name:string,expected:string)=>{const actual=values(name);return actual.length===1&&actual[0]===expected;};
+  if(!one('host','api.weaz.me')||!one('x-forwarded-host','api.weaz.me')||!one('x-forwarded-proto','https'))return false;
+  const forwarded=values('x-forwarded-for');
+  if(forwarded.length!==1||!isIP(forwarded[0])||normalized(req.ip)!==normalized(forwarded[0]))return false;
+  if(['forwarded','x-real-ip','x-forwarded-port'].some(name=>values(name).length!==0))return false;
+  return true;
+}
 export function createSelectedSetupRuntimeHandler(api:RequestHandler|null, assets:ReadonlyMap<string,{body:Buffer;type:string}>):RequestHandler {
   return (req,res,next)=>{
     const raw=String(req.originalUrl??req.url??'');
