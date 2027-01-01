@@ -51,6 +51,7 @@ PidFile $tmp/sshd.pid
 UsePAM yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
+PermitUserEnvironment no
 PermitRootLogin no
 TrustedUserCAKeys $tmp/ca.pub
 LogLevel ERROR
@@ -59,7 +60,7 @@ EOF
 sed -e "s/Match User aru-sit-seed/Match User $fixture/" -e "s@/opt/aru-sit-seed/gate@$tmp/gate@" -e "s@/etc/ssh/authorized_keys/%u@$tmp/authorized@" "$src/aru-sit-seed.conf" >>"$tmp/sshd.conf"
 /usr/sbin/sshd -t -f "$tmp/sshd.conf"
 effective="$(/usr/sbin/sshd -T -f "$tmp/sshd.conf" -C "user=$fixture,host=localhost,addr=127.0.0.1")"
-for line in 'authenticationmethods publickey' 'pubkeyauthentication yes' 'pubkeyacceptedalgorithms ssh-ed25519' 'authorizedkeyscommand none' 'authorizedprincipalsfile none' 'authorizedprincipalscommand none' 'trustedusercakeys none' 'permittty no' 'disableforwarding yes' 'permituserrc no' "forcecommand $tmp/gate" "authorizedkeysfile $tmp/authorized"; do grep -Fxq "$line" <<<"$effective";done
+for line in 'authenticationmethods publickey' 'pubkeyauthentication yes' 'pubkeyacceptedalgorithms ssh-ed25519' 'authorizedkeyscommand none' 'authorizedprincipalsfile none' 'authorizedprincipalscommand none' 'trustedusercakeys none' 'permituserenvironment no' 'permittty no' 'disableforwarding yes' 'permituserrc no' "forcecommand $tmp/gate" "authorizedkeysfile $tmp/authorized"; do grep -Fxq "$line" <<<"$effective";done
 /usr/sbin/sshd -D -f "$tmp/sshd.conf" -E "$tmp/sshd.log" &
 pid=$!
 for i in {1..30};do if [[ -n "$(ss -H -ltn "sport = :$port")" ]];then break;fi;sleep .1;done

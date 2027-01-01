@@ -44,6 +44,10 @@ if [[ -e "$sshdir" ]]; then
   [[ -z "$(find "$sshdir" -mindepth 1 -maxdepth 1 -print -quit)" ]] # no unrelated keys touched
 fi
 sshd -t
+# PermitUserEnvironment is global-only in OpenSSH, not legal under Match.
+# Existing effective global value must already be no; never weaken or edit it.
+before_effective="$(sshd -T -C user=aru-sit-seed,host=localhost,addr=127.0.0.1)"
+grep -Fxq 'permituserenvironment no' <<<"$before_effective"
 old_keys_digest="$(sha256sum /home/ubuntu/.ssh/authorized_keys | awk '{print $1}')"
 # Verify exact reviewed deployment/host/target and every staged input digest.
 # No credentials copied; only safe DB target fingerprint read internally.
