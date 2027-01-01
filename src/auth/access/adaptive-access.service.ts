@@ -51,7 +51,7 @@ export class AdaptiveAccessService {
       const recovery = !replacement && operation.policy.scope === 'SELF' &&
         operation.policy.sensitivity === 'ACCOUNT' && /^\/auth\/security\/mfa(?:\/|$)/.test(operation.route);
       if (session.riskState !== 'NORMAL' && !recovery) throw new ForbiddenException('Verify this session before continuing');
-      if (!replacement && operation.policy.sensitivity === 'SENSITIVE_READ' && !hasSuperAdminTestMfaException(user.role)) {
+      if (!replacement && operation.policy.sensitivity === 'SENSITIVE_READ' && !hasSuperAdminTestMfaException(user.role, undefined, Boolean(user.selectedSitSuperAdminBinding))) {
         const verified = session.strongAuthenticatedAt?.getTime();
         if (session.strongAuthVersion !== actor.authVersion || !verified ||
           verified > Date.now() || Date.now() - verified >= 300_000)
@@ -72,7 +72,7 @@ export class AdaptiveAccessService {
         now: Date.now(), actorId: operation.actor.id, sessionId: operation.actor.sid, authVersion: operation.actor.authVersion,
         accountActive: true, sessionActive: true, authorityCurrent: true, permissionsAllowed: true, resourceAllowed: true,
         sensitivity: operation.policy.sensitivity, risk: currentRisk, riskAvailable: true,
-        mandatoryMfaExempt: hasSuperAdminTestMfaException(user.role) && !requiresStrictTestRefundPermitMfa(operation.method,operation.route) && !requiresStrictStandardDeliveryPilotMfa(operation.method, operation.route),
+        mandatoryMfaExempt: hasSuperAdminTestMfaException(user.role, undefined, Boolean(user.selectedSitSuperAdminBinding)) && !requiresStrictTestRefundPermitMfa(operation.method,operation.route) && !requiresStrictStandardDeliveryPilotMfa(operation.method, operation.route),
         strongAuthentication: session.strongAuthenticatedAt && session.strongAuthVersion !== null ? {
           actorId: operation.actor.id, sessionId: operation.actor.sid, authVersion: session.strongAuthVersion, verifiedAt: session.strongAuthenticatedAt.getTime(),
         } : null,

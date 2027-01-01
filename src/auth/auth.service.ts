@@ -3285,9 +3285,12 @@ export class AuthService {
 
   private passwordResetEligible(
     user: { role: Role; status: UserStatus; adminSuspendedReason?: string | null;
-      password?: string | null; passwordCredentialStatus?: PasswordCredentialStatus | null },
+      password?: string | null; passwordCredentialStatus?: PasswordCredentialStatus | null;
+      selectedSitSuperAdminBinding?: { id: string } | null },
     purpose: PasswordResetPurpose,
   ): boolean {
+    // Selected seed identities require their dedicated setup/recovery proof, never this public reset path.
+    if (user.selectedSitSuperAdminBinding) return false;
     if (purpose === PasswordResetPurpose.ADMIN) {
       return user.status === UserStatus.ACTIVE &&
         (user.role === Role.Admin || user.role === Role.SuperAdmin);
@@ -3334,6 +3337,7 @@ export class AuthService {
             select: {
               id: true, email: true, role: true, status: true, authVersion: true,
               adminSuspendedReason: true, password: true, passwordCredentialStatus: true,
+              selectedSitSuperAdminBinding: { select: { id: true } },
             },
           });
           if (!current || current.email !== normalizedEmail || !this.passwordResetEligible(current, purpose)) {
@@ -3417,6 +3421,7 @@ export class AuthService {
         user: { select: {
           role: true, status: true, authVersion: true, adminSuspendedReason: true,
           password: true, passwordCredentialStatus: true, email: true,
+          selectedSitSuperAdminBinding: { select: { id: true } },
         } },
       },
     });
@@ -3435,6 +3440,7 @@ export class AuthService {
       include: { user: { select: {
         id: true, role: true, status: true, authVersion: true, adminSuspendedReason: true,
         password: true, passwordCredentialStatus: true, email: true, username: true,
+        selectedSitSuperAdminBinding: { select: { id: true } },
         userProfile: { select: canonicalUserProfileSelect }, brand: { select: { name: true } },
       } } },
     });
@@ -3466,6 +3472,7 @@ export class AuthService {
         select: {
           id: true, role: true, status: true, authVersion: true, adminSuspendedReason: true,
           password: true, passwordCredentialStatus: true, email: true, username: true,
+        selectedSitSuperAdminBinding: { select: { id: true } },
           userProfile: { select: canonicalUserProfileSelect }, brand: { select: { name: true } },
         },
       });
@@ -3641,6 +3648,7 @@ export class AuthService {
         password: true,
         passwordCredentialStatus: true,
         mustResetPassword: true,
+        selectedSitSuperAdminBinding: { select: { id: true } },
         status: true,
         email: true,
         username: true,
@@ -3652,7 +3660,7 @@ export class AuthService {
     const invalidCredentials = () =>
       new UnauthorizedException('Invalid account or credentials');
     if (
-      !user ||
+      !user || user.selectedSitSuperAdminBinding ||
       (user.role !== Role.Admin && user.role !== Role.SuperAdmin) ||
       user.status !== UserStatus.ACTIVE ||
       !user.mustResetPassword ||
@@ -3698,10 +3706,11 @@ export class AuthService {
         select: {
           id: true, authVersion: true, role: true, status: true, email: true,
           password: true, passwordCredentialStatus: true, mustResetPassword: true,
+          selectedSitSuperAdminBinding: { select: { id: true } },
         },
       });
       if (
-        !current ||
+        !current || current.selectedSitSuperAdminBinding ||
         current.authVersion !== user.authVersion ||
         current.role !== user.role ||
         current.status !== UserStatus.ACTIVE ||

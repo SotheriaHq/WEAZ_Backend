@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta http-equiv="Cache-Control" content="no-store">
+<title>ARU selected SIT account setup</title>
+<link rel="stylesheet" href="./selected-sit-setup-private.css"></head>
+<body><main>
+<h1>Set up your selected test account</h1>
+<p>This is the ARU SIT account setup. Use your own mailbox and authenticator. Do not share your password, proof, or recovery codes.</p>
+<p id="status" role="status" aria-live="polite"></p>
+<form id="password-request"><label for="email">Selected account email</label><input id="email" type="email" autocomplete="email" required maxlength="254"><button>Request password setup code</button></form>
+<form id="password-confirm" hidden><label for="password-proof">One-time password setup code from your email</label><input id="password-proof" autocomplete="one-time-code" required maxlength="128"><label for="new-password">Create password (at least 12 characters)</label><input id="new-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"><button>Set password</button></form>
+<form id="mailbox-request" hidden><button>Request separate mailbox verification code</button></form>
+<form id="mailbox-confirm" hidden><label for="mailbox-proof">One-time mailbox verification code</label><input id="mailbox-proof" autocomplete="one-time-code" required maxlength="128"><button>Verify mailbox</button></form>
+<form id="factor-begin" hidden><label for="factor-password">Enter your password to begin authenticator setup</label><input id="factor-password" type="password" autocomplete="current-password" required maxlength="128"><button>Begin authenticator setup</button></form>
+<section id="factor-private" hidden><h2>Authenticator setup key</h2><p>Add a time-based account in your trusted authenticator app: ARU, 6 digits, 30 seconds.</p><code id="factor-key"></code><p>Keep this key private. Do not send it to anyone.</p></section>
+<form id="factor-confirm" hidden><label for="factor-code">Current six-digit authenticator code</label><input id="factor-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required maxlength="6"><label for="confirm-password">Enter your password</label><input id="confirm-password" type="password" autocomplete="current-password" required maxlength="128"><button>Verify authenticator</button></form>
+<section id="complete" hidden><h2>Save your recovery codes privately</h2><p>These codes are shown once. Store them securely, then finish and sign in again. No account is signed in on this page.</p><ul id="codes"></ul><button id="finish">Finish and clear recovery codes</button></section>
+<button id="cancel" hidden>Cancel this setup session</button>
+<p>Setup codes expire shortly. If your session expires, close this page and start again.</p>
+</main><script src="./selected-sit-setup-private.js" defer></script></body></html>

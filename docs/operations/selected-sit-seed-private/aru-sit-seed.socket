@@ -1,0 +1,14 @@
+# PRIVATE TEMPLATE ONLY - do not install before independent review
+[Unit]
+Description=Restricted ARU SIT seed socket
+[Socket]
+ListenStream=/run/aru-sit-seed/broker.sock
+SocketUser=aru-sit-seed
+SocketGroup=aru-sit-seed
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
