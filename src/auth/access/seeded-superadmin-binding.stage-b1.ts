@@ -30,17 +30,21 @@ export async function bindSelectedSitSuperAdminStageB1(
       authority.ownerAuthorizationVerified !== true ||
       seedReservationDigest(intent) !== authority.ownerAuthorizedRequestDigest) throw denied();
 
+  const actionExpiresAt = new Date(intent.actionExpiresAt);
+  if (!Number.isFinite(actionExpiresAt.getTime()) || actionExpiresAt.toISOString() !== intent.actionExpiresAt) throw denied();
   return prisma.$transaction(async tx => {
     // Lock capacity across both seed subphases, then briefly exclude concurrent identity writes.
     // These locks are necessary because email and pending-email uniqueness span distinct tables.
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(72681261231::bigint)::text AS lock`;
     await tx.$executeRaw`LOCK TABLE "User", "admin_email_change_requests" IN SHARE ROW EXCLUSIVE MODE`;
     const [{ now }] = await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
+    // The longer account lifetime must never extend personal action-time authority under lock.
+    if (actionExpiresAt <= now || actionExpiresAt.getTime() - now.getTime() > 900_000) throw denied();
     const reservation = await tx.selectedSitSuperAdminReservation.findUnique({ where: { id: reservationId } });
     if (!reservation || reservation.state !== 'UNBOUND_QUARANTINE' || reservation.expiresAt <= now ||
         reservation.requestDigest !== authority.ownerAuthorizedRequestDigest ||
         reservation.normalizedEmail !== intent.email || reservation.configuredCap !== intent.configuredCap ||
-        reservation.expiresAt.toISOString() !== intent.expiresAt || reservation.nonceDigest !== intent.nonceDigest ||
+        reservation.expiresAt.toISOString() !== intent.expiresAt || actionExpiresAt > reservation.expiresAt || reservation.nonceDigest !== intent.nonceDigest ||
         reservation.ownerAuthorityDigest !== intent.ownerAuthorityDigest ||
         reservation.deploymentActorDigest !== intent.deploymentActorDigest ||
         await tx.selectedSitSuperAdminBinding.findUnique({ where: { reservationId }, select: { id: true } })) throw denied();

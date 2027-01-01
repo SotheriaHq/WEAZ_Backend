@@ -16,8 +16,8 @@ const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
 const hex40=/^[a-f0-9]{40}$/, hex64=/^[a-f0-9]{64}$/;
 const denied=():never=>{throw Error('Selected SIT restricted broker denied');};
 type Claim=Readonly<{
-  version:'aru-selected-sit-broker-v1'; repository:typeof repo; environment:'sit';
-  commit:string; tree:string; email:string; cap:1|2; nonce:string;
+  version:'aru-selected-sit-broker-v2'; repository:typeof repo; environment:'sit';
+  commit:string; tree:string; email:string; cap:1|2; accountLifetimeMinutes:120; nonce:string;
   issuedAt:string; expiresAt:string; commentId:string;
   instanceHash:string; compartmentHash:string; dbTargetHash:string;
   dbNameHash:string; dbServerHash:string; dbActorHash:string;
@@ -37,7 +37,7 @@ type ActualBoundary=Readonly<{
   configuredAppEnv:string; configuredDbTargetHash:string;
   clock:()=>Date;
 }>;
-const canonical=(c:Claim)=>JSON.stringify([c.version,c.repository,c.environment,c.commit,c.tree,c.email,c.cap,c.nonce,c.issuedAt,c.expiresAt,c.instanceHash,c.compartmentHash,c.dbTargetHash,c.dbNameHash,c.dbServerHash,c.dbActorHash,c.machinePrincipalHash]);
+const canonical=(c:Claim)=>JSON.stringify([c.version,c.repository,c.environment,c.commit,c.tree,c.email,c.cap,c.accountLifetimeMinutes,c.nonce,c.issuedAt,c.expiresAt,c.instanceHash,c.compartmentHash,c.dbTargetHash,c.dbNameHash,c.dbServerHash,c.dbActorHash,c.machinePrincipalHash]);
 // Comment ID is a lookup reference assigned only after the owner posts; the
 // commitment covers the full preapproved scope but not that later assigned ID.
 export const selectedBrokerCommitment=(c:Claim)=>sha(canonical(c));
@@ -46,11 +46,11 @@ export const selectedBrokerApprovalComment=(c:Claim)=>'ARU SIT selected seed app
 const pairs=['commit','tree','instanceHash','compartmentHash','dbTargetHash','dbNameHash','dbServerHash','dbActorHash','machinePrincipalHash'] as const;
 function check(c:Claim,p:RootOwnedPolicy,b:ActualBoundary,now:Date){
   const start=Date.parse(c.issuedAt),end=Date.parse(c.expiresAt),ms=now.getTime();
-  if(c.version!=='aru-selected-sit-broker-v1'||c.repository!==repo||c.environment!=='sit'||
-    Object.keys(c).length!==18||!hex40.test(c.commit)||!hex40.test(c.tree)||
+  if(c.version!=='aru-selected-sit-broker-v2'||c.repository!==repo||c.environment!=='sit'||
+    Object.keys(c).length!==19||!hex40.test(c.commit)||!hex40.test(c.tree)||
     !pairs.every(k=>c[k]===p[k])||!pairs.slice(2).every(k=>hex64.test(c[k]))||
     !hex64.test(c.nonce)||typeof c.email!=='string'||c.email!==c.email.trim().toLowerCase()||c.email.length>254||!isEmail(c.email)||
-    (c.cap!==1&&c.cap!==2)||!/^([1-9][0-9]{0,19})$/.test(c.commentId)||
+    (c.cap!==1&&c.cap!==2)||c.accountLifetimeMinutes!==120||!/^([1-9][0-9]{0,19})$/.test(c.commentId)||
     !Number.isSafeInteger(p.approvalIssueNumber)||p.approvalIssueNumber<=0||
     !Number.isFinite(ms)||!Number.isFinite(start)||!Number.isFinite(end)||new Date(start).toISOString()!==c.issuedAt||new Date(end).toISOString()!==c.expiresAt||
     start>ms||end<=ms||end<=start||end-start>900000||
@@ -90,10 +90,11 @@ async function hostCheck(c:Claim){
   if(!id||!compartment||sha(id.trim())!==c.instanceHash||sha(compartment.trim())!==c.compartmentHash)return denied();
 }
 async function dbCheck(prisma:PrismaService,c:Claim){
-  await prisma.$transaction(async tx=>{
+  return prisma.$transaction(async tx=>{
     await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-    const [x]=await tx.$queryRawUnsafe<{db:string;server:string|null;actor:string;ro:string}[]>('SELECT current_database() db, inet_server_addr()::text server, current_user actor, current_setting($$transaction_read_only$$) ro');
-    if(!x||x.ro!=='on'||sha('/'+encodeURIComponent(x.db))!==c.dbNameHash||sha(x.server??'local-socket')!==c.dbServerHash||sha(x.actor)!==c.dbActorHash)return denied();
+    const [x]=await tx.$queryRawUnsafe<{db:string;server:string|null;actor:string;ro:string;now:Date}[]>('SELECT current_database() db, inet_server_addr()::text server, current_user actor, current_setting($$transaction_read_only$$) ro, clock_timestamp() now');
+    if(!x||x.ro!=='on'||sha('/'+encodeURIComponent(x.db))!==c.dbNameHash||sha(x.server??'local-socket')!==c.dbServerHash||sha(x.actor)!==c.dbActorHash||!(x.now instanceof Date)||!Number.isFinite(x.now.getTime()))return denied();
+    return x.now;
   });
 }
 export async function executeSelectedSitSeedBrokerPrivate(prisma:PrismaService,claim:Claim,policy:RootOwnedPolicy,boundary:ActualBoundary){
@@ -103,10 +104,13 @@ export async function executeSelectedSitSeedBrokerPrivate(prisma:PrismaService,c
   try{
     const c=Object.freeze({...claim}),p=Object.freeze({...policy}),b=Object.freeze({...boundary});
     const started=new Date(b.clock().getTime());check(c,p,b,started);
-    const [,ownerDigest]=await Promise.all([hostCheck(c),ownerReview(c,p),dbCheck(prisma,c)]);
+    const [,ownerDigest,dbNow]=await Promise.all([hostCheck(c),ownerReview(c,p),dbCheck(prisma,c)]);
     const finished=new Date(b.clock().getTime());check(c,p,b,finished);
-    if(finished.getTime()<started.getTime())return denied();
-    const intent:SeedReservationIntent=Object.freeze({email:c.email,configuredCap:c.cap,expiresAt:c.expiresAt,
+    if(finished.getTime()<started.getTime()||Math.abs(finished.getTime()-dbNow.getTime())>5000)return denied();
+    // Owner authorizes a fixed two-hour maximum from actual seed preparation,
+    // not a renewable lease or an extension of the personal proof deadline.
+    const accountExpiresAt=new Date(Math.min(finished.getTime(),dbNow.getTime())+c.accountLifetimeMinutes*60_000).toISOString();
+    const intent:SeedReservationIntent=Object.freeze({email:c.email,configuredCap:c.cap,expiresAt:accountExpiresAt,actionExpiresAt:c.expiresAt,
       nonceDigest:sha(c.nonce),deploymentActorDigest:sha(JSON.stringify([c.machinePrincipalHash,c.instanceHash,c.commit,c.tree,p.peerUid])),
       ownerAuthorityDigest:ownerDigest});
     const authority=Object.freeze({trustedDeploymentVerified:true as const,ownerAuthorizationVerified:true as const,ownerAuthorizedRequestDigest:seedReservationDigest(intent)});

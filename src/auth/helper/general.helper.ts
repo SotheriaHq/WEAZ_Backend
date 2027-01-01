@@ -372,11 +372,23 @@ export class TokenService {
     });
   }
 
-  private getRefreshTtlForUser(user: Pick<AuthUser, 'role'>): number {
-    if (user.role === 'SuperAdmin' || user.role === 'Admin') {
-      return ADMIN_REFRESH_TOKEN_TTL_MS;
-    }
-    return this.refreshTokenTtlMilliseconds;
+  private selectedDeadline(user: { selectedSitSuperAdminBinding?: { expiresAt: Date } | null }): number {
+    const marker=user.selectedSitSuperAdminBinding;
+    if (!marker) return Infinity;
+    const end=marker.expiresAt.getTime();
+    if(!Number.isFinite(end)||end<=Date.now())throw new UnauthorizedException('Account setup is not complete');
+    return end;
+  }
+
+  private getRefreshTtlForUser(user: Pick<AuthUser, 'role'> & { selectedSitSuperAdminBinding?: { expiresAt: Date } | null }): number {
+    const ttl=user.role==='SuperAdmin'||user.role==='Admin'?ADMIN_REFRESH_TOKEN_TTL_MS:this.refreshTokenTtlMilliseconds;
+    return Math.min(ttl,this.selectedDeadline(user)-Date.now());
+  }
+
+  private getAccessTtlForUser(user: { selectedSitSuperAdminBinding?: { expiresAt: Date } | null }): number {
+    const ttl=Math.min(this.accessTokenTtlSeconds,Math.floor((this.selectedDeadline(user)-Date.now())/1000));
+    if(ttl<=0)throw new UnauthorizedException('Account setup is not complete');
+    return ttl;
   }
 
   private isAdminRole(role: string): boolean {
@@ -404,12 +416,12 @@ export class TokenService {
 
   private async issueRefreshToken(
     userId: string, issuedAuthVersion: number, req: Request, ttlMs: number,
-    tx: Prisma.TransactionClient, parent?: RefreshToken | null,
+    tx: Prisma.TransactionClient, parent?: RefreshToken | null, selectedExpiresAt=Infinity,
   ) {
     const sessionId = uuidv4();
     const secret = this.mintRefreshSecret(sessionId, 0, issuedAuthVersion);
     const expiresAt = new Date(
-      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity),
+      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity, selectedExpiresAt),
     );
     const device = parent
       ? { deviceKey: parent.deviceKey, deviceName: parent.deviceName }
@@ -435,7 +447,7 @@ export class TokenService {
 
   private async rotateRefreshToken(
     currentToken: RefreshToken, req: Request, ttlMs: number, tx: Prisma.TransactionClient,
-    parent?: RefreshToken | null,
+    parent?: RefreshToken | null, selectedExpiresAt=Infinity,
   ) {
     const nextGeneration = currentToken.refreshGeneration + 1;
     const secret = this.mintRefreshSecret(
@@ -444,7 +456,7 @@ export class TokenService {
       currentToken.issuedAuthVersion,
     );
     const expiresAt = new Date(
-      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity),
+      Math.min(Date.now() + ttlMs, parent?.expiresAt.getTime() ?? Infinity, selectedExpiresAt),
     );
     const rotation = await tx.refreshToken.updateMany({
       where: {
@@ -514,12 +526,12 @@ export class TokenService {
         if (claim.count !== 1) throw new UnauthorizedException('Studio handoff was already used');
       }
       const ttl = this.getRefreshTtlForUser(user);
-      const refreshToken = await this.issueRefreshToken(userId, user.authVersion, req, ttl, tx, parent);
+      const refreshToken = await this.issueRefreshToken(userId, user.authVersion, req, ttl, tx, parent,this.selectedDeadline(user));
       const sid = this.parseRefreshToken(refreshToken).sessionId;
       const accessToken = await this.jwtService.signAsync({ ...buildAuthTokenPayload(user), sid }, {
-        secret: this.accessTokenSecret, expiresIn: this.accessTokenTtlSeconds,
+        secret: this.accessTokenSecret, expiresIn: this.getAccessTtlForUser(user),
       });
-      return { accessToken, refreshToken, ttl, ...issueOfflineLogoutProof({ sid, sub: userId, authVersion: user.authVersion }, Math.min(Date.now() + ttl, parent?.expiresAt.getTime() ?? Infinity), this.refreshTokenHashSecret) };
+      return { accessToken, refreshToken, ttl, ...issueOfflineLogoutProof({ sid, sub: userId, authVersion: user.authVersion }, Math.min(Date.now() + ttl, parent?.expiresAt.getTime() ?? Infinity,this.selectedDeadline(user)), this.refreshTokenHashSecret) };
     });
     this.attachAuthCookies(res, tokens.accessToken, tokens.refreshToken, tokens.ttl);
     return tokens;
@@ -630,19 +642,19 @@ export class TokenService {
                 (Date.now() - origin.createdAt.getTime())
             : Infinity,
         );
-        const refreshExpiry = Math.min(Date.now() + refreshTtl, parent?.expiresAt.getTime() ?? Infinity);
+        const refreshExpiry = Math.min(Date.now() + refreshTtl, parent?.expiresAt.getTime() ?? Infinity,this.selectedDeadline(user));
         const rotatedRefreshToken = await this.rotateRefreshToken(
           storedToken,
           req,
           refreshTtl,
           tx,
-          parent,
+          parent,this.selectedDeadline(user),
         );
         const accessToken = await this.jwtService.signAsync(
           { ...buildAuthTokenPayload(user), sid: storedToken.id },
           {
             secret: this.accessTokenSecret,
-            expiresIn: this.accessTokenTtlSeconds,
+            expiresIn: this.getAccessTtlForUser(user),
           },
         );
         return {
@@ -852,7 +864,7 @@ export class TokenService {
     if (after.authVersion !== before.authVersion + 1 || after.role !== before.role)
       throw new ConflictException('Account security changed unexpectedly. No password change was committed.');
     const now = Date.now();
-    const expiresAt = Math.min(now + this.getRefreshTtlForUser(after), absoluteExpiresAt);
+    const expiresAt = Math.min(now + this.getRefreshTtlForUser(after), absoluteExpiresAt,this.selectedDeadline(after));
     const ttl = expiresAt - now;
     if (ttl <= 0)
       throw new UnauthorizedException('Admin session expired. Sign in again.');
@@ -898,7 +910,7 @@ export class TokenService {
     await tx.securityFactor.deleteMany({ where: { userId, verifiedAt: null } });
     const replacementActor = { ...originalActor, authVersion: after.authVersion };
     const accessToken = await this.jwtService.signAsync({ ...buildAuthTokenPayload(after), sid: sessionId }, {
-      secret: this.accessTokenSecret, expiresIn: this.accessTokenTtlSeconds,
+      secret: this.accessTokenSecret, expiresIn: this.getAccessTtlForUser(after),
     });
     return { accessToken, refreshToken: `${sessionId}.${secret}`, ttl, originalActor, replacementActor };
   }

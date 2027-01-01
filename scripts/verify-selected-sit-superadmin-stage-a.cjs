@@ -53,7 +53,7 @@ async function main() {
     assert(['127.0.0.1', '::1'].includes(db.addr), 'Disposable loopback DB identity mismatch');
     phase = 'SYNTHETIC_FIXTURE_SETUP';
     const digest = (s) => createHash('sha256').update(s).digest('hex');
-    const makeIntent = (email, cap = 2) => ({ email, configuredCap: cap, expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    const makeIntent = (email, cap = 2) => ({ email, configuredCap: cap, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), actionExpiresAt: new Date(Date.now() + 600_000).toISOString(),
       nonceDigest: digest(randomUUID()), deploymentActorDigest: digest('synthetic-deployment'), ownerAuthorityDigest: digest('synthetic-owner') });
     const authority = (intent, extra = {}) => ({ trustedDeploymentVerified: true, ownerAuthorizationVerified: true,
       ownerAuthorizedRequestDigest: seedReservationDigest(intent), ...extra });
@@ -92,6 +92,8 @@ async function main() {
       await assert.rejects(() => reserve(makeIntent(email)));
     }
     await assert.rejects(() => reserve({ ...makeIntent('invalid@example.invalid'), expiresAt: new Date(Date.now() - 1000).toISOString() }));
+    await assert.rejects(() => reserve({ ...makeIntent('late-action@example.invalid'), actionExpiresAt: new Date(Date.now() - 1000).toISOString() }));
+    await assert.rejects(() => reserve({ ...makeIntent('too-long-action@example.invalid'), actionExpiresAt: new Date(Date.now() + 901_000).toISOString() }));
     assert.equal(await rows.count(), 0);
 
     phase = 'RESERVATION_ATOMIC_ROLLBACK';

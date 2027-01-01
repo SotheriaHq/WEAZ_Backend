@@ -193,7 +193,7 @@ module.exports = async ({ prisma, reservation, intent, baseline }) => {
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B1_EXPIRED_RESERVATION');
     const expiredId = randomUUID();
     const digest = value => createHash('sha256').update(value).digest('hex');
-    const expiredIntent = { ...intent, email: 'expired-b1@example.invalid', expiresAt: new Date(Date.now() - 10_000).toISOString(),
+    const expiredIntent = { ...intent, email: 'expired-b1@example.invalid', expiresAt: new Date(Date.now() - 10_000).toISOString(), actionExpiresAt: new Date(Date.now() - 20_000).toISOString(),
       nonceDigest: digest(randomUUID()) };
     const expiredDigest = seedReservationDigest(expiredIntent);
     await prisma.selectedSitSuperAdminReservation.create({ data: { id: expiredId, slot: 1, configuredCap: 2,

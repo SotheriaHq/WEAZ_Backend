@@ -120,7 +120,7 @@ export async function verifySelectedSeedGithubAuthority(token:string,claim:Selec
     const finishSeconds=Math.floor(finished.getTime()/1000);
     exactClaim(claim,t,finished);
     if(!Number.isFinite(finishSeconds)||finished.getTime()<started.getTime()||jwt.iat>finishSeconds||jwt.nbf>finishSeconds||jwt.exp<=finishSeconds||finishSeconds-jwt.iat>600)return denied();
-    const intent:SeedReservationIntent=Object.freeze({email:claim.email,configuredCap:claim.cap,expiresAt:claim.expiresAt,
+    const intent:SeedReservationIntent=Object.freeze({email:claim.email,configuredCap:claim.cap,expiresAt:claim.expiresAt,actionExpiresAt:claim.expiresAt,
       nonceDigest:hash(claim.nonce),deploymentActorDigest:hash(JSON.stringify([jwt.iss,jwt.sub,jwt.actor_id,jwt.run_id,jwt.run_attempt,jwt.sha,jwt.jti])),
       ownerAuthorityDigest:hash(JSON.stringify([ownerId,envId,claim.runId,a.comment]))});
     return Object.freeze({intent,authority:Object.freeze({trustedDeploymentVerified:true as const,ownerAuthorizationVerified:true as const,
