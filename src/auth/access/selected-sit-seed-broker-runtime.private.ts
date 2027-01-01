@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { lstatSync, readFileSync, realpathSync, readdirSync, readlinkSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { createResilientPgPool } from 'src/prisma/database-connection';
@@ -27,6 +27,49 @@ function exactUint(s:string|undefined){
   if(!s||!/^\d+$/.test(s))return deny();const n=Number(s);
   if(!Number.isSafeInteger(n)||n<=0)return deny();return n;
 }
+function immutableArtifactDigest(root:string){
+  const hash=createHash('sha256');let count=0,total=0;
+  function visit(dir:string){
+    for(const name of readdirSync(dir).sort()){
+      const path=join(dir,name),rel=relative(root,path);
+      if(rel==='reviewed-source-manifest.json')continue;
+      const st=lstatSync(path);if(st.uid!==0||++count>200000)return deny();
+      const mode=st.mode&0o7777;
+      if(st.isSymbolicLink()){
+        const link=readlinkSync(path),target=realpathSync(path);
+        if(link.startsWith('/')||!target.startsWith(root+'/'))return deny();
+        hash.update(JSON.stringify([rel,'symlink',link])+'\n');
+      }else if(st.isDirectory()){
+        if(mode&0o022)return deny();
+        hash.update(JSON.stringify([rel,'directory',mode])+'\n');visit(path);
+      }else if(st.isFile()){
+        if(mode&0o022||st.size>200*1024*1024||(total+=st.size)>2*1024*1024*1024)return deny();
+        hash.update(JSON.stringify([rel,'file',mode,sha(readFileSync(path))])+'\n');
+      }else return deny();
+    }
+  }
+  visit(root);return hash.digest('hex');
+}
+function verifySoleEphemeralKey(policy:any,peer:number){
+  const path='/etc/ssh/authorized_keys/aru-sit-seed';
+  ancestors(path);rootImmutable(path);
+  const bytes=readFileSync(path);
+  if(sha(bytes)!==policy.authorizedKeyFileSha256)return deny();
+  const lines=bytes.toString('utf8').split(/\r?\n/).filter(x=>x.trim());
+  if(lines.length!==1)return deny();
+  const result=/^restrict,expiry-time="([0-9]{14}Z)",command="\/usr\/local\/libexec\/aru-sit-seed-gate" ssh-ed25519 ([A-Za-z0-9+/]+={0,2})(?: [^\r\n]*)?$/.exec(lines[0]);
+  if(!result)return deny();
+  const expiry=result[1], date=new Date(Date.UTC(+expiry.slice(0,4),+expiry.slice(4,6)-1,+expiry.slice(6,8),+expiry.slice(8,10),+expiry.slice(10,12),+expiry.slice(12,14)));
+  if(!Number.isFinite(date.getTime())||date.getTime()<=Date.now()||date.toISOString().replace(/[-:T]/g,'').replace('.000','')!==expiry)return deny();
+  const key=Buffer.from(result[2],'base64');
+  if(key.toString('base64')!==result[2]||key.length!==51||key.readUInt32BE(0)!==11||key.subarray(4,15).toString('ascii')!=='ssh-ed25519'||key.readUInt32BE(15)!==32)return deny();
+  const fingerprint='SHA256:'+createHash('sha256').update(key).digest('base64').replace(/=+$/,'');
+  if(sha(JSON.stringify([peer,fingerprint]))!==policy.machinePrincipalHash)return deny();
+  const sshConfig='/etc/ssh/sshd_config.d/90-aru-sit-seed.conf';
+  ancestors(sshConfig);rootImmutable(sshConfig);
+  if(sha(readFileSync(sshConfig))!==policy.sshConfigSha256)return deny();
+}
+
 async function readOne(){
   const chunks:Buffer[]=[];let length=0;
   for await(const raw of process.stdin){const b=Buffer.from(raw);length+=b.length;if(length>4096)return deny();chunks.push(b);}
@@ -57,6 +100,8 @@ async function main(){
     if(sha(manifestBytes)!==policy.manifestSha256)return deny();
     const manifest=JSON.parse(manifestBytes.toString('utf8'));
     if(manifest.commit!==policy.commit||manifest.tree!==policy.tree)return deny();
+    if(manifest.artifactTreeSha256!==policy.artifactTreeSha256||immutableArtifactDigest(ROOT)!==policy.artifactTreeSha256)return deny();
+    verifySoleEphemeralKey(policy,peer);
     const sock=lstatSync(SOCKET);
     if(!sock.isSocket()||sock.uid!==peer||(sock.mode&0o777)!==0o600)return deny();
     const c=await readOne();
@@ -68,7 +113,7 @@ async function main(){
     if(!st.isFile()||![0,uid].includes(st.uid)||st.mode&0o077)return deny();
     const url=new URL(readFileSync(credential,'utf8').trim());
     const target=sha(JSON.stringify([url.protocol,url.hostname,url.port,url.pathname]));
-    if(target!==policy.dbTargetHash||!['postgres:','postgresql:'].includes(url.protocol))return deny();
+    if(target!==policy.dbTargetHash||sha(url.toString())!==policy.dbUrlSha256||!['postgres:','postgresql:'].includes(url.protocol))return deny();
     // Deliberately set only reservation/binding flags in this one-shot process;
     // no activation, mail, ingress or normal runtime changes.
     process.env.APP_ENV='sit';

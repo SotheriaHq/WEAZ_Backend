@@ -38,7 +38,9 @@ type ActualBoundary=Readonly<{
   clock:()=>Date;
 }>;
 const canonical=(c:Claim)=>JSON.stringify([c.version,c.repository,c.environment,c.commit,c.tree,c.email,c.cap,c.nonce,c.issuedAt,c.expiresAt,c.instanceHash,c.compartmentHash,c.dbTargetHash,c.dbNameHash,c.dbServerHash,c.dbActorHash,c.machinePrincipalHash]);
-// Comment ID is a lookup reference assigned only after the owner posts; the\n// commitment covers the full preapproved scope but not that later assigned ID.\nexport const selectedBrokerCommitment=(c:Claim)=>sha(canonical(c));
+// Comment ID is a lookup reference assigned only after the owner posts; the
+// commitment covers the full preapproved scope but not that later assigned ID.
+export const selectedBrokerCommitment=(c:Claim)=>sha(canonical(c));
 export const selectedBrokerApprovalComment=(c:Claim)=>'ARU SIT selected seed approval sha256:'+selectedBrokerCommitment(c);
 
 const pairs=['commit','tree','instanceHash','compartmentHash','dbTargetHash','dbNameHash','dbServerHash','dbActorHash','machinePrincipalHash'] as const;
@@ -72,7 +74,8 @@ async function boundedText(url:string,headers?:Record<string,string>):Promise<st
 async function ownerReview(c:Claim,p:RootOwnedPolicy){
   const url='https://api.github.com/repos/'+repo+'/issues/comments/'+c.commentId;
   const a=JSON.parse(await boundedText(url,{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}));
-  const created=Date.parse(a.created_at);\n  if(!Number.isFinite(created)||String(a.id)!==c.commentId||a.user?.id!==ownerId||a.user?.login!==ownerLogin||
+  const created=Date.parse(a.created_at);
+  if(!Number.isFinite(created)||String(a.id)!==c.commentId||a.user?.id!==ownerId||a.user?.login!==ownerLogin||
     a.author_association!=='OWNER'||a.issue_url!=='https://api.github.com/repos/'+repo+'/issues/'+p.approvalIssueNumber||
     a.body!==selectedBrokerApprovalComment(c)||typeof a.created_at!=='string'||a.updated_at!==a.created_at||
     created<Date.parse(c.issuedAt)||created>=Date.parse(c.expiresAt))return denied();

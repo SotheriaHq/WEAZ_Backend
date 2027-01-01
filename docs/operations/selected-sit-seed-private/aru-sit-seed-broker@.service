@@ -22,5 +22,5 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
-RuntimeMaxSec=30s
+RuntimeMaxSec=120s
 TasksMax=32

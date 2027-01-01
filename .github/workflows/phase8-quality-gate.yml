@@ -39,7 +39,9 @@ jobs:
       - name: Selected SIT source-only authority proof regressions
         run: npm test -- src/auth/access/selected-sit-seed-attestation.private.spec.ts src/auth/access/selected-sit-seed-github-authority.private.spec.ts src/auth/access/selected-sit-seed-broker.private.spec.ts --runInBand
       - name: Selected SIT private transport gate fixture
-        run: python3 docs/operations/selected-sit-seed-private/test-gate.py
+        run: |
+          python3 docs/operations/selected-sit-seed-private/test-gate.py
+          sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 docs/operations/selected-sit-seed-private/test-peer.py
 
   selected-sit-private-phone:
     runs-on: ubuntu-24.04
