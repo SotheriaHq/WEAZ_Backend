@@ -15,6 +15,8 @@ export type SeedReservationIntent = Readonly<{
   email: string;
   configuredCap: number;
   expiresAt: string;
+  /** Personal action-time deadline, distinct from the selected account lifetime. */
+  actionExpiresAt: string;
   nonceDigest: string;
   deploymentActorDigest: string;
   ownerAuthorityDigest: string;
@@ -30,8 +32,8 @@ const denied = () => new Error('Selected SIT SuperAdmin reservation denied');
 
 export function seedReservationDigest(intent: SeedReservationIntent): string {
   return createHash('sha256').update(JSON.stringify([
-    'selected-sit-superadmin-reservation-v1', intent.email, intent.configuredCap,
-    intent.expiresAt, intent.nonceDigest, intent.deploymentActorDigest, intent.ownerAuthorityDigest,
+    'selected-sit-superadmin-reservation-v2', intent.email, intent.configuredCap,
+    intent.expiresAt, intent.actionExpiresAt, intent.nonceDigest, intent.deploymentActorDigest, intent.ownerAuthorityDigest,
   ])).digest('hex');
 }
 
@@ -48,7 +50,9 @@ export async function reserveSelectedSitSuperAdminStageA(
       !DIGEST.test(intent.nonceDigest) || !DIGEST.test(intent.deploymentActorDigest) ||
       !DIGEST.test(intent.ownerAuthorityDigest) || !DIGEST.test(authority.ownerAuthorizedRequestDigest)) throw denied();
   const expiresAt = new Date(intent.expiresAt);
-  if (!Number.isFinite(expiresAt.getTime()) || expiresAt.toISOString() !== intent.expiresAt) throw denied();
+  const actionExpiresAt = new Date(intent.actionExpiresAt);
+  if (!Number.isFinite(expiresAt.getTime()) || expiresAt.toISOString() !== intent.expiresAt ||
+      !Number.isFinite(actionExpiresAt.getTime()) || actionExpiresAt.toISOString() !== intent.actionExpiresAt || actionExpiresAt > expiresAt) throw denied();
   const requestDigest = seedReservationDigest(intent);
   if (requestDigest !== authority.ownerAuthorizedRequestDigest) throw denied();
 
@@ -57,7 +61,8 @@ export async function reserveSelectedSitSuperAdminStageA(
     // identity reservation across ordinary signup/email-change paths. Recheck at actual bind.
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(72681261231::bigint)::text AS lock`;
     const [{ now }] = await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
-    if (expiresAt <= now || expiresAt.getTime() - now.getTime() > 7_200_000) throw denied();
+    if (expiresAt <= now || expiresAt.getTime() - now.getTime() > 7_200_000 ||
+        actionExpiresAt <= now || actionExpiresAt.getTime() - now.getTime() > 900_000) throw denied();
 
     const occupied = await tx.selectedSitSuperAdminReservation.findMany({ select: { slot: true } });
     const incumbentCount = await tx.user.count({ where: { role: Role.SuperAdmin, selectedSitSuperAdminBinding: { is: null } } });

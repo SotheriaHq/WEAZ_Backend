@@ -17,6 +17,7 @@ const { TokenService } = require('../src/auth/helper/general.helper');
 const { authTokenClaimsSelect } = require('../src/auth/helper/prisma-select.helper');
 const { reserveSelectedSitSuperAdminStageA, seedReservationDigest } = require('../src/auth/access/seeded-superadmin-reservation.stage-a');
 const { bindSelectedSitSuperAdminStageB1 } = require('../src/auth/access/seeded-superadmin-binding.stage-b1');
+const { executeSelectedSitSeedBrokerPrivate,selectedBrokerCommitment,selectedBrokerApprovalComment } = require('../src/auth/access/selected-sit-seed-broker.private');
 const { SelectedSitSuperAdminSetupStageB2b } = require('../src/auth/access/seeded-superadmin-setup.stage-b2b');
 const { SelectedSitSuperAdminFirstFactorStageB2c, revokeSelectedSitSuperAdminStageB2c } = require('../src/auth/access/seeded-superadmin-factor.stage-b2c');
 const { resolveCurrentPrincipal } = require('../src/auth/access/current-principal');
@@ -51,13 +52,36 @@ module.exports = async ({ prisma, database }) => {
       role: 'SuperAdmin', email: 'legacy-factor@example.invalid', isEmailVerified: false,
       password: null, passwordCredentialStatus: 'NOT_SET' } });
     const digest = value => createHash('sha256').update(value).digest('hex');
-    const intent = { email: 'selected-factor@example.invalid', configuredCap: 2, expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-      nonceDigest: digest(randomUUID()), deploymentActorDigest: digest('synthetic-deployment'), ownerAuthorityDigest: digest('synthetic-owner') };
-    const authority = { trustedDeploymentVerified: true, ownerAuthorizationVerified: true, ownerAuthorizedRequestDigest: seedReservationDigest(intent) };
-    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_RESERVE_BIND');
-    const reserve = await reserveSelectedSitSuperAdminStageA(prisma, intent, authority);
-    const binding = await bindSelectedSitSuperAdminStageB1(prisma, reserve.id, intent, authority);
-    const marker = await prisma.selectedSitSuperAdminBinding.findUniqueOrThrow({ where: { id: binding.id } });
+    // Real disposable PostgreSQL broker v2 reservation+binding, synthetic external
+    // owner and IMDS proof only. Personal deadline remains short; account max2h.
+    const intent={email:'selected-factor@example.invalid'};
+    const [db]=await prisma.$queryRawUnsafe("SELECT current_database() db, inet_server_addr()::text server, current_user actor");
+    const url=new URL(process.env.DATABASE_URL),now=new Date(),actionEnd=new Date(now.getTime()+60_000);
+    const claim={version:'aru-selected-sit-broker-v2',repository:'SotheriaHq/WEAZ_Backend',environment:'sit',
+      commit:'a'.repeat(40),tree:'b'.repeat(40),email:intent.email,cap:2,accountLifetimeMinutes:120,nonce:digest(randomUUID()),
+      issuedAt:new Date(now.getTime()-5000).toISOString(),expiresAt:actionEnd.toISOString(),commentId:'12345',
+      instanceHash:digest('fixture-instance'),compartmentHash:digest('fixture-compartment'),
+      dbTargetHash:digest(JSON.stringify([url.protocol,url.hostname,url.port,url.pathname])),
+      dbNameHash:digest('/'+encodeURIComponent(db.db)),dbServerHash:digest(db.server??'local-socket'),dbActorHash:digest(db.actor),machinePrincipalHash:digest('fixture-peer')};
+    const policy={...Object.fromEntries(['commit','tree','instanceHash','compartmentHash','dbTargetHash','dbNameHash','dbServerHash','dbActorHash','machinePrincipalHash'].map(k=>[k,claim[k]])),
+      allowedCommitment:selectedBrokerCommitment(claim),approvalIssueNumber:419,peerUid:2001,brokerUid:2002};
+    const owner={id:12345,user:{id:289674758,login:'SotheriaHq'},author_association:'OWNER',issue_url:'https://api.github.com/repos/SotheriaHq/WEAZ_Backend/issues/419',body:selectedBrokerApprovalComment(claim),created_at:now.toISOString(),updated_at:now.toISOString()};
+    const boundary={authenticatedPeerUid:2001,actualBrokerUid:2002,actualCommit:claim.commit,actualTree:claim.tree,
+      rootOwnedExecutableVerified:true,rootOwnedPolicyVerified:true,endpointAclVerified:true,configuredAppEnv:'sit',configuredDbTargetHash:claim.dbTargetHash,clock:()=>new Date()};
+    const previousFetch=global.fetch;
+    let bound;
+    try {
+      global.fetch=async(uri,options)=>{assert.equal(options.redirect,'error');const fixtures={'http://169.254.169.254/opc/v2/instance/id':'fixture-instance','http://169.254.169.254/opc/v2/instance/compartmentId':'fixture-compartment','https://api.github.com/repos/SotheriaHq/WEAZ_Backend/issues/comments/12345':JSON.stringify(owner)};assert(Object.hasOwn(fixtures,uri));return new Response(fixtures[uri]);};
+      bound=await executeSelectedSitSeedBrokerPrivate(prisma,claim,policy,boundary);
+      await assert.rejects(()=>executeSelectedSitSeedBrokerPrivate(prisma,claim,policy,boundary),/denied/);
+    } finally {global.fetch=previousFetch;}
+    const marker=await prisma.selectedSitSuperAdminBinding.findUniqueOrThrow({where:{id:bound.bindingId},include:{reservation:true}});
+    const lifetime=marker.expiresAt.getTime()-marker.boundAt.getTime();
+    assert(lifetime<=7_200_000 && lifetime>=7_190_000);
+    assert(marker.expiresAt.getTime()>actionEnd.getTime()+7_000_000);
+    assert.equal(marker.reservation.expiresAt.getTime(),marker.expiresAt.getTime());
+    assert.equal(await prisma.selectedSitSuperAdminReservation.count(),1);
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_REAL_BROKER_TWO_HOUR_ACCOUNT_SHORT_PERSONAL_PROOF_REPLAY_DENIED');
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_OUTBOX_FACTOR_SERVICES');
     const actualOutbox = Object.create(EmailService.prototype);
     actualOutbox.emailConfig = { mode: 'live', resendApiKey: 'synthetic-fixture-not-a-provider-key', from: 'Synthetic <fixture@example.invalid>',
@@ -326,10 +350,40 @@ module.exports = async ({ prisma, database }) => {
     await require('./selected-sit-superadmin-reviewed-recovery-scenarios.cjs')({prisma,config,passwords,email,tokens,request,response,actor,
       selectedPassword:secondPassword,selectedCodes:activated.recoveryCodes.slice(2),selectedFactorId:pending.factorId,incumbentId:incumbent.id});
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_LEASE_EXPIRY');
+    // Recovery may revoke the old session: issue and verify a fresh current session first.
+    const freshPrincipal=await getPrincipal();
+    const fresh=await tokens.generateTokens(freshPrincipal,request,response);
+    const freshSid=fresh.refreshToken.split('.')[0];
+    const freshActor={id:freshPrincipal.id,sid:freshSid,authVersion:freshPrincipal.authVersion,role:'SuperAdmin'};
+    const freshClaims={sub:freshActor.id,sid:freshSid,authVersion:freshActor.authVersion,role:freshActor.role,type:freshPrincipal.type};
+    assert.equal((await resolveCurrentPrincipal(prisma,freshClaims)).id,freshActor.id);
+    assert.equal((await prisma.$transaction(tx=>lockCurrentSecurityActor(tx,freshActor))).user.id,freshActor.id);
+    const freshRow=await prisma.refreshToken.findUniqueOrThrow({where:{id:freshSid}});
+    assert(freshRow.expiresAt.getTime()<=marker.expiresAt.getTime());
+    const decoded=new JwtService().decode(fresh.accessToken);
+    assert(decoded.exp*1000<=marker.expiresAt.getTime());
     const originalClock = Date.now;
     Date.now = () => marker.expiresAt.getTime() + 1;
-    try { await assert.rejects(() => tokens.generateTokens(principal, request, response), denied); }
-    finally { Date.now = originalClock; }
+    try {
+      await assert.rejects(()=>tokens.generateTokens(freshPrincipal,request,response),denied);
+      await assert.rejects(()=>tokens.refreshToken(fresh.refreshToken,request,response),denied);
+      await assert.rejects(()=>resolveCurrentPrincipal(prisma,freshClaims),denied);
+      await assert.rejects(()=>prisma.$transaction(tx=>lockCurrentSecurityActor(tx,freshActor)),denied);
+    } finally { Date.now = originalClock; }
+    assert.equal(await prisma.selectedSitSuperAdminReservation.count(),1);
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_ACCOUNT_EXPIRY_ALL_NORMAL_AUTHORITY_DENIED');
+    // Late action proof cannot bind a future account expiry, even with an
+    // immutable matching fixture reservation. No role/session is created.
+    const lateId=randomUUID(),lateNow=Date.now(),lateIntent={email:'late-bind@example.invalid',configuredCap:2,
+      expiresAt:new Date(lateNow+60_000).toISOString(),actionExpiresAt:new Date(lateNow-1000).toISOString(),
+      nonceDigest:digest(randomUUID()),deploymentActorDigest:digest('fixture-deployment'),ownerAuthorityDigest:digest('fixture-owner')};
+    const lateDigest=seedReservationDigest(lateIntent);
+    await prisma.selectedSitSuperAdminReservation.create({data:{id:lateId,slot:1,configuredCap:2,normalizedEmail:lateIntent.email,requestDigest:lateDigest,
+      nonceDigest:lateIntent.nonceDigest,deploymentActorDigest:lateIntent.deploymentActorDigest,ownerAuthorityDigest:lateIntent.ownerAuthorityDigest,
+      issuedAt:new Date(lateNow-60_000),expiresAt:new Date(lateIntent.expiresAt),state:'UNBOUND_QUARANTINE'}});
+    await assert.rejects(()=>bindSelectedSitSuperAdminStageB1(prisma,lateId,lateIntent,{trustedDeploymentVerified:true,ownerAuthorizationVerified:true,ownerAuthorizedRequestDigest:lateDigest}));
+    assert.equal(await prisma.selectedSitSuperAdminBinding.count(),1);
+    assert.equal(await prisma.user.count({where:{email:lateIntent.email}}),0);
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_LEASE_REVOCATION');
     const reasonDigest = digest('synthetic selected lease revocation');
     const ownerAuthorizationDigest = digest(JSON.stringify(['selected-sit-revoke-v1', marker.id, reasonDigest]));

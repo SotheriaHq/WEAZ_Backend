@@ -13,8 +13,8 @@ module.exports=async({prisma})=>{
   assert.equal('/'+db.db,url.pathname);assert(/^127\.0\.0\.1(?:\/32)?$|^::1(?:\/128)?$/.test(db.server));
   const {executeSelectedSitSeedBrokerPrivate,selectedBrokerCommitment,selectedBrokerApprovalComment}=require('../src/auth/access/selected-sit-seed-broker.private');
   const start=new Date(Date.now()-5000),end=new Date(Date.now()+60000),now=new Date();
-  const c={version:'aru-selected-sit-broker-v1',repository:'SotheriaHq/WEAZ_Backend',environment:'sit',
-    commit:'a'.repeat(40),tree:'b'.repeat(40),email:'existing@example.invalid',cap:2,nonce:'f'.repeat(64),
+  const c={version:'aru-selected-sit-broker-v2',repository:'SotheriaHq/WEAZ_Backend',environment:'sit',
+    commit:'a'.repeat(40),tree:'b'.repeat(40),email:'existing@example.invalid',cap:2,accountLifetimeMinutes:120,nonce:'f'.repeat(64),
     issuedAt:start.toISOString(),expiresAt:end.toISOString(),commentId:'99999',instanceHash:h('fixture-imds-instance'),
     compartmentHash:h('fixture-imds-compartment'),dbTargetHash:h(JSON.stringify([url.protocol,url.hostname,url.port,url.pathname])),
     dbNameHash:h(url.pathname),dbServerHash:h(db.server),dbActorHash:h(db.actor),machinePrincipalHash:h('fixture-peer')};

@@ -77,7 +77,7 @@ export function verifySelectedSeedClaim(
       !signatureValid(trusted.ownerIssuer, 'owner', claim, ownerSignature) ||
       !signatureValid(trusted.deploymentIssuer, 'deployment', claim, deploymentSignature)) return deny();
   const intent: SeedReservationIntent = Object.freeze({
-    email: claim.email, configuredCap: claim.cap, expiresAt: claim.expiresAt,
+    email: claim.email, configuredCap: claim.cap, expiresAt: claim.expiresAt, actionExpiresAt: claim.expiresAt,
     nonceDigest: sha256(claim.nonce),
     deploymentActorDigest: sha256(JSON.stringify(['aru-sit-deployer-v1', claim.repository, claim.environment, claim.actor, claim.workflow, claim.runId, claim.runAttempt, claim.commit, claim.tree])),
     ownerAuthorityDigest: sha256(JSON.stringify(['aru-sit-owner-v1', claim.ownerApprovalId, ownerSignature])),
