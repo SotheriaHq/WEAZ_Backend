@@ -1,0 +1,49 @@
+# SOURCE ONLY. Never replace existing Caddy site. Adapted on actual v2.11.9, not installed.
+# Review/merge only exact selected route group ahead of current generic proxy; preserve all unrelated config.
+# Caddy exact raw URI matcher + app exact pre-parser are both required; unrecognized encoded aliases are denied by app.
+api.weaz.me {
+  route {
+    @selected_screen expression `{http.request.method} == "GET" && {http.request.uri} in ["/auth/selected-sit-setup-screen/", "/auth/selected-sit-setup-screen/selected-sit-setup-private.css", "/auth/selected-sit-setup-screen/selected-sit-setup-private.js"]`
+    @selected_api expression `{http.request.method} in ["POST","OPTIONS"] && {http.request.uri} in ["/auth/selected-sit-setup/password/request", "/auth/selected-sit-setup/password/confirm", "/auth/selected-sit-setup/mailbox/request", "/auth/selected-sit-setup/mailbox/confirm", "/auth/selected-sit-setup/factor/begin", "/auth/selected-sit-setup/factor/confirm", "/auth/selected-sit-setup/cancel"]`
+    @selected_family path_regexp selected (?i)^/auth/selected-sit-setup(?:-screen)?(?:/|$)
+    @selected_cookie header Cookie *
+    @selected_auth header Authorization *
+    handle @selected_screen {
+      log_skip
+      respond @selected_cookie 404
+      respond @selected_auth 404
+      reverse_proxy 127.0.0.1:3040 {
+        header_up X-Forwarded-For {http.request.remote.host}
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host api.weaz.me
+        header_up -Forwarded
+        header_up -X-Real-IP
+        header_up -X-Forwarded-Port
+      }
+    }
+    handle @selected_api {
+      log_skip
+      respond @selected_cookie 404
+      respond @selected_auth 404
+      request_body {
+        max_size 2048B
+      }
+      reverse_proxy 127.0.0.1:3040 {
+        header_up X-Forwarded-For {http.request.remote.host}
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host api.weaz.me
+        header_up -Forwarded
+        header_up -X-Real-IP
+        header_up -X-Forwarded-Port
+      }
+    }
+    handle @selected_family {
+      log_skip
+      header Cache-Control "private, no-store"
+      respond 404
+    }
+    handle {
+      reverse_proxy 127.0.0.1:3040
+    }
+  }
+}
