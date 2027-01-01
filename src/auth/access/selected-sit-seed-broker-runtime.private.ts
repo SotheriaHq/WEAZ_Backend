@@ -6,6 +6,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { createResilientPgPool } from 'src/prisma/database-connection';
 import type { PrismaService } from 'src/prisma/prisma.service';
 import { executeSelectedSitSeedBrokerPrivate } from './selected-sit-seed-broker.private';
+import { verifySelectedSitSeedCredential } from './selected-sit-seed-credential.private';
 
 /** Private source-only socket-activated runtime. Do not add to any application
  * module or workflow. Independent review of actual installed fixed policy,
@@ -107,10 +108,7 @@ async function main(){
     const c=await readOne();
     // Systemd credential supplies existing app DB URL only, no other app
     // secrets, and only to isolated broker UID. Never to the SSH principal.
-    const credentialDir=process.env.CREDENTIALS_DIRECTORY;
-    if(!credentialDir||!/^\/run\/credentials\/aru-sit-seed-broker@[^/]+\.service$/.test(credentialDir))return deny();
-    const credential=join(credentialDir,'db-url'),st=lstatSync(credential);
-    if(!st.isFile()||![0,uid].includes(st.uid)||st.mode&0o077)return deny();
+    const credential=verifySelectedSitSeedCredential(process.env.CREDENTIALS_DIRECTORY,uid,process.env.ARU_SEED_VERIFIED_CREDENTIAL_ACL);
     const url=new URL(readFileSync(credential,'utf8').trim());
     const target=sha(JSON.stringify([url.protocol,url.hostname,url.port,url.pathname]));
     if(target!==policy.dbTargetHash||sha(url.toString())!==policy.dbUrlSha256||!['postgres:','postgresql:'].includes(url.protocol))return deny();

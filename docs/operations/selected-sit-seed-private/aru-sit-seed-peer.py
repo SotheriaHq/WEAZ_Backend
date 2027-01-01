@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Private systemd socket-activated peer launcher; no CLI or sudo route."""
-import hashlib, json, os, pathlib, socket, stat, struct
+import errno, hashlib, json, os, pathlib, re, socket, stat, struct
 POLICY="/etc/aru-sit-seed/policy.json"
 RUNNER="/opt/aru-sit-seed/current/dist/auth/access/selected-sit-seed-broker-runtime.private.js"
 NODE="/usr/bin/node"
@@ -52,6 +52,58 @@ def preflight_artifact(policy):
     with open(RUNNER,"rb") as f:
         if hashlib.file_digest(f,"sha256").hexdigest()!=policy["runnerSha256"]:raise ValueError()
 
+# Linux systemd 255 mounts LoadCredential root-owned, read-only, with an
+# exact POSIX named-user ACL. Group mode bits are the ACL mask, NOT an
+# authorization for the base group. Never accept a generic group-read file.
+def _credential_acl(path, uid, permission):
+    raw=os.getxattr(path,"system.posix_acl_access",follow_symlinks=False)
+    expected=[(1,permission,0xffffffff),(2,permission,uid),(4,0,0xffffffff),
+              (16,permission,0xffffffff),(32,0,0xffffffff)]
+    if len(raw)!=4+8*len(expected) or struct.unpack_from("<I",raw,0)[0]!=2:raise ValueError()
+    if [struct.unpack_from("<HHI",raw,i) for i in range(4,len(raw),8)]!=expected:raise ValueError()
+def _credential_identity(st, size=False):
+    x=[str(st.st_dev),str(st.st_ino),str(st.st_uid),str(st.st_gid),str(stat.S_IMODE(st.st_mode))]
+    if size:x.append(str(st.st_size))
+    return x
+def _credential_mount_readonly(directory):
+    matches=[]
+    with open("/proc/self/mountinfo","r",encoding="utf-8",errors="strict") as f:
+        for line in f:
+            fields=line.rstrip("\n").split(" ")
+            if len(fields)<10 or "-" not in fields:raise ValueError()
+            mount=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),fields[4])
+            if mount==directory:matches.append(fields[5].split(","))
+    if len(matches)!=1 or "ro" not in matches[0] or not os.statvfs(directory).f_flag&os.ST_RDONLY:raise ValueError()
+def verify_systemd_credential(directory, uid):
+    if not isinstance(directory,str) or not re.fullmatch(r"/run/credentials/aru-sit-seed-broker@[^/]+\.service",directory):raise ValueError()
+    if uid!=os.getuid() or uid<=0:raise ValueError()
+    root_dir("/run");root_dir("/run/credentials")
+    if os.path.realpath(directory,strict=True)!=directory:raise ValueError()
+    path=os.path.join(directory,"db-url")
+    if os.path.realpath(path,strict=True)!=path:raise ValueError()
+    d=os.lstat(directory);f=os.lstat(path)
+    if not stat.S_ISDIR(d.st_mode) or not stat.S_ISREG(f.st_mode) or f.st_dev!=d.st_dev or not 0<f.st_size<=16384:raise ValueError()
+    if set(os.listdir(directory))!={"db-url"}:raise ValueError()
+    _credential_mount_readonly(directory)
+    before=[directory]+_credential_identity(d)+_credential_identity(f,True)
+    mode=stat.S_IMODE(f.st_mode)
+    if mode==0o440:
+        if f.st_uid!=0 or f.st_gid!=0 or d.st_uid!=0 or d.st_gid!=0 or stat.S_IMODE(d.st_mode)!=0o550:raise ValueError()
+        _credential_acl(path,uid,4);_credential_acl(directory,uid,5)
+        try:os.getxattr(directory,"system.posix_acl_default",follow_symlinks=False)
+        except OSError as e:
+            if e.errno!=errno.ENODATA:raise
+        else:raise ValueError()
+        if [directory]+_credential_identity(os.lstat(directory))+_credential_identity(os.lstat(path),True)!=before:raise ValueError()
+        _credential_mount_readonly(directory)
+        return json.dumps(before,separators=(",",":"))
+    # Other systemd versions may use strictly owner-only credentials. Retain
+    # that original form without an ACL proof; it must remain private.
+    if mode not in (0o400,0o600) or f.st_uid not in (0,uid):raise ValueError()
+    if d.st_uid not in (0,uid) or stat.S_IMODE(d.st_mode)&0o027:raise ValueError()
+    if [directory]+_credential_identity(os.lstat(directory))+_credential_identity(os.lstat(path),True)!=before:raise ValueError()
+    return None
+
 def main():
     try:
         p=os.lstat(POLICY)
@@ -66,9 +118,10 @@ def main():
         # pins, decode bounded input, and use fixed systemd DB credential.
         preflight_artifact(policy)
         credentials=os.environ.get("CREDENTIALS_DIRECTORY","")
-        if not credentials.startswith("/run/credentials/aru-sit-seed-broker@") or not credentials.endswith(".service") or "/" in credentials[len("/run/credentials/"):]:return 1
+        credential_acl_proof=verify_systemd_credential(credentials,os.getuid())
         env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","ARU_SEED_VERIFIED_PEER_UID":str(uid),
              "CREDENTIALS_DIRECTORY":credentials}
+        if credential_acl_proof is not None:env["ARU_SEED_VERIFIED_CREDENTIAL_ACL"]=credential_acl_proof
         os.chdir("/opt/aru-sit-seed/current")
         os.execve(NODE,[NODE,"-r","/opt/aru-sit-seed/current/node_modules/module-alias/register",RUNNER],env)
     except (OSError,ValueError,KeyError,TypeError):return 1
