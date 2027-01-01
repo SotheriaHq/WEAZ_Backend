@@ -1,0 +1,26 @@
+# PRIVATE TEMPLATE ONLY - do not install before independent review
+[Unit]
+Description=One-use restricted ARU SIT seed broker
+[Service]
+User=aru-sit-seed-broker
+Group=aru-sit-seed-broker
+ExecStart=/usr/local/libexec/aru-sit-seed-peer.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+LoadCredential=db-url:/etc/aru-sit-seed/db-url
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+RuntimeMaxSec=30s
+TasksMax=32

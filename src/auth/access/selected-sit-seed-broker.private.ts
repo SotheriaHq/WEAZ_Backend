@@ -1,0 +1,117 @@
+import { createHash } from 'node:crypto';
+import { isEmail } from 'class-validator';
+import { seedReservationDigest, reserveSelectedSitSuperAdminStageA, type SeedReservationIntent } from './seeded-superadmin-reservation.stage-a';
+import { bindSelectedSitSuperAdminStageB1 } from './seeded-superadmin-binding.stage-b1';
+import type { PrismaService } from 'src/prisma/prisma.service';
+
+/**
+ * PRIVATE SOURCE ONLY. No executable, module, socket, sudo grant or provider.
+ * Intended root-owned fixed one-shot broker. Trusted transport must obtain peer
+ * UID from actual SO_PEERCRED/OS, never an input field. Trusted policy is loaded
+ * from fixed root-owned immutable config; runtime must be separately verified.
+ * Existing broad DB credential never enters caller process or request.
+ */
+const repo='SotheriaHq/WEAZ_Backend', ownerId=289674758, ownerLogin='SotheriaHq';
+const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
+const hex40=/^[a-f0-9]{40}$/, hex64=/^[a-f0-9]{64}$/;
+const denied=():never=>{throw Error('Selected SIT restricted broker denied');};
+type Claim=Readonly<{
+  version:'aru-selected-sit-broker-v1'; repository:typeof repo; environment:'sit';
+  commit:string; tree:string; email:string; cap:1|2; nonce:string;
+  issuedAt:string; expiresAt:string; commentId:string;
+  instanceHash:string; compartmentHash:string; dbTargetHash:string;
+  dbNameHash:string; dbServerHash:string; dbActorHash:string;
+  machinePrincipalHash:string;
+}>;
+type RootOwnedPolicy=Readonly<{
+  commit:string;tree:string;instanceHash:string;compartmentHash:string;
+  dbTargetHash:string;dbNameHash:string;dbServerHash:string;dbActorHash:string;
+  machinePrincipalHash:string; allowedCommitment:string;
+  approvalIssueNumber:number; peerUid:number; brokerUid:number;
+}>;
+type ActualBoundary=Readonly<{
+  // Must be obtained by trusted transport and verified immutable deployment,
+  // not request fields or self-computed claims; no production or generic shell.
+  authenticatedPeerUid:number; actualBrokerUid:number; actualCommit:string; actualTree:string;
+  rootOwnedExecutableVerified:boolean; rootOwnedPolicyVerified:boolean; endpointAclVerified:boolean;
+  configuredAppEnv:string; configuredDbTargetHash:string;
+  clock:()=>Date;
+}>;
+const canonical=(c:Claim)=>JSON.stringify([c.version,c.repository,c.environment,c.commit,c.tree,c.email,c.cap,c.nonce,c.issuedAt,c.expiresAt,c.instanceHash,c.compartmentHash,c.dbTargetHash,c.dbNameHash,c.dbServerHash,c.dbActorHash,c.machinePrincipalHash]);
+// Comment ID is a lookup reference assigned only after the owner posts; the\n// commitment covers the full preapproved scope but not that later assigned ID.\nexport const selectedBrokerCommitment=(c:Claim)=>sha(canonical(c));
+export const selectedBrokerApprovalComment=(c:Claim)=>'ARU SIT selected seed approval sha256:'+selectedBrokerCommitment(c);
+
+const pairs=['commit','tree','instanceHash','compartmentHash','dbTargetHash','dbNameHash','dbServerHash','dbActorHash','machinePrincipalHash'] as const;
+function check(c:Claim,p:RootOwnedPolicy,b:ActualBoundary,now:Date){
+  const start=Date.parse(c.issuedAt),end=Date.parse(c.expiresAt),ms=now.getTime();
+  if(c.version!=='aru-selected-sit-broker-v1'||c.repository!==repo||c.environment!=='sit'||
+    Object.keys(c).length!==18||!hex40.test(c.commit)||!hex40.test(c.tree)||
+    !pairs.every(k=>c[k]===p[k])||!pairs.slice(2).every(k=>hex64.test(c[k]))||
+    !hex64.test(c.nonce)||typeof c.email!=='string'||c.email!==c.email.trim().toLowerCase()||c.email.length>254||!isEmail(c.email)||
+    (c.cap!==1&&c.cap!==2)||!/^([1-9][0-9]{0,19})$/.test(c.commentId)||
+    !Number.isSafeInteger(p.approvalIssueNumber)||p.approvalIssueNumber<=0||
+    !Number.isFinite(ms)||!Number.isFinite(start)||!Number.isFinite(end)||new Date(start).toISOString()!==c.issuedAt||new Date(end).toISOString()!==c.expiresAt||
+    start>ms||end<=ms||end<=start||end-start>900000||
+    p.allowedCommitment!==selectedBrokerCommitment(c)||
+    !Number.isSafeInteger(p.peerUid)||p.peerUid<=0||!Number.isSafeInteger(p.brokerUid)||p.brokerUid<=0||p.peerUid===p.brokerUid||
+    b.authenticatedPeerUid!==p.peerUid||b.actualBrokerUid!==p.brokerUid||
+    b.rootOwnedExecutableVerified!==true||b.rootOwnedPolicyVerified!==true||b.endpointAclVerified!==true||
+    b.actualCommit!==p.commit||b.actualTree!==p.tree||b.configuredAppEnv!=='sit'||b.configuredDbTargetHash!==p.dbTargetHash)return denied();
+}
+async function boundedText(url:string,headers?:Record<string,string>):Promise<string>{
+  const res=await fetch(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000),headers});
+  if(res.status!==200||!res.body)return denied();
+  const reader=res.body.getReader();let n=0;const chunks:Uint8Array[]=[];
+  try{for(;;){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>65536){await reader.cancel();return denied();}chunks.push(value);}}
+  finally{reader.releaseLock();}
+  return Buffer.concat(chunks).toString('utf8');
+}
+/** Direct authenticated owner record, no agent-posted comment or self-issued
+ * owner token. Source-review record must be pinned and owner manually enters
+ * only the salted commitment after seeing exact private selected scope. */
+async function ownerReview(c:Claim,p:RootOwnedPolicy){
+  const url='https://api.github.com/repos/'+repo+'/issues/comments/'+c.commentId;
+  const a=JSON.parse(await boundedText(url,{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}));
+  const created=Date.parse(a.created_at);\n  if(!Number.isFinite(created)||String(a.id)!==c.commentId||a.user?.id!==ownerId||a.user?.login!==ownerLogin||
+    a.author_association!=='OWNER'||a.issue_url!=='https://api.github.com/repos/'+repo+'/issues/'+p.approvalIssueNumber||
+    a.body!==selectedBrokerApprovalComment(c)||typeof a.created_at!=='string'||a.updated_at!==a.created_at||
+    created<Date.parse(c.issuedAt)||created>=Date.parse(c.expiresAt))return denied();
+  return sha(JSON.stringify([a.id,a.user.id,a.created_at,a.body,a.issue_url]));
+}
+/** Actual provider instance metadata queried only by individual fields. Never
+ * read arbitrary metadata/user_data, credentials, instance principal tokens. */
+async function hostCheck(c:Claim){
+  const base='http://169.254.169.254/opc/v2/instance/';
+  const headers={Authorization:'Bearer Oracle'};
+  const [id,compartment]=await Promise.all([boundedText(base+'id',headers),boundedText(base+'compartmentId',headers)]);
+  if(!id||!compartment||sha(id.trim())!==c.instanceHash||sha(compartment.trim())!==c.compartmentHash)return denied();
+}
+async function dbCheck(prisma:PrismaService,c:Claim){
+  await prisma.$transaction(async tx=>{
+    await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+    const [x]=await tx.$queryRawUnsafe<{db:string;server:string|null;actor:string;ro:string}[]>('SELECT current_database() db, inet_server_addr()::text server, current_user actor, current_setting($$transaction_read_only$$) ro');
+    if(!x||x.ro!=='on'||sha('/'+encodeURIComponent(x.db))!==c.dbNameHash||sha(x.server??'local-socket')!==c.dbServerHash||sha(x.actor)!==c.dbActorHash)return denied();
+  });
+}
+export async function executeSelectedSitSeedBrokerPrivate(prisma:PrismaService,claim:Claim,policy:RootOwnedPolicy,boundary:ActualBoundary){
+  // Caller never receives DB credential or arbitrary query access. This is a
+  // single purpose broker with existing app DB privilege, not DB-role least
+  // privilege; explicit independent approval of that boundary is required.
+  try{
+    const c=Object.freeze({...claim}),p=Object.freeze({...policy}),b=Object.freeze({...boundary});
+    const started=new Date(b.clock().getTime());check(c,p,b,started);
+    const [,ownerDigest]=await Promise.all([hostCheck(c),ownerReview(c,p),dbCheck(prisma,c)]);
+    const finished=new Date(b.clock().getTime());check(c,p,b,finished);
+    if(finished.getTime()<started.getTime())return denied();
+    const intent:SeedReservationIntent=Object.freeze({email:c.email,configuredCap:c.cap,expiresAt:c.expiresAt,
+      nonceDigest:sha(c.nonce),deploymentActorDigest:sha(JSON.stringify([c.machinePrincipalHash,c.instanceHash,c.commit,c.tree,p.peerUid])),
+      ownerAuthorityDigest:ownerDigest});
+    const authority=Object.freeze({trustedDeploymentVerified:true as const,ownerAuthorizationVerified:true as const,ownerAuthorizedRequestDigest:seedReservationDigest(intent)});
+    // Stage A performs atomic nonce+cap/collision reservation. B1 rechecks
+    // current DB identity collisions under locks. A failed bind is occupied
+    // quarantine; never retry or mint another request inside this function.
+    const reserved=await reserveSelectedSitSuperAdminStageA(prisma,intent,authority);
+    const bound=await bindSelectedSitSuperAdminStageB1(prisma,reserved.id,intent,authority);
+    return Object.freeze({reservationId:reserved.id,bindingId:bound.id,state:bound.state});
+  }catch{return denied();}
+}
