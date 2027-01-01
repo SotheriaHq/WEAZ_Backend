@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from 'src/prisma/prisma.service';
-import { AdminAuditAction, Prisma } from '@prisma/client';
+import { AdminAuditAction, AdminAuditLog, Prisma } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
 
@@ -188,34 +188,69 @@ export class AdminAuditService {
     if (params.targetType) where.targetType = params.targetType;
     if (params.targetId) where.targetId = params.targetId;
 
-    // Free text searches only the existing visible action and target identity.
+    // Free text also matches current titles already visible in audit rows.
     // Never search sensitive audit metadata or actor identity fields.
     const query = params.q?.trim();
-    if (query) {
-      const enumTerm = normalizeActionSearch(query);
-      const actions = /[A-Z0-9]/.test(enumTerm)
-        ? Object.values(AdminAuditAction).filter(action => action.includes(enumTerm) || normalizeActionSearch(visibleAuditActionLabel(action)).includes(enumTerm))
-        : [];
-      const literal = query.replace(/[\\%_]/g, '\\$&');
-      where.OR = [
-        ...(actions.length ? [{ action: { in: actions } }] : []),
-        { targetType: { contains: literal, mode: 'insensitive' } },
-        { targetId: { contains: literal, mode: 'insensitive' } },
-      ];
-    }
-
-    const items = await this.prisma.adminAuditLog.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: take + 1,
-      ...(params.cursor ? { cursor: { id: params.cursor }, skip: 1 } : {}),
-    });
+    const items = query
+      ? await this.findSearchPage(params, query, take + 1)
+      : await this.prisma.adminAuditLog.findMany({
+          where,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: take + 1,
+          ...(params.cursor ? { cursor: { id: params.cursor }, skip: 1 } : {}),
+        });
 
     const hasMore = items.length > take;
     const results = hasMore ? items.slice(0, take) : items;
     const nextCursor = hasMore ? results[results.length - 1]?.id : undefined;
 
     return { items: await this.withNames(results), nextCursor };
+  }
+
+
+  /** Match the exposed current target title before applying the stable cursor. */
+  private async findSearchPage(
+    params: { cursor?: string; actorUserId?: string; action?: AdminAuditAction; targetType?: string; targetId?: string },
+    query: string,
+    limit: number,
+  ): Promise<AdminAuditLog[]> {
+    const enumTerm = normalizeActionSearch(query);
+    const actions = /[A-Z0-9]/.test(enumTerm)
+      ? Object.values(AdminAuditAction).filter(action => action.includes(enumTerm) || normalizeActionSearch(visibleAuditActionLabel(action)).includes(enumTerm))
+      : [];
+    const pattern = '%' + query.replace(/[\\%_]/g, '\\$&') + '%';
+
+    // Match auditTargetKind's ECMAScript whitespace, underscore and hyphen removal.
+    // Canonical lowercase UUIDs match withNames' exact map keys. CASE guards malformed IDs.
+    const separators = '\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff_-';
+    const canonicalUuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$';
+    const kind = Prisma.sql`lower(translate(a."targetType", ${separators}, '') COLLATE "C")`;
+    const targetUuid = Prisma.sql`CASE WHEN length(a."targetId") = 36 AND a."targetId" COLLATE "C" ~ ${canonicalUuid} THEN a."targetId"::uuid ELSE NULL END`;
+    const clauses: Prisma.Sql[] = [];
+    if (params.actorUserId) clauses.push(Prisma.sql`a."actorUserId" = ${params.actorUserId}::uuid`);
+    if (params.action) clauses.push(Prisma.sql`a."action" = ${params.action}::"AdminAuditAction"`);
+    if (params.targetType) clauses.push(Prisma.sql`a."targetType" = ${params.targetType}`);
+    if (params.targetId) clauses.push(Prisma.sql`a."targetId" = ${params.targetId}`);
+    if (params.cursor) clauses.push(Prisma.sql`(a."createdAt", a."_id") < (SELECT c."createdAt", c."_id" FROM "AdminAuditLog" c WHERE c."_id" = ${params.cursor}::uuid)`);
+    const matches = [
+      ...(actions.length ? [Prisma.sql`a."action" IN (${Prisma.join(actions.map(action => Prisma.sql`${action}::"AdminAuditAction"`))})`] : []),
+      Prisma.sql`a."targetType" ILIKE ${pattern}`,
+      Prisma.sql`a."targetId" ILIKE ${pattern}`,
+      Prisma.sql`(${kind} = 'brand' AND EXISTS (SELECT 1 FROM "Brand" t WHERE t."_id" = ${targetUuid} AND t."name" ILIKE ${pattern}))`,
+      Prisma.sql`(${kind} = 'product' AND EXISTS (SELECT 1 FROM "Product" t WHERE t."_id" = ${targetUuid} AND t."name" ILIKE ${pattern}))`,
+      Prisma.sql`(${kind} IN ('collection', 'design') AND EXISTS (SELECT 1 FROM "Collection" t WHERE t."_id" = ${targetUuid} AND t."title" ILIKE ${pattern}))`,
+      Prisma.sql`(${kind} = 'storecollection' AND EXISTS (SELECT 1 FROM "StoreCollection" t WHERE t."_id" = ${targetUuid} AND t."title" ILIKE ${pattern}))`,
+    ];
+    clauses.push(Prisma.sql`(${Prisma.join(matches, ' OR ')})`);
+    return this.prisma.$queryRaw<AdminAuditLog[]>(Prisma.sql`
+      SELECT a."_id" AS "id", a."actorUserId", a."action"::text AS "action",
+        a."targetType", a."targetId", a."metadata", a."ipAddress", a."userAgent",
+        a."previousState", a."newState", a."createdAt"
+      FROM "AdminAuditLog" a
+      WHERE ${Prisma.join(clauses, ' AND ')}
+      ORDER BY a."createdAt" DESC, a."_id" DESC
+      LIMIT ${limit}
+    `);
   }
 
   /**
