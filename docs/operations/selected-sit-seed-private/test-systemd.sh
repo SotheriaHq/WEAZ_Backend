@@ -99,7 +99,11 @@ failed_before="$(systemctl list-units --state=failed --plain --no-legend "$unit@
 chmod 0666 "$tmp/policy.json"
 # Correct peer must actually connect, drain EOF and exit successfully, but
 # receive no response. Broker instance must fail due policy rejection.
-runuser -u "$fixture" -- python3 -c "$client" "$tmp/broker.sock" >"$tmp/rejected.out" 2>"$tmp/rejected.err"
+# Use connect/EOF-only here: the launcher must reject before reading, so a
+# payload would leave unread bytes and can reset the socket legitimately.
+# The positive case above still proves actual Node consumes exact JSON stdin.
+negative_client='import socket,sys;s=socket.socket(socket.AF_UNIX);s.settimeout(5);s.connect(sys.argv[1]);s.shutdown(socket.SHUT_WR);b=b"";exec("while True:\n x=s.recv(2048)\n if not x:break\n b+=x");print(b.decode(),end="")'
+runuser -u "$fixture" -- python3 -c "$negative_client" "$tmp/broker.sock" >"$tmp/rejected.out" 2>"$tmp/rejected.err"
 [[ ! -s "$tmp/rejected.out" && ! -s "$tmp/rejected.err" ]]
 failed=''
 for i in {1..50};do failed="$(systemctl list-units --state=failed --plain --no-legend "$unit@*.service")";[[ -n "$failed" ]] && break;sleep .1;done
