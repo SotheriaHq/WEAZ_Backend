@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
 """Disposable GH Linux actual SO_PEERCRED and distinct UID transport fixture.
 No real accounts/keys, network, systemd installation, database or live host."""
-import hashlib, json, os, pathlib, socket, subprocess, sys, tempfile, time
+import hashlib, json, os, pathlib, socket, struct, subprocess, sys, tempfile, time
+from unittest.mock import patch
 if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted" or os.getuid()!=0:
     raise SystemExit("isolated runner required")
 peer_uid=int(os.environ["SUDO_UID"])
 broker_uid=65534
 if peer_uid<=0 or peer_uid==broker_uid:raise SystemExit("distinct disposable UIDs required")
 source=pathlib.Path(__file__).with_name("aru-sit-seed-peer.py").read_text()
+# Pure ACL parser vectors: actual systemd mount/UID/Node proof is separately mandatory.
+acl_ns={"__name__":"fixture"};exec(compile(source,"fixture-acl-source","exec"),acl_ns)
+undefined=0xffffffff
+valid=[(1,4,undefined),(2,4,broker_uid),(4,0,undefined),(16,4,undefined),(32,0,undefined)]
+def encoded(entries):return struct.pack("<I",2)+b"".join(struct.pack("<HHI",*x) for x in entries)
+with patch.object(os,"getxattr",return_value=encoded(valid)):acl_ns["_credential_acl"]("/fixture",broker_uid,4)
+for bad in ([valid[0],(2,4,peer_uid),*valid[2:]], [*valid[:2],(4,4,undefined),*valid[3:]], [*valid[:3],(16,6,undefined),valid[4]], [*valid[:4],(32,4,undefined)], [*valid[:2],(8,4,broker_uid),*valid[2:]], valid[:-1]):
+    with patch.object(os,"getxattr",return_value=encoded(bad)):
+        try:acl_ns["_credential_acl"]("/fixture",broker_uid,4)
+        except ValueError:pass
+        else:raise AssertionError("ambiguous or broader credential ACL accepted")
+print("exact POSIX credential ACL parser rejects wrong UID/group/mask/world/extra/missing")
 with tempfile.TemporaryDirectory(prefix="aru-seed-peer-fixture-") as raw:
     root=pathlib.Path(raw);root.chmod(0o755)
     policy=root/"policy.json";artifact=root/"artifact";artifact.mkdir(mode=0o755)
@@ -19,6 +32,10 @@ with tempfile.TemporaryDirectory(prefix="aru-seed-peer-fixture-") as raw:
     code=code.replace('RUNNER="/opt/aru-sit-seed/current/dist/auth/access/selected-sit-seed-broker-runtime.private.js"',f'RUNNER={str(target)!r}')
     code=code.replace('os.chdir("/opt/aru-sit-seed/current")',f'os.chdir({str(root)!r})').replace('os.execve(NODE,[NODE,"-r","/opt/aru-sit-seed/current/node_modules/module-alias/register",RUNNER],env)','os.execve(NODE,[NODE,RUNNER],env)')
     assert code!=source and "SO_PEERCRED" in code and str(target) in code
+    # This test exercises actual SO_PEERCRED without systemd; the credential
+    # verifier runs unchanged in the separate actual socket/LoadCredential test.
+    code=code.replace("credential_acl_proof=verify_systemd_credential(credentials,os.getuid())","credential_acl_proof=None")
+    assert "credential_acl_proof=None" in code
     code=code.replace('ROOT="/opt/aru-sit-seed/current"',f'ROOT={str(artifact)!r}').replace('root_dir("/opt");root_dir("/opt/aru-sit-seed");root_dir(ROOT)',f'root_dir({str(root)!r});root_dir(ROOT)')
     # Compute fixture artifact manifest using the exact pre-exec hash logic.
     namespace={'__name__':'fixture'};exec(compile(code,'fixture-peer','exec'),namespace)
