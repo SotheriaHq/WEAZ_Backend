@@ -1,13 +1,13 @@
-/* PRIVATE design fixture only. Not mounted or deployed. No normal auth cookies or storage. */
+/* Selected SIT owner setup only. No normal auth cookies or storage. */
 (() => {
   'use strict';
   // Exact verified SIT Web and API origins; deployment still requires independent trusted authority.
-  const ownerOrigin='https://weaz.me',apiOrigin='https://api.weaz.me';
+  const ownerOrigin='https://api.weaz.me',apiOrigin=ownerOrigin;
   const $=id=>document.getElementById(id);
   const status=message=>{$('status').textContent=message;};
   let capability='',factorId='',busy=false,stage='password-request',generation=0,active=null,paused=false;
   const forms=['password-request','password-confirm','mailbox-request','mailbox-confirm','factor-begin','factor-confirm'];
-  const correctLocation=()=>location.origin===ownerOrigin&&!location.search&&!location.hash;
+  const correctLocation=()=>location.origin===ownerOrigin&&location.pathname==='/auth/selected-sit-setup-screen/'&&!location.search&&!location.hash;
   function show(id){stage=id;for(const name of forms) $(name).hidden=name!==id;$('cancel').hidden=id==='complete'||(id==='password-request'&&!busy&&!capability);}
   function clear(){capability='';factorId='';$('factor-key').textContent='';$('factor-private').hidden=true;$('codes').replaceChildren();$('complete').hidden=true;for(const name of forms)$(name).reset();show('password-request');}
   function setBusy(value){busy=value;for(const element of document.querySelectorAll('button')) element.disabled=value||paused;

@@ -77,7 +77,7 @@ jobs:
         run: bash scripts/run-selected-sit-superadmin-disposable-ci.sh
 
       - name: Selected SIT source-only authority proof regressions
-        run: npm test -- src/auth/access/selected-sit-seed-attestation.private.spec.ts src/auth/access/selected-sit-seed-github-authority.private.spec.ts src/auth/access/selected-sit-seed-broker.private.spec.ts --runInBand
+        run: npm test -- src/auth/access/selected-sit-seed-attestation.private.spec.ts src/auth/access/selected-sit-seed-github-authority.private.spec.ts src/auth/access/selected-sit-seed-broker.private.spec.ts src/auth/access/selected-sit-setup-runtime-mount.spec.ts --runInBand
       - name: Selected SIT private transport gate fixture
         id: selected_transport_setup
         run: |

@@ -1,6 +1,10 @@
 const assert = require('node:assert/strict');
 const { randomUUID, randomBytes, createHash } = require('node:crypto');
 const { ConfigService } = require('@nestjs/config');
+const { PrismaService } = require('../src/prisma/prisma.service');
+const { installSelectedSitSetupMount } = require('../src/auth/access/selected-sit-setup-runtime-mount');
+const express = require('express');
+const http = require('node:http');
 const { JwtService } = require('@nestjs/jwt');
 const { TOTP, Secret } = require('otpauth');
 const { encryptFactor } = require('../src/auth/access/security-factor-crypto');
@@ -33,14 +37,15 @@ module.exports = async ({ prisma, database }) => {
   assert(['127.0.0.1', '::1'].includes(addr));
   const keys = ['APP_ENV','SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED','SELECTED_SIT_SUPERADMIN_BINDING_ENABLED',
     'SELECTED_SIT_SUPERADMIN_SETUP_ENABLED','SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED','EMAIL_OUTBOX_ENCRYPT_BODIES',
-    'EMAIL_OUTBOX_BODY_KEY','EMAIL_OUTBOX_BODY_KEY_PREVIOUS'];
+    'EMAIL_OUTBOX_BODY_KEY','EMAIL_OUTBOX_BODY_KEY_PREVIOUS','SELECTED_SIT_SUPERADMIN_OWNER_ROUTE_ENABLED','SELECTED_SIT_SETUP_EDGE_VERIFIED','SELECTED_SIT_SETUP_LIMITER_KEY','APP_HOST','TRUST_PROXY'];
   const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  let mountedServer, closeMount;
   try {
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_SYNTHETIC_SETUP');
     Object.assign(process.env, { APP_ENV: 'sit', SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED: 'true',
       SELECTED_SIT_SUPERADMIN_BINDING_ENABLED: 'true', SELECTED_SIT_SUPERADMIN_SETUP_ENABLED: 'true',
       SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED: 'true', EMAIL_OUTBOX_ENCRYPT_BODIES: 'true',
-      EMAIL_OUTBOX_BODY_KEY: randomBytes(32).toString('base64') });
+      EMAIL_OUTBOX_BODY_KEY: randomBytes(32).toString('base64'), SELECTED_SIT_SUPERADMIN_OWNER_ROUTE_ENABLED:'true', SELECTED_SIT_SETUP_EDGE_VERIFIED:'true', SELECTED_SIT_SETUP_LIMITER_KEY:randomBytes(32).toString('base64'), APP_HOST:'127.0.0.1', TRUST_PROXY:'1' });
     delete process.env.EMAIL_OUTBOX_BODY_KEY_PREVIOUS;
     const incumbent = await prisma.user.create({ data: { id: randomUUID(), username: 'synthetic_legacy_' + randomUUID(),
       role: 'SuperAdmin', email: 'legacy-factor@example.invalid', isEmailVerified: false,
@@ -65,6 +70,43 @@ module.exports = async ({ prisma, database }) => {
     const tokens = new TokenService(new JwtService(), prisma, config);
     const setup = new SelectedSitSuperAdminSetupStageB2b(prisma, passwords, email);
     const factor = new SelectedSitSuperAdminFirstFactorStageB2c(prisma, config, passwords, email);
+    // Actual bootstrap mount, real disposable PostgreSQL + Redis, real encrypted
+    // outbox, provider transport fenced by the existing synthetic Email port.
+    assert.equal(process.env.REDIS_URL,'redis://localhost:6379');
+    const httpApp=express();httpApp.set('trust proxy',1);
+    const deps=new Map([[PrismaService,prisma],[PasswordService,passwords],[EmailService,email]]);
+    closeMount=installSelectedSitSetupMount({get(k){assert(deps.has(k));return deps.get(k);},use(fn){httpApp.use(fn);}},config);
+    httpApp.use((_req,res)=>res.status(299).end());
+    mountedServer=await new Promise(resolve=>{const server=httpApp.listen(0,'127.0.0.1',()=>resolve(server));});
+    const requestMounted=(path,method='GET',body,cap,extra={},duplicateHost=false)=>new Promise((resolve,reject)=>{
+      const encoded=body===undefined?null:JSON.stringify(body);
+      const headers={host:'api.weaz.me','x-forwarded-proto':'https','x-forwarded-host':'api.weaz.me','x-forwarded-for':'127.0.0.1',...(encoded===null?{}:{origin:'https://api.weaz.me','content-type':'application/json','content-length':Buffer.byteLength(encoded)}),...(cap?{'x-aru-selected-setup-capability':cap}:{}),...extra};
+      const wireHeaders=duplicateHost?Object.entries(headers).flatMap(([k,v])=>Array.isArray(v)?v.flatMap(x=>[k,String(x)]):[k,String(v)]).concat(['Host','api.weaz.me']):headers;
+      const req=http.request({host:'127.0.0.1',port:mountedServer.address().port,method,path,headers:wireHeaders},res=>{
+        const chunks=[];let total=0;res.on('data',c=>{total+=c.length;if(total>65536){req.destroy(new Error('Mounted response overflow'));return;}chunks.push(c);});
+        res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks).toString('utf8')}));
+      });req.setTimeout(5000,()=>req.destroy(new Error('Mounted response timeout')));req.on('error',reject);req.end(encoded??undefined);
+    });
+    const mounted=async(route,body,cap)=>{
+      const res=await requestMounted('/auth/selected-sit-setup/'+route,'POST',body,cap);
+      assert.equal(res.status,200);assert.equal(res.headers['cache-control'],'private, no-store');
+      const result=JSON.parse(res.body);assert.equal(result.ok,true);return result;
+    };
+    const screen='/auth/selected-sit-setup-screen/';
+    const view=await requestMounted(screen);assert.equal(view.status,200);
+    assert.match(view.body,/Set up your selected test account/);assert.match(view.headers['content-security-policy'],/connect-src 'self'/);
+    assert.match(view.headers['cache-control'],/no-store/);assert.equal(view.headers['set-cookie'],undefined);
+    for(const path of [screen+'selected-sit-setup-private.js',screen+'selected-sit-setup-private.css'])assert.equal((await requestMounted(path)).status,200);
+    for(const [path,extra] of [[screen+'?proof=fixture',{}],[screen,{cookie:'x=fixture'}],[screen,{'x-forwarded-proto':'http'}],[screen,{host:'foreign.example.invalid'}],[screen,{'x-forwarded-host':'foreign.example.invalid'}],[screen,{'x-forwarded-proto':['https','https']}],[screen,{'x-forwarded-for':'127.0.0.1, 198.51.100.1'}],[screen,{'x-real-ip':'127.0.0.1'}],[screen,{'forwarded':'proto=https'}],['/AUTH/SELECTED-SIT-SETUP-SCREEN/',{}]])assert.equal((await requestMounted(path,'GET',undefined,undefined,extra)).status,404);
+    for(const extra of [{'x-forwarded-host':'foreign.example.invalid'},{'x-forwarded-proto':['https','https']},{'x-forwarded-for':['127.0.0.1','127.0.0.1']},{host:'foreign.example.invalid'},{'x-forwarded-for':'not-an-ip'},{'x-forwarded-port':'443'},{'x-forwarded-host':['api.weaz.me','api.weaz.me']},{host:'api.weaz.me:443'}]){
+      const rejected=await requestMounted('/auth/selected-sit-setup/password/request','POST',{email:intent.email},undefined,extra);assert.equal(rejected.status,404);
+    }
+    const duplicateHost=await requestMounted('/auth/selected-sit-setup/password/request','POST',{email:intent.email},undefined,{},true);
+    assert([400,404].includes(duplicateHost.status));
+    assert.equal(await prisma.selectedSitSuperAdminSetupProof.count(),0);
+    assert.equal((await requestMounted('/ordinary')).status,299);
+    console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_MOUNTED_PRIVATE_SCREEN_AND_EDGE');
+
     const mailboxProof = async (scenario, prefix) => {
       const row = await prisma.emailOutbox.findFirstOrThrow({ where: { recipientUserId: marker.userId, scenarioKey: scenario },
         orderBy: { createdAt: 'desc' } });
@@ -73,12 +115,12 @@ module.exports = async ({ prisma, database }) => {
       assert(found); return found[0];
     };
     const setupPasswordAndMailbox = async password => {
-      await setup.requestPasswordProof(intent.email);
+      await mounted('password/request',{email:intent.email});
       const passwordProof = await mailboxProof('auth.selected_sit_superadmin.password_setup', 'saspassword1');
-      const { setupCapability } = await setup.confirmPasswordProof(passwordProof, password);
-      await setup.requestMailboxProof(setupCapability);
+      const { setupCapability } = await mounted('password/confirm',{proof:passwordProof,password});
+      await mounted('mailbox/request',{},setupCapability);
       const proof = await mailboxProof('auth.selected_sit_superadmin.mailbox_verify', 'sasmailbox1');
-      await setup.confirmMailboxProof(setupCapability, proof);
+      await mounted('mailbox/confirm',{proof},setupCapability);
       return setupCapability;
     };
     const firstPassword = 'FixtureBetterVault93!';
@@ -182,7 +224,7 @@ module.exports = async ({ prisma, database }) => {
     assert.equal(await prisma.refreshToken.count({where:{userId:marker.userId}}),0);
     await assert.rejects(() => factor.beginTotp(firstCap, secondPassword));
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_FACTOR_REPLACEMENT_ATTEMPT');
-    const pending = await factor.beginTotp(cap, secondPassword);
+    const pending = await mounted('factor/begin',{password:secondPassword},cap);
     const otp = new TOTP({ issuer: 'ARU', secret: Secret.fromBase32(pending.secret), algorithm: 'SHA1', digits: 6, period: 30 });
     await assert.rejects(() => factor.confirmTotp(cap, first.factorId, otp.generate(), secondPassword));
     await assert.rejects(() => factor.confirmTotp(cap, expiredAttempt.factorId, otp.generate(), secondPassword));
@@ -199,8 +241,8 @@ module.exports = async ({ prisma, database }) => {
     await assert.rejects(async () => tokens.generateTokens(await getPrincipal(), request, response), denied);
 
     console.log('[SELECTED_SIT_DISPOSABLE_PHASE] B2C_ACTIVATION');
-    const activated = await factor.confirmTotp(cap, pending.factorId, otp.generate(), secondPassword);
-    assert.deepEqual(Object.keys(activated).sort(), ['expiresAt','next','recoveryCodes']);
+    const activated = await mounted('factor/confirm',{factorId:pending.factorId,code:otp.generate(),password:secondPassword},cap);
+    assert.deepEqual(Object.keys(activated).sort(), ['expiresAt','next','ok','recoveryCodes']);
     assert.equal(activated.next, 'SIGN_IN_AGAIN');
     assert.equal(activated.recoveryCodes.length, 10);
     const activation = await prisma.selectedSitSuperAdminActivation.findUniqueOrThrow({ where: { bindingId: marker.id } });
@@ -304,6 +346,8 @@ module.exports = async ({ prisma, database }) => {
     assert.deepEqual(await prisma.user.findUniqueOrThrow({ where: { id: incumbent.id } }), incumbent);
     assert.equal(await prisma.user.count({ where: { role: 'SuperAdmin' } }), 2);
   } finally {
+    if(mountedServer)await new Promise(resolve=>{mountedServer.close(resolve);mountedServer.closeAllConnections?.();});
+    closeMount?.();
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }

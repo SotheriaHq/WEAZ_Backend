@@ -33,6 +33,7 @@ import { sanitizeErrorForLog } from './common/utils/sensitive-log';
 import { MonitoringService } from './monitoring/monitoring.service';
 import { existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
+import { installSelectedSitSetupMount } from './auth/access/selected-sit-setup-runtime-mount';
 
 const DEFAULT_PORT = 3040;
 const DEFAULT_HOST = '0.0.0.0';
@@ -182,6 +183,7 @@ async function bootstrap() {
     const configService = app.get(ConfigService);
     applyTrustProxy(app, configService.get<string>('TRUST_PROXY', 'false'));
     disablePoweredByHeader(app);
+    const closeSelectedSetup = installSelectedSitSetupMount(app, configService);
 
     app.use((req: express.Request, res: express.Response, next: () => void) => {
       for (const [name, value] of Object.entries(securityHeadersFor(req))) {
@@ -330,12 +332,14 @@ async function bootstrap() {
 
     process.on('SIGTERM', async () => {
       logger.log('SIGTERM received, shutting down gracefully...');
+      closeSelectedSetup();
       await app.close();
       process.exit(0);
     });
 
     process.on('SIGINT', async () => {
       logger.log('SIGINT received, shutting down gracefully...');
+      closeSelectedSetup();
       await app.close();
       process.exit(0);
     });

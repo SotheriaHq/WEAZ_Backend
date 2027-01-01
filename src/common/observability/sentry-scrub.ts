@@ -1,5 +1,6 @@
 import type * as Sentry from '@sentry/nestjs';
 import type { Breadcrumb, ErrorEvent, Event, Log } from '@sentry/nestjs';
+import { selectedSetupTelemetryRoute } from '../http/selected-sit-setup-path';
 
 type InitOptions = NonNullable<Parameters<typeof Sentry.init>[0]>;
 type SpanJSON = Parameters<NonNullable<InitOptions['beforeSendSpan']>>[0];
@@ -18,7 +19,7 @@ const SAFE_HEADERS = new Set([
 ]);
 
 const SENSITIVE_KEY =
-  /pass(word|code)?|secret|token|authori[sz]ation|cookie|signature|api[-_]?key|private[-_]?key|cvv|card[-_]?number|account[-_]?number|refresh|proof|recovery[-_]?codes?|credential|nonce|ciphertext/i;
+  /pass(word|code)?|secret|token|authori[sz]ation|cookie|signature|api[-_]?key|private[-_]?key|cvv|card[-_]?number|account[-_]?number|refresh|proof|recovery[-_]?codes?|credential|nonce|ciphertext|capability|totp|factor[-_]?id/i;
 const EXACT_SENSITIVE_KEY = /^(code|otp|pin|auth|key|email)$/i;
 
 function isSensitiveKey(key: string): boolean {
@@ -167,10 +168,19 @@ export function scrubLog(log: Log): Log {
   };
 }
 
+function selectedSetupTelemetryValue(value:unknown,depth=0):boolean {
+  if(typeof value==='string')return selectedSetupTelemetryRoute(value);
+  if(!value||typeof value!=='object'||depth>=6)return false;
+  if(Array.isArray(value))return value.some(v=>selectedSetupTelemetryValue(v,depth+1));
+  return Object.values(value).some(v=>selectedSetupTelemetryValue(v,depth+1));
+}
+const selectedSetupEvent = (event:Event) => selectedSetupTelemetryRoute(event.request?.url)||selectedSetupTelemetryRoute(event.transaction);
 export const sentryScrubHooks = {
-  beforeSend: (event: ErrorEvent) => scrubEvent(event),
-  beforeSendTransaction: (event: TransactionEvent) => scrubEvent(event),
-  beforeSendSpan: (span: SpanJSON) => scrubSpan(span),
-  beforeBreadcrumb: (breadcrumb: Breadcrumb) => scrubBreadcrumb(breadcrumb),
-  beforeSendLog: (log: Log) => scrubLog(log),
+  beforeSend: (event: ErrorEvent) => selectedSetupEvent(event)?null:scrubEvent(event),
+  beforeSendTransaction: (event: TransactionEvent) => selectedSetupEvent(event)?null:scrubEvent(event),
+  // Sentry span hook must return a span, never emit selected request data.
+  beforeSendSpan: (span: SpanJSON) => selectedSetupTelemetryValue(span.description)||selectedSetupTelemetryValue(span.data)
+    ? {trace_id:span.trace_id,span_id:span.span_id,parent_span_id:span.parent_span_id,start_timestamp:span.start_timestamp,timestamp:span.timestamp,description:'selected-setup-private',data:{}} as SpanJSON : scrubSpan(span),
+  beforeBreadcrumb: (breadcrumb: Breadcrumb) => selectedSetupTelemetryValue(breadcrumb.message)||selectedSetupTelemetryValue(breadcrumb.data)?null:scrubBreadcrumb(breadcrumb),
+  beforeSendLog: (log: Log) => selectedSetupTelemetryValue(log.message)||selectedSetupTelemetryValue(log.attributes)?null:scrubLog(log),
 };
