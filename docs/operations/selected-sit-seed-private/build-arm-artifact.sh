@@ -33,8 +33,15 @@ export THREADLY_PRISMA_SKIP_SEED=true
 lock_before="$(sha256sum package-lock.json | awk '{print $1}')"
 npm ci --no-audit --no-fund
 npm run build
-npm prune --omit=dev --ignore-scripts --package-lock=false --no-audit --no-fund
+runner_path=dist/auth/access/selected-sit-seed-broker-runtime.private.js
+[[ -f "$runner_path" ]]
+runner_before="$(sha256sum "$runner_path" | awk '{print $1}')"
+# Use the already reviewed lock again. npm prune re-resolves upstream peers
+# and can diverge from the successful clean lock install; npm ci never
+# rewrites the lock and leaves compiled dist untouched.
+npm ci --omit=dev --no-audit --no-fund
 [[ "$lock_before" == "$(sha256sum package-lock.json | awk '{print $1}')" ]]
+[[ "$runner_before" == "$(sha256sum "$runner_path" | awk '{print $1}')" ]]
 [[ -f dist/auth/access/selected-sit-seed-broker-runtime.private.js && -d node_modules && ! -e .env ]]
 # Inspect native runtime dependencies on the actual target architecture; do
 # not import the broker entrypoint (no live process, DB or setup invocation).
