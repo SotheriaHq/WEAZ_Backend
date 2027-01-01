@@ -167,9 +167,12 @@ export function scrubLog(log: Log): Log {
   };
 }
 
+const selectedSetupTelemetry = (value:unknown) => typeof value==='string' && /selected-sit-setup/i.test(value.replace(/%([0-9a-f]{2})/gi, (_,h:string)=>String.fromCharCode(parseInt(h,16))));
+const selectedSetupEvent = (event:Event) => selectedSetupTelemetry(event.request?.url)||selectedSetupTelemetry(event.transaction);
+
 export const sentryScrubHooks = {
-  beforeSend: (event: ErrorEvent) => scrubEvent(event),
-  beforeSendTransaction: (event: TransactionEvent) => scrubEvent(event),
+  beforeSend: (event: ErrorEvent) => selectedSetupEvent(event)?null:scrubEvent(event),
+  beforeSendTransaction: (event: TransactionEvent) => selectedSetupEvent(event)?null:scrubEvent(event),
   beforeSendSpan: (span: SpanJSON) => scrubSpan(span),
   beforeBreadcrumb: (breadcrumb: Breadcrumb) => scrubBreadcrumb(breadcrumb),
   beforeSendLog: (log: Log) => scrubLog(log),

@@ -2,7 +2,7 @@
 const { test, expect }=require('@playwright/test');
 const path=require('node:path');
 const root=__dirname;
-const url='https://weaz.me/_private-selected-setup-fixture/';
+const url='https://api.weaz.me/auth/selected-sit-setup-screen/';
 const password='SyntheticVaultFixture123!';
 const proof='saspassword1.12345678-1234-1234-1234-123456789012.'+'A'.repeat(43);
 const mailbox='sasmailbox1.12345678-1234-1234-1234-123456789012.'+'B'.repeat(43);

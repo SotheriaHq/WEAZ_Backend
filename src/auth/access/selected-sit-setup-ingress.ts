@@ -23,8 +23,9 @@ const normalize = (ip: string) => ip.startsWith('::ffff:') && isIP(ip.slice(7)) 
 // Catch recognizable aliases before common parser/logger; never dispatch a
 // normalized alias. Actual edge must additionally reject ambiguous encodings
 // and prove byte-exact forwarding (no generic route fallback).
-function selectedSetupPathFamily(rawPath: string): boolean {
+export function selectedSetupPathFamily(rawPath: string, base: 'selected-sit-setup'|'selected-sit-setup-screen'='selected-sit-setup'): boolean {
   let path = rawPath;
+  const family = new RegExp('^/auth/' + base + '(?:/|$)', 'i');
   for (let depth = 0; depth <= 4; depth++) {
     const normalized = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
     const parts: string[] = [];
@@ -33,8 +34,8 @@ function selectedSetupPathFamily(rawPath: string): boolean {
       if (segment === '..') { parts.pop(); continue; }
       parts.push(segment);
     }
-    if (/^\/auth\/selected-sit-setup(?:\/|$)/i.test(normalized) ||
-        /^\/auth\/selected-sit-setup(?:\/|$)/i.test('/' + parts.join('/'))) return true;
+    if (family.test(normalized) ||
+        family.test('/' + parts.join('/'))) return true;
     const decoded = path.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
     if (decoded === path) break;
     path = decoded;
