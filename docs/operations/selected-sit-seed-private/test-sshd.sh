@@ -96,7 +96,14 @@ PY
   ! getent passwd "$fixture" >/dev/null || rc=1
   ! getent group "$fixture" >/dev/null || rc=1
   [[ ! -e "$tmp" ]] || rc=1
-  [[ "$(systemctl show "$unit" -p LoadState --value)" == not-found ]] || rc=1
+  # Transient --collect removal is asynchronous; wait only for exact unit.
+  local final_load=''
+  for _ in {1..30};do
+    final_load="$(systemctl show "$unit" -p LoadState --value)" || { rc=1;break; }
+    [[ "$final_load" == not-found ]] && break
+    sleep .1
+  done
+  [[ "$final_load" == not-found ]] || rc=1
   exit "$rc"
 }
 trap cleanup EXIT
