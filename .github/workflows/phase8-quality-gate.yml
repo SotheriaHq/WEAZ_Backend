@@ -11,6 +11,46 @@ permissions:
   contents: read
 
 jobs:
+  selected-sit-arm-artifact:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/SIT' && contains(github.event.head_commit.message, '[selected-sit-seed-artifact]') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact release
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup exact Oracle runtime Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.5
+      - name: Build isolated ARM64 broker artifact
+        run: bash docs/operations/selected-sit-seed-private/build-arm-artifact.sh "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})"
+      - name: Verify exact archive staging on disposable ARM runner
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(uname -m)" == aarch64 ]]
+          stage=/run/aru-sit-seed-install
+          [[ ! -e "$stage" && ! -L "$stage" ]]
+          sudo -n install -d -o root -g root -m 0700 "$stage"
+          trap 'sudo -n rm -rf --one-file-system -- /run/aru-sit-seed-install' EXIT
+          sudo -n install -o root -g root -m 0600 aru-sit-seed-arm64.tar.gz "$stage/aru-sit-seed-arm64.tar.gz"
+          archive_sha="$(sha256sum aru-sit-seed-arm64.tar.gz | awk '{print $1}')"
+          manifest_sha="$(tar -xOzf aru-sit-seed-arm64.tar.gz artifact/reviewed-source-manifest.json | sha256sum | awk '{print $1}')"
+          sudo -n python3 -I docs/operations/selected-sit-seed-private/stage-arm-artifact.py "$archive_sha" "$manifest_sha"
+      - name: Upload exact reviewed-source ARM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aru-sit-seed-arm64-${{ github.sha }}
+          path: |
+            aru-sit-seed-arm64.tar.gz
+            aru-sit-seed-arm64.tar.gz.sha256
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   selected-sit-private-disposable:
     runs-on: ubuntu-latest
     timeout-minutes: 45
