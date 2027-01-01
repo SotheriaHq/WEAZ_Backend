@@ -5,20 +5,32 @@ import { AdminAuditService } from './admin-audit.service';
 const cursor = '11111111-1111-4111-8111-111111111111';
 function fixture() {
   const findMany = jest.fn().mockResolvedValue([]);
-  const service = new AdminAuditService({adminAuditLog:{findMany}} as any);
+  const queryRaw = jest.fn().mockResolvedValue([]);
+  const service = new AdminAuditService({adminAuditLog:{findMany}, $queryRaw:queryRaw} as any);
   const controller = new AdminAuditController(service);
-  return {findMany, controller};
+  return {findMany, queryRaw, controller};
 }
 
+
+const predicate = (query: { sql: string }) => query.sql.split('FROM "AdminAuditLog" a\n      WHERE ')[1].split('\n      ORDER BY')[0];
+const patternValues = (query: { values: unknown[] }) =>
+  query.values.filter(value => typeof value === 'string' && value.startsWith('%'));
 describe('Admin audit free text search', () => {
-  it('searches visible action and target identity, not a Prisma enum cast or private state', async () => {
-    const {findMany,controller} = fixture();
+  it('searches visible action and target identity, using bound typed enum parameters, not private state', async () => {
+    const {findMany,queryRaw,controller} = fixture();
     await controller.list(undefined,'30',undefined,undefined,undefined,undefined,' dispute ');
-    const where = findMany.mock.calls[0][0].where;
-    expect(where).toEqual({ OR:[{action:{in:Object.values(AdminAuditAction).filter(action=>action.includes('DISPUTE'))}}, {targetType:{contains:'dispute',mode:'insensitive'}},{targetId:{contains:'dispute',mode:'insensitive'}}] });
-    expect(JSON.stringify(where)).not.toMatch(/actorUserId|metadata|previousState|newState|ipAddress|userAgent/);
+    const query = queryRaw.mock.calls[0][0];
+    expect(query.values.filter((value: unknown) => Object.values(AdminAuditAction).includes(value as AdminAuditAction)))
+      .toEqual(Object.values(AdminAuditAction).filter(action=>action.includes('DISPUTE')));
+    expect(predicate(query)).toContain('a."targetType" ILIKE ?');
+    expect(predicate(query)).toContain('a."targetId" ILIKE ?');
+    expect(patternValues(query)).toEqual(Array(6).fill('%dispute%'));
+    expect(predicate(query)).not.toMatch(/actorUserId|metadata|previousState|newState|ipAddress|userAgent/);
     await controller.list(undefined,'30',undefined,undefined,undefined,undefined,'67789266');
-    expect(findMany.mock.calls[1][0].where).toEqual({OR:[{targetType:{contains:'67789266',mode:'insensitive'}},{targetId:{contains:'67789266',mode:'insensitive'}}]});
+    const numeric=queryRaw.mock.calls[1][0];
+    expect(predicate(numeric)).not.toContain('a."action" IN');
+    expect(patternValues(numeric)).toEqual(Array(6).fill('%67789266%'));
+    expect(findMany).not.toHaveBeenCalled();
   });
   it.each([
     ['Brand Verified',AdminAuditAction.ADMIN_BRAND_VERIFY],
@@ -33,37 +45,48 @@ describe('Admin audit free text search', () => {
     ['alert',AdminAuditAction.ADMIN_ALERT_RESOLVE],
     ['ADMIN_DISPUTE_RESOLVE',AdminAuditAction.ADMIN_DISPUTE_RESOLVE],
   ])('finds the displayed label or raw enum %s', async (q,action) => {
-    const {findMany,controller}=fixture();
+    const {findMany,queryRaw,controller}=fixture();
     await controller.list(undefined,'30',undefined,undefined,undefined,undefined,q);
-    expect(findMany.mock.calls[0][0].where.OR).toContainEqual({action:{in:expect.arrayContaining([action])}});
+    expect(queryRaw.mock.calls[0][0].values).toContain(action);
   });
   it('finds password reset by its visible wording without searching private audit state', async () => {
-    const {findMany,controller}=fixture();
+    const {findMany,queryRaw,controller}=fixture();
     await controller.list(undefined,'30',undefined,undefined,undefined,undefined,'password reset');
-    const where=findMany.mock.calls[0][0].where;
-    expect(where.OR).toContainEqual({action:{in:expect.arrayContaining([AdminAuditAction.ADMIN_USER_FORCE_PASSWORD_RESET])}});
-    expect(JSON.stringify(where)).not.toMatch(/actorUserId|metadata|previousState|newState|ipAddress|userAgent/);
+    const query=queryRaw.mock.calls[0][0];
+    expect(query.values).toContain(AdminAuditAction.ADMIN_USER_FORCE_PASSWORD_RESET);
+    expect(predicate(query)).not.toMatch(/actorUserId|metadata|previousState|newState|ipAddress|userAgent/);
   });
   it('retains exact filters, bounded pagination and stable cursor order', async () => {
-    const {findMany,controller}=fixture();
+    const {findMany,queryRaw,controller}=fixture();
     await controller.list(cursor,'30',undefined,AdminAuditAction.ADMIN_DISPUTE_RESOLVE,'Dispute',undefined,'resolve');
-    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({action:AdminAuditAction.ADMIN_DISPUTE_RESOLVE,targetType:'Dispute',OR:expect.any(Array)}),take:31,cursor:{id:cursor},skip:1,orderBy:[{createdAt:'desc'},{id:'desc'}]}));
+    const query=queryRaw.mock.calls[0][0];
+    expect(query.values).toEqual(expect.arrayContaining([AdminAuditAction.ADMIN_DISPUTE_RESOLVE,'Dispute',cursor,31]));
+    expect(predicate(query)).toContain('a."action" = ?::"AdminAuditAction"');
+    expect(predicate(query)).toContain('a."targetType" = ?');
+    expect(predicate(query)).toContain('(a."createdAt", a."_id") < (SELECT c."createdAt", c."_id" FROM "AdminAuditLog" c WHERE c."_id" = ?::uuid)');
+    expect(query.sql).toContain('ORDER BY a."createdAt" DESC, a."_id" DESC');
+    expect(query.sql).toContain('LIMIT ?');
+    expect(query.values[query.values.length - 1]).toBe(31);
     await controller.list(undefined,undefined,undefined,'',undefined,undefined,'   ');
-    expect(findMany.mock.calls[1][0].where).toEqual({});
+    expect(findMany.mock.calls[0][0].where).toEqual({});
+    expect(queryRaw).toHaveBeenCalledTimes(1);
   });
   it('rejects invalid enum/search/page inputs with short local messages and no database read', () => {
-    const {findMany,controller}=fixture();
+    const {findMany,queryRaw,controller}=fixture();
     expect(()=>controller.list(undefined,undefined,undefined,'dispute')).toThrow('Choose a valid audit action.');
     expect(()=>controller.list(undefined,undefined,undefined,undefined,undefined,undefined,'a'.repeat(121))).toThrow('Use up to 120 characters');
     expect(()=>controller.list(undefined,'999')).toThrow('Choose a page size');
     expect(()=>controller.list('invalid')).toThrow('Invalid audit page');
     expect(findMany).not.toHaveBeenCalled();
+    expect(queryRaw).not.toHaveBeenCalled();
   });
   it('treats wildcard characters literally in text target matches', async () => {
-    const {findMany,controller}=fixture();
+    const {findMany,queryRaw,controller}=fixture();
     await controller.list(undefined,'30',undefined,undefined,undefined,undefined,'a%_b');
-    expect(findMany.mock.calls[0][0].where.OR).toEqual([{targetType:{contains:'a\\%\\_b',mode:'insensitive'}},{targetId:{contains:'a\\%\\_b',mode:'insensitive'}}]);
+    expect(patternValues(queryRaw.mock.calls[0][0])).toEqual(Array(6).fill('%a\\%\\_b%'));
+    expect(predicate(queryRaw.mock.calls[0][0])).not.toContain('a."action" IN');
     await controller.list(undefined,'30',undefined,undefined,undefined,undefined,'_');
-    expect(findMany.mock.calls[1][0].where.OR).toEqual([{targetType:{contains:'\\_',mode:'insensitive'}},{targetId:{contains:'\\_',mode:'insensitive'}}]);
+    expect(patternValues(queryRaw.mock.calls[1][0])).toEqual(Array(6).fill('%\\_%'));
+    expect(predicate(queryRaw.mock.calls[1][0])).not.toContain('a."action" IN');
   });
 });
