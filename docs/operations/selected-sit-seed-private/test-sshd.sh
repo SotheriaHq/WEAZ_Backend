@@ -12,23 +12,81 @@ tmp="$(mktemp -d /tmp/aru-seed-ssh-fixture-XXXXXXXX)"
 chmod 0755 "$tmp"
 src="$(cd "$(dirname "$0")" && pwd)"
 pid=''
-created=0;made_rundir=0
+created=0;made_rundir=0;fixture_uid=''
 if [[ ! -e /run/sshd ]];then install -d -m 0755 /run/sshd;made_rundir=1;fi
 cleanup(){
   local rc=$?
   set +e
-  if [[ -n "$pid" ]];then kill "$pid" 2>/dev/null;wait "$pid" 2>/dev/null;fi
-  if [[ "$created" == 1 ]];then userdel "$fixture";fi
+  if [[ -n "$pid" ]];then
+    if kill -0 "$pid" 2>/dev/null;then
+      kill -TERM "$pid" 2>/dev/null || rc=1
+      for _ in {1..30};do kill -0 "$pid" 2>/dev/null || break;sleep .1;done
+    fi
+    if kill -0 "$pid" 2>/dev/null;then rc=1;else wait "$pid" 2>/dev/null || true;fi
+  fi
+  if [[ "$created" == 1 ]];then
+    # New fixture-only UID was absent before creation. Give sshd session
+    # children time to exit, then TERM ONLY a verified exact fixture child.
+    # Unknown PID/identity, zombies or residue fail closed; no pkill/user-wide
+    # broad signal, no force user deletion. PID starttime protects reuse.
+    if [[ -n "$fixture_uid" && "$(id -u "$fixture" 2>/dev/null)" == "$fixture_uid" ]] &&
+      python3 -I - "$fixture_uid" "$fixture" "$tmp" <<'PY'
+import os,pathlib,signal,sys,time
+uid=int(sys.argv[1]);name=sys.argv[2];tmp=sys.argv[3]
+def snapshot():
+    matches={}
+    for p in pathlib.Path('/proc').iterdir():
+        if not p.name.isdecimal():continue
+        try:
+            status=(p/'status').read_text()
+            uids=[int(x) for x in next(l for l in status.splitlines() if l.startswith('Uid:')).split()[1:]]
+            if uid not in uids[:2]:continue
+            stat=(p/'stat').read_text();fields=stat[stat.rfind(')')+2:].split()
+            start=fields[19];state=fields[0]
+            cmd=(p/'cmdline').read_bytes().replace(b'\x00',b' ').decode(errors='replace')
+            comm=(p/'comm').read_text().strip()
+            owned=(uids[0]==uid and uids[1]==uid and
+              ((comm in ('sshd','sshd-session','sshd-auth') and name in cmd) or
+               ((tmp+'/gate') in cmd and comm in ('sh','bash','python3','python3.12','gate')) or
+               ((tmp+'/root-only') in cmd and comm=='cat')))
+            matches[int(p.name)]=(start,state,owned)
+        except (FileNotFoundError,ProcessLookupError,StopIteration):continue
+    return matches
+def wait_empty(seconds):
+    until=time.monotonic()+seconds
+    while time.monotonic()<until:
+        if not snapshot():return True
+        time.sleep(.1)
+    return not snapshot()
+if wait_empty(3):raise SystemExit(0)
+for pid,(start,state,owned) in snapshot().items():
+    if state=='Z':continue
+    if not owned:raise SystemExit(1)
+    current=snapshot().get(pid)
+    if current and current[0]==start and current[2]:
+        try:os.kill(pid,signal.SIGTERM)
+        except ProcessLookupError:pass
+if not wait_empty(5):raise SystemExit(1)
+PY
+    then
+      userdel "$fixture" || rc=1
+    else
+      echo 'fixture UID process residue or unverified identity; no forced user deletion' >&2
+      rc=1
+    fi
+  fi
   if [[ "$made_rundir" == 1 ]];then rmdir /run/sshd || rc=1;fi
   # Fixture-owned unique mktemp directory on official isolated runner only.
-  if [[ "$tmp" == /tmp/aru-seed-ssh-fixture-* && -d "$tmp" && ! -L "$tmp" && "$(stat -c %u "$tmp")" == 0 ]];then rm -rf --one-file-system -- "$tmp";fi
+  # Preserve diagnostic residue if exact fixture identity was not cleaned.
+  if ! getent passwd "$fixture" >/dev/null && [[ "$tmp" == /tmp/aru-seed-ssh-fixture-* && -d "$tmp" && ! -L "$tmp" && "$(stat -c %u "$tmp")" == 0 ]];then rm -rf --one-file-system -- "$tmp" || rc=1;fi
   ! getent passwd "$fixture" >/dev/null || rc=1
+  ! getent group "$fixture" >/dev/null || rc=1
   [[ ! -e "$tmp" ]] || rc=1
   exit "$rc"
 }
 trap cleanup EXIT
 useradd --system --user-group --no-create-home --home-dir "$tmp" --shell /bin/sh "$fixture"
-created=1
+created=1;fixture_uid="$(id -u "$fixture")"
 # Synthetic password hash only on isolated fixture; password auth remains off.
 usermod -p "$(openssl passwd -6 "$(openssl rand -hex 32)")" "$fixture"
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/host"

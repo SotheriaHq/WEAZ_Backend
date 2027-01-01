@@ -39,6 +39,7 @@ jobs:
       - name: Selected SIT source-only authority proof regressions
         run: npm test -- src/auth/access/selected-sit-seed-attestation.private.spec.ts src/auth/access/selected-sit-seed-github-authority.private.spec.ts src/auth/access/selected-sit-seed-broker.private.spec.ts --runInBand
       - name: Selected SIT private transport gate fixture
+        id: selected_transport_setup
         run: |
           bash -n docs/operations/selected-sit-seed-private/install-inert.sh
           bash -n docs/operations/selected-sit-seed-private/cleanup-inert.sh
@@ -46,8 +47,11 @@ jobs:
           sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 docs/operations/selected-sit-seed-private/test-peer.py
           bash -n docs/operations/selected-sit-seed-private/test-sshd.sh
           bash -n docs/operations/selected-sit-seed-private/test-systemd.sh
-          sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash docs/operations/selected-sit-seed-private/test-sshd.sh
-          sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash docs/operations/selected-sit-seed-private/test-systemd.sh
+      - name: Selected SIT disposable OpenSSH isolation
+        run: sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash docs/operations/selected-sit-seed-private/test-sshd.sh
+      - name: Selected SIT disposable systemd isolation
+        if: ${{ always() && !cancelled() && steps.selected_transport_setup.outcome == 'success' }}
+        run: sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash docs/operations/selected-sit-seed-private/test-systemd.sh
 
   selected-sit-private-phone:
     runs-on: ubuntu-24.04
