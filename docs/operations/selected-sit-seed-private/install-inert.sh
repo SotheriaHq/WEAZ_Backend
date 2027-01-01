@@ -3,7 +3,9 @@
 set -Eeuo pipefail
 set +x
 umask 077
-[[ "$(id -u)" == 0 && "$#" == 0 ]]
+[[ "$(id -u)" == 0 && "$#" == 1 && "$1" =~ ^[a-f0-9]{64}$ ]]
+# This single digest is provided out-of-band from the independent reviewed artifact record, not the staged manifest itself.
+readonly reviewed_manifest_sha="$1"
 stage=/run/aru-sit-seed-install
 artifact=/opt/aru-sit-seed
 policy=/etc/aru-sit-seed
@@ -24,6 +26,7 @@ for f in approved-manifest.json authorized-key gate.py peer.py ssh.conf socket s
   [[ -f "$stage/$f" && ! -L "$stage/$f" && "$(stat -c '%u:%a' "$stage/$f")" == 0:600 ]]
 done
 [[ -d "$stage/artifact" && ! -L "$stage/artifact" ]]
+[[ "$(sha256sum "$stage/approved-manifest.json" | awk '{print $1}')" == "$reviewed_manifest_sha" ]]
 for n in aru-sit-seed aru-sit-seed-broker; do
   ! getent passwd "$n" >/dev/null; ! getent group "$n" >/dev/null
 done
@@ -53,7 +56,14 @@ if subprocess.check_output(['git','-C',checkout,'rev-parse','HEAD'],text=True).s
 if subprocess.check_output(['git','-C',checkout,'rev-parse','HEAD^{tree}'],text=True).strip()!=manifest['tree']:raise SystemExit(1)
 for key,name in [('instanceHash','id'),('compartmentHash','compartmentId')]:
     req=urllib.request.Request('http://169.254.169.254/opc/v2/instance/'+name,headers={'Authorization':'Bearer Oracle'})
-    with urllib.request.urlopen(req,timeout=5) as r:value=r.read(1024).strip()
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):return None
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    with opener.open(req,timeout=5) as r:
+        if r.status!=200:raise SystemExit(1)
+        value=r.read(1025)
+        if not value or len(value)>1024:raise SystemExit(1)
+        value=value.strip()
     if hashlib.sha256(value).hexdigest()!=manifest[key]:raise SystemExit(1)
 lines=(s/'authorized-key').read_text().splitlines()
 if len(lines)!=1:raise SystemExit(1)
@@ -76,42 +86,60 @@ PY
 # No seed is possible: the broker has no private policy or DB credential and
 # its socket is NOT started. All created names/paths are exact and initially absent.
 created=()
-made_peer=0;made_broker=0;made_shared=0;reloaded=0
+declare -A owned_inode owned_hash
+made_peer=0;made_broker=0;made_shared=0;reloaded=0;peer_uid=0;broker_uid=0
+record_owned(){
+  local p="$1"
+  [[ ! -L "$p" && "$(stat -c %u "$p")" == 0 ]]
+  created+=("$p");owned_inode["$p"]="$(stat -c %i "$p")"
+  if [[ -f "$p" ]]; then owned_hash["$p"]="$(sha256sum "$p" | awk '{print $1}')";fi
+}
+owned_unchanged(){
+  local p="$1"
+  [[ ! -L "$p" && "$(stat -c %u "$p" 2>/dev/null)" == 0 && "$(stat -c %i "$p" 2>/dev/null)" == "${owned_inode[$p]}" ]] || return 1
+  if [[ -f "$p" ]]; then [[ "$(sha256sum "$p" | awk '{print $1}')" == "${owned_hash[$p]:-}" ]];fi
+}
 cleanup_on_failure(){
   rc=$?; [[ "$rc" == 0 ]] && return
   set +e
+  # Revoke exact dedicated key before removing its Match condition. If the
+  # key changed, leave the inert restricted boundary intact for investigation.
+  if [[ -n "${owned_inode[$key]:-}" && ( -e "$key" || -L "$key" ) ]]; then
+    if owned_unchanged "$key";then rm -- "$key" || exit "$rc";else echo 'changed dedicated key; restricted boundary retained' >&2;exit "$rc";fi
+  fi
   for ((i=${#created[@]}-1;i>=0;i--)); do
     p="${created[i]}"
     case "$p" in
-      "$artifact"|"$policy"|"$home") [[ ! -L "$p" && "$(stat -c %u "$p" 2>/dev/null)" == 0 ]] && rm -rf --one-file-system -- "$p";;
-      "$key"|"$match"|"$gate"|"$launcher"|"$socket"|"$service") [[ ! -L "$p" && "$(stat -c %u "$p" 2>/dev/null)" == 0 ]] && rm -f -- "$p";;
+      "$artifact"|"$policy"|"$home") if owned_unchanged "$p"; then rmdir -- "$p" 2>/dev/null || echo "nonempty owned path retained for exact review: $p" >&2; else echo "changed path retained: $p" >&2;fi;;
+      "$key") :;;
+      "$match"|"$gate"|"$launcher"|"$socket"|"$service") if owned_unchanged "$p";then rm -- "$p";else echo "changed path retained: $p" >&2;fi;;
       *) echo 'unexpected cleanup path; refusing' >&2;;
     esac
   done
-  [[ "$made_peer" == 1 ]] && userdel aru-sit-seed
-  [[ "$made_broker" == 1 ]] && userdel aru-sit-seed-broker
+  [[ "$made_peer" == 1 && "$(id -u aru-sit-seed 2>/dev/null)" == "$peer_uid" ]] && userdel aru-sit-seed
+  [[ "$made_broker" == 1 && "$(id -u aru-sit-seed-broker 2>/dev/null)" == "$broker_uid" ]] && userdel aru-sit-seed-broker
   [[ "$made_shared" == 1 ]] && rmdir -- "$sshdir"
   systemctl daemon-reload
   if [[ "$reloaded" == 1 ]]; then sshd -t && systemctl reload ssh; fi
   exit "$rc"
 }
 trap cleanup_on_failure EXIT
-useradd --system --user-group --no-create-home --home-dir "$home" --shell /bin/sh aru-sit-seed;made_peer=1
-useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin aru-sit-seed-broker;made_broker=1
-install -d -o root -g root -m 0755 "$artifact";created+=("$artifact")
-install -d -o root -g root -m 0755 "$home";created+=("$home")
-install -d -o root -g aru-sit-seed-broker -m 0750 "$policy";created+=("$policy")
+useradd --system --user-group --no-create-home --home-dir "$home" --shell /bin/sh aru-sit-seed;made_peer=1;peer_uid="$(id -u aru-sit-seed)"
+useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin aru-sit-seed-broker;made_broker=1;broker_uid="$(id -u aru-sit-seed-broker)"
+install -d -o root -g root -m 0755 "$artifact";record_owned "$artifact"
+install -d -o root -g root -m 0755 "$home";record_owned "$home"
+install -d -o root -g aru-sit-seed-broker -m 0750 "$policy";record_owned "$policy"
 cp -a --no-preserve=ownership "$stage/artifact" "$artifact/current"
 if [[ ! -e "$sshdir" ]]; then install -d -o root -g root -m 0755 "$sshdir";made_shared=1;fi
-install -o root -g root -m 0644 "$stage/authorized-key" "$key";created+=("$key")
-install -o root -g root -m 0644 "$stage/ssh.conf" "$match";created+=("$match")
-install -o root -g root -m 0755 "$stage/gate.py" "$gate";created+=("$gate")
-install -o root -g root -m 0755 "$stage/peer.py" "$launcher";created+=("$launcher")
-install -o root -g root -m 0644 "$stage/socket" "$socket";created+=("$socket")
-install -o root -g root -m 0644 "$stage/service" "$service";created+=("$service")
+install -o root -g root -m 0644 "$stage/authorized-key" "$key";record_owned "$key"
+install -o root -g root -m 0644 "$stage/ssh.conf" "$match";record_owned "$match"
+install -o root -g root -m 0755 "$stage/gate.py" "$gate";record_owned "$gate"
+install -o root -g root -m 0755 "$stage/peer.py" "$launcher";record_owned "$launcher"
+install -o root -g root -m 0644 "$stage/socket" "$socket";record_owned "$socket"
+install -o root -g root -m 0644 "$stage/service" "$service";record_owned "$service"
 sshd -t
 effective="$(sshd -T -C user=aru-sit-seed,host=localhost,addr=127.0.0.1)"
-for line in 'authenticationmethods publickey' 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permittty no' 'disableforwarding yes' 'permituserenvironment no' 'permituserrc no' 'forcecommand /opt/aru-sit-seed/gate' 'authorizedkeysfile /etc/ssh/authorized_keys/%u'; do
+for line in 'authenticationmethods publickey' 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permittty no' 'disableforwarding yes' 'permituserenvironment no' 'permituserrc no' 'forcecommand /opt/aru-sit-seed/gate' 'authorizedkeysfile /etc/ssh/authorized_keys/%u' 'pubkeyauthentication yes' 'pubkeyacceptedalgorithms ssh-ed25519' 'authorizedkeyscommand none' 'authorizedprincipalsfile none' 'authorizedprincipalscommand none' 'trustedusercakeys none'; do
   grep -Fxq "$line" <<< "$effective"
 done
 # No generic sudo scope for either account.
@@ -120,18 +148,41 @@ for n in aru-sit-seed aru-sit-seed-broker; do
   if sudo -n -l -U "$n" 2>/dev/null | grep -Eq 'may run|NOPASSWD|\(ALL'; then exit 1;fi
 done
 systemctl daemon-reload
-! systemctl is-active --quiet aru-sit-seed.socket
+[[ "$(systemctl show aru-sit-seed.socket -p LoadState --value)" == loaded ]]
+[[ "$(systemctl show aru-sit-seed.socket -p ActiveState --value)" == inactive ]]
+instances="$(systemctl list-units --all --plain --no-legend 'aru-sit-seed-broker@*.service')"
+[[ -z "$instances" ]]
 [[ ! -e "$policy/policy.json" && ! -e "$policy/db-url" ]]
 systemctl reload ssh;reloaded=1
 [[ "$old_keys_digest" == "$(sha256sum /home/ubuntu/.ssh/authorized_keys | awk '{print $1}')" ]]
 # Machine IDs only; no secrets/selected identity. Actual negative SSH and
 # broker isolation tests mandatory before any policy/credential injection.
 python3 - "$state" "$(id -u aru-sit-seed)" "$(id -u aru-sit-seed-broker)" "$made_shared" "$old_keys_digest" <<'PY'
-import hashlib,json,os,sys
+import hashlib,json,os,stat,sys
 path,peer,broker,shared,old=sys.argv[1:]
 files=['/etc/ssh/authorized_keys/aru-sit-seed','/etc/ssh/sshd_config.d/90-aru-sit-seed.conf','/opt/aru-sit-seed/gate','/opt/aru-sit-seed/peer.py','/etc/systemd/system/aru-sit-seed.socket','/etc/systemd/system/aru-sit-seed-broker@.service']
 dirs=['/opt/aru-sit-seed','/etc/aru-sit-seed','/opt/aru-sit-seed/home']
-with open(path,'x') as f:json.dump({'state':'inert','peerUid':int(peer),'brokerUid':int(broker),'createdSharedKeyDir':shared=='1','legacyKeysSha256':old,'files':{p:hashlib.sha256(open(p,'rb').read()).hexdigest() for p in files},'dirs':{p:os.lstat(p).st_ino for p in dirs}},f)
+def inventory(root):
+    output={}
+    def visit(p):
+        st=os.lstat(p);mode=stat.S_IMODE(st.st_mode)
+        if st.st_uid!=0:raise SystemExit(1)
+        item={'inode':st.st_ino,'uid':st.st_uid,'gid':st.st_gid,'mode':mode}
+        if stat.S_ISLNK(st.st_mode):item.update(type='symlink',target=os.readlink(p))
+        elif stat.S_ISDIR(st.st_mode):
+            if mode&0o022:raise SystemExit(1)
+            item.update(type='dir')
+        elif stat.S_ISREG(st.st_mode):
+            if mode&0o022:raise SystemExit(1)
+            item.update(type='file',sha=hashlib.sha256(open(p,'rb').read()).hexdigest())
+        else:raise SystemExit(1)
+        output[p]=item
+        if item['type']=='dir':
+            for name in sorted(os.listdir(p)):visit(os.path.join(p,name))
+    visit(root);return output
+trees={}
+for d in ('/opt/aru-sit-seed','/etc/aru-sit-seed'):trees.update(inventory(d))
+with open(path,'x') as f:json.dump({'inventory':trees,'state':'inert','peerUid':int(peer),'brokerUid':int(broker),'createdSharedKeyDir':shared=='1','legacyKeysSha256':old,'files':{p:hashlib.sha256(open(p,'rb').read()).hexdigest() for p in files},'dirs':{p:os.lstat(p).st_ino for p in dirs}},f)
 PY
 chmod 0600 "$state"
 trap - EXIT
