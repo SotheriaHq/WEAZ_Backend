@@ -73,6 +73,8 @@ async function main() {
     const baselineAudit = await prisma.adminAuditLog.findMany({ orderBy: { id: 'asc' } });
     const baselineEmailChanges = await prisma.adminEmailChangeRequest.findMany({ orderBy: { id: 'asc' } });
 
+    phase = 'BROKER_NEGATIVE_REAL_PG';
+    await require('./selected-sit-seed-broker-negative-pg.cjs')({ prisma });
     phase = 'RESERVATION_NEGATIVE_CASES';
     const good = makeIntent('selected@example.invalid');
     process.env.SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED = 'false';

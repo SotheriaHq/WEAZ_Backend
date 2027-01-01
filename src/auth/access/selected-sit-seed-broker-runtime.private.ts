@@ -33,11 +33,11 @@ function immutableArtifactDigest(root:string){
     for(const name of readdirSync(dir).sort()){
       const path=join(dir,name),rel=relative(root,path);
       if(rel==='reviewed-source-manifest.json')continue;
-      const st=lstatSync(path);if(st.uid!==0||++count>200000)return deny();
+      const st=lstatSync(path);if(st.uid!==0||++count>200000||!/^[\x00-\x7f]+$/.test(rel))return deny();
       const mode=st.mode&0o7777;
       if(st.isSymbolicLink()){
         const link=readlinkSync(path),target=realpathSync(path);
-        if(link.startsWith('/')||!target.startsWith(root+'/'))return deny();
+        if(!/^[\x00-\x7f]+$/.test(link)||link.startsWith('/')||!target.startsWith(root+'/'))return deny();
         hash.update(JSON.stringify([rel,'symlink',link])+'\n');
       }else if(st.isDirectory()){
         if(mode&0o022)return deny();
@@ -57,7 +57,7 @@ function verifySoleEphemeralKey(policy:any,peer:number){
   if(sha(bytes)!==policy.authorizedKeyFileSha256)return deny();
   const lines=bytes.toString('utf8').split(/\r?\n/).filter(x=>x.trim());
   if(lines.length!==1)return deny();
-  const result=/^restrict,expiry-time="([0-9]{14}Z)",command="\/usr\/local\/libexec\/aru-sit-seed-gate" ssh-ed25519 ([A-Za-z0-9+/]+={0,2})(?: [^\r\n]*)?$/.exec(lines[0]);
+  const result=/^restrict,expiry-time="([0-9]{14}Z)",command="\/opt\/aru-sit-seed\/gate" ssh-ed25519 ([A-Za-z0-9+/]+={0,2})(?: [^\r\n]*)?$/.exec(lines[0]);
   if(!result)return deny();
   const expiry=result[1], date=new Date(Date.UTC(+expiry.slice(0,4),+expiry.slice(4,6)-1,+expiry.slice(6,8),+expiry.slice(8,10),+expiry.slice(10,12),+expiry.slice(12,14)));
   if(!Number.isFinite(date.getTime())||date.getTime()<=Date.now()||date.toISOString().replace(/[-:T]/g,'').replace('.000','')!==expiry)return deny();
@@ -83,7 +83,7 @@ async function main(){
     // Actual SO_PEERCRED must have been checked in root-owned fixed Python
     // launcher, which replaces environment; no caller-controlled argv/env.
     if(process.argv.length!==2||typeof process.getuid!=='function')return deny();
-    ancestors(POLICY);rootImmutable(POLICY);const policy=JSON.parse(readFileSync(POLICY,'utf8'));
+    ancestors(POLICY);const policyStat=rootImmutable(POLICY);if(typeof process.getgid!=='function'||policyStat.gid!==process.getgid()||(policyStat.mode&0o777)!==0o640)return deny();const policy=JSON.parse(readFileSync(POLICY,'utf8'));
     const peer=exactUint(process.env.ARU_SEED_VERIFIED_PEER_UID),uid=process.getuid();
     if(peer!==policy.peerUid||uid!==policy.brokerUid||peer===uid||uid===0)return deny();
     // 'current' is a root-owned directory (NOT mutable symlink), installed

@@ -4,7 +4,7 @@ Description=One-use restricted ARU SIT seed broker
 [Service]
 User=aru-sit-seed-broker
 Group=aru-sit-seed-broker
-ExecStart=/usr/local/libexec/aru-sit-seed-peer.py
+ExecStart=/opt/aru-sit-seed/peer.py
 StandardInput=socket
 StandardOutput=socket
 StandardError=null

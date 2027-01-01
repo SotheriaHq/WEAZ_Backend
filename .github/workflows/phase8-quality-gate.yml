@@ -40,6 +40,8 @@ jobs:
         run: npm test -- src/auth/access/selected-sit-seed-attestation.private.spec.ts src/auth/access/selected-sit-seed-github-authority.private.spec.ts src/auth/access/selected-sit-seed-broker.private.spec.ts --runInBand
       - name: Selected SIT private transport gate fixture
         run: |
+          bash -n docs/operations/selected-sit-seed-private/install-inert.sh
+          bash -n docs/operations/selected-sit-seed-private/cleanup-inert.sh
           python3 docs/operations/selected-sit-seed-private/test-gate.py
           sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 docs/operations/selected-sit-seed-private/test-peer.py
 

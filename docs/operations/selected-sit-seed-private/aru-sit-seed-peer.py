@@ -1,13 +1,61 @@
 #!/usr/bin/env python3
 """Private systemd socket-activated peer launcher; no CLI or sudo route."""
-import json, os, socket, stat, struct
+import hashlib, json, os, pathlib, socket, stat, struct
 POLICY="/etc/aru-sit-seed/policy.json"
 RUNNER="/opt/aru-sit-seed/current/dist/auth/access/selected-sit-seed-broker-runtime.private.js"
 NODE="/usr/bin/node"
+ROOT="/opt/aru-sit-seed/current"
+def root_dir(path):
+    st=os.lstat(path)
+    if st.st_uid!=0 or not stat.S_ISDIR(st.st_mode) or st.st_mode&0o022:raise ValueError()
+def root_file(path):
+    st=os.lstat(path)
+    if st.st_uid!=0 or not stat.S_ISREG(st.st_mode) or st.st_mode&0o022:raise ValueError()
+def artifact_digest(root):
+    h=hashlib.sha256();count=0;total=0
+    def add(value):
+        h.update((json.dumps(value,ensure_ascii=False,separators=(",",":"))+"\n").encode("utf-8"))
+    def visit(directory):
+        nonlocal count,total
+        for name in sorted(os.listdir(directory)):
+            path=os.path.join(directory,name);rel=os.path.relpath(path,root)
+            if rel=="reviewed-source-manifest.json":continue
+            # Match JS lexical ordering on ASCII path names; fail closed for
+            # unsupported Unicode artifact names rather than hash ambiguity.
+            if not rel.isascii():raise ValueError()
+            st=os.lstat(path);count+=1;mode=stat.S_IMODE(st.st_mode)
+            if st.st_uid!=0 or count>200000:raise ValueError()
+            if stat.S_ISLNK(st.st_mode):
+                link=os.readlink(path);target=os.path.realpath(path)
+                if not link.isascii() or os.path.isabs(link) or not target.startswith(root+"/"):raise ValueError()
+                add([rel,"symlink",link])
+            elif stat.S_ISDIR(st.st_mode):
+                if mode&0o022:raise ValueError()
+                add([rel,"directory",mode]);visit(path)
+            elif stat.S_ISREG(st.st_mode):
+                total+=st.st_size
+                if mode&0o022 or st.st_size>200*1024*1024 or total>2*1024*1024*1024:raise ValueError()
+                with open(path,"rb") as f:digest=hashlib.file_digest(f,"sha256").hexdigest()
+                add([rel,"file",mode,digest])
+            else:raise ValueError()
+    visit(root);return h.hexdigest()
+def preflight_artifact(policy):
+    # Verify all dependency/runtime files BEFORE exec or module-alias import.
+    root_dir("/opt");root_dir("/opt/aru-sit-seed");root_dir(ROOT)
+    manifest=os.path.join(ROOT,"reviewed-source-manifest.json");root_file(manifest)
+    with open(manifest,"rb") as f:raw=f.read()
+    if hashlib.sha256(raw).hexdigest()!=policy["manifestSha256"]:raise ValueError()
+    meta=json.loads(raw)
+    if meta["commit"]!=policy["commit"] or meta["tree"]!=policy["tree"] or meta["artifactTreeSha256"]!=policy["artifactTreeSha256"]:raise ValueError()
+    if artifact_digest(ROOT)!=policy["artifactTreeSha256"]:raise ValueError()
+    root_file(RUNNER)
+    with open(RUNNER,"rb") as f:
+        if hashlib.file_digest(f,"sha256").hexdigest()!=policy["runnerSha256"]:raise ValueError()
+
 def main():
     try:
         p=os.lstat(POLICY)
-        if not stat.S_ISREG(p.st_mode) or p.st_uid!=0 or p.st_mode&0o022:return 1
+        if not stat.S_ISREG(p.st_mode) or p.st_uid!=0 or p.st_gid!=os.getgid() or stat.S_IMODE(p.st_mode)!=0o640:return 1
         with open(POLICY,"r",encoding="utf-8") as f:
             policy=json.load(f)
         with socket.fromfd(0,socket.AF_UNIX,socket.SOCK_STREAM) as sock:
@@ -16,6 +64,7 @@ def main():
         # Exec fixed audited runner only; never honor caller argv/environment.
         # Node runtime must recheck immutable runner/source/config and target
         # pins, decode bounded input, and use fixed systemd DB credential.
+        preflight_artifact(policy)
         credentials=os.environ.get("CREDENTIALS_DIRECTORY","")
         if not credentials.startswith("/run/credentials/aru-sit-seed-broker@") or not credentials.endswith(".service") or "/" in credentials[len("/run/credentials/"):]:return 1
         env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","ARU_SEED_VERIFIED_PEER_UID":str(uid),

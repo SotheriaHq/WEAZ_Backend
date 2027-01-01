@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Disposable GH Linux actual SO_PEERCRED and distinct UID transport fixture.
 No real accounts/keys, network, systemd installation, database or live host."""
-import json, os, pathlib, socket, subprocess, sys, tempfile, time
+import hashlib, json, os, pathlib, socket, subprocess, sys, tempfile, time
 if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted" or os.getuid()!=0:
     raise SystemExit("isolated runner required")
 peer_uid=int(os.environ["SUDO_UID"])
@@ -10,8 +10,8 @@ if peer_uid<=0 or peer_uid==broker_uid:raise SystemExit("distinct disposable UID
 source=pathlib.Path(__file__).with_name("aru-sit-seed-peer.py").read_text()
 with tempfile.TemporaryDirectory(prefix="aru-seed-peer-fixture-") as raw:
     root=pathlib.Path(raw);root.chmod(0o755)
-    policy=root/"policy.json";policy.write_text(json.dumps({"peerUid":peer_uid,"brokerUid":broker_uid}));policy.chmod(0o644)
-    target=root/"fixed-runner.py";target.write_text('import json,os;print(json.dumps({"peer":os.environ.get("ARU_SEED_VERIFIED_PEER_UID"),"broker":os.getuid(),"extra":os.environ.get("UNTRUSTED_INJECTED")}))\n');target.chmod(0o644)
+    policy=root/"policy.json";artifact=root/"artifact";artifact.mkdir(mode=0o755)
+    target=artifact/"fixed-runner.py";target.write_text('import json,os;print(json.dumps({"peer":os.environ.get("ARU_SEED_VERIFIED_PEER_UID"),"broker":os.getuid(),"extra":os.environ.get("UNTRUSTED_INJECTED")}))\n');target.chmod(0o644)
     launcher=root/"peer.py"
     # Rewrite only fixed compiled artifact location / interpreter for inert fixture;
     # SO_PEERCRED, real distinct UIDs, root-owned policy and env replacement unchanged.
@@ -19,12 +19,18 @@ with tempfile.TemporaryDirectory(prefix="aru-seed-peer-fixture-") as raw:
     code=code.replace('RUNNER="/opt/aru-sit-seed/current/dist/auth/access/selected-sit-seed-broker-runtime.private.js"',f'RUNNER={str(target)!r}')
     code=code.replace('os.chdir("/opt/aru-sit-seed/current")',f'os.chdir({str(root)!r})').replace('os.execve(NODE,[NODE,"-r","/opt/aru-sit-seed/current/node_modules/module-alias/register",RUNNER],env)','os.execve(NODE,[NODE,RUNNER],env)')
     assert code!=source and "SO_PEERCRED" in code and str(target) in code
+    code=code.replace('ROOT="/opt/aru-sit-seed/current"',f'ROOT={str(artifact)!r}').replace('root_dir("/opt");root_dir("/opt/aru-sit-seed");root_dir(ROOT)',f'root_dir({str(root)!r});root_dir(ROOT)')
+    # Compute fixture artifact manifest using the exact pre-exec hash logic.
+    namespace={'__name__':'fixture'};exec(compile(code,'fixture-peer','exec'),namespace)
+    digest=namespace['artifact_digest'](str(artifact));manifest=artifact/'reviewed-source-manifest.json'
+    manifest.write_text(json.dumps({'commit':'a'*40,'tree':'b'*40,'artifactTreeSha256':digest}));manifest.chmod(0o644)
+    policy.write_text(json.dumps({'peerUid':peer_uid,'brokerUid':broker_uid,'commit':'a'*40,'tree':'b'*40,'artifactTreeSha256':digest,'manifestSha256':hashlib.sha256(manifest.read_bytes()).hexdigest(),'runnerSha256':hashlib.sha256(target.read_bytes()).hexdigest()}));os.chown(policy,0,broker_uid);policy.chmod(0o640)
     launcher.write_text(code);launcher.chmod(0o644)
     path=root/"socket"
     def setids(uid):
         os.setgroups([]);os.setgid(uid);os.setuid(uid)
     def run(client_uid,service_uid,expected,policy_writable=False):
-        policy.chmod(0o666 if policy_writable else 0o644)
+        policy.chmod(0o666 if policy_writable else 0o640)
         if path.exists():path.unlink()
         listener=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);listener.bind(str(path));os.chmod(path,0o666);listener.listen(1);listener.settimeout(5)
         client_script='import socket,sys;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);s.shutdown(socket.SHUT_WR);out=b"";\nwhile True:\n b=s.recv(1024)\n if not b:break\n out+=b\nprint(out.decode(),end="")'
@@ -43,4 +49,5 @@ with tempfile.TemporaryDirectory(prefix="aru-seed-peer-fixture-") as raw:
     run(broker_uid,broker_uid,False)
     run(peer_uid,peer_uid,False)
     run(peer_uid,broker_uid,False,policy_writable=True)
+    target.write_text(target.read_text()+'# tampered\n');run(peer_uid,broker_uid,False)
 print("actual disposable Linux peer credentials: distinct UID, wrong peer/service, writable policy denied")
