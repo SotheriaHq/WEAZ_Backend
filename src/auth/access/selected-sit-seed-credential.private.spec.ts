@@ -3,7 +3,7 @@ import { verifySelectedSitSeedCredential } from './selected-sit-seed-credential.
 
 jest.mock('node:fs',()=>({lstatSync:jest.fn(),realpathSync:jest.fn()}));
 const lstat=lstatSync as jest.Mock;
-const realpath=realpathSync as jest.Mock;
+const realpath=realpathSync as unknown as jest.Mock;
 const dir='/run/credentials/aru-sit-seed-broker@fixture.service';
 const file=dir+'/db-url';
 const uid=994;
