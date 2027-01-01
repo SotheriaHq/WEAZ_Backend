@@ -55,9 +55,14 @@ def inventory(root):
 current={}
 for root in ('/opt/aru-sit-seed','/etc/aru-sit-seed'):current.update(inventory(root))
 if current!=s['inventory'] or digest('/home/ubuntu/.ssh/authorized_keys')!=s['legacyKeysSha256']:fail()
+if set(s['externalMetadata'])!=set(files) or {p:item(p) for p in files}!=s['externalMetadata']:fail()
+shared_inventory=inventory('/etc/ssh/authorized_keys')
+if set(shared_inventory)!={'/etc/ssh/authorized_keys','/etc/ssh/authorized_keys/aru-sit-seed'} or shared_inventory!=s['sharedKeyDirInventory']:fail()
+if hashlib.sha256(json.dumps(shared_inventory,sort_keys=True,separators=(',',':')).encode()).hexdigest()!=s['sharedKeyDirSha256']:fail()
 # Revoke only exact dedicated key, keep Match until key is gone.
-os.unlink('/etc/ssh/authorized_keys/aru-sit-seed')
-os.unlink('/etc/ssh/sshd_config.d/90-aru-sit-seed.conf')
+for path in ('/etc/ssh/authorized_keys/aru-sit-seed','/etc/ssh/sshd_config.d/90-aru-sit-seed.conf'):
+    if item(path)!=s['externalMetadata'][path]:fail()
+    os.unlink(path)
 PY
 sshd -t
 systemctl reload ssh
@@ -72,7 +77,9 @@ def digest(path):
     with open(path,'rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 for path in ('/etc/systemd/system/aru-sit-seed.socket','/etc/systemd/system/aru-sit-seed-broker@.service'):
     st=os.lstat(path)
-    if st.st_uid!=0 or not stat.S_ISREG(st.st_mode) or digest(path)!=s['files'][path]:fail()
+    if st.st_uid!=0 or not stat.S_ISREG(st.st_mode):fail()
+    current={'inode':st.st_ino,'uid':st.st_uid,'gid':st.st_gid,'mode':stat.S_IMODE(st.st_mode),'type':'file','sha':digest(path)}
+    if current!=s['externalMetadata'][path]:fail()
     os.unlink(path)
 if pwd.getpwnam('aru-sit-seed').pw_uid!=s['peerUid'] or pwd.getpwnam('aru-sit-seed-broker').pw_uid!=s['brokerUid']:fail()
 PY
@@ -115,7 +122,9 @@ if os.listdir('/etc/aru-sit-seed')!=['inert-install-state.json']:fail()
 st=os.lstat(state)
 if st.st_uid!=0 or not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode)!=0o600:fail()
 if hashlib.sha256(open('/home/ubuntu/.ssh/authorized_keys','rb').read()).hexdigest()!=s['legacyKeysSha256']:fail()
-if s['createdSharedKeyDir']:os.rmdir('/etc/ssh/authorized_keys')
+shared='/etc/ssh/authorized_keys'
+if item(shared)!=s['sharedKeyDirInventory'][shared] or os.listdir(shared):fail()
+if s['createdSharedKeyDir']:os.rmdir(shared)
 os.unlink(state);os.rmdir('/etc/aru-sit-seed')
 PY
 ! getent passwd aru-sit-seed >/dev/null

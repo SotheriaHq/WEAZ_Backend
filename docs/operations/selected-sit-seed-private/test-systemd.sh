@@ -65,11 +65,31 @@ python3 - "$out" "$peeruid" "$brokeruid" <<'PY'
 import json,sys
 assert json.loads(sys.argv[1])=={'peer':sys.argv[2],'broker':int(sys.argv[3]),'credential':True}
 PY
-! runuser -u nobody -- python3 -c "$client" "$tmp/broker.sock" >/dev/null 2>&1
-! runuser -u "$fixture" -- cat "$tmp/credential" >/dev/null 2>&1
+set +e
+runuser -u nobody -- python3 -c "$client" "$tmp/broker.sock" >"$tmp/wrong-peer.out" 2>"$tmp/wrong-peer.err";rc=$?
+set -e
+[[ "$rc" != 0 && ! -s "$tmp/wrong-peer.out" ]]
+grep -Eq 'PermissionError: \[Errno 13\] Permission denied' "$tmp/wrong-peer.err"
+set +e
+runuser -u "$fixture" -- cat "$tmp/credential" >"$tmp/cred.out" 2>"$tmp/cred.err";rc=$?
+set -e
+[[ "$rc" != 0 && ! -s "$tmp/cred.out" ]]
+grep -qi 'Permission denied' "$tmp/cred.err"
 for i in {1..30};do active="$(systemctl list-units --state=active --plain --no-legend "$unit@*.service")";[[ -z "$active" ]] && break;sleep .1;done
 [[ -z "$active" ]]
+failed_before="$(systemctl list-units --state=failed --plain --no-legend "$unit@*.service")"
+[[ -z "$failed_before" ]]
 chmod 0666 "$tmp/policy.json"
-out="$(runuser -u "$fixture" -- python3 -c "$client" "$tmp/broker.sock" || true)"
-[[ -z "$out" ]]
+# Correct peer must actually connect, drain EOF and exit successfully, but
+# receive no response. Broker instance must fail due policy rejection.
+runuser -u "$fixture" -- python3 -c "$client" "$tmp/broker.sock" >"$tmp/rejected.out" 2>"$tmp/rejected.err"
+[[ ! -s "$tmp/rejected.out" && ! -s "$tmp/rejected.err" ]]
+failed=''
+for i in {1..50};do failed="$(systemctl list-units --state=failed --plain --no-legend "$unit@*.service")";[[ -n "$failed" ]] && break;sleep .1;done
+[[ -n "$failed" && "$(printf '%s\n' "$failed" | wc -l)" == 1 ]]
+failed_unit="$(awk '{print $1}' <<<"$failed")"
+[[ "$failed_unit" == "$unit@"*.service ]]
+[[ "$(systemctl show "$failed_unit" -p ActiveState --value)" == failed ]]
+[[ "$(systemctl show "$failed_unit" -p Result --value)" == exit-code ]]
+[[ "$(systemctl show "$failed_unit" -p ExecMainStatus --value)" == 1 ]]
 printf 'actual disposable systemd socket/credential/peer UID and writable-policy denial passed.\n'

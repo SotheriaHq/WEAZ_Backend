@@ -41,6 +41,7 @@ done
 if [[ -e "$sshdir" ]]; then
   [[ -d "$sshdir" && ! -L "$sshdir" && "$(stat -c %u "$sshdir")" == 0 ]]
   ! find "$sshdir" -maxdepth 0 -perm /022 | grep -q .
+  [[ -z "$(find "$sshdir" -mindepth 1 -maxdepth 1 -print -quit)" ]] # no unrelated keys touched
 fi
 sshd -t
 old_keys_digest="$(sha256sum /home/ubuntu/.ssh/authorized_keys | awk '{print $1}')"
@@ -86,17 +87,17 @@ PY
 # No seed is possible: the broker has no private policy or DB credential and
 # its socket is NOT started. All created names/paths are exact and initially absent.
 created=()
-declare -A owned_inode owned_hash
-made_peer=0;made_broker=0;made_shared=0;reloaded=0;peer_uid=0;broker_uid=0
+declare -A owned_inode owned_hash owned_stat
+made_peer=0;made_broker=0;made_shared=0;reloaded=0;peer_uid=0;broker_uid=0;shared_stat=''
 record_owned(){
   local p="$1"
   [[ ! -L "$p" && "$(stat -c %u "$p")" == 0 ]]
-  created+=("$p");owned_inode["$p"]="$(stat -c %i "$p")"
+  created+=("$p");owned_inode["$p"]="$(stat -c %i "$p")";owned_stat["$p"]="$(stat -c "%i:%u:%g:%a:%F" "$p")"
   if [[ -f "$p" ]]; then owned_hash["$p"]="$(sha256sum "$p" | awk '{print $1}')";fi
 }
 owned_unchanged(){
   local p="$1"
-  [[ ! -L "$p" && "$(stat -c %u "$p" 2>/dev/null)" == 0 && "$(stat -c %i "$p" 2>/dev/null)" == "${owned_inode[$p]}" ]] || return 1
+  [[ ! -L "$p" && "$(stat -c %u "$p" 2>/dev/null)" == 0 && "$(stat -c %i "$p" 2>/dev/null)" == "${owned_inode[$p]}" && "$(stat -c "%i:%u:%g:%a:%F" "$p" 2>/dev/null)" == "${owned_stat[$p]}" ]] || return 1
   if [[ -f "$p" ]]; then [[ "$(sha256sum "$p" | awk '{print $1}')" == "${owned_hash[$p]:-}" ]];fi
 }
 cleanup_on_failure(){
@@ -118,7 +119,9 @@ cleanup_on_failure(){
   done
   [[ "$made_peer" == 1 && "$(id -u aru-sit-seed 2>/dev/null)" == "$peer_uid" ]] && userdel aru-sit-seed
   [[ "$made_broker" == 1 && "$(id -u aru-sit-seed-broker 2>/dev/null)" == "$broker_uid" ]] && userdel aru-sit-seed-broker
-  [[ "$made_shared" == 1 ]] && rmdir -- "$sshdir"
+  if [[ "$made_shared" == 1 ]]; then
+    if [[ ! -L "$sshdir" && "$(stat -c "%i:%u:%g:%a:%F" "$sshdir" 2>/dev/null)" == "$shared_stat" ]];then rmdir -- "$sshdir" || echo "shared key directory retained" >&2;else echo "changed shared key directory retained" >&2;fi
+  fi
   systemctl daemon-reload
   if [[ "$reloaded" == 1 ]]; then sshd -t && systemctl reload ssh; fi
   exit "$rc"
@@ -130,7 +133,7 @@ install -d -o root -g root -m 0755 "$artifact";record_owned "$artifact"
 install -d -o root -g root -m 0755 "$home";record_owned "$home"
 install -d -o root -g aru-sit-seed-broker -m 0750 "$policy";record_owned "$policy"
 cp -a --no-preserve=ownership "$stage/artifact" "$artifact/current"
-if [[ ! -e "$sshdir" ]]; then install -d -o root -g root -m 0755 "$sshdir";made_shared=1;fi
+if [[ ! -e "$sshdir" ]]; then install -d -o root -g root -m 0755 "$sshdir";made_shared=1;shared_stat="$(stat -c "%i:%u:%g:%a:%F" "$sshdir")";fi
 install -o root -g root -m 0644 "$stage/authorized-key" "$key";record_owned "$key"
 install -o root -g root -m 0644 "$stage/ssh.conf" "$match";record_owned "$match"
 install -o root -g root -m 0755 "$stage/gate.py" "$gate";record_owned "$gate"
@@ -182,7 +185,11 @@ def inventory(root):
     visit(root);return output
 trees={}
 for d in ('/opt/aru-sit-seed','/etc/aru-sit-seed'):trees.update(inventory(d))
-with open(path,'x') as f:json.dump({'inventory':trees,'state':'inert','peerUid':int(peer),'brokerUid':int(broker),'createdSharedKeyDir':shared=='1','legacyKeysSha256':old,'files':{p:hashlib.sha256(open(p,'rb').read()).hexdigest() for p in files},'dirs':{p:os.lstat(p).st_ino for p in dirs}},f)
+external={p:inventory(p)[p] for p in files}
+shared_inventory=inventory('/etc/ssh/authorized_keys')
+if set(shared_inventory)!={'/etc/ssh/authorized_keys','/etc/ssh/authorized_keys/aru-sit-seed'}:raise SystemExit(1)
+shared_digest=hashlib.sha256(json.dumps(shared_inventory,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+with open(path,'x') as f:json.dump({'externalMetadata':external,'sharedKeyDirInventory':shared_inventory,'sharedKeyDirSha256':shared_digest,'inventory':trees,'state':'inert','peerUid':int(peer),'brokerUid':int(broker),'createdSharedKeyDir':shared=='1','legacyKeysSha256':old,'files':{p:hashlib.sha256(open(p,'rb').read()).hexdigest() for p in files},'dirs':{p:os.lstat(p).st_ino for p in dirs}},f)
 PY
 chmod 0600 "$state"
 trap - EXIT

@@ -70,18 +70,31 @@ dest="$fixture@127.0.0.1"
 set +e
 printf '{}\n' | ssh -T "${opts[@]}" "$dest" >"$tmp/out" 2>"$tmp/err";rc=$?
 set -e
-[[ "$rc" != 0 && "$(cat "$tmp/out")" == '{"ok":false}' ]]
+[[ "$rc" == 1 && "$(cat "$tmp/out")" == '{"ok":false}' ]]
 for command in id 'sudo -n id' 'cat /etc/shadow' 'internal-sftp';do
   set +e
   ssh -T "${opts[@]}" "$dest" "$command" </dev/null >"$tmp/out" 2>"$tmp/err";rc=$?
   set -e
-  [[ "$rc" != 0 && "$(cat "$tmp/out")" == '{"ok":false}' ]]
+  [[ "$rc" == 1 && "$(cat "$tmp/out")" == '{"ok":false}' ]]
 done
-# Actual subsystem/direct forwarding/PTTY must fail.
-! timeout 5 ssh -T -s "${opts[@]}" "$dest" sftp </dev/null >/dev/null 2>&1
-! timeout 5 ssh -tt "${opts[@]}" "$dest" id </dev/null >/dev/null 2>&1
-! timeout 5 ssh -N -o ExitOnForwardFailure=yes -R 0:127.0.0.1:1 "${opts[@]}" "$dest" </dev/null >/dev/null 2>&1
-! ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$tmp/known" -o IdentitiesOnly=yes -o ConnectTimeout=3 -p "$port" -i "$tmp/other" -o "CertificateFile=$tmp/other-cert.pub" "$dest" id </dev/null >/dev/null 2>&1
+# Actual subsystem, PTY, forwarding and certificate denial; a timeout or
+# killed SSH client is NOT evidence. Inspect specific transport rejection.
+negative(){
+  set +e
+  timeout --kill-after=1s 5s "$@" </dev/null >"$tmp/out" 2>"$tmp/err";rc=$?
+  set -e
+  [[ "$rc" != 0 && "$rc" != 124 && "$rc" != 137 && "$rc" != 143 ]]
+}
+negative ssh -T -s "${opts[@]}" "$dest" sftp
+[[ "$rc" == 1 && "$(cat "$tmp/out")" == '{"ok":false}' ]] || { [[ "$rc" == 255 ]] && grep -Eiq 'subsystem request failed|subsystem request rejected' "$tmp/err"; }
+negative ssh -tt "${opts[@]}" "$dest" id
+grep -Eiq 'PTY allocation request failed|PTY allocation request denied' "$tmp/err"
+negative ssh -N -o ExitOnForwardFailure=yes -R 0:127.0.0.1:1 "${opts[@]}" "$dest"
+[[ "$rc" == 255 ]]
+grep -Eiq 'remote port forwarding failed|remote forwarding request failed|administratively prohibited' "$tmp/err"
+negative ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$tmp/known" -o IdentitiesOnly=yes -o ConnectTimeout=3 -p "$port" -i "$tmp/other" -o "CertificateFile=$tmp/other-cert.pub" "$dest" id
+[[ "$rc" == 255 ]]
+grep -Eiq 'Permission denied \(publickey' "$tmp/err"
 ! runuser -u "$fixture" -- cat "$tmp/root-only" >/dev/null 2>&1
 [[ "$(id -Gn "$fixture")" == "$fixture" ]]
 printf 'actual disposable OpenSSH sole key, no command/subsystem/TTY/forwarding/certificate/root-secret access passed.\n'
