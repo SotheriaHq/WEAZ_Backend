@@ -11,6 +11,12 @@ for f in "/run/systemd/system/$unit.socket" "/run/systemd/system/$unit@.service"
 tmp="$(mktemp -d /run/aru-seed-systemd-fixture-XXXXXXXX)"
 chmod 0755 "$tmp"
 src="$(cd "$(dirname "$0")" && pwd)"
+# Bind the regression to the actual production install destination names, not fixture-only aliases.
+installed_socket="$(sed -n 's|^socket=/etc/systemd/system/||p' "$src/install-inert.sh")"
+installed_service="$(sed -n 's|^service=/etc/systemd/system/||p' "$src/install-inert.sh")"
+[[ "$installed_socket" == aru-sit-seed-broker.socket && "$installed_service" == "${installed_socket%.socket}@.service" ]]
+[[ -f "$src/$installed_socket" && ! -L "$src/$installed_socket" && -f "$src/$installed_service" && ! -L "$src/$installed_service" ]]
+! grep -Eq '^Service=' "$src/$installed_socket" # Accept=yes resolves the matching template itself
 created=0;units=0
 cleanup(){
   local rc=$?
@@ -52,8 +58,8 @@ policy.write_text(json.dumps({'peerUid':int(peer),'brokerUid':int(broker),'commi
 launcher=root/'peer.py';launcher.write_text(code);launcher.chmod(0o755)
 (root/'credential').write_text('fixture-only\n');(root/'credential').chmod(0o600)
 PY
-sed -e "s@/run/aru-sit-seed/broker.sock@$tmp/broker.sock@" -e "s/SocketUser=aru-sit-seed/SocketUser=$fixture/" -e "s/SocketGroup=aru-sit-seed/SocketGroup=$fixture/" "$src/aru-sit-seed.socket" >"/run/systemd/system/$unit.socket"
-sed -e "s@ExecStart=/opt/aru-sit-seed/peer.py@ExecStart=$tmp/peer.py@" -e 's/User=aru-sit-seed-broker/User=nobody/' -e 's/Group=aru-sit-seed-broker/Group=nogroup/' -e "s@LoadCredential=db-url:/etc/aru-sit-seed/db-url@LoadCredential=db-url:$tmp/credential@" "$src/aru-sit-seed-broker@.service" >"/run/systemd/system/$unit@.service"
+sed -e "s@/run/aru-sit-seed/broker.sock@$tmp/broker.sock@" -e "s/SocketUser=aru-sit-seed/SocketUser=$fixture/" -e "s/SocketGroup=aru-sit-seed/SocketGroup=$fixture/" "$src/$installed_socket" >"/run/systemd/system/$unit.socket"
+sed -e "s@ExecStart=/opt/aru-sit-seed/peer.py@ExecStart=$tmp/peer.py@" -e 's/User=aru-sit-seed-broker/User=nobody/' -e 's/Group=aru-sit-seed-broker/Group=nogroup/' -e "s@LoadCredential=db-url:/etc/aru-sit-seed/db-url@LoadCredential=db-url:$tmp/credential@" "$src/$installed_service" >"/run/systemd/system/$unit@.service"
 units=1
 systemd-analyze verify "/run/systemd/system/$unit.socket" "/run/systemd/system/$unit@.service"
 systemctl daemon-reload
@@ -92,4 +98,4 @@ failed_unit="$(awk '{print $1}' <<<"$failed")"
 [[ "$(systemctl show "$failed_unit" -p ActiveState --value)" == failed ]]
 [[ "$(systemctl show "$failed_unit" -p Result --value)" == exit-code ]]
 [[ "$(systemctl show "$failed_unit" -p ExecMainStatus --value)" == 1 ]]
-printf 'actual disposable systemd socket/credential/peer UID and writable-policy denial passed.\n'
+printf 'actual disposable systemd canonical installed socket/template pairing, credential/peer UID and writable-policy denial passed.\n'

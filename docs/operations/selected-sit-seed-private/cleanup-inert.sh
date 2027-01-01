@@ -6,8 +6,8 @@ set +x
 state=/etc/aru-sit-seed/inert-install-state.json
 [[ -f "$state" && ! -L "$state" && "$(stat -c '%u:%a' "$state")" == 0:600 ]]
 [[ ! -e /etc/aru-sit-seed/policy.json && ! -L /etc/aru-sit-seed/policy.json && ! -e /etc/aru-sit-seed/db-url && ! -L /etc/aru-sit-seed/db-url ]]
-[[ "$(systemctl show aru-sit-seed.socket -p LoadState --value)" == loaded ]]
-[[ "$(systemctl show aru-sit-seed.socket -p ActiveState --value)" == inactive ]]
+[[ "$(systemctl show aru-sit-seed-broker.socket -p LoadState --value)" == loaded ]]
+[[ "$(systemctl show aru-sit-seed-broker.socket -p ActiveState --value)" == inactive ]]
 instances="$(systemctl list-units --all --plain --no-legend 'aru-sit-seed-broker@*.service')"
 [[ -z "$instances" ]]
 for n in aru-sit-seed aru-sit-seed-broker; do
@@ -18,7 +18,7 @@ done
 python3 -I - "$state" <<'PY'
 import hashlib,json,os,pwd,stat,sys
 state=sys.argv[1];s=json.load(open(state))
-files=['/etc/ssh/authorized_keys/aru-sit-seed','/etc/ssh/sshd_config.d/90-aru-sit-seed.conf','/opt/aru-sit-seed/gate','/opt/aru-sit-seed/peer.py','/etc/systemd/system/aru-sit-seed.socket','/etc/systemd/system/aru-sit-seed-broker@.service']
+files=['/etc/ssh/authorized_keys/aru-sit-seed','/etc/ssh/sshd_config.d/90-aru-sit-seed.conf','/opt/aru-sit-seed/gate','/opt/aru-sit-seed/peer.py','/etc/systemd/system/aru-sit-seed-broker.socket','/etc/systemd/system/aru-sit-seed-broker@.service']
 dirs=['/opt/aru-sit-seed','/etc/aru-sit-seed','/opt/aru-sit-seed/home']
 def fail():raise SystemExit(1)
 def digest(path):
@@ -75,7 +75,7 @@ state=sys.argv[1];s=json.load(open(state))
 def fail():raise SystemExit(1)
 def digest(path):
     with open(path,'rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
-for path in ('/etc/systemd/system/aru-sit-seed.socket','/etc/systemd/system/aru-sit-seed-broker@.service'):
+for path in ('/etc/systemd/system/aru-sit-seed-broker.socket','/etc/systemd/system/aru-sit-seed-broker@.service'):
     st=os.lstat(path)
     if st.st_uid!=0 or not stat.S_ISREG(st.st_mode):fail()
     current={'inode':st.st_ino,'uid':st.st_uid,'gid':st.st_gid,'mode':stat.S_IMODE(st.st_mode),'type':'file','sha':digest(path)}

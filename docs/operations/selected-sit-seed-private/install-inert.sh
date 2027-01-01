@@ -15,7 +15,7 @@ key="$sshdir/aru-sit-seed"
 match=/etc/ssh/sshd_config.d/90-aru-sit-seed.conf
 gate=/opt/aru-sit-seed/gate
 launcher=/opt/aru-sit-seed/peer.py
-socket=/etc/systemd/system/aru-sit-seed.socket
+socket=/etc/systemd/system/aru-sit-seed-broker.socket
 service=/etc/systemd/system/aru-sit-seed-broker@.service
 home=/opt/aru-sit-seed/home
 state="$policy/inert-install-state.json"
@@ -30,7 +30,7 @@ done
 for n in aru-sit-seed aru-sit-seed-broker; do
   ! getent passwd "$n" >/dev/null; ! getent group "$n" >/dev/null
 done
-for p in "$artifact" "$policy" "$run" "$key" "$match" "$gate" "$launcher" "$socket" "$service" "$home"; do
+for p in "$artifact" "$policy" "$run" "$key" "$match" "$gate" "$launcher" "$socket" "$service" "$home" /etc/systemd/system/aru-sit-seed.socket; do
   [[ ! -e "$p" && ! -L "$p" ]]
 done
 # Existing shared dirs, if present, must be trusted; never chmod/replace them.
@@ -155,8 +155,8 @@ for n in aru-sit-seed aru-sit-seed-broker; do
   if sudo -n -l -U "$n" 2>/dev/null | grep -Eq 'may run|NOPASSWD|\(ALL'; then exit 1;fi
 done
 systemctl daemon-reload
-[[ "$(systemctl show aru-sit-seed.socket -p LoadState --value)" == loaded ]]
-[[ "$(systemctl show aru-sit-seed.socket -p ActiveState --value)" == inactive ]]
+[[ "$(systemctl show aru-sit-seed-broker.socket -p LoadState --value)" == loaded ]]
+[[ "$(systemctl show aru-sit-seed-broker.socket -p ActiveState --value)" == inactive ]]
 instances="$(systemctl list-units --all --plain --no-legend 'aru-sit-seed-broker@*.service')"
 [[ -z "$instances" ]]
 [[ ! -e "$policy/policy.json" && ! -e "$policy/db-url" ]]
@@ -167,7 +167,7 @@ systemctl reload ssh;reloaded=1
 python3 - "$state" "$(id -u aru-sit-seed)" "$(id -u aru-sit-seed-broker)" "$made_shared" "$old_keys_digest" <<'PY'
 import hashlib,json,os,stat,sys
 path,peer,broker,shared,old=sys.argv[1:]
-files=['/etc/ssh/authorized_keys/aru-sit-seed','/etc/ssh/sshd_config.d/90-aru-sit-seed.conf','/opt/aru-sit-seed/gate','/opt/aru-sit-seed/peer.py','/etc/systemd/system/aru-sit-seed.socket','/etc/systemd/system/aru-sit-seed-broker@.service']
+files=['/etc/ssh/authorized_keys/aru-sit-seed','/etc/ssh/sshd_config.d/90-aru-sit-seed.conf','/opt/aru-sit-seed/gate','/opt/aru-sit-seed/peer.py','/etc/systemd/system/aru-sit-seed-broker.socket','/etc/systemd/system/aru-sit-seed-broker@.service']
 dirs=['/opt/aru-sit-seed','/etc/aru-sit-seed','/opt/aru-sit-seed/home']
 def inventory(root):
     output={}
