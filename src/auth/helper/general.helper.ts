@@ -1,4 +1,5 @@
 import { issueOfflineLogoutProof, readOfflineLogoutProof } from './offline-logout-proof';
+import { selectedSitSuperAdminBindingAuthSelect, selectedSitSuperAdminNormalAuthorityAllowed } from '../access/selected-sit-superadmin-normal-authority';
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import {
@@ -472,7 +473,9 @@ export class TokenService {
 
   private async lockAccount(tx: Prisma.TransactionClient, userId: string) {
     await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id" = ${userId}::uuid FOR UPDATE`;
-    const user = await tx.user.findUnique({ where: { id: userId }, select: authTokenClaimsSelect });
+    const user = await tx.user.findUnique({ where: { id: userId }, select: { ...authTokenClaimsSelect,
+      selectedSitSuperAdminBinding: selectedSitSuperAdminBindingAuthSelect,
+    } });
     if (!user || user.status !== 'ACTIVE') throw new UnauthorizedException('User account is not active');
     return user;
   }
@@ -480,6 +483,7 @@ export class TokenService {
   private async createBoundSession(userId: string, req: Request, res: Response, handoffId?: string, expectedAuthVersion?: number, expectedEmail?: string) {
     const tokens = await withSecurityTransaction(this.prisma, async (tx) => {
       const user = await this.lockAccount(tx, userId);
+      if (!selectedSitSuperAdminNormalAuthorityAllowed(user.selectedSitSuperAdminBinding)) throw new UnauthorizedException('Account setup is not complete');
       if (!handoffId && (!Number.isSafeInteger(expectedAuthVersion) || expectedAuthVersion !== user.authVersion)) {
         throw new UnauthorizedException('Account security changed. Please sign in again.');
       }
@@ -567,6 +571,7 @@ export class TokenService {
         throw new UnauthorizedException({ message: 'Sign in again to secure this session', code: 'AUTH_REAUTH_REQUIRED' });
       const outcome = await withSecurityTransaction(this.prisma, async (tx) => {
         const user = await this.lockAccount(tx, snapshot.userId);
+        if (!selectedSitSuperAdminNormalAuthorityAllowed(user.selectedSitSuperAdminBinding)) throw new UnauthorizedException('Account setup is not complete');
         const storedToken = await tx.refreshToken.findUnique({
           where: { id: sessionId },
         });

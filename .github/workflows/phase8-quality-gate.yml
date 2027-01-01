@@ -11,6 +11,54 @@ permissions:
   contents: read
 
 jobs:
+  selected-sit-private-disposable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Selected SIT SuperAdmin private disposable setup and strict recovery
+        env:
+          DATABASE_URL: postgresql://postgres:ci-disposable-only@localhost:5432/postgres
+          REDIS_URL: redis://localhost:6379
+          SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
+          THREADLY_PRISMA_SKIP_SEED: "true"
+          WEB_APP_URL: https://fixture.example.invalid
+        run: bash scripts/run-selected-sit-superadmin-disposable-ci.sh
+
+      - name: Selected SIT source-only authority proof regressions
+        run: npm test -- src/auth/access/selected-sit-seed-attestation.private.spec.ts src/auth/access/selected-sit-seed-github-authority.private.spec.ts --runInBand
+
+  selected-sit-private-phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+      - name: Selected SIT SuperAdmin private mounted phone lifecycle
+        env:
+          SELECTED_SIT_SUPERADMIN_DISPOSABLE_TEST: "1"
+        run: |
+          npm ci --prefix docs/operations --ignore-scripts --no-audit --no-fund
+          node docs/operations/node_modules/@playwright/test/cli.js install --with-deps chromium
+          node docs/operations/node_modules/@playwright/test/cli.js test --config docs/operations/selected-sit-setup-playwright.config.cjs
+
   runway-resume-private-disposable:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -64,7 +112,7 @@ jobs:
         run: bash scripts/run-admin-audit-title-disposable-ci.sh
 
   backend-quality-gate:
-    needs: [runway-resume-private-disposable, admin-audit-title-private-disposable]
+    needs: [runway-resume-private-disposable, admin-audit-title-private-disposable, selected-sit-private-disposable, selected-sit-private-phone]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     services:
@@ -374,3 +422,15 @@ jobs:
         env:
           ADMIN_AUDIT_TITLE_RESULT: ${{ needs.admin-audit-title-private-disposable.result }}
         run: test "$ADMIN_AUDIT_TITLE_RESULT" = success
+
+      - name: Require isolated selected SIT setup and strict recovery result
+        if: ${{ always() }}
+        env:
+          SELECTED_PRIVATE_RESULT: ${{ needs.selected-sit-private-disposable.result }}
+        run: test "$SELECTED_PRIVATE_RESULT" = success
+
+      - name: Require isolated selected SIT mounted phone lifecycle result
+        if: ${{ always() }}
+        env:
+          SELECTED_PHONE_RESULT: ${{ needs.selected-sit-private-phone.result }}
+        run: test "$SELECTED_PHONE_RESULT" = success

@@ -5,6 +5,7 @@ import { EmailOutbox, EmailOutboxStatus, Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { EmailService } from 'src/email/email.service';
+import { isSelectedSitSetupEmail, selectedSitSetupProofStillDeliverable } from 'src/email/selected-sit-setup-outbox-policy';
 import { readOutboxBody } from 'src/email/email-outbox-body';
 import {
   claimEmailOutbox,
@@ -244,6 +245,9 @@ export class EmailOutboxDispatcherService {
           terminalReason = 'PASSWORD_RESET_LINK_EXPIRED';
         }
       }
+      const selectedSetup = isSelectedSitSetupEmail(row.scenarioKey);
+      if (selectedSetup && (!this.emailService.canDeliverSelectedSitSetupProof(normalizedEmail) ||
+          !(await selectedSitSetupProofStillDeliverable(this.prisma, row)))) terminalReason = 'SELECTED_SETUP_PROOF_UNAVAILABLE';
       if (terminalReason) {
         const acknowledged = await this.finishClaim(
           row,
@@ -266,6 +270,7 @@ export class EmailOutboxDispatcherService {
           body.text ?? undefined,
           {
             idempotencyKey: row.idempotencyKey ?? `outbox:${row.id}`,
+            ...(selectedSetup ? { selectedSitSetupProof: true } : {}),
           },
         ),
       );
@@ -296,7 +301,7 @@ export class EmailOutboxDispatcherService {
       );
       if (!acknowledged) return 'SKIPPED';
     } catch (error) {
-      const message = this.formatError(error);
+      const message = isSelectedSitSetupEmail(row.scenarioKey) ? 'SELECTED_SETUP_DELIVERY_FAILED' : this.formatError(error);
       const exhausted = attemptNo >= EMAIL_OUTBOX_MAX_ATTEMPTS;
       const backoffSeconds = emailOutboxBackoffSeconds(
         row.scenarioKey,
