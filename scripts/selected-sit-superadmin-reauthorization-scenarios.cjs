@@ -50,7 +50,6 @@ module.exports=async({prisma,database})=>{
     phase('OLD_SESSION_AND_PERMITS');
     const oldSession=await prisma.refreshToken.create({data:{id:randomUUID(),tokenHash:sha(randomUUID()),userId:id,issuedAuthVersion:selected.authVersion,expiresAt:new Date(Date.now()+600000)}});
     const unused=await prisma.standardDeliveryPilotPermit.create({data:{id:randomUUID(),shopperId:randomUUID(),sellerId:randomUUID(),sellerOwnerId:randomUUID(),variantId:randomUUID(),issuedById:id,issuedByAuthVersion:selected.authVersion,merchant:'fixture-merchant',destinationCatalog:[],issuedAt,expiresAt}});
-    const captured=await prisma.standardDeliveryPilotPermit.create({data:{id:randomUUID(),shopperId:randomUUID(),sellerId:randomUUID(),sellerOwnerId:randomUUID(),variantId:randomUUID(),issuedById:id,issuedByAuthVersion:selected.authVersion,merchant:'fixture-merchant',destinationCatalog:[],issuedAt,expiresAt,quoteId:randomUUID(),checkoutSessionId:randomUUID(),reference:'synthetic-captured-'+randomUUID()}});
     const url=new URL(process.env.DATABASE_URL);
     const scope={repository:'SotheriaHq/WEAZ_Backend',environment:'sit',commit:'a'.repeat(40),tree:'b'.repeat(40),
       instanceHash:sha('fixture-instance'),compartmentHash:sha('fixture-compartment'),dbTargetHash:sha(JSON.stringify([url.protocol,url.hostname,url.port,url.pathname])),
@@ -107,12 +106,17 @@ module.exports=async({prisma,database})=>{
     assert.equal(await prisma.selectedSitSuperAdminReauthorizationActivation.count(),0);
     assert.equal((await prisma.selectedSitSuperAdminReauthorizationChallenge.findUniqueOrThrow({where:{leaseId:lease.id}})).attempts,2);
     phase('ATOMIC_EPOCH_ACTIVATION');
-    const applied=await req(route,'POST',{email,password,code:verifier.generate()});
+    const firstPersonalCode=verifier.generate();
+    const applied=await req(route,'POST',{email,password,code:firstPersonalCode});
     const response=JSON.parse(applied.body);assert.deepEqual(Object.keys(response).sort(),['expiresAt','next','ok']);assert.equal(response.ok,true);assert.equal(response.next,'SIGN_IN_AGAIN');assert.equal(applied.headers['set-cookie'],undefined);
     assert.equal((await prisma.user.findUniqueOrThrow({where:{id}})).authVersion,selected.authVersion+1);
     assert.equal(await prisma.refreshToken.count({where:{id:oldSession.id}}),0);
     assert((await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:unused.id}})).revokedAt);
-    assert.equal((await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:captured.id}})).revokedAt,null);
+    // The production single_open index permits only one unrevoked row.
+    // Exercise the unused cancellation on activation first, then an exact
+    // historical bound permit on revocation (same retireSelectedEpoch path).
+    const captured=await prisma.standardDeliveryPilotPermit.create({data:{id:randomUUID(),shopperId:randomUUID(),sellerId:randomUUID(),sellerOwnerId:randomUUID(),variantId:randomUUID(),issuedById:id,issuedByAuthVersion:selected.authVersion,merchant:'fixture-merchant',destinationCatalog:[],issuedAt,expiresAt,quoteId:randomUUID(),checkoutSessionId:randomUUID(),reference:'TH-UC-synthetic-captured-'+randomUUID()}});
+    assert.equal(captured.revokedAt,null);
     assert.deepEqual(await prisma.selectedSitSuperAdminBinding.findUniqueOrThrow({where:{id:binding.id}}),binding);
     assert.deepEqual(await prisma.selectedSitSuperAdminActivation.findUniqueOrThrow({where:{id:original.id}}),original);
     assert.equal((await prisma.user.findUniqueOrThrow({where:{id:incumbent.id}})).authVersion,incumbent.authVersion);
@@ -133,11 +137,41 @@ module.exports=async({prisma,database})=>{
     phase('EXACT_REVOKE_OLD_REFRESH');
     const revoke=claimFor({version:'aru-selected-sit-reauth-revoke-v1',bindingId:binding.id,leaseId:lease.id});
     await execute(revoke,executeSelectedSitReauthorizationRevokeBrokerPrivate);
+    assert.deepEqual(await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:captured.id}}),captured);
     await assert.rejects(()=>execute(revoke,executeSelectedSitReauthorizationRevokeBrokerPrivate),/denied/);
     assert.equal(selectedSitSuperAdminNormalAuthorityAllowed(await marker()),false);
     assert.equal(await prisma.selectedSitSuperAdminReauthorizationRevocation.count(),1);
     await assert.rejects(()=>resolveCurrentPrincipal(prisma,freshClaims));
     await assert.rejects(()=>tokens.refreshToken(fresh.refreshToken,request,cookieResponse));
+    phase('SECOND_FRESH_LEASE_PRESERVES_BOUND_CAPTURE');
+    // Fresh actual one-use synthetic owner proof with the same verified factor.
+    // Wait at most one TOTP period so the next actual code is not a replay.
+    const factorAfterFirst=await prisma.securityFactor.findUniqueOrThrow({where:{id:factorId},select:{lastUsedStep:true}});
+    const nextBoundary=(Number(factorAfterFirst.lastUsedStep)+1)*30000;
+    const waitMs=Math.max(0,nextBoundary-Date.now()+100);
+    assert(waitMs<=30100);
+    if(waitMs)await new Promise(resolve=>setTimeout(resolve,waitMs));
+    const secondVersion=(await prisma.user.findUniqueOrThrow({where:{id},select:{authVersion:true}})).authVersion;
+    const secondGrant=claimFor({version:'aru-selected-sit-reauth-v1',leaseId:randomUUID(),bindingId:binding.id,originalActivationId:original.id,expectedAuthVersion:secondVersion,accountLifetimeMinutes:120});
+    const secondPending=await execute(secondGrant,executeSelectedSitReauthorizationBrokerPrivate);
+    assert.equal(secondPending.state,'PENDING_REAUTHORIZATION');
+    assert.equal(selectedSitSuperAdminNormalAuthorityAllowed(await marker()),false);
+    const personal=new SelectedSitReauthorizationActivationService(prisma,config,passwords);
+    const freshCode=verifier.generate();
+    assert.notEqual(freshCode,firstPersonalCode);
+    await assert.rejects(()=>personal.confirm(email,password,firstPersonalCode),/denied/i);
+    const secondActive=await personal.confirm(email,password,freshCode);
+    assert.equal(secondActive.next,'SIGN_IN_AGAIN');
+    assert.equal(selectedSitSuperAdminNormalAuthorityAllowed(await marker()),true);
+    assert.equal((await prisma.user.findUniqueOrThrow({where:{id}})).authVersion,secondVersion+1);
+    assert.deepEqual(await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:captured.id}}),captured);
+    assert((await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:unused.id}})).revokedAt);
+    const secondRevoke=claimFor({version:'aru-selected-sit-reauth-revoke-v1',bindingId:binding.id,leaseId:secondPending.leaseId});
+    await execute(secondRevoke,executeSelectedSitReauthorizationRevokeBrokerPrivate);
+    assert.equal(selectedSitSuperAdminNormalAuthorityAllowed(await marker()),false);
+    assert.deepEqual(await prisma.standardDeliveryPilotPermit.findUniqueOrThrow({where:{id:captured.id}}),captured);
+    assert.equal(await prisma.selectedSitSuperAdminReauthorizationActivation.count(),2);
+    assert.equal(await prisma.selectedSitSuperAdminReauthorizationRevocation.count(),2);
     const version=(await prisma.user.findUniqueOrThrow({where:{id},select:{authVersion:true}})).authVersion;
     const makeIntent=()=>({leaseId:randomUUID(),bindingId:binding.id,originalActivationId:original.id,expectedAuthVersion:version,
       expiresAt:new Date(Date.now()+600000).toISOString(),actionExpiresAt:new Date(Date.now()+30000).toISOString(),nonceDigest:sha(randomUUID()),ownerAuthorityDigest:sha(randomUUID()),deploymentActorDigest:sha(randomUUID())});
@@ -148,7 +182,7 @@ module.exports=async({prisma,database})=>{
     const race=await Promise.allSettled([prepare(makeIntent()),prepare(makeIntent())]);
     assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
     assert.equal(race.filter(x=>x.status==='rejected').length,1);
-    assert.equal(await prisma.selectedSitSuperAdminReauthorizationLease.count(),2);
+    assert.equal(await prisma.selectedSitSuperAdminReauthorizationLease.count(),3);
     // A pending lease, even after previous verified activation, cannot mint.
     assert.equal(selectedSitSuperAdminNormalAuthorityAllowed(await marker()),false);
     const pendingPrincipal=await prisma.user.findUniqueOrThrow({where:{id},select:authTokenClaimsSelect});
