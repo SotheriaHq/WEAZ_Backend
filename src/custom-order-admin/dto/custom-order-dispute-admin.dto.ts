@@ -42,8 +42,8 @@ export class QueryDisputeQueueDto {
   activeOnly?: boolean;
 
   @IsOptional()
-  @IsEnum(['unclaimed', 'mine', 'others', 'overdue'] as never)
-  ownership?: 'unclaimed' | 'mine' | 'others' | 'overdue';
+  @IsEnum(['unclaimed', 'mine', 'others', 'assigned', 'overdue'] as never)
+  ownership?: 'unclaimed' | 'mine' | 'others' | 'assigned' | 'overdue';
 
   @IsOptional()
   @IsString()
