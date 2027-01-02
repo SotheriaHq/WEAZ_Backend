@@ -1026,17 +1026,29 @@ integration('paid queue PostgreSQL transaction integration', () => {
   }, 30000);
 
   it('OP01: filters assigned, mine, others, unclaimed and overdue across tied disposable PostgreSQL pages', async () => {
-    // This suite is already run after prisma migrate deploy in the mandatory
-    // CI queue-validation job. Tighten the guard for this new high-volume fixture.
+    // Both existing mandatory CI steps migrate isolated queue databases:
+    // verify-subscription-queue-postgres.cjs uses a random UUID + UTC option;
+    // the later explicit integration step uses the exact CI run/attempt.
     const url = new URL(databaseUrl!);
+    const source = new URL(process.env.DATABASE_URL ?? '');
     const expectedDatabase = `/wiez_queue_validation_${process.env.GITHUB_RUN_ID}_${process.env.GITHUB_RUN_ATTEMPT}`;
-    if (process.env.GITHUB_ACTIONS !== 'true' || url.protocol !== 'postgresql:' ||
-        !['localhost', '127.0.0.1'].includes(url.hostname) ||
-        !/^\/wiez_queue_validation_\d+_\d+$/.test(expectedDatabase) ||
-        url.pathname !== expectedDatabase || url.search || url.hash ||
-        url.password !== 'ci-disposable-only') {
+    const randomHarness = /^\/wiez_queue_validation_[a-f0-9]{32}$/.test(url.pathname) &&
+      [...url.searchParams.keys()].length === 1 &&
+      url.searchParams.get('options') === '-c timezone=UTC' && source.href === url.href;
+    const runHarness = url.pathname === expectedDatabase && !url.search &&
+      source.pathname === '/postgres' && !source.search && !source.hash &&
+      source.protocol === url.protocol && source.hostname === url.hostname &&
+      source.port === url.port && source.username === url.username && source.password === url.password &&
+      process.env.RUN_WAVE0_CONCURRENCY_PG_TESTS === '1';
+    if (process.env.GITHUB_ACTIONS !== 'true' || process.env.THREADLY_PRISMA_SKIP_SEED !== 'true' ||
+        url.protocol !== 'postgresql:' || !['localhost', '127.0.0.1'].includes(url.hostname) ||
+        !/^\/wiez_queue_validation_\d+_\d+$/.test(expectedDatabase) || url.hash ||
+        url.username !== 'postgres' || url.password !== 'ci-disposable-only' || url.port !== '5432' ||
+        !(randomHarness || runHarness)) {
       throw new Error('OP01 requires the dedicated migrated CI loopback queue database');
     }
+    const actualDatabase = await prisma.$queryRaw<Array<{ name: string }>>`SELECT current_database()::text AS name`;
+    expect(actualDatabase).toEqual([{ name: url.pathname.slice(1) }]);
     const marker = 'OP01Ownership-' + randomUUID();
     const actor = randomUUID(), otherActor = randomUUID();
     const noSideEffects = new Proxy({}, { get() { throw new Error('No side effects permitted in worklist proof'); } });
