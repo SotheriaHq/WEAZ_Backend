@@ -92,14 +92,22 @@ export function allocateAcceptedStandardDelivery(
 export async function retireCompletedStandardDeliveryQuote(
   tx: Prisma.TransactionClient, checkoutSessionId: string, recoveryDecisionId?: string, requiredSellerTerms?: AcceptedPilotSellerTerms,
 ) {
-  const completed = await tx.checkoutSession.findFirst({ where: {
-    id: checkoutSessionId, status: CheckoutSessionStatus.COMPLETED,
-  }, select: { id: true, buyerId: true, orders: { select: { brandId: true, deliveryPromise: true, cancellationWindow: true, acceptedStandardSellerTerms: true } } } });
+  if (requiredSellerTerms && requiredSellerTerms.cancellationWindow !== '24h') return;
+  const where = { id: checkoutSessionId, status: CheckoutSessionStatus.COMPLETED } as const;
+  const ordinaryOrderSelect = { brandId: true, deliveryPromise: true } as const;
+  // Ordinary delivery retirement must not depend on the 24h pilot-only migration
+  // fields. An exact 24h placement must always prove its persisted snapshot.
+  const completed = requiredSellerTerms
+    ? await tx.checkoutSession.findFirst({ where, select: { id: true, buyerId: true,
+        orders: { select: { ...ordinaryOrderSelect, cancellationWindow: true, acceptedStandardSellerTerms: true } } } })
+    : await tx.checkoutSession.findFirst({ where, select: { id: true, buyerId: true,
+        orders: { select: ordinaryOrderSelect } } });
   if (!completed?.orders.length) return;
   if (requiredSellerTerms) {
     const order=completed.orders.find(entry=>entry.brandId===requiredSellerTerms.sellerId);
-    const saved=order?.acceptedStandardSellerTerms;
-    if (!order || order.cancellationWindow!==requiredSellerTerms.cancellationWindow || !saved ||
+    if (!order || !('cancellationWindow' in order) || !('acceptedStandardSellerTerms' in order)) return;
+    const saved=order.acceptedStandardSellerTerms;
+    if (order.cancellationWindow!==requiredSellerTerms.cancellationWindow || !saved ||
       typeof saved!=='object' || Array.isArray(saved) || Object.keys(saved).length!==Object.keys(requiredSellerTerms).length ||
       Object.entries(requiredSellerTerms).some(([key,value])=>saved[key]!==value)) return;
   }
