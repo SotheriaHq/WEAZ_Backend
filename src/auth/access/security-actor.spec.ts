@@ -8,7 +8,7 @@ describe('Studio parent challenge admission', () => {
     const child = { id: actor.sid, parentSessionId: parentId, riskState: 'NORMAL' };
     const parent = { id: parentId, riskState: 'CHALLENGE' };
     const tx = { $queryRaw: jest.fn().mockResolvedValue([{ id: actor.id }]),
-      user: { findUnique: jest.fn().mockResolvedValue({ ...actor, status: 'ACTIVE', mustResetPassword: false }) },
+      user: { findUnique: jest.fn().mockResolvedValue({ ...actor, status: 'ACTIVE', mustResetPassword: false, selectedSitSuperAdminBinding: null }) },
       refreshToken: { findFirst: jest.fn().mockResolvedValueOnce(child).mockResolvedValueOnce(parent) } } as any;
     return { tx, child, parent };
   }

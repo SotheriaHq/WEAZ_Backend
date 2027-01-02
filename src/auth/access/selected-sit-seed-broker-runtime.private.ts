@@ -5,7 +5,7 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { createResilientPgPool } from 'src/prisma/database-connection';
 import type { PrismaService } from 'src/prisma/prisma.service';
-import { executeSelectedSitSeedBrokerPrivate } from './selected-sit-seed-broker.private';
+import { executeSelectedSitSeedBrokerPrivate, executeSelectedSitReauthorizationBrokerPrivate, executeSelectedSitReauthorizationRevokeBrokerPrivate } from './selected-sit-seed-broker.private';
 import { verifySelectedSitSeedCredential } from './selected-sit-seed-credential.private';
 
 /** Private source-only socket-activated runtime. Do not add to any application
@@ -119,13 +119,28 @@ async function main(){
     process.env.SELECTED_SIT_SUPERADMIN_BINDING_ENABLED='true';
     const pool=createResilientPgPool(url.toString(),()=>{}, {max:1,connectionTimeoutMillis:5000,statement_timeout:15000});
     client=new PrismaClient({adapter:new PrismaPg(pool,{disposeExternalPool:true}),log:[],errorFormat:'minimal'});
-    const result=await executeSelectedSitSeedBrokerPrivate(client as PrismaService,c,policy,{
+    const boundary={
       authenticatedPeerUid:peer,actualBrokerUid:uid,actualCommit:manifest.commit,actualTree:manifest.tree,
       rootOwnedExecutableVerified:true,rootOwnedPolicyVerified:true,endpointAclVerified:true,
       configuredAppEnv:'sit',configuredDbTargetHash:target,clock:()=>new Date(),
-    });
-    // No credentials, scope, DB details or private email in response or logs.
-    process.stdout.write(JSON.stringify({ok:true,state:result.state,reservationId:result.reservationId,bindingId:result.bindingId})+'\n');
+    };
+    // Reauthorization creates only a pending lease under a distinct pinned
+    // commitment; personal verification is always handled separately by the API.
+    if(c.version==='aru-selected-sit-reauth-v1'||c.version==='aru-selected-sit-reauth-revoke-v1'){
+      process.env.SELECTED_SIT_SUPERADMIN_SETUP_ENABLED='true';
+      process.env.SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED='true';
+      process.env.SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED='true';
+      if(c.version==='aru-selected-sit-reauth-v1'){
+        const result=await executeSelectedSitReauthorizationBrokerPrivate(client as PrismaService,c,policy,boundary);
+        process.stdout.write(JSON.stringify({ok:true,state:result.state,leaseId:result.leaseId,bindingId:result.bindingId})+'\n');
+      }else{
+        const result=await executeSelectedSitReauthorizationRevokeBrokerPrivate(client as PrismaService,c,policy,boundary);
+        process.stdout.write(JSON.stringify({ok:true,state:'REAUTHORIZATION_REVOKED',leaseId:result.leaseId})+'\n');
+      }
+    }else{
+      const result=await executeSelectedSitSeedBrokerPrivate(client as PrismaService,c,policy,boundary);
+      process.stdout.write(JSON.stringify({ok:true,state:result.state,reservationId:result.reservationId,bindingId:result.bindingId})+'\n');
+    }
   }catch{process.stdout.write('{"ok":false}\n');process.exitCode=1;}
   finally{if(client)await client.$disconnect().catch(()=>{});}
 }

@@ -1,7 +1,7 @@
 api.weaz.me {
   route {
-    @selected_screen expression `{http.request.method} == "GET" && {http.request.uri} in ["/auth/selected-sit-setup-screen/", "/auth/selected-sit-setup-screen/selected-sit-setup-private.css", "/auth/selected-sit-setup-screen/selected-sit-setup-private.js"]`
-    @selected_api expression `{http.request.method} in ["POST","OPTIONS"] && {http.request.uri} in ["/auth/selected-sit-setup/password/request", "/auth/selected-sit-setup/password/confirm", "/auth/selected-sit-setup/mailbox/request", "/auth/selected-sit-setup/mailbox/confirm", "/auth/selected-sit-setup/factor/begin", "/auth/selected-sit-setup/factor/confirm", "/auth/selected-sit-setup/cancel"]`
+    @selected_screen expression `{http.request.method} == "GET" && {http.request.uri} in ["/auth/selected-sit-setup-screen/", "/auth/selected-sit-setup-screen/selected-sit-setup-private.css", "/auth/selected-sit-setup-screen/selected-sit-setup-private.js", "/auth/selected-sit-setup-screen/reauthorize/", "/auth/selected-sit-setup-screen/reauthorize/selected-sit-reauthorize-private.js"]`
+    @selected_api expression `{http.request.method} in ["POST","OPTIONS"] && {http.request.uri} in ["/auth/selected-sit-setup/password/request", "/auth/selected-sit-setup/password/confirm", "/auth/selected-sit-setup/mailbox/request", "/auth/selected-sit-setup/mailbox/confirm", "/auth/selected-sit-setup/factor/begin", "/auth/selected-sit-setup/factor/confirm", "/auth/selected-sit-setup/cancel", "/auth/selected-sit-setup/reauthorize/confirm"]`
     @selected_family path_regexp selected (?i)^/auth/selected-sit-setup(?:-screen)?(?:/|$)
     @selected_cookie header Cookie *
     @selected_auth header Authorization *

@@ -360,7 +360,9 @@ export interface UnifiedCheckoutQuote {
   standardDelivery?: { status: 'UNAVAILABLE'; reason: string } | {
     status: 'AVAILABLE'; quoteId: string; expiresAt: string; currency: string;
     shippingMinor: number; netMinor: number; feeMinor: number; grossMinor: number; feeEstimated: true;
-    feePolicyVersion: string; checkoutTermsVersion: string; paymentPolicyVersion: string; fittingTerms: 'STANDARD_NO_FITTING_V1';
+    feePolicyVersion: string; checkoutTermsVersion: string; paymentPolicyVersion: string;
+    pilotPolicy?: { scope: 'SIT_EXACT_STANDARD_DELIVERY_PILOT_V1'; sellerId: string; cancellation: '24h';
+      cancellationPolicyVersion: string; returnsPolicyVersion: string }; fittingTerms: 'STANDARD_NO_FITTING_V1';
     sellerTerms: { sellerId: string; returns: { accepted: boolean; window: string | null; conditions: string[]; method: string | null };
       cancellation: string; returnsPolicyVersion: string; cancellationPolicyVersion: string }[];
     windows: { sellerId: string; methodId: string; calendar: 'CALENDAR_DAYS'; timeZone: string; dispatchEarliestDate: string;

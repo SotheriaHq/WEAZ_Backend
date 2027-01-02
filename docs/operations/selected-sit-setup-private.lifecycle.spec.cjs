@@ -17,7 +17,9 @@ test.beforeEach(async ({page,context})=>{
     const fixtures={
       [url]:'selected-sit-setup-private.html',
       [url+'selected-sit-setup-private.css']:'selected-sit-setup-private.css',
-      [url+'selected-sit-setup-private.js']:'selected-sit-setup-private.js'
+      [url+'selected-sit-setup-private.js']:'selected-sit-setup-private.js',
+      [url+'reauthorize/']:'selected-sit-reauthorize-private.html',
+      [url+'reauthorize/selected-sit-reauthorize-private.js']:'selected-sit-reauthorize-private.js'
     };
     if(u===url+'away')return route.fulfill({contentType:'text/html',body:'<p>Away fixture</p>'});
     const name=fixtures[u];if(!name)return route.abort();
@@ -27,13 +29,14 @@ test.beforeEach(async ({page,context})=>{
   await page.addInitScript(({cap,key,factorId,codes})=>{
     const results={'password/request':{ok:true},'password/confirm':{ok:true,next:'VERIFY_MAILBOX',setupCapability:cap},
       'mailbox/request':{ok:true},'mailbox/confirm':{ok:true,next:'ENROLL_FIRST_FACTOR'},
-      'factor/begin':{ok:true,factorId,secret:key},'factor/confirm':{ok:true,next:'SIGN_IN_AGAIN',recoveryCodes:codes},cancel:{ok:true,next:'RESTART_SETUP'}};
+      'factor/begin':{ok:true,factorId,secret:key},'factor/confirm':{ok:true,next:'SIGN_IN_AGAIN',recoveryCodes:codes},cancel:{ok:true,next:'RESTART_SETUP'},
+      'reauthorize/confirm':{ok:true,next:'SIGN_IN_AGAIN',expiresAt:new Date(Date.now()+120000).toISOString()}};
     window.fixture={held:null,holdRoute:null,holdAt:'fetch',calls:[],release:null};
     // Deliberately ignore abort completion: real fetch may race with cancellation or parsing.
     window.fetch=async (url,options)=>{
       const route=url.split('/auth/selected-sit-setup/')[1];
       if(!results[route])throw Error('Unexpected network request');
-      window.fixture.calls.push({route,signal:options.signal,hasCapability:!!options.headers['X-Aru-Selected-Setup-Capability']});
+      window.fixture.calls.push({route,signal:options.signal,hasCapability:!!options.headers['X-Aru-Selected-Setup-Capability'],credentials:options.credentials});
       const hold=async at=>{if(window.fixture.holdRoute===route&&window.fixture.holdAt===at){
         window.fixture.held=route;await new Promise(resolve=>{window.fixture.release=resolve;});}};
       await hold('fetch');return {ok:true,json:async()=>{await hold('json');return results[route];}};
@@ -105,4 +108,17 @@ test('actual navigation away and Back never restores pending secret',async({page
   await page.goto(url+'away');await page.goBack();await clean(page);
   const hasPending=await page.evaluate(()=>typeof window.fixture.release==='function');
   if(hasPending){await release(page);await clean(page);}
+});
+
+test('reauthorization private screen clears credentials after success and issues no session',async({page})=>{
+  await page.goto(url+'reauthorize/');await fill(page,'email','fixture@example.invalid');await fill(page,'password',password);await fill(page,'code','123456');
+  await submit(page,'confirm');await expect(page.locator('#complete')).toBeVisible();
+  await expect(page.locator('#password')).toHaveValue('');await expect(page.locator('#code')).toHaveValue('');
+  expect(await page.evaluate(()=>{const c=window.fixture.calls.at(-1);return {route:c.route,capability:c.hasCapability,credentials:c.credentials,storage:localStorage.length+sessionStorage.length};})).toEqual({route:'reauthorize/confirm',capability:false,credentials:'omit',storage:0});
+});
+test('late reauthorization response cannot restore UI or credentials after pagehide',async({page})=>{
+  await page.goto(url+'reauthorize/');await hold(page,'reauthorize/confirm','json');await fill(page,'email','fixture@example.invalid');await fill(page,'password',password);await fill(page,'code','123456');await submit(page,'confirm');await pending(page,'reauthorize/confirm');
+  await hideAndRestore(page);await release(page);await expect(page.locator('#complete')).toBeHidden();
+  await expect(page.locator('#confirm')).toBeVisible();await expect(page.locator('#email')).toHaveValue('');await expect(page.locator('#password')).toHaveValue('');await expect(page.locator('#code')).toHaveValue('');
+  expect(await page.evaluate(()=>window.fixture.calls.at(-1).signal.aborted)).toBe(true);
 });

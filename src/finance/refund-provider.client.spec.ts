@@ -298,7 +298,7 @@ describe('exact permit preview-only diagnostic admission',()=>{
   function fixture(overrides:Record<string,unknown>={}) {return {
     customOrder:{findUnique:async()=>order},
     customOrderDispute:{findUnique:async()=>({...dispute,...overrides})},
-    user:{findUnique:async({where}:{where:{id:string}})=>({role:where.id==='owner'?'SuperAdmin':'Admin',status:'ACTIVE',authVersion:0,mustResetPassword:false})},
+    user:{findUnique:async({where}:{where:{id:string}})=>({role:where.id==='owner'?'SuperAdmin':'Admin',status:'ACTIVE',authVersion:0,mustResetPassword:false,selectedSitSuperAdminBinding:null})},
     adminPermissionGrant:{count:async()=>1},
     paymentAttempt:{findUnique:async()=>({buyerId:'buyer',createdAt:new Date(),reference:ref})},
   } as any;}

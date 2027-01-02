@@ -5,7 +5,7 @@ import { classifyAdaptiveAction } from './adaptive-action-policy';
 import { completeMfaRecovery, recoveryApprovalIsLive, recoveryEmailProofDigest } from './mfa-recovery-state';
 
 describe('independent MFA recovery approval', () => {
-  const reviewer = { id: 'reviewer', authVersion: 4, status: 'ACTIVE', role: 'Admin', mustResetPassword: false,
+  const reviewer = { id: 'reviewer', authVersion: 4, status: 'ACTIVE', role: 'Admin', mustResetPassword: false, selectedSitSuperAdminBinding: null,
     adminPermissionGrants: [{ permissionCode: ADMIN_PERMISSIONS.USERS_MFA_RECOVER }] };
   const vote = () => ({ reviewerId: reviewer.id, reviewerAuthVersion: 4, reviewer: { ...reviewer } });
   it('requires an active independent reviewer with explicit recovery authority', () => {
@@ -40,7 +40,7 @@ describe('recovery completion and mailbox binding', () => {
   });
   it('locks reviewer authority before the fresh check and preserves the active recovery lineage', async () => {
     const reviewer = (id: string) => ({ revision: 1, reviewerId: id, reviewerAuthVersion: 4,
-      reviewer: { id, authVersion: 4, role: 'Admin', status: 'ACTIVE', mustResetPassword: false,
+      reviewer: { id, authVersion: 4, role: 'Admin', status: 'ACTIVE', mustResetPassword: false, selectedSitSuperAdminBinding: null,
         adminPermissionGrants: [{ permissionCode: ADMIN_PERMISSIONS.USERS_MFA_RECOVER }] } });
     const request = { authVersion: 1, revision: 1, status: 'APPROVED',
       expiresAt: new Date(Date.now() + 60_000), approvedUntil: new Date(Date.now() + 60_000),

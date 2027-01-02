@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reauthorize your selected SIT account</title>
+<link rel="stylesheet" href="/auth/selected-sit-setup-screen/selected-sit-setup-private.css">
+<script defer src="/auth/selected-sit-setup-screen/reauthorize/selected-sit-reauthorize-private.js"></script></head>
+<body><main><h1>Reauthorize your selected test account</h1>
+<p>This process only completes a separately owner-approved, time-limited SIT authorization for your existing verified account. It does not create an account, change your password or factor, or extend permission automatically.</p>
+<p id="status" role="status" aria-live="polite">Enter your existing selected account details privately. Do not share your password or authenticator code.</p>
+<form id="confirm"><label for="email">Selected account email</label><input id="email" type="email" autocomplete="email" required maxlength="254">
+<label for="password">Existing password</label><input id="password" type="password" autocomplete="current-password" required minlength="12" maxlength="128">
+<label for="code">Current six-digit authenticator code</label><input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required maxlength="6">
+<button type="submit">Verify and reauthorize this account</button></form>
+<section id="complete" hidden><h2>Verification completed</h2><p id="expires"></p><p>Open the normal ARU sign-in page separately. This page has not signed you in.</p></section></main></body></html>
