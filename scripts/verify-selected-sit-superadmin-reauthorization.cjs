@@ -55,4 +55,11 @@ async function main() {
   console.log(JSON.stringify({ proof: 'SELECTED_SIT_SUPERADMIN_DISPOSABLE_REAUTHORIZATION', passed, cleanupPassed,
     liveAccountCreated: false, liveCredentialIssued: false, liveRoleChanged: false, providerActions: 0 }));
 }
-main().catch(() => { console.error('Disposable selected factor scenarios failed (credentials and connection details withheld).'); process.exitCode = 1; });
+main().catch(error => {
+  // Fixed diagnostic categories and an allowlisted fixture filename/line only;
+  // never print error.message, full stack, request values, DB URLs or secrets.
+  const category=typeof error?.code==='string'&&/^(P[0-9]{4}|MODULE_NOT_FOUND|ERR_ASSERTION|ERR_INVALID_ARG_TYPE)$/.test(error.code)?error.code:'OTHER';
+  const location=typeof error?.stack==='string'?(error.stack.match(/(?:selected-sit-superadmin-reauthorization-scenarios\.cjs|verify-selected-sit-superadmin-reauthorization\.cjs):[0-9]+:[0-9]+/)?.[0]??'unavailable'):'unavailable';
+  console.error('Disposable selected reauthorization scenarios failed (sanitized): '+category+' '+location);
+  process.exitCode = 1;
+});
