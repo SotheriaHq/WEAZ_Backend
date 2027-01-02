@@ -5101,9 +5101,29 @@ export class CollectionsService {
     }
     const ids = productIds.map(id => id.toLowerCase());
     const targetId = collectionId?.toLowerCase();
-    const owner = targetId
-      ? await this.assertOwner(targetId, actorId, 'STORE')
-      : await this.resolveCatalogOwnerContext(actorId);
+    // This new read surface must not reveal whether another brand has a
+    // live, deleted or nonexistent collection. Check authorization before
+    // examining deletion status; only its authorized manager sees Gone.
+    let owner: { ownerId: string };
+    if (targetId) {
+      const target = await this.prisma.storeCollection.findUnique({
+        where: { id: targetId },
+        select: { ownerId: true, deletedAt: true },
+      });
+      if (!target) throw new NotFoundException('Collection not found');
+      try {
+        await this.assertActorCanManageLegacyOwnerCatalog(actorId, target.ownerId);
+      } catch (error) {
+        if (error instanceof ForbiddenException || error instanceof NotFoundException) {
+          throw new NotFoundException('Collection not found');
+        }
+        throw error;
+      }
+      if (target.deletedAt) throw new GoneException('Collection has been deleted');
+      owner = target;
+    } else {
+      owner = await this.resolveCatalogOwnerContext(actorId);
+    }
     return this.prisma.$transaction(async tx => {
       // Recheck the target in the same snapshot as the product membership
       // read; never return capacity for a changed/deleted collection owner.

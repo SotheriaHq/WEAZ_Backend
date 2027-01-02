@@ -99,7 +99,9 @@ module.exports = async function verifyProductCreation({ prisma }) {
   const ownsCurrent=await capacity.getProductMembershipCapacity(capacityOwner,[capped.id],retainedC.id);
   assert.deepEqual(ownsCurrent,{products:[{productId:capped.id,count:3,limit:3,alreadyInCurrentCollection:true,eligible:true}]});
   await assert.rejects(capacity.getProductMembershipCapacity(capacityOwner,[eligible.id,recovered.id]),e=>e.getStatus?.()===404);
-  await assert.rejects(capacity.getProductMembershipCapacity(ownerId,[eligible.id],targetA.id),e=>e.getStatus?.()===403);
+  await assert.rejects(capacity.getProductMembershipCapacity(ownerId,[eligible.id],targetA.id),e=>e.getStatus?.()===404);
+  await assert.rejects(capacity.getProductMembershipCapacity(ownerId,[eligible.id],retainedB.id),e=>e.getStatus?.()===404);
+  await assert.rejects(capacity.getProductMembershipCapacity(ownerId,[eligible.id],randomUUID()),e=>e.getStatus?.()===404);
   await assert.rejects(capacity.getProductMembershipCapacity(capacityOwner,[eligible.id],retainedB.id),e=>e.getStatus?.()===410);
   const before=await prisma.storeCollectionProduct.count({where:{productId:{in:[eligible.id,capped.id]}}});
   assert.equal(before,5);

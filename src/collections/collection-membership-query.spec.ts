@@ -86,6 +86,8 @@ describe('Collection membership bulk reads', () => {
     ]);
     const subject = service as any;
     subject.resolveCatalogOwnerContext = jest.fn().mockResolvedValue({ ownerId });
+    subject.prisma.storeCollection = {findUnique: jest.fn().mockResolvedValue({ownerId,deletedAt:null})};
+    subject.assertActorCanManageLegacyOwnerCatalog = jest.fn().mockResolvedValue(undefined);
     tx.storeCollection.findUnique.mockResolvedValue({ ownerId, deletedAt: null });
     await expect(service.getProductMembershipCapacity(ownerId, [eligible, capped])).resolves.toEqual({
       products: [
@@ -101,7 +103,7 @@ describe('Collection membership bulk reads', () => {
     await expect(service.getProductMembershipCapacity(ownerId, [capped], target)).resolves.toEqual({
       products: [{ productId: capped, count: 3, limit: 3, alreadyInCurrentCollection: true, eligible: true }],
     });
-    expect(subject.assertOwner).toHaveBeenCalledWith(target, ownerId, 'STORE');
+    expect(subject.assertActorCanManageLegacyOwnerCatalog).toHaveBeenCalledWith(ownerId, ownerId);
     expect(tx.storeCollectionProduct.findMany).toHaveBeenCalledTimes(2);
     expect(tx.storeCollectionProduct.createMany).not.toHaveBeenCalled();
     expect(tx.$executeRaw).not.toHaveBeenCalled();
@@ -119,9 +121,18 @@ describe('Collection membership bulk reads', () => {
     tx.product.findMany.mockResolvedValue([]);
     await expect(service.getProductMembershipCapacity(ownerId, [id])).rejects.toMatchObject({status:404});
     expect(tx.storeCollectionProduct.findMany).not.toHaveBeenCalled();
-    subject.assertOwner.mockRejectedValueOnce(new ForbiddenException('Not owner'));
-    await expect(service.getProductMembershipCapacity(ownerId, [id], target)).rejects.toMatchObject({status:403});
+    subject.prisma.storeCollection={findUnique:jest.fn().mockResolvedValue(null)};
+    subject.assertActorCanManageLegacyOwnerCatalog=jest.fn().mockRejectedValue(new ForbiddenException('Not owner'));
+    await expect(service.getProductMembershipCapacity(ownerId,[id],target)).rejects.toMatchObject({status:404});
+    for(const deletedAt of [null,new Date()]){
+      subject.prisma.storeCollection.findUnique.mockResolvedValue({ownerId:randomUUID(),deletedAt});
+      await expect(service.getProductMembershipCapacity(ownerId,[id],target)).rejects.toMatchObject({status:404});
+    }
     expect(tx.storeCollectionProduct.findMany).not.toHaveBeenCalled();
+    subject.assertActorCanManageLegacyOwnerCatalog.mockResolvedValue(undefined);
+    subject.prisma.storeCollection.findUnique.mockResolvedValue({ownerId,deletedAt:new Date()});
+    await expect(service.getProductMembershipCapacity(ownerId,[id],target)).rejects.toMatchObject({status:410});
+    subject.prisma.storeCollection.findUnique.mockResolvedValue({ownerId,deletedAt:null});
     tx.storeCollection.findUnique.mockResolvedValue({ownerId: randomUUID(), deletedAt:null});
     await expect(service.getProductMembershipCapacity(ownerId, [id], target)).rejects.toMatchObject({status:404});
     expect(tx.storeCollectionProduct.findMany).not.toHaveBeenCalled();
