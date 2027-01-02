@@ -1,6 +1,6 @@
 import { enforceCheckoutPaystackAdmission } from './checkout-paystack-admission';
 import { ACTIVE_DISPUTE_STATUSES } from 'src/custom-orders/custom-order-dispute-resolution.policy';
-import { readShopperPilot, bindShopperPilot, boundShopperPilot } from './standard-delivery-pilot';
+import { readShopperPilot, bindShopperPilot, boundShopperPilot, standardSellerTermsEligible } from './standard-delivery-pilot';
 import { adoptRecordedLateCaptureLiability, validateRecordedLateCaptureLiability } from './late-capture-liability-adoption';
 import { classifyStandardRecovery, preserveAcceptedStandardRecovery, type StandardRecoveryTermsV2 } from './standard-capture-recovery-v2';
 import { standardDeliverySettingsContract } from 'src/store/standard-delivery-settings';
@@ -12688,6 +12688,8 @@ export class PaymentService implements OnModuleInit {
       return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_CHECKOUT' } as const;
     const context = await this.standardDeliveryContext(this.prisma, buyerId, input, sellerIds);
     if (!context) return { status: 'UNAVAILABLE', reason: 'DESTINATION_RECONFIRMATION_REQUIRED' } as const;
+    if (pilot && context.policies.some(policy => !standardSellerTermsEligible(policy)))
+      return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_SELLER_TERMS' } as const;
     const sellers = context.policies.map(policy => ({
       sellerId: policy.brandId,
       methods: (parseSellerDeliveryRules(policy.standardDeliveryRules) ?? [])
@@ -12749,7 +12751,7 @@ export class PaymentService implements OnModuleInit {
       const returns = { accepted: policy.returnsAccepted, window: policy.returnWindow,
         conditions: policy.returnConditions, method: policy.refundMethod };
       const cancellation = this.asObject(rules.orderSettings).orderCancellationWindow;
-      if (cancellation !== 'none' || (returns.accepted && (!returns.window || !returns.method))) return null;
+      if (!standardSellerTermsEligible(policy)) return null;
       return { sellerId: policy.brandId, returns, cancellation,
         returnsPolicyVersion: this.stableJsonSerialize(returns),
         cancellationPolicyVersion: this.stableJsonSerialize({ cancellation }) };
