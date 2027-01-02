@@ -68,7 +68,7 @@ export function createSelectedSitSetupIngress(options:{
     const exact=route!==undefined&&SELECTED_SETUP_ROUTES.includes(route);
     const fallback=exact&&route==='password/request'?NEUTRAL:GENERIC;
     const deny=()=>{ if (!res.headersSent) res.status(200).json(fallback); };
-    if (!enabled()) { res.status(404).end(); return; }
+    if (!enabled() || (route==='reauthorize/confirm' && process.env.SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED!=='true')) { res.status(404).end(); return; }
     const peer=normalize(req.socket?.remoteAddress??'');
     const ip=normalize(req.ip??'');
     const tls=(req.socket as {encrypted?:boolean}).encrypted===true;

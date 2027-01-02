@@ -45,7 +45,7 @@ describe('administrator command transaction boundary', () => {
       strongAuthenticatedAt: new Date(),
       strongAuthVersion: 2,
     };
-    (lockCurrentSecurityActor as jest.Mock).mockResolvedValue({ user: { role: 'Admin' }, session });
+    (lockCurrentSecurityActor as jest.Mock).mockResolvedValue({ user: { role: 'Admin', selectedSitSuperAdminBinding: null }, session });
     return {
       tx,
       transaction,

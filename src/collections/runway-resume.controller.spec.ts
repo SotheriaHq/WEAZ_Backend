@@ -17,6 +17,7 @@ import { IdempotencyInterceptor } from '../common/interceptors/idempotency.inter
 
 describe('Runway opt-in resume mounted HTTP actor precondition',()=>{
   let app:INestApplication;
+  let omitSelectedMarker=false;
   const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
   const first=id(1),second=id(2),firstSession=id(3),secondSession=id(4),anchor=id(90);
   const secret='synthetic-runway-mount-secret-not-real';
@@ -30,6 +31,7 @@ describe('Runway opt-in resume mounted HTTP actor precondition',()=>{
       const sid=where.id===first?firstSession:secondSession;
       const expected=select.refreshTokens.where;
       return {id:where.id,status:'ACTIVE',role:'User',username:'fixture',type:'REGULAR',authVersion:0,mustResetPassword:false,
+        ...(!omitSelectedMarker?{selectedSitSuperAdminBinding:null}:{}),
         refreshTokens:expected.id===sid&&expected.issuedAuthVersion===0?[{id:sid,userId:where.id,sessionVersion:1,issuedAuthVersion:0,riskState:'NORMAL',expiresAt:new Date(Date.now()+300000)}]:[],
         adminPermissionGrants:[]};
     })}};
@@ -60,6 +62,15 @@ describe('Runway opt-in resume mounted HTTP actor precondition',()=>{
     expect(JSON.stringify(denied.body)).not.toContain(first);expect(JSON.stringify(denied.body)).not.toContain(second);
     await request(app.getHttpServer()).get(route('authenticated')).set('cookie','accessToken='+token(first,firstSession)).set('x-runway-resume-proof',second).expect(401);
     expect(getMarketFeed.mock.calls).toHaveLength(count);
+  });
+  it('rejects a missing selected-authority relation before the service despite otherwise current JWTs',async()=>{
+    const count=getMarketFeed.mock.calls.length;
+    omitSelectedMarker=true;
+    try {
+      await request(app.getHttpServer()).get(route('authenticated')).set('authorization','Bearer '+token(first,firstSession)).set('x-runway-resume-proof',first).expect(401);
+      await request(app.getHttpServer()).get(route('authenticated')).set('cookie','accessToken='+token(second,secondSession)).set('x-runway-resume-proof',second).expect(401);
+      expect(getMarketFeed.mock.calls).toHaveLength(count);
+    } finally {omitSelectedMarker=false;}
   });
   it('requires exact guest or verified authenticated scope, malformed pair denied',async()=>{
     await request(app.getHttpServer()).get(route('guest')).set('x-runway-resume-proof','guest').expect(200);

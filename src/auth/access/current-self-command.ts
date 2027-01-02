@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { getLiveCommandOperation } from './command-response-boundary';
 import { getLiveSecurityContext } from './security-request-context';
 import { lockCurrentSecurityActor } from './security-actor';
+import { selectedSitSuperAdminEffectiveDeadline } from './selected-sit-superadmin-normal-authority';
 import { lockSecurityAccount } from './lock-security-account';
 
 export async function assertCurrentSelfCommand(tx: Prisma.TransactionClient, userId: string, sid?: string) {
@@ -25,7 +26,9 @@ export async function assertCurrentSelfCommand(tx: Prisma.TransactionClient, use
     if (!source) throw new UnauthorizedException('Session is no longer valid');
     deadlines.push(source.createdAt.getTime() + 24 * 60 * 60 * 1000);
   }
-  const deadline = Math.min(...deadlines);
+  const selectedDeadline = selectedSitSuperAdminEffectiveDeadline(current.user.selectedSitSuperAdminBinding);
+  if (selectedDeadline === null) throw new UnauthorizedException('Session is no longer valid');
+  const deadline = Math.min(...deadlines, selectedDeadline);
   return () => {
     if ((getLiveSecurityContext()?.operation ?? getLiveCommandOperation()) !== operation || Date.now() >= deadline)
       throw new UnauthorizedException('Session is no longer valid');

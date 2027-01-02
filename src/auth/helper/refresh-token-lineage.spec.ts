@@ -20,6 +20,7 @@ describe('refresh-token lineage and reuse detection', () => {
     role: 'User',
     type: 'REGULAR',
     mustResetPassword: false,
+    selectedSitSuperAdminBinding: null,
   };
   const otherUser = { ...user, id: '22222222-2222-4222-8222-222222222222' };
   const users = new Map([
@@ -171,6 +172,46 @@ describe('refresh-token lineage and reuse detection', () => {
     expect(sessionOf(renewed.refreshToken!)).toBe(sessionOf(first));
     expect(rows.get(sessionOf(first)).refreshGeneration).toBe(1);
     expect(rows.get(sessionOf(first)).refreshRotatedAt).toBeInstanceOf(Date);
+  });
+
+  it('clamps renewed selected JWT and refresh sessions and never revives the prior epoch', async () => {
+    const now = Date.now();
+    jest.useFakeTimers({ now });
+    process.env = { ...process.env, APP_ENV: 'sit', SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED: 'true',
+      SELECTED_SIT_SUPERADMIN_BINDING_ENABLED: 'true', SELECTED_SIT_SUPERADMIN_SETUP_ENABLED: 'true',
+      SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED: 'true', SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED: 'true' };
+    const selected = { ...user, id: '33333333-3333-4333-8333-333333333333', role: 'SuperAdmin' };
+    const original = { id: 'binding', expiresAt: new Date(now + 5000), activation: { id: 'initial', factorId: 'factor', activatedAt: new Date(now - 1000) },
+      revocation: null, reauthorizationLeases: [], user: { role: 'SuperAdmin', status: 'ACTIVE', authVersion: selected.authVersion,
+        isEmailVerified: true, mustResetPassword: false, passwordCredentialStatus: 'ENABLED', password: 'synthetic',
+        securityFactors: [{ id: 'factor', kind: 'TOTP', expiresAt: null }] } };
+    users.set(selected.id, { ...selected, selectedSitSuperAdminBinding: original } as any);
+    try {
+      const old = await signIn(selected);
+      expect(rows.get(sessionOf(old)).expiresAt.getTime()).toBe(now + 5000);
+      jest.setSystemTime(now + 6000);
+      await expect(caught(signIn(selected))).resolves.toBeInstanceOf(UnauthorizedException);
+      const end = now + 60_000;
+      const renewed = { ...selected, authVersion: selected.authVersion + 1 };
+      const lease = { id: 'renewal', bindingId: 'binding', originalActivationId: 'initial', baseAuthVersion: selected.authVersion,
+        issuedAt: new Date(now + 5000), expiresAt: new Date(end), activationDeadline: new Date(now + 10_000),
+        actionExpiresAt: new Date(now + 10_000), activation: { leaseId: 'renewal', authVersion: renewed.authVersion, activatedAt: new Date(now + 6000) }, revocation: null };
+      users.set(selected.id, { ...renewed, selectedSitSuperAdminBinding: { ...original,
+        user: { ...original.user, authVersion: renewed.authVersion }, reauthorizationLeases: [lease] } } as any);
+      // Even a stale row with artificially extended expiry cannot mint a current epoch token.
+      rows.get(sessionOf(old)).expiresAt = new Date(end);
+      await expect(caught(refresh(old))).resolves.toBeInstanceOf(UnauthorizedException);
+      const current = await signIn(renewed);
+      expect(rows.get(sessionOf(current)).expiresAt.getTime()).toBe(end);
+      expect((service as any).jwtService.signAsync).toHaveBeenLastCalledWith(
+        expect.objectContaining({ authVersion: renewed.authVersion }), expect.objectContaining({ expiresIn: 54 }));
+      jest.setSystemTime(now + 10_000);
+      const rotated = (await refresh(current)).refreshToken!;
+      expect(rows.get(sessionOf(rotated)).expiresAt.getTime()).toBe(end);
+      jest.setSystemTime(end);
+      await expect(caught(refresh(rotated))).resolves.toBeInstanceOf(UnauthorizedException);
+      await expect(caught(signIn(renewed))).resolves.toBeInstanceOf(UnauthorizedException);
+    } finally { users.delete(selected.id); jest.useRealTimers(); }
   });
 
   it('gives a consumed token nothing during a crossing refresh: 409, no successor, session kept', async () => {

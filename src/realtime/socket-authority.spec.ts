@@ -14,7 +14,10 @@ function fixture() {
   const socket = { id: randomUUID(), connected: true, data: { userId: id, accessExpiresAt: Date.now() + 60000,
     principalClaims: { sub: id, sid, authVersion: 2, role: 'User' } }, rooms: new Set([`USER:${id}`]),
     disconnect: jest.fn(), emit: jest.fn() } as unknown as Socket;
-  const prisma = { $queryRaw: jest.fn().mockResolvedValue([row]) } as any;
+  const prisma = { $queryRaw: jest.fn().mockResolvedValue([row]), user: { findMany: jest.fn(async () => [{
+    id, role: row.role, authVersion: row.authVersion, status: row.status, mustResetPassword: row.mustResetPassword,
+    selectedSitSuperAdminBinding: null,
+  }]) } } as any;
   return { id, sid, row, socket, prisma };
 }
 describe('batched current socket authority', () => {
@@ -22,6 +25,7 @@ describe('batched current socket authority', () => {
     const f = fixture(); const sockets = Array.from({ length: 100 }, (_, i) => ({ ...f.socket, id: `socket-${i}` } as Socket));
     expect(await authorizedSockets(f.prisma, sockets)).toHaveLength(100);
     expect(f.prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(f.prisma.user.findMany).toHaveBeenCalledTimes(1);
     await expect(authorizedSockets(f.prisma, [...sockets, f.socket])).rejects.toThrow('bounded batches');
     expect(f.prisma.$queryRaw).toHaveBeenCalledTimes(1);
   });
@@ -37,6 +41,37 @@ describe('batched current socket authority', () => {
       f.row.parentSessionVersion = 1; f.row.parentIssuedAuthVersion = 1; f.row.parentExpiresAt = f.row.expiresAt; f.row.parentRiskState = 'NORMAL'; }
     expect(await authorizedSockets(f.prisma, [f.socket])).toEqual([]); expect(f.socket.disconnect).toHaveBeenCalledWith(true);
   });
+  it('disconnects a socket with missing loaded marker instead of assuming incumbent', async () => {
+    const f = fixture();
+    f.prisma.user.findMany.mockResolvedValue([{ id: f.id, role: f.row.role, authVersion: 2, status: 'ACTIVE', mustResetPassword: false }]);
+    expect(await authorizedSockets(f.prisma, [f.socket])).toEqual([]);
+    expect(f.socket.disconnect).toHaveBeenCalledWith(true);
+  });
+  it('clamps outbound delivery to the selected lease and disconnects at its exact boundary', async () => {
+    const env = process.env, now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    process.env = { ...env, APP_ENV: 'sit', SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED: 'true',
+      SELECTED_SIT_SUPERADMIN_BINDING_ENABLED: 'true', SELECTED_SIT_SUPERADMIN_SETUP_ENABLED: 'true',
+      SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED: 'true', SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED: 'true' };
+    const f = fixture(); f.row.role = 'SuperAdmin'; f.socket.data.principalClaims.role = 'SuperAdmin';
+    const marker = { id: 'binding', expiresAt: new Date(now - 6000), activation: { id: 'original', factorId: 'factor', activatedAt: new Date(now - 9000) },
+      revocation: null, user: { role: 'SuperAdmin', status: 'ACTIVE', authVersion: 2,
+        isEmailVerified: true, mustResetPassword: false, passwordCredentialStatus: 'ENABLED', password: 'synthetic', securityFactors: [{ id: 'factor', kind: 'TOTP', expiresAt: null }] },
+      reauthorizationLeases: [{ id: 'lease', bindingId: 'binding', originalActivationId: 'original', baseAuthVersion: 1,
+        issuedAt: new Date(now - 5000), expiresAt: new Date(now + 1000), activationDeadline: new Date(now + 500),
+        actionExpiresAt: new Date(now + 500), activation: { leaseId: 'lease', authVersion: 2, activatedAt: new Date(now - 2000) },
+        revocation: null }] };
+    f.prisma.user.findMany.mockResolvedValue([{ id: f.id, role: 'SuperAdmin', authVersion: 2, status: 'ACTIVE', mustResetPassword: false,
+      selectedSitSuperAdminBinding: marker }]);
+    try {
+      expect(await authorizedSockets(f.prisma, [f.socket])).toEqual([f.socket]);
+      expect(f.socket.data.accessExpiresAt).toBe(now + 1000);
+      clock.mockReturnValue(now + 1000);
+      expect(await authorizedSockets(f.prisma, [f.socket])).toEqual([]);
+      expect(f.socket.disconnect).toHaveBeenCalledWith(true);
+    } finally { clock.mockRestore(); process.env = env; }
+  });
+
   it('pauses challenged presence/delivery without disconnecting recovery', async () => {
     const f = fixture(); f.row.riskState = 'CHALLENGE';
     expect(await authorizedSockets(f.prisma, [f.socket])).toEqual([]); expect(f.socket.disconnect).not.toHaveBeenCalled();

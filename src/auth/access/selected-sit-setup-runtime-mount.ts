@@ -11,6 +11,7 @@ import { EmailService } from 'src/email/email.service';
 import { RedisThrottlerStorage } from '../guard/redis-throttler.storage';
 import { SelectedSitSuperAdminSetupStageB2b } from './seeded-superadmin-setup.stage-b2b';
 import { SelectedSitSuperAdminFirstFactorStageB2c } from './seeded-superadmin-factor.stage-b2c';
+import { SelectedSitReauthorizationActivationService } from './selected-sit-reauthorization.private';
 import { SelectedSitSetupRequestBoundary, SelectedSitSetupRequestLimiter } from './selected-sit-setup-request-boundary';
 import { createSelectedSitSetupIngress, SelectedSitSetupIngressLimiter } from './selected-sit-setup-ingress';
 import { validateOutboxBodySettings } from 'src/email/email-outbox-body';
@@ -18,6 +19,8 @@ import { validateOutboxBodySettings } from 'src/email/email-outbox-body';
 const ORIGIN = 'https://api.weaz.me';
 const SCREEN = '/auth/selected-sit-setup-screen/';
 const PROXY = '127.0.0.1';
+const REAUTH_SCREEN=SCREEN+'reauthorize/';
+const reauthPaths=Object.freeze({[REAUTH_SCREEN]:['selected-sit-reauthorize-private.html','text/html; charset=utf-8'],[REAUTH_SCREEN+'selected-sit-reauthorize-private.js']:['selected-sit-reauthorize-private.js','application/javascript; charset=utf-8']} as const);
 const paths = Object.freeze({
   [SCREEN]: ['selected-sit-setup-private.html', 'text/html; charset=utf-8'],
   [SCREEN + 'selected-sit-setup-private.css']: ['selected-sit-setup-private.css', 'text/css; charset=utf-8'],
@@ -91,7 +94,7 @@ export function installSelectedSitSetupMount(app:INestApplication,config:ConfigS
   const key=selectedSetupRuntimeConfig(process.env);
   const assets=new Map<string,{body:Buffer;type:string}>();
   if(!key){app.use(createSelectedSetupRuntimeHandler(null,assets));return ()=>{};}
-  for(const [url,[name,type]] of Object.entries(paths)) {
+  for(const [url,[name,type]] of Object.entries(process.env.SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED==='true'?{...paths,...reauthPaths}:paths)) {
     const body=readFileSync(resolve(process.cwd(),'docs/operations',name));
     if(body.length<1||body.length>64*1024)throw Error('Selected setup screen unavailable');
     assets.set(url,{body,type});
@@ -102,7 +105,8 @@ export function installSelectedSitSetupMount(app:INestApplication,config:ConfigS
   const store=new RedisThrottlerStorage(config);
   const setup=new SelectedSitSuperAdminSetupStageB2b(prisma,password,mail);
   const factor=new SelectedSitSuperAdminFirstFactorStageB2c(prisma,config,password,mail);
-  const boundary=new SelectedSitSetupRequestBoundary(new SelectedSitSetupRequestLimiter(store,key),setup,factor,ORIGIN);
+  const boundary=new SelectedSitSetupRequestBoundary(new SelectedSitSetupRequestLimiter(store,key),setup,factor,ORIGIN,
+    process.env.SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED==='true'?new SelectedSitReauthorizationActivationService(prisma,config,password):undefined);
   const ingress=createSelectedSitSetupIngress({limiter:new SelectedSitSetupIngressLimiter(store,key),boundary,ownerOrigin:ORIGIN,trustedProxyPeers:[PROXY]});
   app.use(createSelectedSetupRuntimeHandler(ingress,assets));
   return ()=>store.onModuleDestroy();

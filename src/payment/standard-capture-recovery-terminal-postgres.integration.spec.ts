@@ -4,7 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PaymentService } from './payment.service';
 import { PaymentController } from './payment.controller';
-import { standardDeliveryPilotCapability, bindShopperPilot, issueStandardDeliveryPilot, previewStandardDeliveryPilot, readSellerPilot, readShopperPilot } from './standard-delivery-pilot';
+import { standardDeliveryPilotCapability, bindShopperPilot, boundPilotCaptureCandidate, boundShopperPilot, capturedPilotForQuote, issueStandardDeliveryPilot, previewStandardDeliveryPilot, readSellerPilot, readShopperPilot } from './standard-delivery-pilot';
 import * as securityContext from 'src/auth/access/security-request-context';
 import { requiresStrictStandardDeliveryPilotMfa } from 'src/auth/access/mfa-environment-policy';
 import { classifyAdaptiveAction } from 'src/auth/access/adaptive-action-policy';
@@ -60,6 +60,7 @@ integration('owned payment verification entry point on disposable migrated DB', 
   it.each([
     {pilotMode:false, scenario:'restore'}, {pilotMode:true, scenario:'restore'},
     {pilotMode:false, scenario:'accept'}, {pilotMode:false, scenario:'refund'}, {pilotMode:false, scenario:'race'},
+    {pilotMode:true, scenario:'accept'}, {pilotMode:true, scenario:'refund'},
   ])('owns one terminal capture with explicit recovery outcome %j', async({pilotMode,scenario})=>{
     const buyerId=randomUUID(),ownerId=randomUUID(),sellerId=randomUUID(),itemId=randomUUID(),variantId=randomUUID(),cartId=randomUUID();
     const sessionId=randomUUID(),quoteId=randomUUID(),lineId=randomUUID(),attemptId=randomUUID(),providerId=randomUUID();
@@ -87,8 +88,10 @@ integration('owned payment verification entry point on disposable migrated DB', 
     await prisma.productVariant.create({data:{id:variantId,productId:itemId,size:'M',color:'Indigo',stock:5,price:95000}});
     await prisma.cartItem.create({data:{id:cartId,userId:buyerId,productId:itemId,quantity:1,selectedSize:'M',selectedColor:'Indigo'}});
     let pilotId: string | null = null;
+    let pilotIssuerId: string | null = null;
     if (pilotMode) {
       const adminId=randomUUID();
+      pilotIssuerId=adminId;
       await prisma.user.create({data:{id:adminId,email:adminId+'@example.test',username:'admin-'+adminId,role:'SuperAdmin'}});
       const scope={shopperId:buyerId,sellerId,variantId,destinationId:'ng-la' as const};
       const request={...scope,approved:true as const,reason:'Synthetic explicit pilot'};
@@ -181,6 +184,34 @@ integration('owned payment verification entry point on disposable migrated DB', 
       paystackMerchantId:'fixture-merchant',paymentMethod:'PAYSTACK',reference,amount:97500,currency:'NGN',
       settlementAmount:97500,settlementCurrency:'NGN',holdReleasedAt:now,orderIds:[],
       requestSnapshot:{customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY}}});
+    if (pilotMode) {
+      // Exact production bind event; the fixture shortens the grant to a historical expiry
+      // after the event, and models an issuer auth epoch change before the capture arrives.
+      expect(await boundPilotCaptureCandidate(prisma,attempt)).toBeNull();
+      const event=await prisma.paymentEvent.create({data:{paymentAttemptId:attemptId,type:'STANDARD_DELIVERY_PILOT_BOUND',
+        source:'standard-delivery-pilot',processedAt:new Date(),payload:{pilotPermitId:pilotId,reference,quoteId}}});
+      await prisma.standardDeliveryPilotPermit.update({where:{id:pilotId!},data:{expiresAt:new Date(event.processedAt!.getTime()+1)}});
+      await prisma.user.update({where:{id:pilotIssuerId!},data:{authVersion:1}});
+      await new Promise(resolve=>setTimeout(resolve,10));
+      expect(await readShopperPilot(prisma,buyerId)).toBeNull();
+      expect(await readSellerPilot(prisma,sellerId,ownerId)).toBeNull();
+      expect(await boundShopperPilot(prisma,attempt)).toBeNull(); // No capture/liability yet.
+      const bound=await boundPilotCaptureCandidate(prisma,attempt);
+      expect(bound?.permit.id).toBe(pilotId);
+      expect(await boundPilotCaptureCandidate(prisma,{...attempt,buyerId:ownerId})).toBeNull();
+      expect(await boundPilotCaptureCandidate(prisma,{...attempt,reference:'TH-UC-foreign'})).toBeNull();
+      expect(await boundPilotCaptureCandidate(prisma,{...attempt,checkoutSessionId:randomUUID()})).toBeNull();
+      expect(await boundPilotCaptureCandidate(prisma,{...attempt,paystackMerchantId:'foreign'})).toBeNull();
+      // Duplicate/conflicting bind evidence must not admit any recovery.
+      const duplicate=await prisma.paymentEvent.create({data:{paymentAttemptId:attemptId,type:'STANDARD_DELIVERY_PILOT_BOUND',
+        source:'standard-delivery-pilot',processedAt:event.processedAt,payload:{pilotPermitId:pilotId,reference,quoteId}}});
+      expect(await boundPilotCaptureCandidate(prisma,attempt)).toBeNull();
+      await prisma.paymentEvent.delete({where:{id:duplicate.id}});
+      await prisma.paymentEvent.update({where:{id:event.id},data:{payload:{pilotPermitId:pilotId,reference:'wrong',quoteId}}});
+      expect(await boundPilotCaptureCandidate(prisma,attempt)).toBeNull();
+      await prisma.paymentEvent.update({where:{id:event.id},data:{payload:{pilotPermitId:pilotId,reference,quoteId}}});
+      expect(await boundShopperPilot(prisma,attempt)).toBeNull();
+    }
     const terms=rated.offer.terms;
     const providerEvidence={id:providerId,reference,status:'success',currency:'NGN',channel:'card',authorization:{country_code:'NG'},
       amount:terms.grossMinor,requested_amount:terms.netMinor,fees:terms.feeMinor};
@@ -208,6 +239,16 @@ integration('owned payment verification entry point on disposable migrated DB', 
     expect(changed.success).toBe(false);
     expect(await prisma.lateCaptureRecovery.count({where:{paymentAttemptId:attemptId}})).toBe(1);
     expect(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId,disposition:'LATE_LIABILITY'}})).toBe(1);
+    if (pilotMode) {
+      const captured=await boundShopperPilot(prisma,attempt);
+      expect(captured?.permit.id).toBe(pilotId);
+      expect(capturedPilotForQuote(captured!,buyerId,quoteId)?.id).toBe(pilotId);
+      expect(capturedPilotForQuote({...captured!},buyerId,quoteId)).toBeNull();
+      expect(capturedPilotForQuote(captured!,ownerId,quoteId)).toBeNull();
+      expect(capturedPilotForQuote(captured!,buyerId,randomUUID())).toBeNull();
+      expect(await readShopperPilot(prisma,buyerId)).toBeNull();
+    }
+
     if (scenario !== 'restore') {
       if (scenario === 'refund') await prisma.productVariant.update({where:{id:variantId},data:{price:96000}});
       const req={user:{id:buyerId}} as never;
@@ -225,7 +266,14 @@ integration('owned payment verification entry point on disposable migrated DB', 
       if (scenario === 'refund') {
         await expect(choose('ACCEPT_UPDATED_TERMS')).rejects.toThrow();
         expect((await choose('REFUND_REVIEW')).status).toBe('REFUND_REVIEW_REQUESTED');
+        const providerReadsAfterDecision=service.verifyPaystackAttempt.mock.calls.length;
         expect((await choose('REFUND_REVIEW')).status).toBe('REFUND_REVIEW_REQUESTED');
+        expect(await controller.getStandardDeliveryRecoveryProposal(reference,req)).toMatchObject({status:'REFUND_REVIEW_REQUESTED',reference,orderIds:[]});
+        await expect(choose('REFUND_REVIEW','b'.repeat(64))).rejects.toThrow();
+        await expect(choose('ACCEPT_UPDATED_TERMS')).rejects.toThrow();
+        await expect(controller.getStandardDeliveryRecoveryProposal(reference,{user:{id:ownerId}} as never)).rejects.toThrow('unavailable');
+        await expect(controller.decideStandardDeliveryRecovery(reference,{user:{id:ownerId}} as never,{choice:'REFUND_REVIEW',proposalId:proposal.proposalId})).rejects.toThrow('unavailable');
+        expect(service.verifyPaystackAttempt.mock.calls.length).toBe(providerReadsAfterDecision);
         expect(await prisma.order.count({where:{paymentReference:reference}})).toBe(0);
         expect((await prisma.lateCaptureRecovery.findUniqueOrThrow({where:{paymentAttemptId:attemptId}})).status).toBe('DETECTED');
         expect((await prisma.standardDeliveryRecoveryDecision.findUniqueOrThrow({where:{paymentAttemptId:attemptId}})).choice).toBe('REFUND_REVIEW');
@@ -256,7 +304,13 @@ integration('owned payment verification entry point on disposable migrated DB', 
         return;
       }
       expect(decision.choice).toBe('ACCEPT_UPDATED_TERMS');
+      const providerReadsAfterPlacement=service.verifyPaystackAttempt.mock.calls.length;
       expect((await accept()).status).toBe('PAID');
+      expect(await controller.getStandardDeliveryRecoveryProposal(reference,req)).toMatchObject({status:'UPDATED_TERMS_ACCEPTED',reference});
+      await expect(choose('ACCEPT_UPDATED_TERMS','b'.repeat(64))).rejects.toThrow();
+      await expect(controller.getStandardDeliveryRecoveryProposal(reference,{user:{id:ownerId}} as never)).rejects.toThrow('unavailable');
+      await expect(controller.decideStandardDeliveryRecovery(reference,{user:{id:ownerId}} as never,{choice:'ACCEPT_UPDATED_TERMS',proposalId:refreshed.proposalId})).rejects.toThrow('unavailable');
+      expect(service.verifyPaystackAttempt.mock.calls.length).toBe(providerReadsAfterPlacement);
       expect(await controller.getBuyerPaymentStatus(reference,req)).toMatchObject({standardDeliveryRecoveryDecisionState:'UPDATED_TERMS_ACCEPTED'});
       await expect(refund()).rejects.toThrow();
       const placed=await prisma.order.findMany({where:{paymentReference:reference}});

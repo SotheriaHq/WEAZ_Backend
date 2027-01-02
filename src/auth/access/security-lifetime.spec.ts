@@ -1,9 +1,10 @@
 import { createSecurityLease, securityRequestContext } from './security-request-context';
+import { lockCurrentSecurityActor } from './security-actor';
 import { withSecurityTransaction, withSecurityWrite } from './transactional-enforcement';
 import type { AdaptiveOperation } from './adaptive-access.service';
 import type { PrismaService } from 'src/prisma/prisma.service';
 
-jest.mock('./security-actor', () => ({ lockCurrentSecurityActor: jest.fn(async () => ({ user: { role: 'User' }, session: { riskState: 'NORMAL' } })) }));
+jest.mock('./security-actor', () => ({ lockCurrentSecurityActor: jest.fn(async () => ({ user: { role: 'User', selectedSitSuperAdminBinding: null }, session: { riskState: 'NORMAL' } })) }));
 const operation = (): AdaptiveOperation => ({
   actor: { id: 'actor', sid: 'session', authVersion: 1, role: 'User' },
   policy: { sensitivity: 'CRITICAL_CHANGE', action: 'account.security.change', scope: 'SELF' },
@@ -30,6 +31,26 @@ describe('security request and transaction lifetime', () => {
     await expect(securityRequestContext.run({ operation: operation(), request }, () =>
       withSecurityTransaction(prisma, async () => { request.close(); return 'must not commit'; })))
       .rejects.toMatchObject({ status: 409 });
+  });
+
+  it('rejects before commit when a selected lease expires, consuming the exact proof only once', async () => {
+    const env = process.env;
+    const now = Date.now(); const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    const marker = { id: 'binding', expiresAt: new Date(now + 100), activation: { id: 'initial', factorId: 'factor', activatedAt: new Date(now - 1000) },
+      revocation: null, reauthorizationLeases: [], user: { role: 'SuperAdmin', status: 'ACTIVE', authVersion: 1,
+        isEmailVerified: true, mustResetPassword: false, passwordCredentialStatus: 'ENABLED', password: 'synthetic',
+        securityFactors: [{ id: 'factor', kind: 'TOTP', expiresAt: null }] } };
+    process.env = { ...env, APP_ENV: 'sit', SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED: 'true',
+      SELECTED_SIT_SUPERADMIN_BINDING_ENABLED: 'true', SELECTED_SIT_SUPERADMIN_SETUP_ENABLED: 'true',
+      SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED: 'true' };
+    (lockCurrentSecurityActor as jest.Mock).mockResolvedValueOnce({ user: { role: 'SuperAdmin', selectedSitSuperAdminBinding: marker }, session: { riskState: 'NORMAL' } });
+    const { prisma, tx } = setup(); const op = operation(); op.actor.role = 'SuperAdmin';
+    try {
+      await expect(securityRequestContext.run({ operation: op, request: createSecurityLease() }, () =>
+        withSecurityTransaction(prisma, async () => { clock.mockReturnValue(now + 100); return 'must not commit'; })))
+        .rejects.toMatchObject({ status: 403 });
+      expect(tx.securityStepUpChallenge.updateMany).toHaveBeenCalledTimes(1);
+    } finally { clock.mockRestore(); process.env = env; }
   });
 
   it('keeps nested work inside the same live transaction', async () => {

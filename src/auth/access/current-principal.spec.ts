@@ -1,7 +1,7 @@
 import { resolveCurrentPrincipal } from './current-principal';
 import { evaluatePrincipalPolicy } from './principal-policy';
 
-const actor = { id: 'user', status: 'ACTIVE', role: 'Admin', authVersion: 4, mustResetPassword: false };
+const actor = { id: 'user', status: 'ACTIVE', role: 'Admin', authVersion: 4, mustResetPassword: false, selectedSitSuperAdminBinding: null };
 const claims = { sub: 'user', sid: '00000000-0000-4000-8000-000000000001', role: 'Admin', authVersion: 4, permissions: ['removed.grant'] } as any;
 
 describe('current authority policy', () => {
