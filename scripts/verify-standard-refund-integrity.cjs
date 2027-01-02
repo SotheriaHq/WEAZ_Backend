@@ -124,7 +124,7 @@ function paystackSimulator() {
         if (capture && state.listDown.has(capture[0])) return send(503, { status: false });
         const page = Number(url.searchParams.get('page') || 1);
         const rows = [...state.refunds.values()].filter((refund) => state.ignoreTransactionFilter || String(refund.transactionId) === transactionId).sort((a,b) => b.id-a.id);
-        return send(200, { status: true, data: rows.slice((page - 1) * 100, page * 100).map((refund) => view(refund, false)), meta: { page, pageCount: Math.ceil(rows.length / 100) } });
+        return send(200, { status: true, data: rows.slice((page - 1) * 100, page * 100).map((refund) => view(refund, false)), meta: { page, pageCount: Math.ceil(rows.length / 100), total: rows.length, skipped: 0 } });
       }
       if (req.method === 'GET' && url.pathname.startsWith('/refund/')) {
         const refund = state.refunds.get(decodeURIComponent(url.pathname.slice('/refund/'.length)));
@@ -248,7 +248,7 @@ async function main() {
     });
 
     let transactionSequence = 5000;
-    const paid = async ({ brandId, amount = 100, status = 'PROCESSING', productId = null, mode = 'test', currency = 'NGN', settlementAmount = amount, prospectiveConfirmation = false }) => {
+    const paid = async ({ brandId, amount = 100, status = 'PROCESSING', productId = null, mode = 'test', currency = 'NGN', settlementAmount = amount, prospectiveConfirmation = false, merchant = 'fixture' }) => {
       const id = randomUUID(),
         reference = `refund-fixture-${randomUUID()}`,
         providerTransactionId = String(++transactionSequence);
@@ -266,7 +266,7 @@ async function main() {
           providerTransactionId, amount, currency, settlementAmount, settlementCurrency: 'NGN',
           orderIds: [id], subjectType: prospectiveConfirmation ? 'UNIFIED_CHECKOUT' : 'STANDARD_ORDER',
           ...(prospectiveConfirmation ? { unifiedCheckoutManifestJson: { standardLineCount: 1, customLineCount: 0, standardSettlementAdmission: 'BUYER_CONFIRMATION_IMMEDIATE_V1' } } : {}),
-          ...(mode === 'test' ? { paystackMerchantId: 'fixture', paystackEnvironment: 'test' } : {}),
+          ...(mode === 'test' ? { paystackMerchantId: merchant, paystackEnvironment: 'test' } : {}),
         },
       });
       simulator.state.transactions.set(reference, { id: Number(providerTransactionId), amount: Math.round(amount * 100), currency });
@@ -910,6 +910,7 @@ async function main() {
     assert.equal(posts(fresh.reference), 1);
     delete process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES;
     evidence.cases.push('fee-bearing standard refund rechecks the proven gross against the loopback transaction, submits one authorized net refund and settles once; unallowlisted and historical mismatches never submit or retry even after allowlisting');
+    evidence.cases.push(await require('./standard-test-refund-scope-scenario.cjs')({prisma,refunds,escrow,simulator,buyer,ownerId:owner3,brandId:brand3,paid,request,only,refundRow,posts,providerRefund,settledJournals,admin,database}));
     }
     const payoutProof = await require('./payout-transfer-concurrency-scenarios.cjs')({prisma, ledger, balance, paid, adminId});
     evidence.cases.push(...payoutProof.cases);

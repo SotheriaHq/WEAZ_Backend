@@ -99,7 +99,7 @@ describe('StandardOrderRefundsService resubmission of a provider-failed refund (
           };
         }),
       },
-      paymentEvent: { create: jest.fn() },
+      paymentEvent: { create: jest.fn(), count: jest.fn().mockResolvedValue(0) },
       adminAuditLog: { create: jest.fn() },
       operationalAlert: { updateMany: jest.fn() },
     };
@@ -222,6 +222,14 @@ describe('StandardOrderRefundsService resubmission of a provider-failed refund (
       expect.any(Number),
     );
     expect(leaseQuery.linkStandardRefundProvider).not.toHaveBeenCalled();
+  });
+
+  it('never resubmits a standard TEST refund once its exact admission marker exists', async () => {
+    tx.paymentEvent.count.mockResolvedValue(1);
+    await expect(service.resubmit(REFUND_ID,'admin-1')).rejects.toMatchObject({message:'REFUND_NOT_RESUBMITTABLE'});
+    expect(provider.fetch).not.toHaveBeenCalled();
+    expect(provider.submit).not.toHaveBeenCalled();
+    expect(tx.standardOrderRefund.update).not.toHaveBeenCalled();
   });
 
   it('keeps searching the legacy marker for a first-generation refund', () => {

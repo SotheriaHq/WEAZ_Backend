@@ -42,6 +42,7 @@ import {
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { assertReservedCaptureRefundCeiling, assertSharedCaptureRefundCeiling } from './capture-refund-ceiling';
+import { prepareStandardTestRefundAdmission, authorizeStandardTestRefundPost, hasStandardTestRefundAdmission } from './standard-test-refund-admission';
 
 type Tx = Prisma.TransactionClient;
 export type StandardRefundTrigger =
@@ -295,7 +296,16 @@ export class StandardOrderRefundsService {
         await this.writeAttention(tx, id, error.message, null);
         return null;
       }
-      return current;
+      try {
+        // Exact TEST admission is independent of the ordinary global refund switch.
+        // Persist the one-use marker with the leased canonical refund claim.
+        const exactStandardAdmission = await prepareStandardTestRefundAdmission(tx,current,leaseToken);
+        return {...current,exactStandardAdmission};
+      } catch (error) {
+        if (!(error instanceof ConflictException)) throw error;
+        await this.writeAttention(tx,id,'SIT_EXACT_STANDARD_TEST_REFUND_REQUIRES_RECONCILIATION',null);
+        return null;
+      }
     }, { timeout: 15_000 });
     if (!row) return false;
     if (row.capture.providerMode.toLowerCase() === 'mock') {
@@ -303,12 +313,21 @@ export class StandardOrderRefundsService {
     }
     const target = this.target(row);
     try {
-      await this.provider.verifyCapture(row.capture);
-      const refund = await this.provider.submit(
-        { ...row.capture, sandboxSubjectId: row.buyerId },
-        target,
-        this.note(row),
-      );
+      const admission=row.exactStandardAdmission;
+      if(admission) {
+        await this.provider.verifyCapture(row.capture,admission);
+        try {
+          await withSecurityTransaction(this.prisma,async tx=>{
+            await this.lockParents(tx,id);
+            await tx.$queryRaw`SELECT id FROM "StandardOrderRefund" WHERE id=${id}::uuid FOR UPDATE`;
+            const fresh=await this.load(id,tx);
+            await authorizeStandardTestRefundPost(tx,fresh,admission);
+          },{timeout:15_000});
+        } catch { throw new RefundProviderError('SIT_EXACT_STANDARD_TEST_REFUND_REQUIRES_RECONCILIATION',true); }
+      } else await this.provider.verifyCapture(row.capture);
+      const capture={...row.capture,sandboxSubjectId:row.buyerId};
+      const refund = admission ? await this.provider.submit(capture,target,this.note(row),admission) :
+        await this.provider.submit(capture,target,this.note(row));
       if (!this.provider.matches(row.capture, target, refund))
         throw new RefundProviderError(
           'REFUND_GATEWAY_RESPONSE_MISMATCH',
@@ -328,7 +347,11 @@ export class StandardOrderRefundsService {
         error instanceof RefundProviderError
           ? error
           : new RefundProviderError('REFUND_GATEWAY_OUTCOME_UNKNOWN', false);
-      if (failure.definitelyNotSubmitted && failure.code === CAPTURE_VERIFICATION_MISMATCH) {
+      if (row.exactStandardAdmission && failure.definitelyNotSubmitted) {
+        // Scoped TEST admission is one-use even for a definitive failure.
+        // Unknown submissions retain the existing note reconciliation path.
+        await this.attention(id,failure.code,['SUBMITTING'],null,leaseToken);
+      } else if (failure.definitelyNotSubmitted && failure.code === CAPTURE_VERIFICATION_MISMATCH) {
         await this.attention(id, failure.code, ['SUBMITTING'], null, leaseToken);
       } else if (failure.definitelyNotSubmitted && row.attempts < MAX_ATTEMPTS) {
         await this.withOwnedLease(
@@ -962,7 +985,8 @@ export class StandardOrderRefundsService {
 
   async resubmit(refundId: string, actorId: string, req?: Request) {
     const row = await this.load(refundId);
-    if (row.status !== 'NEEDS_ATTENTION' || !row.providerRefundId || row.leaseToken)
+    if (row.status !== 'NEEDS_ATTENTION' || !row.providerRefundId || row.leaseToken ||
+      await hasStandardTestRefundAdmission(this.prisma,row.paymentAttemptId))
       throw new ConflictException('REFUND_NOT_RESUBMITTABLE');
     const failedProviderRefundId = row.providerRefundId;
     let refund: ProviderRefund;
@@ -994,6 +1018,7 @@ export class StandardOrderRefundsService {
           current.leaseToken
         )
           throw new ConflictException('REFUND_RECONCILIATION_STATE_CHANGED');
+        if(await hasStandardTestRefundAdmission(tx,row.paymentAttemptId))throw new ConflictException('REFUND_NOT_RESUBMITTABLE');
         const generation = Number(current.submissionGeneration) + 1;
         const updated = await tx.standardOrderRefund.update({
           where: { id: refundId },

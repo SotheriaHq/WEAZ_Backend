@@ -3,6 +3,8 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { presentPaymentBreakdown } from '../payment/payment-breakdown';
 import { checkedAdmissionGross, markExactAdmissionSubmitted, markExactAdmissionVerified, type ExactTestFeeRefundAdmission } from './sit-test-fee-refund-permit';
+import { checkedStandardAdmissionGross, isStandardTestRefundAdmission, markStandardAdmissionVerified, markStandardAdmissionSubmitted, type StandardTestRefundAdmission } from './standard-test-refund-admission';
+type ScopedRefundAdmission = ExactTestFeeRefundAdmission | StandardTestRefundAdmission;
 
 export type RefundGateway = 'PAYSTACK' | 'FLUTTERWAVE';
 type JsonObject = Record<string, unknown>;
@@ -133,9 +135,9 @@ export class RefundProviderClient {
     return secret;
   }
 
-  chargedAmount(capture: RefundCapture, admission?:ExactTestFeeRefundAdmission): RefundTarget {
+  chargedAmount(capture: RefundCapture, admission?:ScopedRefundAdmission): RefundTarget {
     if(admission) {
-      try {return {currency:'NGN',amount:new Prisma.Decimal(checkedAdmissionGross(capture,admission).toString()).div(100)};}
+      try {const gross=isStandardTestRefundAdmission(admission)?checkedStandardAdmissionGross(capture,admission):checkedAdmissionGross(capture,admission);return {currency:'NGN',amount:new Prisma.Decimal(gross.toString()).div(100)};}
       catch {throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PERMIT_INVALID',true);}
     }
     const amount = new Prisma.Decimal(capture.amount);
@@ -151,7 +153,7 @@ export class RefundProviderClient {
     return { currency: capture.currency.toUpperCase(), amount: provenGross };
   }
 
-  async verifyCapture(capture: RefundCapture, admission?:ExactTestFeeRefundAdmission): Promise<void> {
+  async verifyCapture(capture: RefundCapture, admission?:ScopedRefundAdmission): Promise<void> {
     if(admission && capture.refundByTransactionId)throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PERMIT_INVALID',true);
     if(admission)this.chargedAmount(capture,admission);
     if (capture.refundByTransactionId)
@@ -193,11 +195,11 @@ export class RefundProviderClient {
     if(admission) {
       // Exact transaction, all historical refunds, not merely ARU's note.
       // Any nonempty/uncertain result is fail-closed before submission.
-      const query=new URLSearchParams({transaction:admission.transactionId,perPage:'100',page:'1'});
+      const query=new URLSearchParams({transaction:isStandardTestRefundAdmission(admission)?admission.scope.transactionId:admission.transactionId,perPage:'100',page:'1'});
       const history=await this.request(`${this.baseUrls.PAYSTACK}/refund?${query}`,secret).catch(()=>null);
       if(!history?.ok||!exactTestRefundHistoryEmpty(history.payload))
         throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PROVIDER_HISTORY_UNCERTAIN',true);
-      try {markExactAdmissionVerified(capture,admission);}catch{throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PERMIT_INVALID',true);}
+      try {if(isStandardTestRefundAdmission(admission))markStandardAdmissionVerified(capture,admission);else markExactAdmissionVerified(capture,admission);}catch{throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PERMIT_INVALID',true);}
     }
   }
 
@@ -243,14 +245,18 @@ export class RefundProviderClient {
     capture: RefundCapture,
     target: RefundTarget,
     note: string,
-    admission?:ExactTestFeeRefundAdmission,
+    admission?:ScopedRefundAdmission,
   ): Promise<ProviderRefund> {
     if(admission) {
       this.chargedAmount(capture,admission);
-      if(capture.refundByTransactionId||capture.sandboxSubjectId!==admission.buyerId || target.currency!=='NGN' ||
-         !target.amount.equals(new Prisma.Decimal(admission.netMinor.toString()).div(100)))
-        throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PERMIT_TARGET_MISMATCH',true);
-      try {markExactAdmissionSubmitted(capture,admission);}catch{throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PERMIT_INVALID',true);}
+      if(isStandardTestRefundAdmission(admission)) {
+        try {markStandardAdmissionSubmitted(capture,target,admission);}catch{throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PERMIT_INVALID',true);}
+      } else {
+        if(capture.refundByTransactionId||capture.sandboxSubjectId!==admission.buyerId || target.currency!=='NGN' ||
+           !target.amount.equals(new Prisma.Decimal(admission.netMinor.toString()).div(100)))
+          throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PERMIT_TARGET_MISMATCH',true);
+        try {markExactAdmissionSubmitted(capture,admission);}catch{throw new RefundProviderError('SIT_EXACT_TEST_REFUND_PERMIT_INVALID',true);}
+      }
     }
     const gateway = this.gateway(capture.provider);
     const secret = this.secret(gateway, capture.providerMode, capture);
@@ -259,7 +265,11 @@ export class RefundProviderClient {
         ? `${this.baseUrls.PAYSTACK}/refund`
         : `${this.baseUrls.FLUTTERWAVE}/v3/transactions/${encodeURIComponent(this.flutterwaveTransaction(capture))}/refund`;
     if (gateway === 'PAYSTACK') {
-      try { requirePaystackExecution('REFUND'); }
+      try {
+        // Only an opaque, checked, one-use standard TEST admission can use this exact
+        // scoped execution path while the ordinary global refund switch stays false.
+        if(!isStandardTestRefundAdmission(admission))requirePaystackExecution('REFUND');
+      }
       catch { throw new RefundProviderError('REFUND_EXECUTION_SUSPENDED', true); }
       if (!sandboxActorAllowed(capture.sandboxSubjectId))
         throw new RefundProviderError('REFUND_EXECUTION_SUSPENDED', true);
