@@ -36,13 +36,14 @@ async function lockIdentity(tx:Tx,bindingId:string) {
   const before=await tx.selectedSitSuperAdminBinding.findUnique({where:{id:bindingId},select:{userId:true}});
   if(!before)return denied();await lockSecurityAccount(tx,before.userId);
   const binding=await tx.selectedSitSuperAdminBinding.findUnique({where:{id:bindingId},select:{
-    id:true,userId:true,expiresAt:true,activation:true,revocation:true,
-    reservation:{select:{configuredCap:true,normalizedEmail:true}},
+    id:true,userId:true,boundAt:true,expiresAt:true,activation:true,revocation:true,
+    reservation:{select:{configuredCap:true,normalizedEmail:true,expiresAt:true}},
     user:{select:{id:true,email:true,status:true,role:true,isEmailVerified:true,mustResetPassword:true,passwordCredentialStatus:true,authVersion:true}},
   }});
   const now=await dbNow(tx);
   if(!binding||binding.userId!==before.userId||!binding.activation||binding.revocation||
-      binding.expiresAt>now||binding.activation.activatedAt>now||binding.reservation.configuredCap!==2||
+      binding.expiresAt>now||binding.activation.activatedAt>now||binding.activation.activatedAt<binding.boundAt||binding.activation.activatedAt>=binding.expiresAt||
+      binding.reservation.expiresAt.getTime()!==binding.expiresAt.getTime()||binding.reservation.configuredCap!==2||
       binding.user.role!=='SuperAdmin'||binding.user.status!=='ACTIVE'||!binding.user.isEmailVerified||
       binding.user.mustResetPassword||binding.user.passwordCredentialStatus!=='ENABLED'||
       binding.user.email!==binding.reservation.normalizedEmail)return denied();
