@@ -99,3 +99,5 @@ awk '{ if ($4 != "127.0.0.1:5432" && $4 != "[::1]:5432") exit 1 }' <<< "$listene
 node scripts/verify-selected-sit-superadmin-stage-a.cjs
 node scripts/verify-selected-sit-superadmin-stage-b2c.cjs
 node scripts/verify-selected-sit-superadmin-stage-b3-b4.cjs
+
+node scripts/verify-selected-sit-superadmin-reauthorization.cjs

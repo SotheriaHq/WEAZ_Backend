@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isEmail } from 'class-validator';
 import { seedReservationDigest, reserveSelectedSitSuperAdminStageA, type SeedReservationIntent } from './seeded-superadmin-reservation.stage-a';
 import { bindSelectedSitSuperAdminStageB1 } from './seeded-superadmin-binding.stage-b1';
+import { prepareSelectedSitReauthorization, selectedReauthorizationIntentDigest, revokeSelectedSitReauthorization, selectedReauthorizationRevokeDigest } from './selected-sit-reauthorization.private';
 import type { PrismaService } from 'src/prisma/prisma.service';
 
 /**
@@ -23,6 +24,14 @@ type Claim=Readonly<{
   dbNameHash:string; dbServerHash:string; dbActorHash:string;
   machinePrincipalHash:string;
 }>;
+type ReauthClaim=Readonly<Omit<Claim,'version'|'email'|'cap'> & {
+  version:'aru-selected-sit-reauth-v1'; leaseId:string; bindingId:string; originalActivationId:string; expectedAuthVersion:number;
+}>;
+type RevokeClaim=Readonly<Omit<Claim,'version'|'email'|'cap'|'accountLifetimeMinutes'> & {
+  version:'aru-selected-sit-reauth-revoke-v1'; bindingId:string; leaseId:string;
+}>;
+type AnyClaim=Claim|ReauthClaim|RevokeClaim;
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 type RootOwnedPolicy=Readonly<{
   commit:string;tree:string;instanceHash:string;compartmentHash:string;
   dbTargetHash:string;dbNameHash:string;dbServerHash:string;dbActorHash:string;
@@ -37,20 +46,26 @@ type ActualBoundary=Readonly<{
   configuredAppEnv:string; configuredDbTargetHash:string;
   clock:()=>Date;
 }>;
-const canonical=(c:Claim)=>JSON.stringify([c.version,c.repository,c.environment,c.commit,c.tree,c.email,c.cap,c.accountLifetimeMinutes,c.nonce,c.issuedAt,c.expiresAt,c.instanceHash,c.compartmentHash,c.dbTargetHash,c.dbNameHash,c.dbServerHash,c.dbActorHash,c.machinePrincipalHash]);
+const canonical=(c:AnyClaim)=>JSON.stringify(c.version==='aru-selected-sit-broker-v2'
+  ? [c.version,c.repository,c.environment,c.commit,c.tree,c.email,c.cap,c.accountLifetimeMinutes,c.nonce,c.issuedAt,c.expiresAt,c.instanceHash,c.compartmentHash,c.dbTargetHash,c.dbNameHash,c.dbServerHash,c.dbActorHash,c.machinePrincipalHash]
+  : c.version==='aru-selected-sit-reauth-v1'
+    ? [c.version,c.repository,c.environment,c.commit,c.tree,c.leaseId,c.bindingId,c.originalActivationId,c.expectedAuthVersion,c.accountLifetimeMinutes,c.nonce,c.issuedAt,c.expiresAt,c.instanceHash,c.compartmentHash,c.dbTargetHash,c.dbNameHash,c.dbServerHash,c.dbActorHash,c.machinePrincipalHash]
+    : [c.version,c.repository,c.environment,c.commit,c.tree,c.bindingId,c.leaseId,c.nonce,c.issuedAt,c.expiresAt,c.instanceHash,c.compartmentHash,c.dbTargetHash,c.dbNameHash,c.dbServerHash,c.dbActorHash,c.machinePrincipalHash]);
 // Comment ID is a lookup reference assigned only after the owner posts; the
 // commitment covers the full preapproved scope but not that later assigned ID.
-export const selectedBrokerCommitment=(c:Claim)=>sha(canonical(c));
-export const selectedBrokerApprovalComment=(c:Claim)=>'ARU SIT selected seed approval sha256:'+selectedBrokerCommitment(c);
+export const selectedBrokerCommitment=(c:AnyClaim)=>sha(canonical(c));
+export const selectedBrokerApprovalComment=(c:AnyClaim)=>(c.version==='aru-selected-sit-broker-v2'?'ARU SIT selected seed approval sha256:':c.version==='aru-selected-sit-reauth-v1'?'ARU SIT selected reauthorization approval sha256:':'ARU SIT selected reauthorization revocation approval sha256:')+selectedBrokerCommitment(c);
 
 const pairs=['commit','tree','instanceHash','compartmentHash','dbTargetHash','dbNameHash','dbServerHash','dbActorHash','machinePrincipalHash'] as const;
-function check(c:Claim,p:RootOwnedPolicy,b:ActualBoundary,now:Date){
+function check(c:AnyClaim,p:RootOwnedPolicy,b:ActualBoundary,now:Date){
   const start=Date.parse(c.issuedAt),end=Date.parse(c.expiresAt),ms=now.getTime();
-  if(c.version!=='aru-selected-sit-broker-v2'||c.repository!==repo||c.environment!=='sit'||
-    Object.keys(c).length!==19||!hex40.test(c.commit)||!hex40.test(c.tree)||
+  const claimValid=c.version==='aru-selected-sit-broker-v2'
+    ? Object.keys(c).length===19 && typeof c.email==='string' && c.email===c.email.trim().toLowerCase() && c.email.length<=254 && isEmail(c.email) && (c.cap===1||c.cap===2) && c.accountLifetimeMinutes===120
+    : c.version==='aru-selected-sit-reauth-v1' ? Object.keys(c).length===21 && uuid.test(c.leaseId) && uuid.test(c.bindingId) && uuid.test(c.originalActivationId) && Number.isSafeInteger(c.expectedAuthVersion) && c.expectedAuthVersion>=0 && c.accountLifetimeMinutes===120
+    : c.version==='aru-selected-sit-reauth-revoke-v1' && Object.keys(c).length===18 && uuid.test(c.bindingId) && uuid.test(c.leaseId);
+  if(!claimValid||c.repository!==repo||c.environment!=='sit'||!hex40.test(c.commit)||!hex40.test(c.tree)||
     !pairs.every(k=>c[k]===p[k])||!pairs.slice(2).every(k=>hex64.test(c[k]))||
-    !hex64.test(c.nonce)||typeof c.email!=='string'||c.email!==c.email.trim().toLowerCase()||c.email.length>254||!isEmail(c.email)||
-    (c.cap!==1&&c.cap!==2)||c.accountLifetimeMinutes!==120||!/^([1-9][0-9]{0,19})$/.test(c.commentId)||
+    !hex64.test(c.nonce)||!/^([1-9][0-9]{0,19})$/.test(c.commentId)||
     !Number.isSafeInteger(p.approvalIssueNumber)||p.approvalIssueNumber<=0||
     !Number.isFinite(ms)||!Number.isFinite(start)||!Number.isFinite(end)||new Date(start).toISOString()!==c.issuedAt||new Date(end).toISOString()!==c.expiresAt||
     start>ms||end<=ms||end<=start||end-start>900000||
@@ -71,7 +86,7 @@ async function boundedText(url:string,headers?:Record<string,string>):Promise<st
 /** Direct authenticated owner record, no agent-posted comment or self-issued
  * owner token. Source-review record must be pinned and owner manually enters
  * only the salted commitment after seeing exact private selected scope. */
-async function ownerReview(c:Claim,p:RootOwnedPolicy){
+async function ownerReview(c:AnyClaim,p:RootOwnedPolicy){
   const url='https://api.github.com/repos/'+repo+'/issues/comments/'+c.commentId;
   const a=JSON.parse(await boundedText(url,{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}));
   const created=Date.parse(a.created_at);
@@ -83,13 +98,13 @@ async function ownerReview(c:Claim,p:RootOwnedPolicy){
 }
 /** Actual provider instance metadata queried only by individual fields. Never
  * read arbitrary metadata/user_data, credentials, instance principal tokens. */
-async function hostCheck(c:Claim){
+async function hostCheck(c:AnyClaim){
   const base='http://169.254.169.254/opc/v2/instance/';
   const headers={Authorization:'Bearer Oracle'};
   const [id,compartment]=await Promise.all([boundedText(base+'id',headers),boundedText(base+'compartmentId',headers)]);
   if(!id||!compartment||sha(id.trim())!==c.instanceHash||sha(compartment.trim())!==c.compartmentHash)return denied();
 }
-async function dbCheck(prisma:PrismaService,c:Claim){
+async function dbCheck(prisma:PrismaService,c:AnyClaim){
   return prisma.$transaction(async tx=>{
     await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
     const [x]=await tx.$queryRawUnsafe<{db:string;server:string|null;actor:string;ro:string;now:Date}[]>('SELECT current_database() db, inet_server_addr()::text server, current_user actor, current_setting($$transaction_read_only$$) ro, clock_timestamp() now');
@@ -103,6 +118,7 @@ export async function executeSelectedSitSeedBrokerPrivate(prisma:PrismaService,c
   // privilege; explicit independent approval of that boundary is required.
   try{
     const c=Object.freeze({...claim}),p=Object.freeze({...policy}),b=Object.freeze({...boundary});
+    if(c.version!=='aru-selected-sit-broker-v2')return denied();
     const started=new Date(b.clock().getTime());check(c,p,b,started);
     const [,ownerDigest,dbNow]=await Promise.all([hostCheck(c),ownerReview(c,p),dbCheck(prisma,c)]);
     const finished=new Date(b.clock().getTime());check(c,p,b,finished);
@@ -120,5 +136,43 @@ export async function executeSelectedSitSeedBrokerPrivate(prisma:PrismaService,c
     const reserved=await reserveSelectedSitSuperAdminStageA(prisma,intent,authority);
     const bound=await bindSelectedSitSuperAdminStageB1(prisma,reserved.id,intent,authority);
     return Object.freeze({reservationId:reserved.id,bindingId:bound.id,state:bound.state});
+  }catch{return denied();}
+}
+
+/** Separately typed broker path: never forwards to reservation/binding or changes the User. */
+export async function executeSelectedSitReauthorizationBrokerPrivate(prisma:PrismaService,claim:ReauthClaim,policy:RootOwnedPolicy,boundary:ActualBoundary){
+  try{
+    const c=Object.freeze({...claim}),p=Object.freeze({...policy}),b=Object.freeze({...boundary});
+    if(c.version!=='aru-selected-sit-reauth-v1')return denied();
+    const started=new Date(b.clock().getTime());check(c,p,b,started);
+    const [,ownerDigest,dbNow]=await Promise.all([hostCheck(c),ownerReview(c,p),dbCheck(prisma,c)]);
+    const finished=new Date(b.clock().getTime());check(c,p,b,finished);
+    if(finished.getTime()<started.getTime()||Math.abs(finished.getTime()-dbNow.getTime())>5000)return denied();
+    const expiresAt=new Date(Math.min(finished.getTime(),dbNow.getTime())+c.accountLifetimeMinutes*60_000).toISOString();
+    const intent=Object.freeze({leaseId:c.leaseId,bindingId:c.bindingId,originalActivationId:c.originalActivationId,expectedAuthVersion:c.expectedAuthVersion,
+      expiresAt,actionExpiresAt:c.expiresAt,nonceDigest:sha(c.nonce),
+      deploymentActorDigest:sha(JSON.stringify([c.machinePrincipalHash,c.instanceHash,c.commit,c.tree,p.peerUid])),
+      ownerAuthorityDigest:ownerDigest});
+    return await prepareSelectedSitReauthorization(prisma,intent,Object.freeze({
+      trustedDeploymentVerified:true as const,ownerAuthorizationVerified:true as const,
+      ownerAuthorizedRequestDigest:selectedReauthorizationIntentDigest(intent),
+    }));
+  }catch{return denied();}
+}
+
+/** Distinct one-use owner proof revokes only the named reauthorization lease. */
+export async function executeSelectedSitReauthorizationRevokeBrokerPrivate(prisma:PrismaService,claim:RevokeClaim,policy:RootOwnedPolicy,boundary:ActualBoundary){
+  try{
+    const c=Object.freeze({...claim}),p=Object.freeze({...policy}),b=Object.freeze({...boundary});
+    if(c.version!=='aru-selected-sit-reauth-revoke-v1')return denied();
+    const started=new Date(b.clock().getTime());check(c,p,b,started);
+    const [,ownerDigest,dbNow]=await Promise.all([hostCheck(c),ownerReview(c,p),dbCheck(prisma,c)]);
+    const finished=new Date(b.clock().getTime());check(c,p,b,finished);
+    if(finished.getTime()<started.getTime()||Math.abs(finished.getTime()-dbNow.getTime())>5000)return denied();
+    const intent=Object.freeze({bindingId:c.bindingId,leaseId:c.leaseId,nonceDigest:sha(c.nonce),ownerAuthorityDigest:ownerDigest,actionExpiresAt:c.expiresAt});
+    return await revokeSelectedSitReauthorization(prisma,intent,Object.freeze({
+      trustedDeploymentVerified:true as const,ownerAuthorizationVerified:true as const,
+      ownerAuthorizedRequestDigest:selectedReauthorizationRevokeDigest(intent),
+    }));
   }catch{return denied();}
 }

@@ -2,9 +2,10 @@ import { createHmac } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { SelectedSitSuperAdminSetupStageB2b } from './seeded-superadmin-setup.stage-b2b';
 import type { SelectedSitSuperAdminFirstFactorStageB2c } from './seeded-superadmin-factor.stage-b2c';
+import type { SelectedSitReauthorizationActivationService } from './selected-sit-reauthorization.private';
 import type { RedisThrottlerStorage } from '../guard/redis-throttler.storage';
 
-export const SELECTED_SETUP_ROUTES = ['password/request','password/confirm','mailbox/request','mailbox/confirm','factor/begin','factor/confirm','cancel'] as const;
+export const SELECTED_SETUP_ROUTES = ['password/request','password/confirm','mailbox/request','mailbox/confirm','factor/begin','factor/confirm','cancel','reauthorize/confirm'] as const;
 export type SetupRoute = typeof SELECTED_SETUP_ROUTES[number];
 type Store = Pick<RedisThrottlerStorage,'increment'>;
 const WINDOW = 15 * 60_000;
@@ -65,8 +66,9 @@ type SetupInput = { route: SetupRoute; ip: string; secure: boolean; origin: unkn
   capabilityHeader: unknown; ordinaryAuthPresent: boolean; body: unknown };
 type SetupService = Pick<SelectedSitSuperAdminSetupStageB2b, 'requestPasswordProof'|'confirmPasswordProof'|'requestMailboxProof'|'confirmMailboxProof'|'cancel'>;
 type FactorService = Pick<SelectedSitSuperAdminFirstFactorStageB2c,'beginTotp'|'confirmTotp'>;
+type ReauthorizationService = Pick<SelectedSitReauthorizationActivationService,'confirm'>;
 const fields = { 'password/request': ['email'],'password/confirm': ['proof','password'],'mailbox/request': [],
-  'mailbox/confirm': ['proof'],'factor/begin': ['password'],'factor/confirm': ['factorId','code','password'],cancel: [] } as const;
+  'mailbox/confirm': ['proof'],'factor/begin': ['password'],'factor/confirm': ['factorId','code','password'],cancel: [],'reauthorize/confirm':['email','password','code'] } as const;
 const boundedString = (value: unknown, max: number): string => typeof value === 'string' && value.length <= max ? value : '';
 
 /** Exact capability-only contract; no normal authorization header, JWT/refresh, cookie, normal actor,
@@ -74,19 +76,20 @@ const boundedString = (value: unknown, max: number): string => typeof value === 
  */
 export class SelectedSitSetupRequestBoundary {
   constructor(private readonly limiter: SelectedSitSetupRequestLimiter, private readonly setup: SetupService,
-    private readonly factor: FactorService, private readonly ownerOrigin: string) {
+    private readonly factor: FactorService, private readonly ownerOrigin: string, private readonly reauthorization?: ReauthorizationService) {
     const url = new URL(ownerOrigin);
     if (url.protocol !== 'https:' || url.origin !== ownerOrigin) throw new Error('Selected setup origin unavailable');
   }
   async execute(input: SetupInput): Promise<Record<string,unknown>> {
     const neutral = input.route === 'password/request' ? REQUEST : GENERIC;
     if (!enabled() || !SELECTED_SETUP_ROUTES.includes(input.route)) return neutral;
+    if(input.route==='reauthorize/confirm' && (process.env.SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED!=='true'||!this.reauthorization))return GENERIC;
     const raw = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body as Record<string,unknown> : {};
     const cap = boundedString(input.capabilityHeader, 128);
     const email = boundedString(raw.email, 254).trim().toLowerCase();
     const proof = boundedString(raw.proof, 128);
     // Only bounded data is ever hashed. The fixed phase counter covers malformed or changed subjects.
-    const id = input.route === 'password/request' ? email :
+    const id = input.route === 'password/request' || input.route==='reauthorize/confirm' ? email :
       input.route === 'password/confirm' ? proof : cap;
     if (!(await this.limiter.admit(input.route, input.ip, id || '<invalid>'))) return neutral;
     if (input.ordinaryAuthPresent || !input.secure || input.origin !== this.ownerOrigin || input.queryPresent ||
@@ -94,7 +97,7 @@ export class SelectedSitSetupRequestBoundary {
     const keys = fields[input.route] as readonly string[];
     if (!input.body || typeof input.body !== 'object' || Array.isArray(input.body) ||
         Object.keys(raw).length !== keys.length || !keys.every(key => Object.prototype.hasOwnProperty.call(raw,key))) return neutral;
-    if (input.route === 'password/request' || input.route === 'password/confirm') {
+    if (input.route === 'password/request' || input.route === 'password/confirm' || input.route==='reauthorize/confirm') {
       if (input.capabilityHeader !== undefined) return neutral;
     } else if (!opaque('sascapability1', cap)) return neutral;
     const password = boundedString(raw.password, 128);
@@ -119,6 +122,9 @@ export class SelectedSitSetupRequestBoundary {
           if (password.length < 12 || !uuid.test(factorId) || !/^\d{6}$/.test(code)) return GENERIC;
           return { ok:true, ...await this.factor.confirmTotp(cap,factorId,code,password) };
         case 'cancel': return { ok:true, ...await this.setup.cancel(cap) };
+        case 'reauthorize/confirm':
+          if (!this.reauthorization || !address.test(email) || password.length < 12 || !/^\d{6}$/.test(code)) return GENERIC;
+          return { ok:true,...await this.reauthorization.confirm(email,password,code) };
       }
     } catch { return neutral; }
   }

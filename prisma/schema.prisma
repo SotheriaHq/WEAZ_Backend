@@ -7679,6 +7679,7 @@ model SelectedSitSuperAdminReservation {
 }
 
 model SelectedSitSuperAdminBinding {
+  reauthorizationLeases SelectedSitSuperAdminReauthorizationLease[]
   activation SelectedSitSuperAdminActivation?
   revocation SelectedSitSuperAdminRevocation?
   setupCapabilities SelectedSitSuperAdminSetupCapability[]
@@ -7742,6 +7743,7 @@ model SelectedSitSuperAdminSetupFactorAttempt {
 }
 
 model SelectedSitSuperAdminActivation {
+  reauthorizationLeases SelectedSitSuperAdminReauthorizationLease[]
   id String @id @db.Uuid
   bindingId String @unique @db.Uuid
   binding SelectedSitSuperAdminBinding @relation(fields: [bindingId], references: [id], onDelete: Restrict)
@@ -7758,4 +7760,47 @@ model SelectedSitSuperAdminRevocation {
   binding SelectedSitSuperAdminBinding @relation(fields: [bindingId], references: [id], onDelete: Restrict)
   revokedAt DateTime @db.Timestamptz(6)
   ownerAuthorizationDigest String
+}
+
+// SIT-only append-only authority lifecycle. Original binding/activation remain immutable.
+model SelectedSitSuperAdminReauthorizationLease {
+  id String @id @db.Uuid
+  bindingId String @db.Uuid
+  binding SelectedSitSuperAdminBinding @relation(fields: [bindingId], references: [id], onDelete: Restrict)
+  originalActivationId String @db.Uuid
+  originalActivation SelectedSitSuperAdminActivation @relation(fields: [originalActivationId], references: [id], onDelete: Restrict)
+  baseAuthVersion Int
+  requestDigest String @unique(map: "selected_reauth_lease_request_key")
+  nonceDigest String @unique(map: "selected_reauth_lease_nonce_key")
+  ownerAuthorityDigest String @unique(map: "selected_reauth_lease_owner_key")
+  deploymentActorDigest String
+  issuedAt DateTime @db.Timestamptz(6)
+  expiresAt DateTime @db.Timestamptz(6)
+  activationDeadline DateTime @db.Timestamptz(6)
+  actionExpiresAt DateTime @db.Timestamptz(6)
+  challenge SelectedSitSuperAdminReauthorizationChallenge?
+  activation SelectedSitSuperAdminReauthorizationActivation?
+  revocation SelectedSitSuperAdminReauthorizationRevocation?
+  @@index([bindingId, expiresAt], map: "selected_reauth_binding_expiry_idx")
+}
+
+model SelectedSitSuperAdminReauthorizationChallenge {
+  leaseId String @id @db.Uuid
+  lease SelectedSitSuperAdminReauthorizationLease @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  attempts Int @default(0)
+}
+
+model SelectedSitSuperAdminReauthorizationActivation {
+  leaseId String @id @db.Uuid
+  lease SelectedSitSuperAdminReauthorizationLease @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  authVersion Int
+  activatedAt DateTime @db.Timestamptz(6)
+}
+
+model SelectedSitSuperAdminReauthorizationRevocation {
+  leaseId String @id @db.Uuid
+  lease SelectedSitSuperAdminReauthorizationLease @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  revokedAt DateTime @db.Timestamptz(6)
+  ownerAuthorityDigest String @unique(map: "selected_reauth_revocation_owner_key")
+  nonceDigest String @unique(map: "selected_reauth_revocation_nonce_key")
 }
