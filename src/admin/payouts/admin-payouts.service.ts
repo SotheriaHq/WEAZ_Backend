@@ -1,3 +1,4 @@
+import { AdminQueueOwnership } from '../queue-ownership';
 import { identityEvent } from '../../brand-verification/identity-inbox';
 import {
   authenticatePaystackWebhook,
@@ -119,17 +120,31 @@ export class AdminPayoutsService {
     brandId?: string;
     cursor?: string;
     take?: number;
+    ownership?: AdminQueueOwnership;
+    actorId?: string;
   }) {
     const take = Math.min(params.take ?? 20, 100);
-    const where: Record<string, unknown> = {};
+    const where: Prisma.PayoutWhereInput = {};
     if (params.status) where.status = params.status;
     if (params.brandId) where.brandId = params.brandId;
+    if (params.ownership) {
+      if ((params.ownership === AdminQueueOwnership.Mine || params.ownership === AdminQueueOwnership.Others) && !params.actorId) {
+        throw new BadRequestException('Authenticated administrator required for ownership filter');
+      }
+      switch (params.ownership) {
+        case AdminQueueOwnership.Unclaimed: where.assignedAdminId = null; break;
+        case AdminQueueOwnership.Mine: where.assignedAdminId = params.actorId; break;
+        case AdminQueueOwnership.Others: where.assignedAdminId = { not: null, notIn: [params.actorId!] }; break;
+        case AdminQueueOwnership.Assigned: where.assignedAdminId = { not: null }; break;
+        default: throw new BadRequestException('Invalid ownership filter');
+      }
+    }
 
     const rows = await this.prisma.payout.findMany({
       where,
       take: take + 1,
       ...(params.cursor ? { cursor: { id: params.cursor }, skip: 1 } : {}),
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       include: this.payoutInclude(),
     });
 

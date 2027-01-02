@@ -29,6 +29,8 @@ import { RequirePermissions } from '../decorators/require-permissions.decorator'
 import { ADMIN_PERMISSIONS } from '../constants/permissions';
 import { AdminBrandsService } from './admin-brands.service';
 import { Request } from 'express';
+import { AdminQueueOwnership } from '../queue-ownership';
+import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 import { resolveSearchQuery } from 'src/common/utils/search-query';
 
 @ApiTags('admin/brands')
@@ -65,17 +67,20 @@ export class AdminBrandsController {
   @RequirePermissions(ADMIN_PERMISSIONS.BRANDS_VERIFY)
   @ApiOperation({ summary: 'List brands pending verification' })
   async getVerificationQueue(
+    @Req() req: Request & { user: { id: string } },
     @Query('cursor') cursor?: string,
     @Query('limit') limit?: string,
     @Query('q') q?: string,
     @Query('search') search?: string,
     @Query('status') status?: string,
+    @Query('ownership', new OptionalEnumPipe(AdminQueueOwnership)) ownership?: AdminQueueOwnership,
   ) {
     return this.brandVerificationService.getQueue({
       cursor,
       limit: limit ? parseInt(limit, 10) : undefined,
       search: resolveSearchQuery(q, search),
       status,
+      ...(ownership ? { ownership, actorId: req.user.id } : {}),
     });
   }
 

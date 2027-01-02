@@ -24,6 +24,7 @@ import {
   PayoutStatusDto,
   TransferOtpDto,
 } from '../admin-request-input.dto';
+import { AdminQueueOwnership } from '../queue-ownership';
 import { OptionalEnumPipe } from '../../common/pipes/optional-enum.pipe';
 
 @Controller('admin/payouts')
@@ -35,16 +36,19 @@ export class AdminPayoutsController {
   @Get()
   @RequirePermissions(ADMIN_PERMISSIONS.PAYOUTS_READ)
   list(
+    @Req() req: Request,
     @Query('status', new OptionalEnumPipe(PayoutStatus)) status?: PayoutStatus,
     @Query('brandId') brandId?: string,
     @Query('cursor') cursor?: string,
     @Query('take') take?: string,
+    @Query('ownership', new OptionalEnumPipe(AdminQueueOwnership)) ownership?: AdminQueueOwnership,
   ) {
     return this.payoutsService.list({
       status,
       brandId,
       cursor,
       take: take ? parseInt(take, 10) : undefined,
+      ...(ownership ? { ownership, actorId: (req as any).user.id ?? (req as any).user.sub } : {}),
     });
   }
 
