@@ -85,17 +85,19 @@ describe('AdminDisputesService', () => {
   it('stores the canonical order id under the shared dispute lock', async () => {
     const orderId = '3f2c1a40-9b7e-4d55-8c11-aa10bb20cc30';
     const calls: string[] = [];
+    const buyerId='00000000-0000-4000-8000-000000000002', ownerId='00000000-0000-4000-8000-000000000001';
     const create = jest.fn().mockImplementation(async () => {
       calls.push('create');
       return { id: 'd_1' };
     });
-    const executeRaw = jest.fn().mockImplementation(async () => {
-      calls.push('lock');
+    const executeRaw = jest.fn().mockImplementation(async (sql: TemplateStringsArray, id: string) => {
+      calls.push(sql.join('').includes('UPDATE "User"') ? 'fence:'+id : 'lock');
       return 1;
     });
     prisma.$transaction.mockImplementation(async (callback: any) =>
       callback({
-        order: { findUnique: jest.fn().mockResolvedValue({ id: orderId }) },
+        order: { findUnique: jest.fn().mockResolvedValue({ id: orderId,buyerId,brandId:'brand',brand:{ownerId} }) },
+        $queryRaw: jest.fn(async (_sql: TemplateStringsArray, id: string) => { calls.push('account:'+id); return []; }),
         dispute: { create },
         adminAuditLog: { create: jest.fn().mockResolvedValue(undefined) },
         $executeRaw: executeRaw,
@@ -114,8 +116,8 @@ describe('AdminDisputesService', () => {
       req,
     );
 
-    expect(calls).toEqual(['lock', 'create']);
-    expect(executeRaw.mock.calls[0][1]).toBe(`order-dispute-${orderId}`);
+    expect(calls).toEqual(['account:'+ownerId,'account:'+buyerId,'fence:'+ownerId,'fence:'+buyerId,'lock','create']);
+    expect(executeRaw.mock.calls[2][1]).toBe(`order-dispute-${orderId}`);
     expect(create).toHaveBeenCalledWith({
       data: expect.objectContaining({ targetType: 'ORDER', targetId: orderId }),
     });

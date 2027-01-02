@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
+import { lockOrderDisputeAccountParties } from 'src/auth/access/lock-security-account';
 import { AdminAuditAction, AdminDisputeStatus, Role } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import { Request } from 'express';
@@ -73,10 +74,8 @@ export class AdminDisputesService {
     const dispute = await this.prisma.$transaction(async (tx) => {
       let targetId = dto.targetId;
       if (isOrderTarget) {
-        const target = await tx.order.findUnique({ where: { id: dto.targetId }, select: { id: true } });
-        if (!target) throw new NotFoundException('Order not found');
-        targetId = target.id;
-        await lockForTransaction(tx, `order-dispute-${target.id.toLowerCase()}`);
+        targetId = await lockOrderDisputeAccountParties(tx, dto.targetId);
+        await lockForTransaction(tx, `order-dispute-${targetId.toLowerCase()}`);
       }
       const result = await tx.dispute.create({
         data: {
@@ -138,7 +137,10 @@ export class AdminDisputesService {
         : dispute.status;
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (dispute.targetType?.trim().toUpperCase() === 'ORDER') await lockForTransaction(tx, `order-dispute-${dispute.targetId.toLowerCase()}`);
+      if (dispute.targetType?.trim().toUpperCase() === 'ORDER') {
+        const orderId = await lockOrderDisputeAccountParties(tx, dispute.targetId, undefined, true);
+        await lockForTransaction(tx, `order-dispute-${orderId.toLowerCase()}`);
+      }
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: {
@@ -201,7 +203,10 @@ export class AdminDisputesService {
     this.assertOwnership(dispute.assignedToId, actorId, actorRole);
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (dispute.targetType?.trim().toUpperCase() === 'ORDER') await lockForTransaction(tx, `order-dispute-${dispute.targetId.toLowerCase()}`);
+      if (dispute.targetType?.trim().toUpperCase() === 'ORDER') {
+        const orderId = await lockOrderDisputeAccountParties(tx, dispute.targetId, undefined, true);
+        await lockForTransaction(tx, `order-dispute-${orderId.toLowerCase()}`);
+      }
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: {
@@ -299,7 +304,10 @@ export class AdminDisputesService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (dispute.targetType?.trim().toUpperCase() === 'ORDER') await lockForTransaction(tx, `order-dispute-${dispute.targetId.toLowerCase()}`);
+      if (dispute.targetType?.trim().toUpperCase() === 'ORDER') {
+        const orderId = await lockOrderDisputeAccountParties(tx, dispute.targetId, undefined, true);
+        await lockForTransaction(tx, `order-dispute-${orderId.toLowerCase()}`);
+      }
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: updateData,
@@ -359,7 +367,10 @@ export class AdminDisputesService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (dispute.targetType?.trim().toUpperCase() === 'ORDER') await lockForTransaction(tx, `order-dispute-${dispute.targetId.toLowerCase()}`);
+      if (dispute.targetType?.trim().toUpperCase() === 'ORDER') {
+        const orderId = await lockOrderDisputeAccountParties(tx, dispute.targetId, undefined, true);
+        await lockForTransaction(tx, `order-dispute-${orderId.toLowerCase()}`);
+      }
       const result = await tx.dispute.update({
         where: { id: disputeId },
         data: {
