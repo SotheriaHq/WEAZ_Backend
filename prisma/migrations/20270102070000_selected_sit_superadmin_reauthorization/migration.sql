@@ -29,49 +29,11 @@ CREATE TABLE "SelectedSitSuperAdminReauthorizationActivation" (
 CREATE TABLE "SelectedSitSuperAdminReauthorizationRevocation" (
   "leaseId" UUID PRIMARY KEY REFERENCES "SelectedSitSuperAdminReauthorizationLease"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
   "revokedAt" TIMESTAMPTZ(6) NOT NULL,
-  "ownerAuthorityDigest" TEXT NOT NULL CONSTRAINT "selected_reauth_revocation_owner_key" UNIQUE CHECK ("ownerAuthorityDigest" ~ '^[a-f0-9]{64}
-
--- Existing application-level audit guard; not advertised as a database-owner DDL boundary.
-CREATE TRIGGER "selected_reauth_lease_immutable" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationLease"
-FOR EACH ROW EXECUTE FUNCTION "denySelectedSitSuperAdminBindingMutation"();
-CREATE TRIGGER "selected_reauth_activation_immutable" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationActivation"
-FOR EACH ROW EXECUTE FUNCTION "denySelectedSitSuperAdminBindingMutation"();
-CREATE TRIGGER "selected_reauth_revocation_immutable" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationRevocation"
-FOR EACH ROW EXECUTE FUNCTION "denySelectedSitSuperAdminBindingMutation"();
-CREATE FUNCTION "guardSelectedSitReauthorizationChallenge"() RETURNS trigger LANGUAGE plpgsql AS $reauth$
-BEGIN
-  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'Selected reauthorization challenge is retained'; END IF;
-  IF NEW."leaseId" IS DISTINCT FROM OLD."leaseId" OR NEW."attempts" <> OLD."attempts" + 1
-  THEN RAISE EXCEPTION 'Selected reauthorization challenge binding is immutable'; END IF;
-  RETURN NEW;
-END;
-$reauth$;
-CREATE TRIGGER "selected_reauth_challenge_guard" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationChallenge"
-FOR EACH ROW EXECUTE FUNCTION "guardSelectedSitReauthorizationChallenge"();
-),
-  "nonceDigest" TEXT NOT NULL CONSTRAINT "selected_reauth_revocation_nonce_key" UNIQUE CHECK ("nonceDigest" ~ '^[a-f0-9]{64}
-
--- Existing application-level audit guard; not advertised as a database-owner DDL boundary.
-CREATE TRIGGER "selected_reauth_lease_immutable" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationLease"
-FOR EACH ROW EXECUTE FUNCTION "denySelectedSitSuperAdminBindingMutation"();
-CREATE TRIGGER "selected_reauth_activation_immutable" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationActivation"
-FOR EACH ROW EXECUTE FUNCTION "denySelectedSitSuperAdminBindingMutation"();
-CREATE TRIGGER "selected_reauth_revocation_immutable" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationRevocation"
-FOR EACH ROW EXECUTE FUNCTION "denySelectedSitSuperAdminBindingMutation"();
-CREATE FUNCTION "guardSelectedSitReauthorizationChallenge"() RETURNS trigger LANGUAGE plpgsql AS $reauth$
-BEGIN
-  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'Selected reauthorization challenge is retained'; END IF;
-  IF NEW."leaseId" IS DISTINCT FROM OLD."leaseId" OR NEW."attempts" <> OLD."attempts" + 1
-  THEN RAISE EXCEPTION 'Selected reauthorization challenge binding is immutable'; END IF;
-  RETURN NEW;
-END;
-$reauth$;
-CREATE TRIGGER "selected_reauth_challenge_guard" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationChallenge"
-FOR EACH ROW EXECUTE FUNCTION "guardSelectedSitReauthorizationChallenge"();
-)
+  "ownerAuthorityDigest" TEXT NOT NULL CONSTRAINT "selected_reauth_revocation_owner_key" UNIQUE CHECK ("ownerAuthorityDigest" ~ '^[a-f0-9]{64}$'),
+  "nonceDigest" TEXT NOT NULL CONSTRAINT "selected_reauth_revocation_nonce_key" UNIQUE CHECK ("nonceDigest" ~ '^[a-f0-9]{64}$')
 );
 
--- Existing application-level audit guard; not advertised as a database-owner DDL boundary.
+-- Existing application-level audit guard; not a database-owner DDL boundary.
 CREATE TRIGGER "selected_reauth_lease_immutable" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationLease"
 FOR EACH ROW EXECUTE FUNCTION "denySelectedSitSuperAdminBindingMutation"();
 CREATE TRIGGER "selected_reauth_activation_immutable" BEFORE UPDATE OR DELETE ON "SelectedSitSuperAdminReauthorizationActivation"
