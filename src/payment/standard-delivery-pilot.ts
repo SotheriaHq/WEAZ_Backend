@@ -93,16 +93,30 @@ export function assertPilotApprovalContext(actorId: string) {
   return ctx.operation.actor;
 }
 
+
+/** The same terms guard is used by preview, options and final quote. Never alter seller policies. */
+export function standardSellerTermsEligible(policy: { shippingRules: unknown; returnsAccepted: boolean;
+  returnWindow: string | null; refundMethod: string | null } | null | undefined): boolean {
+  if (!policy) return false;
+  const asRecord = (value: unknown): Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return asRecord(asRecord(policy.shippingRules).orderSettings).orderCancellationWindow === 'none' &&
+    (!policy.returnsAccepted || Boolean(policy.returnWindow && policy.refundMethod));
+}
+
 export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scope: PilotScope) {
   const merchant = activeMerchant();
   if (!merchant || !sandboxActorAllowed(scope.shopperId) || scope.destinationId !== canonicalDestination[0].id) throw unavailable();
-  const [buyer, seller, variant] = await Promise.all([
+  const [buyer, seller, variant, policy] = await Promise.all([
     tx.user.findUnique({ where: { id: scope.shopperId }, select: { id: true, username: true, type: true, role: true, status: true, isEmailVerified: true } }),
     tx.brand.findUnique({ where: { id: scope.sellerId }, select: { id: true, name: true, ownerId: true, verificationStatus: true, isStoreOpen: true } }),
     tx.productVariant.findUnique({ where: { id: scope.variantId }, select: { id: true, size: true, color: true, stock: true, product: { select: {
       id: true, name: true, brandId: true, isActive: true, deletedAt: true, publicationStatus: true, trackInventory: true,
       allowBackorders: true, standardCheckoutEnabled: true, sizingMode: true, customMeasurementKeys: true,
     } } } }),
+    tx.storePolicy.findUnique({ where: { brandId: scope.sellerId }, select: {
+      shippingRules: true, returnsAccepted: true, returnWindow: true, refundMethod: true,
+    } }),
   ]);
   if (!buyer || buyer.type !== UserType.REGULAR || buyer.role === 'Admin' || buyer.role === 'SuperAdmin' || buyer.status !== 'ACTIVE' || !buyer.isEmailVerified ||
       !seller || seller.ownerId === buyer.id || actorId === buyer.id || actorId === seller.ownerId ||
@@ -111,6 +125,7 @@ export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scop
       variant.product.publicationStatus !== 'PUBLISHED' || !variant.product.trackInventory ||
       variant.product.allowBackorders || !variant.product.standardCheckoutEnabled ||
       variant.product.customMeasurementKeys.length) throw rejected();
+  if (!standardSellerTermsEligible(policy)) throw new ConflictException('Selected seller cancellation or return policy is unsupported by this exact standard delivery test pilot');
   const active = await tx.standardDeliveryPilotPermit.findFirst({ where: { merchant, revokedAt: null,
     expiresAt: { gt: new Date() } } });
   const matching = active && active.shopperId === buyer.id && active.sellerId === seller.id &&
