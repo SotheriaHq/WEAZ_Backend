@@ -5085,6 +5085,59 @@ export class CollectionsService {
     return updated;
   }
 
+  /** Read-only, advisory capacity. The membership writer remains authoritative
+   * under its existing collection/product locks. All persisted links count. */
+  async getProductMembershipCapacity(
+    actorId: string,
+    productIds: string[],
+    collectionId?: string,
+  ) {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!Array.isArray(productIds) || productIds.length < 1 ||
+        productIds.length > 100 || productIds.some(id => typeof id !== 'string' || !uuid.test(id)) ||
+        new Set(productIds.map(id => id.toLowerCase())).size !== productIds.length ||
+        (collectionId !== undefined && (typeof collectionId !== 'string' || !uuid.test(collectionId)))) {
+      throw new BadRequestException('Provide 1 to 100 distinct product IDs and an optional collection ID');
+    }
+    const ids = productIds.map(id => id.toLowerCase());
+    const targetId = collectionId?.toLowerCase();
+    const owner = targetId
+      ? await this.assertOwner(targetId, actorId, 'STORE')
+      : await this.resolveCatalogOwnerContext(actorId);
+    return this.prisma.$transaction(async tx => {
+      // Recheck the target in the same snapshot as the product membership
+      // read; never return capacity for a changed/deleted collection owner.
+      if (targetId) {
+        const current = await tx.storeCollection.findUnique({
+          where: { id: targetId },
+          select: { ownerId: true, deletedAt: true },
+        });
+        if (!current || current.deletedAt || current.ownerId !== owner.ownerId) {
+          throw new NotFoundException('Collection not found');
+        }
+      }
+      const products = await tx.product.findMany({
+        where: { id: { in: ids }, deletedAt: null, brand: { ownerId: owner.ownerId } },
+        select: { id: true },
+      });
+      if (products.length !== ids.length) {
+        // Missing and outside-scope products are indistinguishable.
+        throw new NotFoundException('One or more products not found');
+      }
+      const grouped = await readProductMemberships(tx, ids);
+      return { products: ids.map(productId => {
+        const memberships = grouped.get(productId) ?? [];
+        const alreadyInCurrentCollection = !!targetId &&
+          memberships.some(link => link.collectionId === targetId);
+        return {
+          productId, count: memberships.length, limit: 3,
+          alreadyInCurrentCollection,
+          eligible: alreadyInCurrentCollection || memberships.length < 3,
+        };
+      }) };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 5000 });
+  }
+
   async addProductsToCollection(
     collectionId: string,
     ownerId: string,
@@ -5163,17 +5216,18 @@ export class CollectionsService {
 
           let nextOrderIndex = (membershipRange._max.orderIndex ?? -1) + 1;
           const membershipsByProduct = await readProductMemberships(tx, newIds);
+          const cappedProductIds = newIds.filter(id => (membershipsByProduct.get(id)?.length ?? 0) >= 3);
+          if (cappedProductIds.length) {
+            throw new ConflictException({
+              code: 'COLLECTION_MAX_MEMBERSHIP',
+              message: 'Product already belongs to maximum 3 collections.',
+              productIds: cappedProductIds,
+              conflictingCollectionIds: [...new Set(cappedProductIds.flatMap(id =>
+                (membershipsByProduct.get(id) ?? []).map(link => link.collectionId)))],
+            });
+          }
           const linksToCreate = newIds.map((productId) => {
             const memberships = membershipsByProduct.get(productId) ?? [];
-            if (memberships.length >= 3) {
-              throw new ConflictException({
-                code: 'COLLECTION_MAX_MEMBERSHIP',
-                message: 'Product already belongs to maximum 3 collections.',
-                conflictingCollectionIds: memberships.map(
-                  (link) => link.collectionId,
-                ),
-              });
-            }
             return {
               id: uuidv4(),
               collectionId,

@@ -1,6 +1,7 @@
 import {
   Controller,
   Header,
+  HttpCode,
   Post,
   Get,
   Param,
@@ -41,6 +42,7 @@ import { EventsGateway } from 'src/realtime/events.gateway';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
 import {
   AddProductsDto,
+  ProductMembershipCapacityDto,
   ApplyTemplateDto,
   RemoveProductsDto,
   ReorderCollectionProductsDto,
@@ -218,6 +220,15 @@ export class CollectionsController {
     );
   }
 
+
+  @UseGuards(JwtAuthGuard)
+  @Post('membership-capacity')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: 'Read current capacity for owned products before collection changes' })
+  async getProductMembershipCapacity(@Req() req: any, @Body() dto: ProductMembershipCapacityDto) {
+    return this.collectionsService.getProductMembershipCapacity(req.user.id, dto.productIds, dto.collectionId);
+  }
 
   @UseGuards(JwtAuthGuard)
   @Post(':collectionId/add-products')

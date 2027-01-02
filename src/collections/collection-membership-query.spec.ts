@@ -13,7 +13,7 @@ const create = (productIds: string[], initial: any[] = []) => {
     $queryRaw: jest.fn().mockResolvedValue([]),
     $executeRaw: jest.fn().mockResolvedValue(1),
     storeCollection: {
-      findUnique: jest.fn().mockResolvedValue({ status: 'DRAFT', deletedAt: null }),
+      findUnique: jest.fn().mockResolvedValue({ status: 'DRAFT', deletedAt: null, ownerId }),
     },
     product: {
       findMany: jest
@@ -74,6 +74,73 @@ const create = (productIds: string[], initial: any[] = []) => {
 };
 
 describe('Collection membership bulk reads', () => {
+  it('reports exact owned advisory capacity in one bounded membership read, including retained deleted links and current exemption', async () => {
+    const [eligible, capped] = [randomUUID(), randomUUID()];
+    const target = randomUUID();
+    const { service, tx, ownerId } = create([eligible, capped], [
+      { productId: eligible, collectionId: randomUUID(), isPrimary: true },
+      { productId: eligible, collectionId: randomUUID(), isPrimary: false, collection: { deletedAt: new Date() } },
+      { productId: capped, collectionId: target, isPrimary: true },
+      { productId: capped, collectionId: randomUUID(), isPrimary: false },
+      { productId: capped, collectionId: randomUUID(), isPrimary: false },
+    ]);
+    const subject = service as any;
+    subject.resolveCatalogOwnerContext = jest.fn().mockResolvedValue({ ownerId });
+    tx.storeCollection.findUnique.mockResolvedValue({ ownerId, deletedAt: null });
+    await expect(service.getProductMembershipCapacity(ownerId, [eligible, capped])).resolves.toEqual({
+      products: [
+        { productId: eligible, count: 2, limit: 3, alreadyInCurrentCollection: false, eligible: true },
+        { productId: capped, count: 3, limit: 3, alreadyInCurrentCollection: false, eligible: false },
+      ],
+    });
+    expect(tx.product.findMany).toHaveBeenCalledWith({
+      where: { id: { in: [eligible, capped] }, deletedAt: null, brand: { ownerId } },
+      select: { id: true },
+    });
+    expect(tx.storeCollectionProduct.findMany).toHaveBeenCalledTimes(1);
+    await expect(service.getProductMembershipCapacity(ownerId, [capped], target)).resolves.toEqual({
+      products: [{ productId: capped, count: 3, limit: 3, alreadyInCurrentCollection: true, eligible: true }],
+    });
+    expect(subject.assertOwner).toHaveBeenCalledWith(target, ownerId, 'STORE');
+    expect(tx.storeCollectionProduct.findMany).toHaveBeenCalledTimes(2);
+    expect(tx.storeCollectionProduct.createMany).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('denies malformed, duplicate and oversized IDs, foreign products or target, before exposing any membership', async () => {
+    const id = randomUUID(), target = randomUUID();
+    const { service, tx, ownerId } = create([id]);
+    const subject = service as any;
+    subject.resolveCatalogOwnerContext = jest.fn().mockResolvedValue({ ownerId });
+    for (const invalid of [[], ['invalid'], [id, id.toUpperCase()], Array.from({length: 101}, () => randomUUID())]) {
+      await expect(service.getProductMembershipCapacity(ownerId, invalid)).rejects.toMatchObject({status:400});
+    }
+    expect(tx.product.findMany).not.toHaveBeenCalled();
+    tx.product.findMany.mockResolvedValue([]);
+    await expect(service.getProductMembershipCapacity(ownerId, [id])).rejects.toMatchObject({status:404});
+    expect(tx.storeCollectionProduct.findMany).not.toHaveBeenCalled();
+    subject.assertOwner.mockRejectedValueOnce(new ForbiddenException('Not owner'));
+    await expect(service.getProductMembershipCapacity(ownerId, [id], target)).rejects.toMatchObject({status:403});
+    expect(tx.storeCollectionProduct.findMany).not.toHaveBeenCalled();
+    tx.storeCollection.findUnique.mockResolvedValue({ownerId: randomUUID(), deletedAt:null});
+    await expect(service.getProductMembershipCapacity(ownerId, [id], target)).rejects.toMatchObject({status:404});
+    expect(tx.storeCollectionProduct.findMany).not.toHaveBeenCalled();
+  });
+
+  it('returns every exact capped product ID without changing a mixed request', async () => {
+    const [eligible, first, second] = [randomUUID(), randomUUID(), randomUUID()];
+    const target = randomUUID();
+    const retained = [first, second].flatMap(productId =>
+      Array.from({length:3}, () => ({productId, collectionId:randomUUID(),isPrimary:false})));
+    const {service, tx, ownerId, rows}=create([eligible,first,second],retained);
+    const before=[...rows];
+    await expect(service.addProductsToCollection(target, ownerId, [eligible,first,second])).rejects.toMatchObject({
+      response:{code:'COLLECTION_MAX_MEMBERSHIP',productIds:[first,second]},
+    });
+    expect(rows).toEqual(before);
+    expect(tx.storeCollectionProduct.createMany).not.toHaveBeenCalled();
+  });
+
   it('loads 50 product memberships in a constant query count and appends after index gaps', async () => {
     const ids = Array.from({ length: 50 }, () => randomUUID());
     const { service, tx, ownerId } = create(ids, [
@@ -138,7 +205,7 @@ describe('Collection membership bulk reads', () => {
     ]);
     const before = [...rows];
     await expect(service.addProductsToCollection(target, ownerId, [eligible, capped])).rejects.toMatchObject({
-      response: { code: 'COLLECTION_MAX_MEMBERSHIP', message: 'Product already belongs to maximum 3 collections.', conflictingCollectionIds },
+      response: { code: 'COLLECTION_MAX_MEMBERSHIP', message: 'Product already belongs to maximum 3 collections.', productIds: [capped], conflictingCollectionIds },
     });
     expect(rows).toEqual(before);
     expect(rows.filter(row => row.collectionId === target)).toEqual([]);

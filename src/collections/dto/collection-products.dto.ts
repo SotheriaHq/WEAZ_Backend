@@ -1,5 +1,10 @@
 import {
   IsArray,
+  ArrayNotEmpty,
+  ArrayMaxSize,
+  ArrayUnique,
+  IsUUID,
+  ValidateIf,
   IsBoolean,
   IsInt,
   IsNumber,
@@ -12,6 +17,19 @@ import {
 import { Type } from 'class-transformer';
 import { MAX_COMMERCE_AMOUNT } from '../../common/pricing/commerce-amount';
 import { RequestDecimal } from '../../common/decorators/request-scalar';
+
+export class ProductMembershipCapacityDto {
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(100)
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  productIds: string[];
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsUUID('all')
+  collectionId?: string;
+}
 
 export class AddProductsDto {
   @IsArray()
