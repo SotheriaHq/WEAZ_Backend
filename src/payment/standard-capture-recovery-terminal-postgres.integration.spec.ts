@@ -95,19 +95,22 @@ integration('owned payment verification entry point on disposable migrated DB', 
       expect(requiresStrictStandardDeliveryPilotMfa('POST','admin/finance/standard-delivery-pilot')).toBe(true);
       expect(classifyAdaptiveAction('POST','admin/finance/standard-delivery-pilot').sensitivity).toBe('CRITICAL_CHANGE');
       await expect(prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request))).rejects.toThrow('unavailable');
-      for (const cancellation of ['24h','6h','1h',null]) {
-        await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:{orderCancellationWindow:cancellation}}}});
-        await expect(prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).rejects.toThrow('policy is unsupported');
-        expect(await prisma.standardDeliveryPilotPermit.count({where:{shopperId:buyerId}})).toBe(0);
-      }
-      await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:{orderCancellationWindow:'none'}},returnsAccepted:true,returnWindow:null,refundMethod:null}});
-      await expect(prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).rejects.toThrow('policy is unsupported');
-      await prisma.storePolicy.update({where:{brandId:sellerId},data:{returnsAccepted:false}});
-      expect((await prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).variantId).toBe(variantId);
       const context=jest.spyOn(securityContext,'getLiveSecurityContext').mockReturnValue({
         operation:{actor:{id:adminId,role:'SuperAdmin',authVersion:0},policy:{sensitivity:'CRITICAL_CHANGE'},proof:'synthetic-proof',
           method:'POST',route:'admin/finance/standard-delivery-pilot'},
       } as never);
+      for (const cancellation of ['24h','6h','1h','invalid',null,undefined]) {
+        await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:cancellation===undefined?{}:{orderCancellationWindow:cancellation}}}});
+        await expect(prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).rejects.toThrow('policy is unsupported');
+        await expect(prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request))).rejects.toThrow('policy is unsupported');
+        expect(await prisma.standardDeliveryPilotPermit.count({where:{shopperId:buyerId}})).toBe(0);
+      }
+      await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:{orderCancellationWindow:'none'}},returnsAccepted:true,returnWindow:null,refundMethod:null}});
+      await expect(prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).rejects.toThrow('policy is unsupported');
+      await expect(prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request))).rejects.toThrow('policy is unsupported');
+      expect(await prisma.standardDeliveryPilotPermit.count({where:{shopperId:buyerId}})).toBe(0);
+      await prisma.storePolicy.update({where:{brandId:sellerId},data:{returnsAccepted:false}});
+      expect((await prisma.$transaction(tx=>previewStandardDeliveryPilot(tx,adminId,scope))).variantId).toBe(variantId);
       const permit=await prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request));
       pilotId=permit.id;
       await expect(prisma.$transaction(tx=>issueStandardDeliveryPilot(tx,adminId,request))).rejects.toThrow('scope changed');
@@ -137,12 +140,20 @@ integration('owned payment verification entry point on disposable migrated DB', 
     expect(lines).toHaveLength(1);
     const selection={addressId,destinationId:'ng-la',sellers:[{sellerId,methodId:'standard'}]};
     if (pilotMode) {
-      await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:{orderCancellationWindow:'24h'}}}});
-      expect(await service.standardDeliveryOptions(buyerId,selection)).toEqual({status:'UNAVAILABLE',reason:'UNSUPPORTED_SELLER_TERMS'});
-      expect(await service.buildSellerDeliveryOffer(prisma,buyerId,selection,lines,quoteId,now)).toBeNull();
-      expect(await prisma.standardDeliveryCheckoutQuote.count({where:{buyerId}})).toBe(0);
+      for (const cancellation of ['24h','6h','1h','invalid',null,undefined]) {
+        await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:cancellation===undefined?{}:{orderCancellationWindow:cancellation}}}});
+        expect(await service.standardDeliveryOptions(buyerId,selection)).toEqual({status:'UNAVAILABLE',reason:'UNSUPPORTED_SELLER_TERMS'});
+        expect(await service.buildSellerDeliveryOffer(prisma,buyerId,selection,lines,quoteId,now)).toBeNull();
+        expect(await prisma.standardDeliveryCheckoutQuote.count({where:{buyerId}})).toBe(0);
+      }
       await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:{orderCancellationWindow:'none'}}}});
       expect((await service.standardDeliveryOptions(buyerId,selection)).status).toBe('AVAILABLE');
+    }
+    if (!pilotMode && scenario==='restore') {
+      await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:{orderCancellationWindow:'24h'}}}});
+      expect((await service.standardDeliveryOptions(buyerId,selection)).status).toBe('AVAILABLE');
+      expect(await service.buildSellerDeliveryOffer(prisma,buyerId,selection,lines,quoteId,now)).toBeNull();
+      await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:{orderCancellationWindow:'none'}}}});
     }
     const rated=await service.buildSellerDeliveryOffer(prisma,buyerId,selection,lines,quoteId,now);
     expect(rated).not.toBeNull();

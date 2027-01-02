@@ -12688,7 +12688,7 @@ export class PaymentService implements OnModuleInit {
       return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_CHECKOUT' } as const;
     const context = await this.standardDeliveryContext(this.prisma, buyerId, input, sellerIds);
     if (!context) return { status: 'UNAVAILABLE', reason: 'DESTINATION_RECONFIRMATION_REQUIRED' } as const;
-    if (context.policies.some(policy => !standardSellerTermsEligible(policy)))
+    if (pilot && context.policies.some(policy => !standardSellerTermsEligible(policy)))
       return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_SELLER_TERMS' } as const;
     const sellers = context.policies.map(policy => ({
       sellerId: policy.brandId,
