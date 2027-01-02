@@ -19,7 +19,7 @@ describe('exact SIT test refund permit action proof',()=>{
         used=true;
         return {count:1};
       });
-      const tx:any={$queryRaw:jest.fn(async()=>[]),user:{findUnique:jest.fn(async()=>({...actor,status:'ACTIVE',mustResetPassword:false}))},
+      const tx:any={$queryRaw:jest.fn(async()=>[]),user:{findUnique:jest.fn(async()=>({...actor,status:'ACTIVE',mustResetPassword:false,selectedSitSuperAdminBinding:null}))},
         refreshToken:{findFirst:jest.fn(async()=>({riskState:'NORMAL',parentSessionId:null}))},securityStepUpChallenge:{updateMany}};
       const run=(operation:AdaptiveOperation)=>securityRequestContext.run({operation,request:createSecurityLease()},()=>enforceCriticalTransaction(tx,operation));
       await expect(run(op)).rejects.toMatchObject({status:428});

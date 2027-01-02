@@ -4,6 +4,7 @@ import type { PrismaService } from 'src/prisma/prisma.service';
 import { effectiveBrandPermissions } from 'src/brands/permissions/effective-brand-permissions';
 import { hasBrandOwnership } from 'src/brands/brand-ownership';
 import type { AdaptiveOperation } from './adaptive-access.service';
+import { selectedSitSuperAdminEffectiveDeadline } from './selected-sit-superadmin-normal-authority';
 import { lockCurrentSecurityActor } from './security-actor';
 import { secretDigest } from './security-factor-crypto';
 import { createSecurityLease, getLiveSecurityContext, securityRequestContext } from './security-request-context';
@@ -62,12 +63,17 @@ export async function assertMandatoryAdaptiveScope(tx: Prisma.TransactionClient,
 }
 
 export async function enforceCriticalTransaction(tx: Prisma.TransactionClient, operation: AdaptiveOperation) {
+  await enforceCriticalTransactionWithDeadline(tx, operation);
+}
+async function enforceCriticalTransactionWithDeadline(tx: Prisma.TransactionClient, operation: AdaptiveOperation) {
   const context = getLiveSecurityContext();
   if (!context || context.operation !== operation) throw new ForbiddenException('A live authorized request is required');
   const { user, session } = await lockCurrentSecurityActor(tx, operation.actor);
   await assertMandatoryAdaptiveScope(tx, operation);
   if (session.riskState !== 'NORMAL') throw new ForbiddenException('Verify your session before continuing');
-  if (hasSuperAdminTestMfaException(user.role, undefined, Boolean(user.selectedSitSuperAdminBinding)) && !requiresStrictTestRefundPermitMfa(operation.method,operation.route) && !requiresStrictStandardDeliveryPilotMfa(operation.method, operation.route)) return;
+  const selectedDeadline = selectedSitSuperAdminEffectiveDeadline(user.selectedSitSuperAdminBinding);
+  if (selectedDeadline === null) throw new ForbiddenException('Current administrator authority is required');
+  if (hasSuperAdminTestMfaException(user.role, undefined, Boolean(user.selectedSitSuperAdminBinding)) && !requiresStrictTestRefundPermitMfa(operation.method,operation.route) && !requiresStrictStandardDeliveryPilotMfa(operation.method, operation.route)) return selectedDeadline;
   const [id, secret, extra] = (operation.proof ?? '').split('.');
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id ?? '') ||
     !/^[A-Za-z0-9_-]{43}$/.test(secret ?? '') || extra !== undefined) throw new HttpException({ code: 'STEP_UP_REQUIRED', message: 'Verify this exact action before continuing.' }, 428);
@@ -76,6 +82,7 @@ export async function enforceCriticalTransaction(tx: Prisma.TransactionClient, o
     sensitivity: 'CRITICAL_CHANGE', verifiedAt: { not: null }, expiresAt: { gt: new Date() },
     OR: [{ usedAt: null }, { usedByRequestId: operation.requestId }] }, data: { usedAt: new Date(), usedByRequestId: operation.requestId } });
   if (consumed.count !== 1) throw new HttpException({ code: 'STEP_UP_REQUIRED', message: 'This approval expired or was already used. Verify again.' }, 428);
+  return selectedDeadline;
 }
 
 export function withSecurityWrite<T>(prisma: PrismaService, work: (client: Prisma.TransactionClient) => Promise<T>): Promise<T> {
@@ -91,14 +98,17 @@ export async function withSecurityTransaction<T>(prisma: PrismaService, work: (c
   if (context.transaction) return work(context.transaction);
   try {
     return await prisma.$transaction(async (tx) => {
-      if (context.operation.policy.sensitivity === 'CRITICAL_CHANGE') await enforceCriticalTransaction(tx, context.operation);
-      else await enforceAdministrativeTransaction(tx, context.operation);
+      const selectedDeadline = context.operation.policy.sensitivity === 'CRITICAL_CHANGE'
+        ? await enforceCriticalTransactionWithDeadline(tx, context.operation) : Infinity;
+      if (context.operation.policy.sensitivity !== 'CRITICAL_CHANGE') await enforceAdministrativeTransaction(tx, context.operation);
       const transactionLease = createSecurityLease();
       try {
         const result = await securityRequestContext.run({ ...context, transaction: tx, transactionLease }, () => work(tx));
         getLiveSecurityContext();
         if (context.operation.policy.sensitivity !== 'CRITICAL_CHANGE')
           await enforceAdministrativeTransaction(tx, context.operation);
+        // Account lock fences concurrent renewal/revocation; recheck time without replaying one-use MFA.
+        if (Date.now() >= selectedDeadline) throw new ForbiddenException('Current administrator authority is required');
         getLiveSecurityContext();
         return result;
       } finally { transactionLease.close(); }

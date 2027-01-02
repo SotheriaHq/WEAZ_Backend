@@ -5,6 +5,7 @@ import { toExactMinorUnits } from 'src/common/utils/money.util';
 import { paystackExecutionEnabled, paystackMerchant, sandboxActorAllowed } from 'src/common/utils/paystack-secret';
 import { presentPaymentBreakdown, PaymentBreakdownAttempt } from 'src/payment/payment-breakdown';
 import { isPaymentReviewActive } from 'src/payment/payment-review-state';
+import { selectedSitSuperAdminBindingAuthSelect, selectedSitSuperAdminEffectiveDeadline } from 'src/auth/access/selected-sit-superadmin-normal-authority';
 import { getLiveSecurityContext } from 'src/auth/access/security-request-context';
 import { requiresStrictTestRefundPermitMfa } from 'src/auth/access/mfa-environment-policy';
 import type { QueueRefundContext } from 'src/custom-orders/queue/queue-refund-query';
@@ -55,13 +56,22 @@ async function noOtherHistory(tx:Tx,attemptId:string,permittedRefundId?:string) 
      await tx.providerRefundIdentity.count({where:{paymentAttemptId:attemptId}}) ||
      await tx.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId,disposition:'EXCESS_REVIEW'}}))throw reject();
 }
-async function currentRefundAuthorities(tx:Tx,approverId:string,claimantId:string) {
-  const approver=await tx.user.findUnique({where:{id:approverId},select:{role:true,status:true,authVersion:true,mustResetPassword:true}});
-  const claimant=await tx.user.findUnique({where:{id:claimantId},select:{role:true,status:true,authVersion:true,mustResetPassword:true}});
+async function currentRefundAuthorities(tx:Tx,approverId:string,claimantId:string,lock=false) {
+  // Fresh provider admission must serialize with selected-account reauthorization/revocation.
+  // NOWAIT avoids lock inversion against existing payment/order or actor transaction locks.
+  if(lock)await tx.$queryRaw`SELECT "_id" FROM "User"
+    WHERE "_id" = ANY(${[approverId,claimantId]}::uuid[]) ORDER BY "_id" FOR SHARE NOWAIT`;
+
+  const approver=await tx.user.findUnique({where:{id:approverId},select:{role:true,status:true,authVersion:true,mustResetPassword:true,selectedSitSuperAdminBinding:selectedSitSuperAdminBindingAuthSelect}});
+  const claimant=await tx.user.findUnique({where:{id:claimantId},select:{role:true,status:true,authVersion:true,mustResetPassword:true,selectedSitSuperAdminBinding:selectedSitSuperAdminBindingAuthSelect}});
   if(!approver||approver.role!=='SuperAdmin'||approver.status!=='ACTIVE'||approver.mustResetPassword||
      !claimant||claimant.status!=='ACTIVE'||claimant.mustResetPassword||!['Admin','SuperAdmin'].includes(claimant.role)||
      (claimant.role!=='SuperAdmin'&&!(await tx.adminPermissionGrant.count({where:{userId:claimantId,permissionCode:'disputes.refund'}}))))throw reject();
-  return {approver,claimant};
+  const now=Date.now();
+  const approverDeadline=selectedSitSuperAdminEffectiveDeadline(approver.selectedSitSuperAdminBinding,now);
+  const claimantDeadline=selectedSitSuperAdminEffectiveDeadline(claimant.selectedSitSuperAdminBinding,now);
+  if(approverDeadline===null||claimantDeadline===null)throw reject();
+  return {approver,claimant,authorityDeadline:Math.min(approverDeadline,claimantDeadline)};
 }
 async function eligible(tx:Tx,orderId:string,disputeId:string,approverId:string,reference:string,diagnostic=false) {
   const order=await tx.customOrder.findUnique({where:{id:orderId}});
@@ -116,12 +126,16 @@ export async function issueTestRefundPermit(tx:Tx,orderId:string,approverId:stri
   const history=await tx.paystackTestRefundPermit.findMany({where:{paymentAttemptId:e.attempt.id}});
   if(history.some(p=>p.consumedAt||(!p.revokedAt&&p.expiresAt>now)))throw reject();
   await tx.paystackTestRefundPermit.updateMany({where:{paymentAttemptId:e.attempt.id,consumedAt:null,revokedAt:null,expiresAt:{lte:now}},data:{revokedAt:now}});
+  const current=await currentRefundAuthorities(tx,approverId,e.dispute.claimedByAdminId!,true);
+  if(current.approver.authVersion!==e.approver.authVersion||current.claimant.authVersion!==e.claimant.authVersion)throw reject();
+  const expiresAt=new Date(Math.min(now.getTime()+TTL_MS,e.authorityDeadline,current.authorityDeadline));
+  if(expiresAt.getTime()<=Date.now())throw reject();
   const permit=await tx.paystackTestRefundPermit.create({data:{
     paymentAttemptId:e.attempt.id,customOrderId:orderId,disputeId:request.disputeId,reference:request.reference,
     transactionId:e.transactionId,merchantId:e.merchantId,buyerId:e.order.buyerId,
     claimedAdminId:e.dispute.claimedByAdminId!,claimedAt:e.dispute.claimedAt!,claimedAdminAuthVersion:e.claimant.authVersion,approvedById:approverId,approvedByAuthVersion:e.approver.authVersion,
     netMinor:e.netMinor,feeMinor:e.feeMinor,grossMinor:e.grossMinor,reason:request.reason.trim(),
-    issuedAt:now,expiresAt:new Date(now.getTime()+TTL_MS),
+    issuedAt:now,expiresAt,
   }});
   await tx.adminAuditLog.create({data:{
     id:randomUUID(),actorUserId:approverId,action:AdminAuditAction.ADMIN_SIT_TEST_REFUND_PERMIT_ISSUE,targetType:'PaystackTestRefundPermit',targetId:permit.id,
@@ -161,10 +175,11 @@ export async function consumeTestRefundPermit(tx:Tx,row:QueueRefundContext,owner
     dispute.resolvedByAdminId!==permit.claimedAdminId||!dispute.resolvedAt||dispute.resolvedAt<permit.issuedAt||
     isPaymentReviewActive(snapshot)||snapshot.hasActivePaystackDispute||snapshot.hasLostPaystackChargeback)
     throw reject();
-  const authority=await currentRefundAuthorities(tx,permit.approvedById,permit.claimedAdminId);
+  const authority=await currentRefundAuthorities(tx,permit.approvedById,permit.claimedAdminId,true);
   if(dispute.claimedByAdminId!==permit.claimedAdminId||dispute.claimedAt?.getTime()!==permit.claimedAt.getTime()||dispute.handoverToAdminId||
      authority.approver.authVersion!==permit.approvedByAuthVersion||authority.claimant.authVersion!==permit.claimedAdminAuthVersion)throw reject();
   await noOtherHistory(tx,row.paymentAttemptId,row.id);
+  if(Date.now()>=Math.min(permit.expiresAt.getTime(),authority.authorityDeadline))throw reject();
   const result=await tx.paystackTestRefundPermit.updateMany({where:{id:permit.id,consumedAt:null,revokedAt:null,expiresAt:{gt:now}},data:{
     consumedAt:now,consumedRefundId:row.id,consumedLeaseToken:owner,
   }});
@@ -174,7 +189,7 @@ export async function consumeTestRefundPermit(tx:Tx,row:QueueRefundContext,owner
     payload:{permitId:permit.id,refundId:row.id,reference:permit.reference,netMinor:permit.netMinor.toString(),grossMinor:permit.grossMinor.toString()},
   }});
   const admission=Object.freeze({permitId:permit.id,reference:permit.reference,transactionId:permit.transactionId,merchantId:permit.merchantId,buyerId:permit.buyerId,
-    netMinor:permit.netMinor,feeMinor:permit.feeMinor,grossMinor:permit.grossMinor,consumedAt:now.getTime(),validUntil:Math.min(permit.expiresAt.getTime(),now.getTime()+120_000)});
+    netMinor:permit.netMinor,feeMinor:permit.feeMinor,grossMinor:permit.grossMinor,consumedAt:now.getTime(),validUntil:Math.min(permit.expiresAt.getTime(),authority.authorityDeadline,now.getTime()+120_000)});
   minted.add(admission);
   return admission;
 }
@@ -221,9 +236,10 @@ export async function authorizeConsumedPermitPost(tx:Tx,row:QueueRefundContext,a
   if(!dispute||dispute.customOrderId!==row.customOrderId||dispute.status!=='RESOLVED'||
     !['FULL_REFUND','CANCEL_AND_REFUND'].includes(String(dispute.resolution))||dispute.resolvedByAdminId!==permit.claimedAdminId||
     dispute.claimedByAdminId!==permit.claimedAdminId||dispute.claimedAt?.getTime()!==permit.claimedAt.getTime()||dispute.handoverToAdminId)throw reject();
-  const authority=await currentRefundAuthorities(tx,permit.approvedById,permit.claimedAdminId);
+  const authority=await currentRefundAuthorities(tx,permit.approvedById,permit.claimedAdminId,true);
   if(authority.approver.authVersion!==permit.approvedByAuthVersion||authority.claimant.authVersion!==permit.claimedAdminAuthVersion)throw reject();
   await noOtherHistory(tx,row.paymentAttemptId,row.id);
+  if(Date.now()>=Math.min(admission.validUntil,authority.authorityDeadline))throw reject();
   const authorized=await tx.paymentEvent.createMany({data:[{paymentAttemptId:row.paymentAttemptId,type:'SIT_EXACT_TEST_REFUND_POST_AUTHORIZED',source:'custom-order-queue-refund-worker',
     providerEventKey:'sit-exact-refund-permit:'+permit.id+':post',processedAt:new Date(),payload:{permitId:permit.id,refundId:row.id,reference:permit.reference,netMinor:permit.netMinor.toString()}}],skipDuplicates:true});
   if(authorized.count!==1)throw reject();

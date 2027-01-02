@@ -1,5 +1,5 @@
 import { issueOfflineLogoutProof, readOfflineLogoutProof } from './offline-logout-proof';
-import { selectedSitSuperAdminBindingAuthSelect, selectedSitSuperAdminNormalAuthorityAllowed } from '../access/selected-sit-superadmin-normal-authority';
+import { selectedSitSuperAdminBindingAuthSelect, selectedSitSuperAdminEffectiveDeadline, selectedSitSuperAdminNormalAuthorityAllowed } from '../access/selected-sit-superadmin-normal-authority';
 import { withSecurityTransaction } from 'src/auth/access/transactional-enforcement';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import {
@@ -372,20 +372,18 @@ export class TokenService {
     });
   }
 
-  private selectedDeadline(user: { selectedSitSuperAdminBinding?: { expiresAt: Date } | null }): number {
-    const marker=user.selectedSitSuperAdminBinding;
-    if (!marker) return Infinity;
-    const end=marker.expiresAt.getTime();
-    if(!Number.isFinite(end)||end<=Date.now())throw new UnauthorizedException('Account setup is not complete');
+  private selectedDeadline(user: { selectedSitSuperAdminBinding?: Parameters<typeof selectedSitSuperAdminEffectiveDeadline>[0] }): number {
+    const end=selectedSitSuperAdminEffectiveDeadline(user.selectedSitSuperAdminBinding);
+    if(end===null)throw new UnauthorizedException('Account setup is not complete');
     return end;
   }
 
-  private getRefreshTtlForUser(user: Pick<AuthUser, 'role'> & { selectedSitSuperAdminBinding?: { expiresAt: Date } | null }): number {
+  private getRefreshTtlForUser(user: Pick<AuthUser, 'role'> & { selectedSitSuperAdminBinding?: Parameters<typeof selectedSitSuperAdminEffectiveDeadline>[0] }): number {
     const ttl=user.role==='SuperAdmin'||user.role==='Admin'?ADMIN_REFRESH_TOKEN_TTL_MS:this.refreshTokenTtlMilliseconds;
     return Math.min(ttl,this.selectedDeadline(user)-Date.now());
   }
 
-  private getAccessTtlForUser(user: { selectedSitSuperAdminBinding?: { expiresAt: Date } | null }): number {
+  private getAccessTtlForUser(user: { selectedSitSuperAdminBinding?: Parameters<typeof selectedSitSuperAdminEffectiveDeadline>[0] }): number {
     const ttl=Math.min(this.accessTokenTtlSeconds,Math.floor((this.selectedDeadline(user)-Date.now())/1000));
     if(ttl<=0)throw new UnauthorizedException('Account setup is not complete');
     return ttl;
