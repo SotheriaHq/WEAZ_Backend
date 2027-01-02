@@ -1,3 +1,5 @@
+import { presentPaymentBreakdown } from './payment-breakdown';
+import type { PaystackEvidenceVerdict } from './paystack-evidence';
 import { preserveAcceptedStandardRecovery, type AcceptedStandardRecoveryV2 } from './standard-capture-recovery-v2';
 import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
@@ -249,14 +251,172 @@ export function assertPilotApprovalContext(actorId: string) {
 }
 
 
+type Pilot24hScope = Pick<PilotScope,'sellerId'|'variantId'>;
+const canonicalUuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+/** Explicitly enable one exact synthetic seller/variant pair only. Never accept a list,
+ * wildcard, case-folded or partial configuration, or a non-SIT environment. */
+export function exactPilot24hScopeAllowed(scope: Pilot24hScope | undefined): boolean {
+  if (process.env.APP_ENV!=='sit' || process.env.PAYSTACK_DEPLOYMENT!=='sit' ||
+      process.env.STANDARD_DELIVERY_PILOT_24H_ENABLED!=='true' || !scope ||
+      typeof scope.sellerId!=='string' || typeof scope.variantId!=='string' || !canonicalUuid.test(scope.sellerId) || !canonicalUuid.test(scope.variantId)) return false;
+  return process.env.STANDARD_DELIVERY_PILOT_24H_SCOPE===scope.sellerId+':'+scope.variantId;
+}
+
 /** The same terms guard is used by preview, options and final quote. Never alter seller policies. */
 export function standardSellerTermsEligible(policy: { shippingRules: unknown; returnsAccepted: boolean;
-  returnWindow: string | null; refundMethod: string | null } | null | undefined): boolean {
+  returnWindow: string | null; refundMethod: string | null; returnConditions?: string[] } | null | undefined, exactPilotScope?: Pilot24hScope): boolean {
   if (!policy) return false;
   const asRecord = (value: unknown): Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  return asRecord(asRecord(policy.shippingRules).orderSettings).orderCancellationWindow === 'none' &&
-    (!policy.returnsAccepted || Boolean(policy.returnWindow && policy.refundMethod));
+  const cancellation = asRecord(asRecord(policy.shippingRules).orderSettings).orderCancellationWindow;
+  if (policy.returnsAccepted && !(policy.returnWindow && policy.refundMethod)) return false;
+  if (cancellation==='none') return true;
+  if (!exactPilot24hScopeAllowed(exactPilotScope) || cancellation!=='24h' ||
+      typeof policy.returnsAccepted!=='boolean' || !(policy.returnWindow===null || typeof policy.returnWindow==='string') ||
+      !(policy.refundMethod===null || typeof policy.refundMethod==='string') || !Array.isArray(policy.returnConditions) ||
+      policy.returnConditions.some(condition=>typeof condition!=='string')) return false;
+  return Buffer.byteLength(JSON.stringify({accepted:policy.returnsAccepted,conditions:policy.returnConditions,
+    method:policy.refundMethod,window:policy.returnWindow}),'utf8')<=8192;
+}
+
+export const STANDARD_PILOT_24H_SCOPE = 'SIT_EXACT_STANDARD_DELIVERY_PILOT_V1' as const;
+export type Pilot24hQuotePolicy = Readonly<{
+  scope: typeof STANDARD_PILOT_24H_SCOPE; sellerId: string; cancellation: '24h';
+  cancellationPolicyVersion: string; returnsPolicyVersion: string;
+}>;
+export type AcceptedPilotSellerTerms = Readonly<{
+  version: 1; pilotPermitId: string; quoteId: string; checkoutSessionId: string; paymentAttemptId: string;
+  sellerId: string; cancellationWindow: 'none' | '24h'; cancellationPolicyVersion: string; returnsPolicyVersion: string;
+}>;
+
+// These are the existing stableJsonSerialize key order and exact saved policy values.
+// A noncanonical version, incomplete returns policy, or later edit is never silently normalized.
+export function currentPilotSellerTerms(policy: { shippingRules: unknown; returnsAccepted: boolean;
+  returnWindow: string | null; returnConditions: string[]; refundMethod: string | null } | null | undefined, exactPilotScope?: Pilot24hScope):
+  Pick<AcceptedPilotSellerTerms,'cancellationWindow'|'cancellationPolicyVersion'|'returnsPolicyVersion'> | null {
+  if (!policy || !standardSellerTermsEligible(policy,exactPilotScope) || typeof policy.returnsAccepted !== 'boolean' ||
+      !(policy.returnWindow === null || typeof policy.returnWindow === 'string') ||
+      !(policy.refundMethod === null || typeof policy.refundMethod === 'string') ||
+      !Array.isArray(policy.returnConditions) || policy.returnConditions.some(c => typeof c !== 'string')) return null;
+  const cancellation=object(object(policy.shippingRules).orderSettings).orderCancellationWindow;
+  if (cancellation !== 'none' && cancellation !== '24h') return null;
+  const returnsPolicyVersion=JSON.stringify({accepted:policy.returnsAccepted,conditions:policy.returnConditions,
+    method:policy.refundMethod,window:policy.returnWindow});
+  if (Buffer.byteLength(returnsPolicyVersion,'utf8')>8192) return null;
+  return { cancellationWindow:cancellation, cancellationPolicyVersion:JSON.stringify({cancellation}),returnsPolicyVersion };
+}
+
+/** Copies only independently verified actual provider fields, never estimated quote amounts,
+ * for the existing 24h pilot delayed-capture path. No provider request is made here. */
+export function provedPilot24hCaptureFields(attempt: { reference:string; providerTransactionId:string|null;
+  amount:Parameters<typeof toExactMinorUnits>[0]; currency:string; requestSnapshot:unknown },
+  verification: { status:string; reference:string; transactionId:string|null; currency:string|null; amount:number|null;
+    feesMinor:number|null; evidence:PaystackEvidenceVerdict }) {
+  const request=object(attempt.requestSnapshot), evidence=verification.evidence, fee=evidence?.customerFeeProof;
+  if (request.customerFeePolicy!==PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY || request.customerFeeLegacyReconciled===true ||
+      typeof request.customerFeeAcceptedAt!=='string' || !Number.isFinite(Date.parse(request.customerFeeAcceptedAt)) ||
+      attempt.currency!=='NGN' || !attempt.providerTransactionId || verification.status!=='PAID' ||
+      verification.reference!==attempt.reference || verification.transactionId!==attempt.providerTransactionId ||
+      verification.currency!=='NGN' || verification.amount===null ||
+      evidence?.outcome!=='CONFIRMED' || evidence.rawStatus!=='success' || !Array.isArray(evidence.reasons) || evidence.reasons.length!==0 ||
+      evidence.reference!==attempt.reference || evidence.transactionId!==attempt.providerTransactionId || evidence.currency!=='NGN' ||
+      fee?.outcome!=='PROVEN' || !Number.isSafeInteger(fee.orderNetMinor) || fee.orderNetMinor<=0 ||
+      !Number.isSafeInteger(fee.feeMinor) || fee.feeMinor<=0 || !Number.isSafeInteger(fee.grossMinor) ||
+      fee.grossMinor!==fee.orderNetMinor+fee.feeMinor || exactNgn(attempt.amount)!==BigInt(fee.orderNetMinor) ||
+      exactNgn(verification.amount)!==BigInt(fee.grossMinor) || evidence.amountMinor!==fee.grossMinor ||
+      evidence.expectedMinor!==fee.orderNetMinor || evidence.requestedMinor!==fee.orderNetMinor ||
+      evidence.providerFeeMinor!==fee.feeMinor || verification.feesMinor!==fee.feeMinor) return null;
+  return {providerVerificationAmount:verification.amount,providerVerificationFeesMinor:verification.feesMinor,
+    providerVerificationRequestedMinor:evidence.requestedMinor,providerVerificationCurrency:verification.currency};
+}
+
+type PilotPlacementContext = {
+  attempt: RecoveryAttempt & { provider: string; providerMode: string; status: string; providerTransactionId: string | null;
+    amount:Parameters<typeof toExactMinorUnits>[0]; currency:string; requestSnapshot:unknown; responseSnapshot:unknown };
+  quoteId: string | null; buyerId: string; checkoutSessionId: string; recoveryDecisionId?: string;
+  lines: readonly { id: string; brandId: string | null; productId: string | null; quantity: number }[];
+  customLineCount: number;
+};
+export async function readAcceptedPilotSellerTermsForPlacement(tx: Tx, context: PilotPlacementContext):
+  Promise<{kind:'ordinary'} | {kind:'pilot'; snapshot:AcceptedPilotSellerTerms} | null> {
+  const {attempt,quoteId,checkoutSessionId,buyerId}=context;
+  const [head,eventCount]=await Promise.all([
+    tx.standardDeliveryPilotPermit.findUnique({where:{reference:attempt.reference},select:{id:true,quoteId:true}}),
+    tx.paymentEvent.count({where:{paymentAttemptId:attempt.id,type:'STANDARD_DELIVERY_PILOT_BOUND'}}),
+  ]);
+  // A missing/non-string/empty summary marker is not permission to enter the
+  // ordinary mutable seller-policy path when any historical pilot evidence exists.
+  if (!quoteId) return head || eventCount ? null : {kind:'ordinary'};
+  // A mismatched or malformed marker cannot even be looked up as pilot evidence.
+  if ((head && head.quoteId!==quoteId) || (!head && eventCount)) return null;
+  let quote=await tx.standardDeliveryCheckoutQuote.findFirst({ where:{id:quoteId,checkoutSessionId,buyerId,acceptedAt:{not:null}} });
+  if (!quote?.acceptedAt) return null;
+  const rawTerms=object(object(quote.offer).terms).sellerTerms;
+  if (!head && !eventCount) {
+    // The general checkout retains its existing behavior, but a 24h accepted
+    // seller version must never be placed without its exact historical pilot.
+    if (Array.isArray(rawTerms) && rawTerms.some(t=>{
+      const version=object(t).cancellationPolicyVersion;
+      if (version==='24h') return true;
+      try { return typeof version==='string' && object(JSON.parse(version)).cancellation==='24h'; } catch {return false;}
+    })) return null;
+    return {kind:'ordinary'};
+  }
+  if (!head || eventCount!==1 || attempt.buyerId!==buyerId || attempt.checkoutSessionId!==checkoutSessionId ||
+      attempt.status!=='PAID' || attempt.provider!=='PAYSTACK' || attempt.providerMode!=='test' || !attempt.providerTransactionId ||
+      attempt.paystackEnvironment!=='test' || !activeMerchant() || attempt.paystackMerchantId!==activeMerchant() ||
+      context.lines.length!==1 || context.customLineCount!==0) return null;
+  await tx.$queryRaw`SELECT id FROM "StandardDeliveryPilotPermit" WHERE id=${head.id}::uuid FOR SHARE`;
+  await tx.$queryRaw`SELECT id FROM "PaymentEvent" WHERE "paymentAttemptId"=${attempt.id}::uuid AND type='STANDARD_DELIVERY_PILOT_BOUND' FOR SHARE`;
+  await tx.$queryRaw`SELECT id FROM "StandardDeliveryCheckoutQuote" WHERE id=${quoteId}::uuid FOR SHARE`;
+  quote=await tx.standardDeliveryCheckoutQuote.findFirst({where:{id:quoteId,checkoutSessionId,buyerId,acceptedAt:{not:null}}});
+  if (!quote?.acceptedAt || !quote.offer || typeof quote.offer!=='object' || Array.isArray(quote.offer)) return null;
+  const offer=quote.offer as unknown as AcceptedStandardRecoveryV2;
+  const binding=await historicalBoundPermit(tx,attempt);
+  if (!binding || binding.permit.id!==head.id || binding.permit.quoteId!==quote.id ||
+      quote.acceptedAt<binding.permit.issuedAt || quote.acceptedAt>binding.processedAt) return null;
+  const accepted=preserveAcceptedStandardRecovery(offer,{buyerId,quoteId,acceptedAt:quote.acceptedAt,terms:offer.terms});
+  const line=context.lines[0], selected=accepted?.terms.lines[0], seller=accepted?.terms.sellerTerms[0];
+  if (!accepted || accepted.terms.currency!=='NGN' || accepted.terms.feePolicyVersion!==PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
+      accepted.terms.lines.length!==1 || accepted.terms.sellerTerms.length!==1 ||
+      selected?.sellerId!==binding.permit.sellerId || selected.variantId!==binding.permit.variantId ||
+      selected.itemId!==line.productId || selected.quantity!==1 || line.quantity!==1 || line.brandId!==binding.permit.sellerId ||
+      seller?.sellerId!==binding.permit.sellerId) return null;
+  const reserved=await tx.inventoryReservation.findMany({where:{checkoutSessionId,checkoutSessionLineId:line.id,
+    status:'RESERVED'},select:{productId:true,productVariantId:true,quantity:true},take:2});
+  if (reserved.length!==1 || reserved[0].productId!==line.productId ||
+      reserved[0].productVariantId!==binding.permit.variantId || reserved[0].quantity!==1) return null;
+  if (context.recoveryDecisionId) {
+    const revision=await tx.standardDeliveryRecoveryDecision.findFirst({where:{id:context.recoveryDecisionId,
+      paymentAttemptId:attempt.id,checkoutSessionId,buyerId,originalQuoteId:quoteId,choice:'ACCEPT_UPDATED_TERMS'}});
+    if (!revision) return null;
+    const original=revision.originalOffer as unknown as AcceptedStandardRecoveryV2;
+    const current=revision.currentOffer as unknown as AcceptedStandardRecoveryV2;
+    const originalAccepted=original && preserveAcceptedStandardRecovery(original,{buyerId,quoteId,
+      acceptedAt:new Date(original.acceptedAt),terms:original.terms});
+    const currentAccepted=current && preserveAcceptedStandardRecovery(current,{buyerId,quoteId,
+      acceptedAt:revision.acceptedAt,terms:current.terms});
+    if (!originalAccepted || JSON.stringify(originalAccepted)!==JSON.stringify(accepted) ||
+      !currentAccepted || JSON.stringify(currentAccepted.terms.sellerTerms)!==JSON.stringify(accepted.terms.sellerTerms)) return null;
+  }
+  await tx.$queryRaw`SELECT "_id" FROM "StorePolicy" WHERE "brandId"=${binding.permit.sellerId}::uuid FOR SHARE`;
+  const policy=await tx.storePolicy.findUnique({where:{brandId:binding.permit.sellerId},select:{
+    shippingRules:true,returnsAccepted:true,returnWindow:true,returnConditions:true,refundMethod:true}});
+  const current=currentPilotSellerTerms(policy,binding.permit);
+  if (!current || current.cancellationPolicyVersion!==seller.cancellationPolicyVersion ||
+      current.returnsPolicyVersion!==seller.returnsPolicyVersion) return null;
+  if (current.cancellationWindow==='24h') {
+    const request=object(attempt.requestSnapshot), acceptedFeeAt=typeof request.customerFeeAcceptedAt==='string'
+      ? new Date(request.customerFeeAcceptedAt) : null;
+    if (request.customerFeePolicy!==PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY || request.customerFeeLegacyReconciled===true ||
+        !acceptedFeeAt || !Number.isFinite(acceptedFeeAt.getTime()) || acceptedFeeAt<quote.acceptedAt ||
+        acceptedFeeAt>binding.processedAt) return null;
+    const paid=presentPaymentBreakdown(attempt);
+    if (!paid || paid.evidence!=='VERIFIED' || paid.transactionNetMinor!==accepted.terms.netMinor ||
+        paid.processingFeeMinor!==accepted.terms.feeMinor || paid.totalDebitedMinor!==accepted.terms.grossMinor) return null;
+  }
+  return {kind:'pilot',snapshot:{version:1,pilotPermitId:binding.permit.id,quoteId,checkoutSessionId,
+    paymentAttemptId:attempt.id,sellerId:binding.permit.sellerId,...current}};
 }
 
 export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scope: PilotScope) {
@@ -270,7 +430,7 @@ export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scop
       allowBackorders: true, standardCheckoutEnabled: true, sizingMode: true, customMeasurementKeys: true,
     } } } }),
     tx.storePolicy.findUnique({ where: { brandId: scope.sellerId }, select: {
-      shippingRules: true, returnsAccepted: true, returnWindow: true, refundMethod: true,
+      shippingRules: true, returnsAccepted: true, returnWindow: true, returnConditions:true, refundMethod: true,
     } }),
   ]);
   if (!buyer || buyer.type !== UserType.REGULAR || buyer.role === 'Admin' || buyer.role === 'SuperAdmin' || buyer.status !== 'ACTIVE' || !buyer.isEmailVerified ||
@@ -280,7 +440,7 @@ export async function previewStandardDeliveryPilot(tx: Tx, actorId: string, scop
       variant.product.publicationStatus !== 'PUBLISHED' || !variant.product.trackInventory ||
       variant.product.allowBackorders || !variant.product.standardCheckoutEnabled ||
       variant.product.customMeasurementKeys.length) throw rejected();
-  if (!standardSellerTermsEligible(policy)) throw new ConflictException('Selected seller cancellation or return policy is unsupported by this exact standard delivery test pilot');
+  if (!standardSellerTermsEligible(policy, scope)) throw new ConflictException('Selected seller cancellation or return policy is unsupported by this exact standard delivery test pilot');
   const active = await tx.standardDeliveryPilotPermit.findFirst({ where: { merchant, revokedAt: null,
     expiresAt: { gt: new Date() } } });
   const matching = active && active.shopperId === buyer.id && active.sellerId === seller.id &&

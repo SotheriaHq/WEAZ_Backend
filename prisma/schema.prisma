@@ -3663,6 +3663,8 @@ model Order {
   paidAt                   DateTime?
   /// The brand's cancellation window when the order was placed: none, 1h, 6h or 24h. Null reads as none.
   cancellationWindow       String?
+  /// Exact immutable accepted seller terms for a new scoped 24h SIT delivery pilot order only.
+  acceptedStandardSellerTerms Json?
   deliveredAt              DateTime?
   buyerConfirmedDeliveryAt DateTime?
   escrowHold               EscrowHold?

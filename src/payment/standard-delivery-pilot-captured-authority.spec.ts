@@ -1,5 +1,6 @@
-import { boundPilotCaptureCandidate, boundShopperPilot, capturedPilotForQuote, priorBoundPilotDecisionAllowed, readShopperPilot } from './standard-delivery-pilot';
-import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from './paystack-customer-fee';
+import { boundPilotCaptureCandidate, boundShopperPilot, capturedPilotForQuote, priorBoundPilotDecisionAllowed, readShopperPilot, standardSellerTermsEligible, currentPilotSellerTerms, exactPilot24hScopeAllowed, readAcceptedPilotSellerTermsForPlacement, provedPilot24hCaptureFields } from './standard-delivery-pilot';
+import { classifyPaystackTransaction } from './paystack-evidence';
+import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, estimatePaystackLocalCustomerFee } from './paystack-customer-fee';
 
 describe('captured standard TEST pilot authority', () => {
   const original=process.env;
@@ -120,5 +121,120 @@ describe('captured standard TEST pilot authority', () => {
     if(kind==='wrong-variant')f.prior.originalOffer.terms.lines[0].variantId='other';
     if(kind==='malformed-snapshot')f.prior.originalOffer.acceptedAt='invalid';
     expect(await priorBoundPilotDecisionAllowed(f.db,f.attempt,f.prior)).toBe(false);
+  });
+
+  const scope24h={sellerId:'11111111-1111-4111-8111-111111111111',variantId:'22222222-2222-4222-8222-222222222222'};
+  const enable24h=()=>{
+    process.env.STANDARD_DELIVERY_PILOT_24H_ENABLED='true';
+    process.env.STANDARD_DELIVERY_PILOT_24H_SCOPE=scope24h.sellerId+':'+scope24h.variantId;
+  };
+  const policy24h={shippingRules:{orderSettings:{orderCancellationWindow:'24h'}},returnsAccepted:false,
+    returnConditions:[],returnWindow:null,refundMethod:null};
+  it('allows exactly 24h only under the explicitly enabled exact canonical SIT pilot pair',()=>{
+    delete process.env.STANDARD_DELIVERY_PILOT_24H_ENABLED;
+    delete process.env.STANDARD_DELIVERY_PILOT_24H_SCOPE;
+    expect(standardSellerTermsEligible(policy24h)).toBe(false);
+    expect(standardSellerTermsEligible(policy24h,scope24h)).toBe(false);
+    enable24h();
+    expect(exactPilot24hScopeAllowed(scope24h)).toBe(true);
+    expect(standardSellerTermsEligible(policy24h,scope24h)).toBe(true);
+    expect(currentPilotSellerTerms(policy24h,scope24h)).toEqual({cancellationWindow:'24h',
+      cancellationPolicyVersion:'{"cancellation":"24h"}',returnsPolicyVersion:'{"accepted":false,"conditions":[],"method":null,"window":null}'});
+    for(const wrong of [{...scope24h,sellerId:'33333333-3333-4333-8333-333333333333'},
+      {...scope24h,variantId:'44444444-4444-4444-8444-444444444444'},{...scope24h,variantId:'*'},
+      {...scope24h,sellerId:'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'}]) {
+      expect(standardSellerTermsEligible(policy24h,wrong)).toBe(false);
+    }
+    for(const config of [scope24h.sellerId+':*',scope24h.sellerId+':'+scope24h.variantId+',other',' '+scope24h.sellerId+':'+scope24h.variantId]){
+      process.env.STANDARD_DELIVERY_PILOT_24H_SCOPE=config;
+      expect(standardSellerTermsEligible(policy24h,scope24h)).toBe(false);
+    }
+    enable24h();
+    for(const window of ['1h','6h',null,undefined,' 24h','24H']){
+      expect(standardSellerTermsEligible({...policy24h,shippingRules:{orderSettings:{orderCancellationWindow:window}}},scope24h)).toBe(false);
+    }
+    expect(standardSellerTermsEligible({...policy24h,returnsAccepted:true},scope24h)).toBe(false);
+    expect(standardSellerTermsEligible({...policy24h,shippingRules:{orderSettings:{orderCancellationWindow:'none'}}})).toBe(true);
+    process.env.APP_ENV='production';
+    expect(standardSellerTermsEligible(policy24h,scope24h)).toBe(false);
+  });
+  const placementFixture=()=>{
+    const f=priorFixture('ACCEPT_UPDATED_TERMS');
+    enable24h();
+    f.permit.sellerId=scope24h.sellerId;f.permit.variantId=scope24h.variantId;
+    f.prior.originalOffer.terms.lines[0].sellerId=scope24h.sellerId;
+    f.prior.originalOffer.terms.lines[0].variantId=scope24h.variantId;
+    f.prior.originalOffer.terms.delivery[0].sellerId=scope24h.sellerId;
+    const policy={...policy24h};
+    const terms=currentPilotSellerTerms(policy,scope24h)!;
+    f.prior.originalOffer.terms.sellerTerms[0]={sellerId:scope24h.sellerId,cancellationPolicyVersion:terms.cancellationPolicyVersion,
+      returnsPolicyVersion:terms.returnsPolicyVersion};
+    f.db.standardDeliveryCheckoutQuote.findFirst=jest.fn().mockResolvedValue({...f.quote,offer:f.prior.originalOffer});
+    f.db.paymentEvent.count=jest.fn().mockResolvedValue(1);
+    f.db.inventoryReservation={findMany:jest.fn().mockResolvedValue([{productId:'item',productVariantId:scope24h.variantId,quantity:1}])};
+    f.db.storePolicy={findUnique:jest.fn().mockResolvedValue(policy)};
+    f.db.$queryRaw=jest.fn().mockResolvedValue([]);
+    const context={attempt:{...f.attempt,requestSnapshot:{customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,
+      customerFeeAcceptedAt:f.quote.acceptedAt.toISOString()},responseSnapshot:{
+        providerCustomerFeeBreakdown:{outcome:'PROVEN',orderNetMinor:10000,feeMinor:250,grossMinor:10250},
+        providerVerificationAmount:'102.50',providerVerificationFeesMinor:250,providerVerificationCurrency:'NGN',
+        providerVerificationTransactionId:'123',providerVerificationStatus:'PAID'}},quoteId:'quote',checkoutSessionId:'session',buyerId:'buyer',
+      lines:[{id:'line',brandId:scope24h.sellerId,productId:'item',quantity:1}],customLineCount:0};
+    return {...f,policy,context,terms};
+  };
+  it('freezes accepted original 24h seller terms only after exact binding, reserved variant and locked current policy agree',async()=>{
+    const f=placementFixture();
+    expect(await readAcceptedPilotSellerTermsForPlacement(f.db,f.context)).toEqual({kind:'pilot',snapshot:{
+      version:1,pilotPermitId:'permit',quoteId:'quote',checkoutSessionId:'session',paymentAttemptId:'attempt',sellerId:scope24h.sellerId,...f.terms}});
+  });
+  it('checks historical pilot evidence even with no checkout summary quote marker',async()=>{
+    const f=placementFixture();
+    for(const badQuoteId of [null,'','malformed','foreign']) {
+      expect(await readAcceptedPilotSellerTermsForPlacement(f.db,{...f.context,quoteId:badQuoteId})).toBeNull();
+    }
+    expect(f.db.standardDeliveryCheckoutQuote.findFirst).not.toHaveBeenCalled();
+    f.db.standardDeliveryPilotPermit.findUnique.mockResolvedValue(null);
+    expect(await readAcceptedPilotSellerTermsForPlacement(f.db,{...f.context,quoteId:null})).toBeNull(); // event only
+    f.db.standardDeliveryPilotPermit.findUnique.mockResolvedValue(f.permit);
+    f.db.paymentEvent.count.mockResolvedValue(0);
+    expect(await readAcceptedPilotSellerTermsForPlacement(f.db,{...f.context,quoteId:null})).toBeNull(); // permit only
+    f.db.standardDeliveryPilotPermit.findUnique.mockResolvedValue(null);
+    expect(await readAcceptedPilotSellerTermsForPlacement(f.db,{...f.context,quoteId:null})).toEqual({kind:'ordinary'});
+    expect(f.db.standardDeliveryCheckoutQuote.findFirst).not.toHaveBeenCalled();
+  });
+  it.each(['missing-event','wrong-event','foreign-seller','wrong-variant','policy-drift','returns-drift','no-fee-assent','no-capture-proof','nonpilot-24h','scope-disabled','scope-mismatch'] as const)
+  ('denies placement on %s, no source mutation',async kind=>{
+    const f=placementFixture();
+    if(kind==='missing-event')f.db.paymentEvent.count.mockResolvedValue(0);
+    if(kind==='wrong-event')f.event.payload.reference='TH-UC-other';
+    if(kind==='foreign-seller')f.context.lines[0].brandId='foreign';
+    if(kind==='wrong-variant')f.db.inventoryReservation.findMany.mockResolvedValue([{productId:'item',productVariantId:'foreign',quantity:1}]);
+    if(kind==='policy-drift')f.db.storePolicy.findUnique.mockResolvedValue({...f.policy,shippingRules:{orderSettings:{orderCancellationWindow:'none'}}});
+    if(kind==='returns-drift')f.db.storePolicy.findUnique.mockResolvedValue({...f.policy,returnConditions:['different']});
+    if(kind==='no-fee-assent')Object.assign(f.context.attempt.requestSnapshot,{customerFeeAcceptedAt:undefined});
+    if(kind==='no-capture-proof')Object.assign(f.context.attempt.responseSnapshot,{providerVerificationFeesMinor:undefined});
+    if(kind==='nonpilot-24h'){f.db.standardDeliveryPilotPermit.findUnique.mockResolvedValue(null);f.db.paymentEvent.count.mockResolvedValue(0);}
+    if(kind==='scope-disabled')delete process.env.STANDARD_DELIVERY_PILOT_24H_ENABLED;
+    if(kind==='scope-mismatch')process.env.STANDARD_DELIVERY_PILOT_24H_SCOPE=scope24h.sellerId+':33333333-3333-4333-8333-333333333333';
+    expect(await readAcceptedPilotSellerTermsForPlacement(f.db,f.context)).toBeNull();
+  });
+  it('copies only the exact provider-confirmed gross, fee, currency and identity with authentic prior consent',()=>{
+    const net=9750000, priced=estimatePaystackLocalCustomerFee(net), reference='TH-UC-fixture';
+    const provider={id:'123',reference,domain:'test',status:'success',currency:'NGN',channel:'card',
+      authorization:{country_code:'NG'},amount:priced.grossMinor,requested_amount:net,fees:priced.feeMinor};
+    const evidence=classifyPaystackTransaction(provider,{reference,currency:'NGN',amount:97500,environment:'test',customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY});
+    expect(evidence.outcome).toBe('CONFIRMED');
+    const attempt={reference,providerTransactionId:'123',amount:97500,currency:'NGN',requestSnapshot:{
+      customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,customerFeeAcceptedAt:'2027-01-02T00:00:00Z'}};
+    const verified={status:'PAID',reference,transactionId:'123',currency:'NGN',amount:provider.amount/100,feesMinor:provider.fees,evidence};
+    expect(provedPilot24hCaptureFields(attempt,verified)).toEqual({providerVerificationAmount:provider.amount/100,
+      providerVerificationFeesMinor:provider.fees,providerVerificationRequestedMinor:provider.requested_amount,providerVerificationCurrency:provider.currency});
+    for(const changed of [{...verified,feesMinor:null},{...verified,amount:verified.amount+1},
+      {...verified,reference:'TH-UC-other'},{...verified,transactionId:'other'},{...verified,currency:'USD'},
+      {...verified,evidence:{...evidence,providerFeeMinor:null}},{...verified,evidence:{...evidence,requestedMinor:null}},
+      {...verified,evidence:{...evidence,amountMinor:null}},{...verified,evidence:{...evidence,customerFeeProof:undefined}}]){
+      expect(provedPilot24hCaptureFields(attempt,changed)).toBeNull();
+    }
+    expect(provedPilot24hCaptureFields({...attempt,requestSnapshot:{customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY}},verified)).toBeNull();
   });
 });

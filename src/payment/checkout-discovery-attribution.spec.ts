@@ -136,6 +136,8 @@ describe('checkout discovery attribution', () => {
             line('c', { sourceSection: 'DROP TABLE' }),
           ]),
       },
+      standardDeliveryPilotPermit: { findUnique: jest.fn().mockResolvedValue(null) },
+      paymentEvent: { count: jest.fn().mockResolvedValue(0) },
       paymentAttemptCheckoutIntentLink: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -178,5 +180,8 @@ describe('checkout discovery attribution', () => {
     const orderData = tx.order.create.mock.calls[0][0].data;
     expect(JSON.stringify(orderData.items)).not.toContain('sourceSection');
     expect(orderData.cancellationWindow).toBe('6h');
+    expect(orderData).not.toHaveProperty('acceptedStandardSellerTerms');
+    expect(tx.standardDeliveryPilotPermit.findUnique).toHaveBeenCalledWith({where:{reference:'TH-UC-1'},select:{id:true,quoteId:true}});
+    expect(tx.paymentEvent.count).toHaveBeenCalledWith({where:{paymentAttemptId:'attempt-1',type:'STANDARD_DELIVERY_PILOT_BOUND'}});
   });
 });

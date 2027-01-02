@@ -1,6 +1,6 @@
 import { enforceCheckoutPaystackAdmission } from './checkout-paystack-admission';
 import { ACTIVE_DISPUTE_STATUSES } from 'src/custom-orders/custom-order-dispute-resolution.policy';
-import { readShopperPilot, bindShopperPilot, boundShopperPilot, boundPilotCaptureCandidate, capturedPilotForQuote, priorBoundPilotDecisionAllowed, type CapturedPilotAdmission, standardSellerTermsEligible } from './standard-delivery-pilot';
+import { readShopperPilot, bindShopperPilot, boundShopperPilot, boundPilotCaptureCandidate, capturedPilotForQuote, priorBoundPilotDecisionAllowed, type CapturedPilotAdmission, standardSellerTermsEligible, readAcceptedPilotSellerTermsForPlacement, provedPilot24hCaptureFields, STANDARD_PILOT_24H_SCOPE, type Pilot24hQuotePolicy } from './standard-delivery-pilot';
 import { adoptRecordedLateCaptureLiability, validateRecordedLateCaptureLiability } from './late-capture-liability-adoption';
 import { classifyStandardRecovery, preserveAcceptedStandardRecovery, type StandardRecoveryTermsV2 } from './standard-capture-recovery-v2';
 import { standardDeliverySettingsContract } from 'src/store/standard-delivery-settings';
@@ -11379,6 +11379,12 @@ export class PaymentService implements OnModuleInit {
         const shippingState = String(shippingAddress.state ?? '').trim();
         const quoteMarker = this.asObject(checkoutSession.summaryJson).standardDeliveryQuoteId;
         const acceptedDeliveryQuoteId = typeof quoteMarker === 'string' ? quoteMarker : null;
+        const pilotTerms = await readAcceptedPilotSellerTermsForPlacement(tx,{
+          attempt,quoteId:acceptedDeliveryQuoteId,buyerId:checkoutSession.buyerId,checkoutSessionId:checkoutSession.id,
+          recoveryDecisionId,lines:checkoutSession.lines.filter(line=>line.lineType===CheckoutSessionLineType.STANDARD_ITEM),
+          customLineCount:customSessionLines.length,
+        });
+        if (!pilotTerms) throw new ConflictException('Accepted seller policy evidence changed. The captured payment requires review.');
         const perBrandShippingCost = acceptedDeliveryQuoteId ? null : this.resolveShippingCostForState(shippingState);
         const acceptedAllocation = acceptedDeliveryQuoteId
           ? await readAcceptedStandardDeliveryAllocation(tx, {
@@ -11418,7 +11424,7 @@ export class PaymentService implements OnModuleInit {
 
         const createdOrderIds: string[] = [];
         const cancellationWindowByBrand = new Map(
-          (standardLinesByBrand.size
+          (pilotTerms.kind==='ordinary' && standardLinesByBrand.size
             ? await tx.storePolicy.findMany({
                 where: { brandId: { in: [...standardLinesByBrand.keys()] } },
                 select: { brandId: true, shippingRules: true },
@@ -11484,8 +11490,10 @@ export class PaymentService implements OnModuleInit {
               shippingCost: new Prisma.Decimal(shippingCost.toFixed(2)),
               discountAmount: new Prisma.Decimal('0.00'),
               currency: checkoutSession.currency,
-              cancellationWindow:
+              cancellationWindow: pilotTerms.kind==='pilot' ? pilotTerms.snapshot.cancellationWindow :
                 cancellationWindowByBrand.get(brandId) ?? 'none',
+              ...(pilotTerms.kind==='pilot' && pilotTerms.snapshot.cancellationWindow==='24h'
+                ? {acceptedStandardSellerTerms:pilotTerms.snapshot as Prisma.InputJsonValue} : {}),
               status: 'PENDING',
               paymentStatus: PaymentStatus.PAID,
               paymentMethod: attempt.paymentMethod,
@@ -11813,7 +11821,8 @@ export class PaymentService implements OnModuleInit {
           },
         });
 
-    if (acceptedDeliveryQuoteId) await retireCompletedStandardDeliveryQuote(tx, checkoutSession.id, recoveryDecisionId);
+    if (acceptedDeliveryQuoteId) await retireCompletedStandardDeliveryQuote(tx, checkoutSession.id, recoveryDecisionId,
+      pilotTerms.kind==='pilot' && pilotTerms.snapshot.cancellationWindow==='24h' ? pilotTerms.snapshot : undefined);
     const feeProof = this.readVerifiedCustomerFee(attempt);
     if (feeProof) await this.standardOrderFinanceSyncService.issueVerifiedUnifiedBuyerReceipt(tx, {paymentAttemptId:attempt.id, orderIds:finalOrderIds, customOrderIds:finalCustomOrderIds, currency:attempt.currency, settlementCurrency:attempt.settlementCurrency ?? attempt.currency, settlementAmount:Number(attempt.settlementAmount ?? attempt.amount), issuedToName:checkoutSession.customerName ?? null, proof:feeProof});
     return {
@@ -12692,7 +12701,7 @@ export class PaymentService implements OnModuleInit {
       return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_CHECKOUT' } as const;
     const context = await this.standardDeliveryContext(this.prisma, buyerId, input, sellerIds);
     if (!context) return { status: 'UNAVAILABLE', reason: 'DESTINATION_RECONFIRMATION_REQUIRED' } as const;
-    if (pilot && context.policies.some(policy => !standardSellerTermsEligible(policy)))
+    if (pilot && context.policies.some(policy => !standardSellerTermsEligible(policy, pilot)))
       return { status: 'UNAVAILABLE', reason: 'UNSUPPORTED_SELLER_TERMS' } as const;
     const sellers = context.policies.map(policy => ({
       sellerId: policy.brandId,
@@ -12716,11 +12725,13 @@ export class PaymentService implements OnModuleInit {
     if (!lines.length || lines.some(line => line.currency !== 'NGN' || !line.variantId ||
       !line.reserveInventory || line.requiredMeasurementKeys.length > 0 ||
       Object.keys(this.asObject(line.sizeFitData)).length > 0)) return null;
+    let exactPilot: {sellerId:string;variantId:string} | undefined;
     if (captured || !this.standardDeliveryFlag()) {
       const pilot = captured ? capturedPilotForQuote(captured, buyerId, quoteId) : await readShopperPilot(db, buyerId);
       if (!pilot || lines.length !== 1 || lines[0].brandId !== pilot.sellerId ||
           lines[0].variantId !== pilot.variantId || lines[0].quantity !== 1 || input.destinationId !== 'ng-la' ||
           (pilot.quoteId !== null && pilot.quoteId !== quoteId)) return null;
+      exactPilot = {sellerId:pilot.sellerId,variantId:pilot.variantId};
     }
     if (String(process.env.PAYSTACK_CUSTOMER_FEE_POLICY ?? '').trim() !== PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY ||
         String(process.env.PAYSTACK_CUSTOMER_FEE_MERCHANT_ID ?? '').trim() !== paystackMerchant() ||
@@ -12755,7 +12766,7 @@ export class PaymentService implements OnModuleInit {
       const returns = { accepted: policy.returnsAccepted, window: policy.returnWindow,
         conditions: policy.returnConditions, method: policy.refundMethod };
       const cancellation = this.asObject(rules.orderSettings).orderCancellationWindow;
-      if (!standardSellerTermsEligible(policy)) return null;
+      if (!standardSellerTermsEligible(policy, exactPilot)) return null;
       return { sellerId: policy.brandId, returns, cancellation,
         returnsPolicyVersion: this.stableJsonSerialize(returns),
         cancellationPolicyVersion: this.stableJsonSerialize({ cancellation }) };
@@ -12777,7 +12788,11 @@ export class PaymentService implements OnModuleInit {
         checkoutTermsVersion: `STANDARD_SELLER_DELIVERY_V1:${paymentPolicy.version}`, lines: quotedLines, sellerTerms: knownSellerTerms },
     }, destinations, policyForSeller, now);
     if (!result) return null;
+    const seller24h=exactPilot && knownSellerTerms.length===1 && knownSellerTerms[0].cancellation==='24h' ? knownSellerTerms[0] : null;
+    const pilotPolicy: Pilot24hQuotePolicy | undefined=seller24h ? {scope:STANDARD_PILOT_24H_SCOPE,sellerId:seller24h.sellerId,
+      cancellation:'24h',cancellationPolicyVersion:seller24h.cancellationPolicyVersion,returnsPolicyVersion:seller24h.returnsPolicyVersion} : undefined;
     return { ...result, address, sellerTerms: knownSellerTerms, paymentPolicyVersion: paymentPolicy.version,
+      ...(pilotPolicy ? {pilotPolicy} : {}),
       windows: result.windows.map(window => ({ ...window, destinationId: input.destinationId })) };
   }
 
@@ -12841,7 +12856,7 @@ export class PaymentService implements OnModuleInit {
       feeEstimated: true as const, feePolicyVersion: deliveryOffer.offer.terms.feePolicyVersion,
       checkoutTermsVersion: deliveryOffer.offer.terms.checkoutTermsVersion,
       paymentPolicyVersion: deliveryOffer.paymentPolicyVersion,
-      sellerTerms: deliveryOffer.sellerTerms, fittingTerms: 'STANDARD_NO_FITTING_V1' as const,
+      sellerTerms: deliveryOffer.sellerTerms, ...(deliveryOffer.pilotPolicy ? {pilotPolicy:deliveryOffer.pilotPolicy} : {}), fittingTerms: 'STANDARD_NO_FITTING_V1' as const,
       windows: deliveryOffer.windows.map(window => ({
         sellerId: window.sellerId, methodId: window.methodId, calendar: window.calendar, timeZone: window.timeZone,
         dispatchEarliestDate: window.earliestDispatchDate, dispatchLatestDate: window.latestDispatchDate,
@@ -13633,6 +13648,10 @@ export class PaymentService implements OnModuleInit {
         ? undefined : await boundShopperPilot(tx, locked);
       if (!(process.env.STANDARD_DELIVERY_RECOVERY_ENABLED === 'true' && this.standardDeliveryFlag()) && !captured) return null;
       if (captured && captured.attemptId !== locked.id) return null;
+      const pilot24h=Boolean(captured && accepted.terms.sellerTerms.length===1 &&
+        accepted.terms.sellerTerms[0].cancellationPolicyVersion==='{"cancellation":"24h"}');
+      const provedPilotFields=pilot24h ? provedPilot24hCaptureFields(locked,verified) : undefined;
+      if (pilot24h && !provedPilotFields) return null; // Uncertain provider amounts/fee consent remain in review.
       const offer = matchesStock ? await this.buildSellerDeliveryOffer(tx,buyerId,selection,fresh,quoteId,now,captured ?? undefined) : null;
       const current = offer && this.checkoutDestinationMatches(offer.address,this.asObject(session.shippingAddressJson)) ? offer : null;
       if (!current && !action) return null;
@@ -13708,7 +13727,7 @@ export class PaymentService implements OnModuleInit {
           status:'PAID',confirmedAt:now,finalizedAt:now,lastVerifiedAt:now,
           failureCode:null,failureMessage:null,providerReference:verified.reference,
           responseSnapshot:{...snapshot,providerCustomerFeeBreakdown:fee,providerVerificationStatus:'PAID',
-            providerVerificationTransactionId:verified.transactionId,requiresRefundOrManualReconciliation:false,
+            providerVerificationTransactionId:verified.transactionId,...(provedPilotFields ?? {}),requiresRefundOrManualReconciliation:false,
             lateCaptureRecoveryState:'RECONCILED_PAID',buyerPaymentReviewNoticeActive:false} as Prisma.InputJsonValue,
         }});
         const finalized=await this.finalizeUnifiedCheckoutInTx(tx,attempt.reference,buyerId,recoveryDecisionId);

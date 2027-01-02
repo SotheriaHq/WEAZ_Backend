@@ -136,7 +136,8 @@ describe('custom-order capture admission transaction', () => {
       inventoryReservation: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
-      paymentEvent: { create: jest.fn() },
+      standardDeliveryPilotPermit: { findUnique: jest.fn().mockResolvedValue(null) },
+      paymentEvent: { create: jest.fn(), count: jest.fn().mockResolvedValue(0) },
       customOrderTimelineEvent: { create: jest.fn() },
     };
     const prisma: any = {
