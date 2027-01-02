@@ -194,6 +194,7 @@ import {
   isHoldDeadlineReached,
   nextUncertainProbeAt,
 } from './payment-hold-deadline';
+import { exactLateTestWindow, confirmExactLateTestWindow, lateTestWindowAudit, expectedLateTestHostedCard, type LateTestWindow, type LateTestBoundScope } from './standard-delivery-late-test-window';
 import { OWNER_STANDING_SELECT, ownerRestrictsDelegates } from 'src/brands/permissions/owner-standing';
 import {
   classifyPaystackTransaction,
@@ -1052,6 +1053,8 @@ export class PaymentService implements OnModuleInit {
           const lockedInventory = mixedInventory ?? await lockCurrentInventory();
 
           let pilotPermitId: string | null = null;
+          let lateTestWindow: LateTestWindow | null = null;
+          let lateTestBound: LateTestBoundScope | null = null;
           if (deliverySelection && deliveryAcceptance) {
             const sellerIds = [...new Set(standardLineDrafts.map(line => line.brandId))].sort();
             await tx.$queryRaw`SELECT "_id" FROM "UserProfile" WHERE "userId" = ${userId}::uuid FOR SHARE`;
@@ -1070,6 +1073,22 @@ export class PaymentService implements OnModuleInit {
               pilotPermitId = await bindShopperPilot(tx, { shopperId: userId, sellerId: freshLines[0].brandId,
                 variantId: freshLines[0].variantId, destinationId: deliverySelection.destinationId,
                 quoteId: deliveryAcceptance.quoteId, checkoutSessionId: checkoutSession.id, reference });
+              if (process.env.STANDARD_DELIVERY_LATE_CAPTURE_TEST_ENABLED === 'true') {
+                lateTestBound = {permitId:pilotPermitId, shopperId:userId,
+                sellerId:freshLines[0].brandId,variantId:freshLines[0].variantId,
+                quoteId:deliveryAcceptance.quoteId,merchant:String(process.env.PAYSTACK_MERCHANT_ID ?? '').trim(),checkoutSessionId:checkoutSession.id,
+                reference,destinationId:deliverySelection.destinationId,provider:requestedGateway,providerMode,currency,
+                channel:String(gatewayPaymentData.channel ?? 'CARD'),admittedAt,
+                hostedCardOnly:!gatewayPaymentData.useSavedCard && !gatewayPaymentData.savedCardId &&
+                  !gatewayPaymentData.saveNewCard && !gatewayPaymentData.saveNewCardConsent &&
+                  !paymentData.saveNewCard && !paymentData.saveNewCardConsent &&
+                  !this.hasRawPaystackCardDetails(gatewayPaymentData) && !validatedCardSession &&
+                  customerFeePolicy===PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY && dto.acceptPaystackProviderFee===true,
+                reservedSingleStandardLine:standardLineDrafts.length===1 && customLineDrafts.length===0 &&
+                  standardLineDrafts[0].quantity===1 && standardLineDrafts[0].reserveInventory &&
+                  standardLineDrafts[0].variantId===freshLines[0].variantId};
+                lateTestWindow = await exactLateTestWindow(tx, lateTestBound);
+              }
             }
           }
           for (let index = 0; index < standardLineDrafts.length; index += 1) {
@@ -1318,6 +1337,8 @@ export class PaymentService implements OnModuleInit {
           return {
             attempt: createdAttempt,
             checkoutSession,
+            lateTestWindow,
+            lateTestBound,
           };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
@@ -1379,16 +1400,28 @@ export class PaymentService implements OnModuleInit {
           );
         }
 
-        const gatewayAttemptExpiresAt = gatewayResult.expiresAt
-          ? new Date(gatewayResult.expiresAt)
-          : initialAttemptExpiresAt;
+        const ordinaryGatewayExpiresAt = gatewayResult.expiresAt
+          ? new Date(gatewayResult.expiresAt) : initialAttemptExpiresAt;
+        const ordinaryHoldDeadline = checkoutHoldDeadline(admittedAt,initialAttemptExpiresAt,gatewayResult.expiresAt ?? null);
+        const expectedHostedCard = expectedLateTestHostedCard(gatewayResult,reference);
 
         const initializedAttempt = await this.prisma.$transaction(
           async (tx) => {
             const current = await lockPaymentAttempt(tx, reference);
             if (!current || current.status !== 'PROCESSING') {
+              if (current && created.lateTestWindow) await tx.paymentEvent.create({data:{
+                paymentAttemptId:current.id,type:'STANDARD_DELIVERY_LATE_TEST_WINDOW_ABORTED',source:'standard-delivery-pilot',
+                correlationId,processedAt:new Date(),payload:{reference,reason:'ATTEMPT_NO_LONGER_PROCESSING'}}});
               return current ?? created.attempt;
             }
+            // Initial admission always used ordinary timings. Only the exact hosted
+            // result, under the original attempt lock and intact one-line reservation,
+            // can change all three deadlines within this transaction.
+            const shortWindow = created.lateTestWindow && created.lateTestBound && expectedHostedCard &&
+              current.id===created.attempt.id
+              ? await confirmExactLateTestWindow(tx,created.lateTestBound,current,initialAttemptExpiresAt,ordinaryHoldDeadline)
+              : null;
+            const gatewayAttemptExpiresAt = shortWindow?.deadline ?? ordinaryGatewayExpiresAt;
             const updatedAttempt = await tx.paymentAttempt.update({
               where: { id: created.attempt.id },
               data: {
@@ -1409,11 +1442,7 @@ export class PaymentService implements OnModuleInit {
                 bankAccount: (gatewayResult.bankAccount ??
                   null) as unknown as Prisma.InputJsonValue,
                 expiresAt: gatewayAttemptExpiresAt,
-                holdDeadlineAt: checkoutHoldDeadline(
-                  admittedAt,
-                  initialAttemptExpiresAt,
-                  gatewayResult.expiresAt ?? null,
-                ),
+                holdDeadlineAt: shortWindow?.deadline ?? ordinaryHoldDeadline,
               },
             });
 
@@ -1421,6 +1450,16 @@ export class PaymentService implements OnModuleInit {
               where: { id: created.checkoutSession.id },
               data: { expiresAt: gatewayAttemptExpiresAt },
             });
+
+            if (shortWindow) await tx.paymentEvent.create({data:{
+              paymentAttemptId:updatedAttempt.id,type:'STANDARD_DELIVERY_LATE_TEST_WINDOW_BOUND',
+              source:'standard-delivery-pilot',correlationId,processedAt:new Date(),
+              payload:lateTestWindowAudit(shortWindow,ordinaryHoldDeadline),
+            }});
+            else if (created.lateTestWindow) await tx.paymentEvent.create({data:{
+              paymentAttemptId:updatedAttempt.id,type:'STANDARD_DELIVERY_LATE_TEST_WINDOW_ABORTED',source:'standard-delivery-pilot',
+              correlationId,processedAt:new Date(),payload:{reference,reason:'HOSTED_RESPONSE_OR_BINDING_CHANGED'},
+            }});
 
             if (customLineDrafts.length > 0) {
               await tx.customOrderCheckoutSession.updateMany({
