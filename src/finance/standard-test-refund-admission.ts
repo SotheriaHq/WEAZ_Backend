@@ -9,6 +9,7 @@
 import { Prisma, StandardOrderRefund } from '@prisma/client';
 import { ConflictException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { paystackMerchant, sandboxActorAllowed } from '../common/utils/paystack-secret';
 import { toExactMinorUnits } from '../common/utils/money.util';
 import { selectedSitSuperAdminBindingAuthSelect, selectedSitSuperAdminEffectiveDeadline } from '../auth/access/selected-sit-superadmin-normal-authority';
@@ -69,10 +70,21 @@ export function readStandardTestRefundScope(env=process.env, now=Date.now()): St
 const digest=(s:StandardTestRefundScope)=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
 const same=(a:StandardTestRefundScope,b:StandardTestRefundScope)=>digest(a)===digest(b);
 export type StandardTestRefundAdmission = Readonly<{kind:'standard-sit-refund-v1';scope:StandardTestRefundScope;scopeDigest:string;refundId:string;leaseToken:string;preparedAt:number;validUntil:number}>;
-const prepared=new WeakSet<StandardTestRefundAdmission>();
-const verified=new WeakMap<StandardTestRefundAdmission,number>();
+type ClockSample={trustedMs:number;dbMs:number;wallMs:number;monoMs:number};
+const POST_MARGIN_MS=10_000;
+const prepared=new WeakMap<StandardTestRefundAdmission,ClockSample>();
+const verified=new WeakMap<StandardTestRefundAdmission,{wallMs:number;monoMs:number}>();
 const submitted=new WeakSet<StandardTestRefundAdmission>();
-const freshPostAuthorization=new WeakMap<StandardTestRefundAdmission,number>();
+const freshPostAuthorization=new WeakMap<StandardTestRefundAdmission,ClockSample&{deadline:number}>();
+function elapsedSince(sample:{wallMs:number;monoMs:number}) {
+  const wall=Date.now(),mono=performance.now(),elapsed=mono-sample.monoMs;
+  if(![wall,mono,elapsed].every(Number.isFinite)||wall<sample.wallMs||elapsed<0)return deny();
+  return {wall,elapsed};
+}
+function conservativeNow(sample:ClockSample) {
+  const {wall,elapsed}=elapsedSince(sample);
+  return Math.max(wall,sample.trustedMs+elapsed);
+}
 export function isStandardTestRefundAdmission(v: unknown): v is StandardTestRefundAdmission {
   return object(v).kind==='standard-sit-refund-v1';
 }
@@ -88,37 +100,45 @@ function captureMatches(c:RefundCapture,s:StandardTestRefundScope) {
     toExactMinorUnits(c.amount,'NGN')===BigInt(s.netMinor);
 }
 export function checkedStandardAdmissionGross(c:RefundCapture,a:StandardTestRefundAdmission):bigint {
-  const now=Date.now(),s=readStandardTestRefundScope(process.env,now);
-  if(!prepared.has(a)||!s||!same(s,a.scope)||now>=a.validUntil||!captureMatches(c,s))return deny();
+  const clock=prepared.get(a);if(!clock)return deny();
+  const now=conservativeNow(clock),s=readStandardTestRefundScope(process.env,now);
+  if(!s||!same(s,a.scope)||now>=a.validUntil||!captureMatches(c,s))return deny();
   return BigInt(s.grossMinor);
 }
 export function markStandardAdmissionVerified(c:RefundCapture,a:StandardTestRefundAdmission) {
-  checkedStandardAdmissionGross(c,a); verified.set(a,Date.now());
+  checkedStandardAdmissionGross(c,a); verified.set(a,{wallMs:Date.now(),monoMs:performance.now()});
 }
 export function markStandardAdmissionSubmitted(c:RefundCapture,t:RefundTarget,a:StandardTestRefundAdmission) {
   checkedStandardAdmissionGross(c,a);
-  const now=Date.now(),when=verified.get(a),authorized=freshPostAuthorization.get(a);
-  if(submitted.has(a)||when===undefined||when>now||now-when>60_000||authorized===undefined||authorized>now||now-authorized>10_000||c.sandboxSubjectId!==a.scope.buyerId||
+  const when=verified.get(a),authorized=freshPostAuthorization.get(a);
+  if(submitted.has(a)||!when||!authorized)return deny();
+  const now=conservativeNow(authorized),s=readStandardTestRefundScope(process.env,now);
+  if(!s||!same(s,a.scope)||elapsedSince(when).elapsed>60_000||elapsedSince(authorized).elapsed>10_000||
+    now+POST_MARGIN_MS>=authorized.deadline||c.sandboxSubjectId!==a.scope.buyerId||
     t.currency!=='NGN'||toExactMinorUnits(t.amount,'NGN')!==BigInt(a.scope.netMinor))return deny();
   submitted.add(a);
 }
-async function trustedNow(tx:Tx) {
+async function trustedNow(tx:Tx):Promise<ClockSample> {
+  const startWall=Date.now(),startMono=performance.now();
   const [value]=await tx.$queryRaw<Array<{now:Date}>>`SELECT clock_timestamp() AS now`;
-  const db=value?.now instanceof Date?value.now.getTime():NaN,app=Date.now();
-  if(!Number.isFinite(db)||!Number.isFinite(app)||Math.abs(db-app)>30_000)return deny();
-  return Math.max(db,app);
+  const db=value?.now instanceof Date?value.now.getTime():NaN,wallMs=Date.now(),monoMs=performance.now(),elapsed=monoMs-startMono;
+  if(![db,startWall,startMono,wallMs,monoMs,elapsed].every(Number.isFinite)||wallMs<startWall||elapsed<0||elapsed>5000||Math.abs(db-wallMs)>30_000)return deny();
+  // Add the entire measured sampling duration, which upper-bounds time since
+  // the database's sample. Monotonic elapsed time then carries that offset
+  // through the provider verification and very short POST admission gate.
+  return {trustedMs:Math.max(db+elapsed,wallMs,startWall+elapsed),dbMs:db,wallMs,monoMs};
 }
 async function currentAuthority(tx:Tx,s:StandardTestRefundScope) {
   // NOWAIT observes concurrent reauthorization/revocation without lock inversion.
   await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id"=${s.approverId}::uuid FOR SHARE NOWAIT`;
   const u=await tx.user.findUnique({where:{id:s.approverId},select:{status:true,role:true,authVersion:true,mustResetPassword:true,selectedSitSuperAdminBinding:selectedSitSuperAdminBindingAuthSelect}});
-  const now=await trustedNow(tx);
+  const clock=await trustedNow(tx),now=clock.trustedMs;
   const current=readStandardTestRefundScope(process.env,now);
   if(!current||!same(current,s))return deny();
   if(!u||u.status!=='ACTIVE'||u.role!=='SuperAdmin'||u.authVersion!==s.approverAuthVersion||u.mustResetPassword||u.selectedSitSuperAdminBinding?.id!==s.approverBindingId)return deny();
   const deadline=selectedSitSuperAdminEffectiveDeadline(u.selectedSitSuperAdminBinding,now);
   if(deadline===null||!Number.isFinite(deadline)||now>=deadline||Date.parse(s.expiresAt)>deadline)return deny();
-  return {deadline:Math.min(deadline,Date.parse(s.expiresAt)),now};
+  return {deadline:Math.min(deadline,Date.parse(s.expiresAt)),now,clock};
 }
 export async function hasStandardTestRefundAdmission(tx:Pick<Tx,'paymentEvent'>,attemptId:string) {
   return (await tx.paymentEvent.count({where:{paymentAttemptId:attemptId,type:EVENT}}))>0;
@@ -181,17 +201,22 @@ export async function prepareStandardTestRefundAdmission(tx:Tx,row:Row,leaseToke
   const time=await exactContext(tx,row,s,leaseToken);
   const a=Object.freeze({kind:'standard-sit-refund-v1' as const,scope:s,scopeDigest:digest(s),refundId:row.id,leaseToken,preparedAt:time.now,validUntil:Math.min(time.deadline,time.now+120_000)});
   await tx.paymentEvent.create({data:{paymentAttemptId:s.attemptId,type:EVENT,source:SOURCE,payload:{refundId:row.id,scopeDigest:a.scopeDigest,approvalDigest:s.approvalDigest,ownerCommentId:s.ownerCommentId,ownerNonceDigest:s.ownerNonceDigest,reference:s.reference,netMinor:s.netMinor,grossMinor:s.grossMinor}}});
-  prepared.add(a);return a;
+  prepared.set(a,time.clock);return a;
 }
 /** Fresh current lock/approval immediately before provider POST, no network in transaction. */
 export async function authorizeStandardTestRefundPost(tx:Tx,row:Row,a:StandardTestRefundAdmission){
   const s=readStandardTestRefundScope();
-  if(!s||!prepared.has(a)||!same(s,a.scope)||Date.now()>=a.validUntil||row.id!==a.refundId)return deny();
+  const clock=prepared.get(a);
+  if(!s||!clock||!same(s,a.scope)||conservativeNow(clock)>=a.validUntil||row.id!==a.refundId)return deny();
   const events=await tx.paymentEvent.findMany({where:{paymentAttemptId:s.attemptId,type:EVENT},take:2});
   const payload=object(events[0]?.payload);
   if(events.length!==1||events[0].source!==SOURCE||payload.refundId!==a.refundId||
      payload.scopeDigest!==a.scopeDigest||payload.approvalDigest!==s.approvalDigest||payload.ownerCommentId!==s.ownerCommentId||payload.ownerNonceDigest!==s.ownerNonceDigest)return deny();
-  const time=await exactContext(tx,row,s,a.leaseToken);
-  if(time.now<a.preparedAt||time.now>=a.validUntil||Date.now()>=a.validUntil)return deny();
-  freshPostAuthorization.set(a,Date.now());
+  const time=await exactContext(tx,row,s,a.leaseToken),deadline=Math.min(a.validUntil,time.deadline);
+  if(time.clock.dbMs<clock.dbMs||time.clock.wallMs<clock.wallMs||time.clock.monoMs<clock.monoMs)return deny();
+  // A shorter second sampling duration can have a smaller conservative upper
+  // bound even when raw clocks are monotonic. Carry forward the larger bound.
+  const postClock={...time.clock,trustedMs:Math.max(time.clock.trustedMs,conservativeNow(clock))};
+  if(conservativeNow(postClock)+POST_MARGIN_MS>=deadline)return deny();
+  freshPostAuthorization.set(a,{...postClock,deadline});
 }

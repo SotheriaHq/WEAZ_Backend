@@ -66,6 +66,21 @@ describe('one scoped standard SIT test refund admission',()=>{
    expect(await hasStandardTestRefundAdmission(tx,scope.attemptId)).toBe(true);
    delete process.env.PAYSTACK_STANDARD_TEST_REFUND_SCOPE;await expect(prepareStandardTestRefundAdmission(tx,row,'lease')).rejects.toThrow();
  });
+ it('denies near-expiry DB-ahead authorization and backward app time before any POST',async()=>{
+   const a=(await prepareStandardTestRefundAdmission(tx,row,'lease'))!;
+   fetchMock.mockResolvedValueOnce(box({status:true,data:{id:501,reference:scope.reference,status:'success',amount:10100,currency:'NGN'}}));
+   fetchMock.mockResolvedValueOnce(box({status:true,data:[],meta:{page:1,pageCount:0,total:0,skipped:0}}));
+   await client.verifyCapture(capture,a);
+   jest.useFakeTimers().setSystemTime(at(30000));
+   tx.$queryRaw.mockImplementationOnce(async()=>[]).mockImplementationOnce(async()=>[{now:at(55000)}]);
+   await expect(authorizeStandardTestRefundPost(tx,row,a)).rejects.toThrow();
+   expect(fetchMock.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(0);
+   jest.useFakeTimers().setSystemTime(at(1000));
+   await authorizeStandardTestRefundPost(tx,row,a);
+   jest.useFakeTimers().setSystemTime(at(-100));
+   await expect(client.submit({...capture,sandboxSubjectId:scope.buyerId},{amount:new Prisma.Decimal('100'),currency:'NGN'},'fixture',a)).rejects.toThrow();
+   expect(fetchMock.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(0);
+ });
  it('rejects uncertain provider history and forged admission, never making a POST',async()=>{
    const a=(await prepareStandardTestRefundAdmission(tx,row,'lease'))!;
    await expect(client.verifyCapture(capture,{...a})).rejects.toThrow();expect(fetchMock).not.toHaveBeenCalled();
