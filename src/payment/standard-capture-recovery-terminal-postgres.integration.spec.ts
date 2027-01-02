@@ -1,3 +1,8 @@
+import { exactLateTestWindow, confirmExactLateTestWindow, lateTestWindowAudit } from './standard-delivery-late-test-window';
+import { checkoutHoldDeadline } from './payment-hold-deadline';
+import { lockPaymentAttempt } from './payment-attempt-query';
+import { FxRateService } from './fx-rate.service';
+import { PaymentOpsCronService } from './payment-ops.cron.service';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
@@ -63,15 +68,15 @@ integration('owned payment verification entry point on disposable migrated DB', 
   });
 
   it.each([
+    {pilotMode:true, scenario:'restore',pilot24h:true},
     {pilotMode:false, scenario:'restore'}, {pilotMode:true, scenario:'restore'},
     {pilotMode:false, scenario:'accept'}, {pilotMode:false, scenario:'refund'}, {pilotMode:false, scenario:'race'},
     {pilotMode:true, scenario:'accept'}, {pilotMode:true, scenario:'refund'},
     {pilotMode:true, scenario:'accept',pilot24h:true}, {pilotMode:true, scenario:'refund',pilot24h:true},
-    {pilotMode:true, scenario:'restore',pilot24h:true},
   ])('owns one terminal capture with explicit recovery outcome %j', async({pilotMode,scenario,pilot24h=false})=>{
     const buyerId=randomUUID(),ownerId=randomUUID(),sellerId=randomUUID(),itemId=randomUUID(),variantId=randomUUID(),cartId=randomUUID();
     const sessionId=randomUUID(),quoteId=randomUUID(),lineId=randomUUID(),attemptId=randomUUID(),providerId=randomUUID();
-    const reference='TH-UC-disposable-'+randomUUID(), addressId='owned-fixture';
+    const reference='TH-UC-'+Date.now()+'-'+randomUUID().slice(0,8), addressId='owned-fixture';
     const address={id:addressId,street:'Fixture Street',apartment:'',city:'Ikeja',state:'Lagos',country:'Nigeria',postalCode:'',phone:'+2348030000000'};
     const rule={countryCode:'NG',subdivisionCode:'LA',methodId:'standard',currency:'NGN',calendar:'CALENDAR_DAYS',
       timeZone:'Africa/Lagos',dispatchMinDays:1,dispatchMaxDays:2,transitMinDays:3,transitMaxDays:4,rateMinor:250000};
@@ -204,32 +209,145 @@ integration('owned payment verification entry point on disposable migrated DB', 
       expect((await prisma.standardDeliveryCheckoutQuote.findUniqueOrThrow({where:{id:quoteId}})).acceptedAt).toBeNull();
       await prisma.storePolicy.update({where:{brandId:sellerId},data:{shippingRules:{orderSettings:{orderCancellationWindow:'24h'}}}});
     }
-    await prisma.$transaction(async tx=>{
+    const shortFixture = pilotMode && pilot24h && scenario==='restore' ? {
+      permitId:pilotId!,shopperId:buyerId,sellerId,variantId,quoteId,merchant:'fixture-merchant',
+      checkoutSessionId:sessionId,reference,destinationId:'ng-la',provider:'PAYSTACK',providerMode:'live',
+      currency:'NGN',channel:'CARD',hostedCardOnly:true,reservedSingleStandardLine:true,admittedAt:new Date(),
+    } : null;
+    const shortEnv=shortFixture?{...process.env,STANDARD_DELIVERY_LATE_CAPTURE_TEST_ENABLED:'true',
+      STANDARD_DELIVERY_LATE_CAPTURE_TEST_SCOPE:JSON.stringify({permitId:pilotId,shopperId:buyerId,sellerId,variantId,quoteId,merchant:'fixture-merchant'})}:null;
+    if(shortFixture && shortEnv) await expect(exactLateTestWindow(prisma,shortFixture,shortEnv)).rejects.toThrow('no longer eligible');
+    const shortWindow = await prisma.$transaction(async tx=>{
       await acceptDurableStandardDeliveryQuote(tx,{buyerId,addressId,sessionId,quoteId,now:new Date()},rated);
       if (pilotMode) {
         await bindShopperPilot(tx,{shopperId:buyerId,sellerId,variantId,quoteId,checkoutSessionId:sessionId,reference,destinationId:'ng-la'});
       }
+      return shortFixture && shortEnv ? exactLateTestWindow(tx,shortFixture,shortEnv) : null;
     });
+    if(shortFixture && shortEnv) {
+      expect(shortWindow!.deadline.getTime()-shortFixture.admittedAt.getTime()).toBe(5*60000);
+      await expect(exactLateTestWindow(prisma,{...shortFixture,reference:'TH-UC-1234567890-ab012345'},shortEnv)).rejects.toThrow('no longer eligible');
+    }
     if(pilotMode) await expect(prisma.$transaction(tx=>bindShopperPilot(tx,{shopperId:buyerId,sellerId,variantId,
       quoteId:randomUUID(),checkoutSessionId:randomUUID(),reference:'TH-UC-duplicate',destinationId:'ng-la'}))).rejects.toThrow('scope changed');
-    await prisma.checkoutSessionLine.create({data:{id:lineId,checkoutSessionId:sessionId,lineType:'STANDARD_ITEM',status:'CANCELLED',
-      brandId:sellerId,productId:itemId,cartItemId:cartId,unitPrice:95000,lineTotal:95000,quantity:1,selectedSize:'M',selectedColor:'Indigo',
+    const ordinaryExpiry=shortFixture?new Date(shortFixture.admittedAt.getTime()+30*60000):null;
+    const ordinaryHold=shortFixture?checkoutHoldDeadline(shortFixture.admittedAt,ordinaryExpiry):null;
+    await prisma.checkoutSessionLine.create({data:{id:lineId,checkoutSessionId:sessionId,lineType:'STANDARD_ITEM',
+      status:shortWindow?'RESERVED':'CANCELLED',brandId:sellerId,productId:itemId,cartItemId:cartId,
+      unitPrice:95000,lineTotal:95000,quantity:1,selectedSize:'M',selectedColor:'Indigo',
       itemSnapshotJson:{name:'Fixture Outfit',sizingMode:'NONE'}}});
-    await prisma.checkoutSession.update({where:{id:sessionId},data:{status:'EXPIRED',failureReason:'ATTEMPT_EXPIRED',expiresAt:new Date(now.getTime()-1000)}});
-    await prisma.inventoryReservation.create({data:{checkoutSessionId:sessionId,checkoutSessionLineId:lineId,productId:itemId,
-      productVariantId:variantId,quantity:1,reservedSize:'M',reservedColor:'Indigo',status:'RELEASED',expiresAt:now,
-      releasedAt:now,releaseReason:'ATTEMPT_EXPIRED'}});
-    const attempt=await prisma.paymentAttempt.create({data:{id:attemptId,buyerId,checkoutSessionId:sessionId,
-      subjectType:'UNIFIED_CHECKOUT',status:'EXPIRED',provider:'PAYSTACK',providerMode:'test',paystackEnvironment:'test',
+    if(shortWindow) {
+      await prisma.checkoutSession.update({where:{id:sessionId},data:{expiresAt:ordinaryExpiry!}});
+      await prisma.$transaction(tx=>service.reserveUnifiedStandardLineInventory(tx,sessionId,lineId,lines[0],ordinaryExpiry!));
+    } else {
+      await prisma.checkoutSession.update({where:{id:sessionId},data:{status:'EXPIRED',failureReason:'ATTEMPT_EXPIRED',expiresAt:new Date(now.getTime()-1000)}});
+      await prisma.inventoryReservation.create({data:{checkoutSessionId:sessionId,checkoutSessionLineId:lineId,productId:itemId,
+        productVariantId:variantId,quantity:1,reservedSize:'M',reservedColor:'Indigo',status:'RELEASED',expiresAt:now,
+        releasedAt:now,releaseReason:'ATTEMPT_EXPIRED'}});
+    }
+    let attempt=await prisma.paymentAttempt.create({data:{id:attemptId,buyerId,checkoutSessionId:sessionId,
+      subjectType:'UNIFIED_CHECKOUT',status:shortWindow?'PROCESSING':'EXPIRED',provider:'PAYSTACK',providerMode:'test',paystackEnvironment:'test',
       paystackMerchantId:'fixture-merchant',paymentMethod:'PAYSTACK',reference,amount:97500,currency:'NGN',
-      settlementAmount:97500,settlementCurrency:'NGN',holdReleasedAt:now,orderIds:[],
+      settlementAmount:97500,settlementCurrency:'NGN',holdReleasedAt:shortWindow?null:now,orderIds:[],
+      ...(shortWindow?{expiresAt:ordinaryExpiry,holdDeadlineAt:ordinaryHold,responseSnapshot:{gatewayInitializationStatus:'PENDING'}}:{}),
       requestSnapshot:{customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY,customerFeeAcceptedAt:new Date().toISOString()}}});
+    // The existing recovery fixtures below retain their original direct historical setup.
+    // This additional first case exercises the actual reserved-stock path and scheduled
+    // reconciler, while all provider reads remain synthetic and all networking denied.
+    let shortBindEventId:string|null=null;
+    if(shortWindow && shortFixture && shortEnv && ordinaryExpiry && ordinaryHold) {
+      const originalBind=await prisma.paymentEvent.create({data:{paymentAttemptId:attemptId,type:'STANDARD_DELIVERY_PILOT_BOUND',
+        source:'standard-delivery-pilot',processedAt:new Date(),payload:{pilotPermitId:pilotId,reference,quoteId}}});
+      shortBindEventId=originalBind.id;
+      const inventory=async()=>({
+        product:(await prisma.product.findUniqueOrThrow({where:{id:itemId}})).totalStock,
+        variant:(await prisma.productVariant.findUniqueOrThrow({where:{id:variantId}})).stock,
+        reservation:await prisma.inventoryReservation.findFirstOrThrow({where:{checkoutSessionId:sessionId}}),
+        session:await prisma.checkoutSession.findUniqueOrThrow({where:{id:sessionId}}),
+        attempt:await prisma.paymentAttempt.findUniqueOrThrow({where:{id:attemptId}}),
+      });
+      const original=await inventory();
+      expect(original.product).toBe(4);expect(original.variant).toBe(4);
+      expect(original.reservation.status).toBe('RESERVED');
+      expect(original.reservation.expiresAt).toEqual(ordinaryExpiry);
+      expect(original.session.expiresAt).toEqual(ordinaryExpiry);
+      expect(original.attempt.holdDeadlineAt).toEqual(ordinaryHold);
+      // Foreign binding must not modify ordinary reservation even after gateway result.
+      await expect(prisma.$transaction(async tx=>confirmExactLateTestWindow(tx,{...shortFixture,quoteId:randomUUID()},
+        (await lockPaymentAttempt(tx,reference))!,ordinaryExpiry,ordinaryHold,shortEnv))).resolves.toBeNull();
+      expect((await inventory()).reservation.expiresAt).toEqual(ordinaryExpiry);
+      await expect(prisma.$transaction(async tx=>{
+        await tx.inventoryReservation.update({where:{id:original.reservation.id},data:{status:'RELEASED',releasedAt:new Date()}});
+        expect(await confirmExactLateTestWindow(tx,shortFixture,(await lockPaymentAttempt(tx,reference))!,
+          ordinaryExpiry,ordinaryHold,shortEnv)).toBeNull();
+        throw Error('rollback synthetic invalid reservation');
+      })).rejects.toThrow('rollback synthetic invalid reservation');
+      expect((await inventory()).reservation.status).toBe('RESERVED');
+      expect((await inventory()).reservation.expiresAt).toEqual(ordinaryExpiry);
+      // The real production post-hosted confirmation helper, with the original
+      // attempt lock and same transaction for all three stored deadlines.
+      await prisma.$transaction(async tx=>{
+        const locked=(await lockPaymentAttempt(tx,reference))!;
+        const window=await confirmExactLateTestWindow(tx,shortFixture,locked,ordinaryExpiry,ordinaryHold,shortEnv);
+        expect(window?.deadline).toEqual(shortWindow.deadline);
+        await tx.checkoutSession.update({where:{id:sessionId},data:{expiresAt:window!.deadline}});
+        await tx.paymentAttempt.update({where:{id:attemptId},data:{status:'REQUIRES_ACTION',expiresAt:window!.deadline,
+          holdDeadlineAt:window!.deadline,providerReference:reference,responseSnapshot:{providerStatus:'INITIALIZED'}}});
+        await tx.paymentEvent.create({data:{paymentAttemptId:attemptId,type:'STANDARD_DELIVERY_LATE_TEST_WINDOW_BOUND',
+          source:'standard-delivery-pilot',processedAt:new Date(),payload:lateTestWindowAudit(window!,ordinaryHold)}});
+      });
+      const shortened=await inventory();
+      expect(shortened.product).toBe(4);expect(shortened.variant).toBe(4);
+      expect(shortened.reservation.expiresAt).toEqual(shortWindow.deadline);
+      expect(shortened.session.expiresAt).toEqual(shortWindow.deadline);
+      expect(shortened.attempt.expiresAt).toEqual(shortWindow.deadline);
+      expect(shortened.attempt.holdDeadlineAt).toEqual(shortWindow.deadline);
+      expect(shortened.attempt.holdReleasedAt).toBeNull();
+      service.fxRateService=new FxRateService(prisma as never);
+      service.verifyPaystackAttempt=jest.fn().mockResolvedValue({status:'PROCESSING',rawStatus:'ongoing',
+        reference,currency:'NGN',amount:97500,channel:'CARD'});
+      const heartbeat={recordCronHeartbeat:jest.fn().mockResolvedValue(undefined)};
+      const cron=new PaymentOpsCronService(service,heartbeat as never);
+      await cron.reconcileStalePaymentAttempts();
+      expect(service.verifyPaystackAttempt).not.toHaveBeenCalled();
+      expect((await inventory()).reservation.status).toBe('RESERVED');
+      // Elapsed-window fixture only: put the disposable rows' deadlines in the past.
+      // Do not alter a clock, status, release marker, stock or provider event.
+      const due=new Date(Date.now()-1000);
+      await prisma.$transaction(async tx=>{
+        await tx.paymentAttempt.update({where:{id:attemptId},data:{expiresAt:due,holdDeadlineAt:due}});
+        await tx.checkoutSession.update({where:{id:sessionId},data:{expiresAt:due}});
+        await tx.inventoryReservation.update({where:{id:shortened.reservation.id},data:{expiresAt:due}});
+      });
+      await cron.reconcileStalePaymentAttempts();
+      expect(service.verifyPaystackAttempt).toHaveBeenCalledTimes(1);
+      expect(heartbeat.recordCronHeartbeat).toHaveBeenLastCalledWith('stale-payment-reconcile','ok',
+        expect.objectContaining({failed:0,updated:1}));
+      const released=await inventory();
+      expect(released.attempt.status).toBe('EXPIRED');expect(released.attempt.holdReleasedAt).not.toBeNull();
+      expect(released.attempt.holdReleasedAt!.getTime()).toBeGreaterThanOrEqual(due.getTime());
+      expect(released.session.status).toBe('EXPIRED');expect(released.session.failureReason).toBe('ATTEMPT_EXPIRED');
+      expect(released.reservation.status).toBe('RELEASED');expect(released.reservation.releasedAt).not.toBeNull();
+      expect(released.reservation.releaseReason).toBe('ATTEMPT_EXPIRED');
+      expect(released.product).toBe(5);expect(released.variant).toBe(5);
+      expect(await prisma.paymentCaptureEvidence.count({where:{paymentAttemptId:attemptId}})).toBe(0);
+      expect(await prisma.paymentEvent.count({where:{paymentAttemptId:attemptId,type:'STATUS_EXPIRED'}})).toBe(1);
+      await cron.reconcileStalePaymentAttempts();
+      expect(service.verifyPaystackAttempt).toHaveBeenCalledTimes(1);
+      const repeated=await inventory();
+      expect(repeated.reservation.releasedAt).toEqual(released.reservation.releasedAt);
+      expect(repeated.attempt.holdReleasedAt).toEqual(released.attempt.holdReleasedAt);
+      expect(repeated.product).toBe(5);expect(repeated.variant).toBe(5);
+      expect(await prisma.paymentEvent.count({where:{paymentAttemptId:attemptId,type:'STATUS_EXPIRED'}})).toBe(1);
+      attempt=repeated.attempt;
+    }
     if (pilotMode) {
       // Exact production bind event; the fixture shortens the grant to a historical expiry
       // after the event, and models an issuer auth epoch change before the capture arrives.
-      expect(await boundPilotCaptureCandidate(prisma,attempt)).toBeNull();
-      const event=await prisma.paymentEvent.create({data:{paymentAttemptId:attemptId,type:'STANDARD_DELIVERY_PILOT_BOUND',
-        source:'standard-delivery-pilot',processedAt:new Date(),payload:{pilotPermitId:pilotId,reference,quoteId}}});
+      if(!shortBindEventId) expect(await boundPilotCaptureCandidate(prisma,attempt)).toBeNull();
+      const event=shortBindEventId ? await prisma.paymentEvent.findUniqueOrThrow({where:{id:shortBindEventId}}) :
+        await prisma.paymentEvent.create({data:{paymentAttemptId:attemptId,type:'STANDARD_DELIVERY_PILOT_BOUND',
+          source:'standard-delivery-pilot',processedAt:new Date(),payload:{pilotPermitId:pilotId,reference,quoteId}}});
       // Even a missing, empty or foreign summary marker cannot reclassify a
       // bound historic pilot as ordinary placement; both evidence rows persist.
       for (const badQuoteId of [null,'','malformed',randomUUID()]) {

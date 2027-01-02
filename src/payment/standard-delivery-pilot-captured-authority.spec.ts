@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { checkoutHoldDeadline } from './payment-hold-deadline';
+import { exactLateTestWindow, lateTestWindowAudit, expectedLateTestHostedCard } from './standard-delivery-late-test-window';
 import { boundPilotCaptureCandidate, boundShopperPilot, capturedPilotForQuote, priorBoundPilotDecisionAllowed, readShopperPilot, standardSellerTermsEligible, currentPilotSellerTerms, exactPilot24hScopeAllowed, readAcceptedPilotSellerTermsForPlacement, provedPilot24hCaptureFields } from './standard-delivery-pilot';
 import { classifyPaystackTransaction } from './paystack-evidence';
 import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY, estimatePaystackLocalCustomerFee } from './paystack-customer-fee';
@@ -237,4 +240,93 @@ describe('captured standard TEST pilot authority', () => {
     }
     expect(provedPilot24hCaptureFields({...attempt,requestSnapshot:{customerFeePolicy:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY}},verified)).toBeNull();
   });
+});
+
+describe('one exact SIT standard delivery late capture rehearsal window',()=>{
+  function fixture() {
+    const scope={permitId:randomUUID(),shopperId:randomUUID(),sellerId:randomUUID(),variantId:randomUUID(),
+      quoteId:randomUUID(),merchant:'test-fixture-merchant'};
+    const admittedAt=new Date(), reference='TH-UC-1234567890-ab012345', checkoutSessionId=randomUUID();
+    const bound={...scope,admittedAt,reference,checkoutSessionId,destinationId:'ng-la',provider:'PAYSTACK',
+      providerMode:'live',currency:'NGN',channel:'CARD',hostedCardOnly:true,reservedSingleStandardLine:true};
+    const env={STANDARD_DELIVERY_LATE_CAPTURE_TEST_ENABLED:'true',STANDARD_DELIVERY_LATE_CAPTURE_TEST_SCOPE:JSON.stringify(scope),
+      APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_MERCHANT_ID:scope.merchant,PAYSTACK_SECRET_KEY:'sk_test_'+'x'.repeat(40),
+      PAYSTACK_SANDBOX_ACTOR_IDS:scope.shopperId,PAYSTACK_CUSTOMER_FEE_MERCHANT_ID:scope.merchant,
+      PAYSTACK_CUSTOMER_FEE_POLICY:PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY};
+    const permit={id:scope.permitId,...scope,reference,checkoutSessionId,revokedAt:null,
+      issuedAt:new Date(admittedAt.getTime()-60000),expiresAt:new Date(admittedAt.getTime()+60000)};
+    const db={standardDeliveryPilotPermit:{findUnique:jest.fn().mockResolvedValue(permit)}};
+    return {scope,admittedAt,bound,env,permit,db};
+  }
+  it('only changes duration for the exact bound original; ordinary deadline unchanged',async()=>{
+    const {scope,admittedAt,bound,env,db}=fixture();
+    const ordinary=checkoutHoldDeadline(admittedAt,new Date(admittedAt.getTime()+30*60000));
+    const window=await exactLateTestWindow(db as never,bound,env);
+    expect(window!.deadline.getTime()-admittedAt.getTime()).toBe(5*60000);
+    expect(ordinary.getTime()-admittedAt.getTime()).toBe(150*60000);
+    expect(lateTestWindowAudit(window!,ordinary)).toMatchObject({...scope,reference:bound.reference,
+      checkoutSessionId:bound.checkoutSessionId,holdDeadlineAt:window!.deadline.toISOString(),
+      ordinaryHoldDeadlineAt:ordinary.toISOString()});
+    expect(db.standardDeliveryPilotPermit.findUnique).toHaveBeenCalledWith({where:{id:scope.permitId}});
+  });
+  it.each([
+    ['flag off',{STANDARD_DELIVERY_LATE_CAPTURE_TEST_ENABLED:'false'}],
+    ['flag missing',{STANDARD_DELIVERY_LATE_CAPTURE_TEST_ENABLED:undefined}],
+    ['prod',{APP_ENV:'production'}],['other deployment',{PAYSTACK_DEPLOYMENT:'test'}],
+    ['live key',{PAYSTACK_SECRET_KEY:'sk_live_'+'x'.repeat(40)}],
+    ['merchant mismatch',{PAYSTACK_MERCHANT_ID:'another-merchant'}],
+    ['fee mismatch',{PAYSTACK_CUSTOMER_FEE_POLICY:'another-policy'}],
+    ['actor not allowed',{PAYSTACK_SANDBOX_ACTOR_IDS:randomUUID()}],
+    ['malformed config',{STANDARD_DELIVERY_LATE_CAPTURE_TEST_SCOPE:'{}'}],
+  ])('disabled or invalid config leaves ordinary checkout unmodified: %s',async(_label,override)=>{
+    const {bound,env,db}=fixture();
+    expect(await exactLateTestWindow(db as never,bound,{...env,...override})).toBeNull();
+    expect(db.standardDeliveryPilotPermit.findUnique).not.toHaveBeenCalled();
+  });
+  it('rejects duplicate keys, reordering, extra properties and whitespace instead of canonical host scope',async()=>{
+    const {scope,bound,env,db}=fixture();
+    const canonical=JSON.stringify(scope);
+    for (const invalid of [canonical.replace('{','{"permitId":"'+scope.permitId+'",'),JSON.stringify({...scope,extra:true}),
+      ' '+canonical,JSON.stringify({merchant:scope.merchant,...scope})]) {
+      expect(await exactLateTestWindow(db as never,bound,{...env,STANDARD_DELIVERY_LATE_CAPTURE_TEST_SCOPE:invalid})).toBeNull();
+    }
+    expect(db.standardDeliveryPilotPermit.findUnique).not.toHaveBeenCalled();
+  });
+  it('a second/new permit can never consume the same host scope',async()=>{
+    const {bound,env,db}=fixture();
+    expect(await exactLateTestWindow(db as never,{...bound,permitId:randomUUID()},env)).toBeNull();
+    expect(db.standardDeliveryPilotPermit.findUnique).not.toHaveBeenCalled();
+  });
+  it.each([
+    {shopperId:randomUUID()},{sellerId:randomUUID()},{variantId:randomUUID()},{quoteId:randomUUID()},
+    {merchant:'foreign'},{provider:'OTHER'},{providerMode:'mock'},{channel:'BANK_TRANSFER'},
+    {currency:'USD'},{destinationId:'other'},{hostedCardOnly:false},{reservedSingleStandardLine:false},
+    {reference:'unrelated-reference'},{checkoutSessionId:'malformed'},{admittedAt:new Date(NaN)},
+    {admittedAt:new Date(Date.now()+60000)},
+  ])('exact targeted permit rejects mismatched scope %j',async(override)=>{
+    const {bound,env,db}=fixture();
+    await expect(exactLateTestWindow(db as never,{...bound,...override},env)).rejects.toThrow('no longer eligible');
+  });
+  it.each([
+    {reference:null},{reference:'TH-UC-1234567890-abcdef12'},{quoteId:null},{quoteId:randomUUID()},
+    {checkoutSessionId:null},{checkoutSessionId:randomUUID()},{revokedAt:new Date()},
+    {expiresAt:new Date(0)},{issuedAt:new Date(Date.now()+60000)},
+  ])('requires persisted current original binding, not request claims %j',async(override)=>{
+    const {bound,env,db,permit}=fixture();
+    db.standardDeliveryPilotPermit.findUnique.mockResolvedValue({...permit,...override});
+    await expect(exactLateTestWindow(db as never,bound,env)).rejects.toThrow('no longer eligible');
+  });
+});
+
+describe('late test window only after the exact official hosted CARD response',()=>{
+  const reference='TH-UC-1234567890-ab012345';
+  const response={gateway:'PAYSTACK',providerReference:reference,channel:'CARD',status:'REQUIRES_ACTION',
+    nextAction:{type:'INLINE_POPUP'},providerAccessCode:'fixture',authorizationUrl:'https://checkout.paystack.com/fixture'};
+  it('does not require or expose card details',()=>expect(expectedLateTestHostedCard(response,reference)).toBe(true));
+  it.each([
+    {gateway:'OTHER'},{providerReference:'another-reference'},{channel:'BANK_TRANSFER'},{status:'PAID'},
+    {nextAction:{type:'OTHER'}},{nextAction:undefined},{expiresAt:new Date().toISOString()},
+    {bankAccount:{}},{providerAccessCode:''},{providerAccessCode:' '},{authorizationUrl:undefined},
+    {authorizationUrl:'https://checkout.paystack.com.example.test/fixture'},{authorizationUrl:'http://checkout.paystack.com/fixture'},
+  ])('rejects unexpected provider response %j',override=>expect(expectedLateTestHostedCard({...response,...override},reference)).toBe(false));
 });
