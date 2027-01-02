@@ -1,12 +1,14 @@
 import { Prisma } from '@prisma/client';
 import { RefundProviderClient, RefundCapture } from './refund-provider.client';
-import { readStandardTestRefundScope, prepareStandardTestRefundAdmission, authorizeStandardTestRefundPost, hasStandardTestRefundAdmission } from './standard-test-refund-admission';
+import { readStandardTestRefundScope, prepareStandardTestRefundAdmission, authorizeStandardTestRefundPost, hasStandardTestRefundAdmission, standardTestRefundOwnerCommitment } from './standard-test-refund-admission';
 import { PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY } from '../payment/paystack-customer-fee';
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const now=new Date('2027-01-02T12:00:00.000Z');
 const at=(ms:number)=>new Date(+now+ms);
-const scope={version:'aru-standard-test-refund-v1',orderId:id(1),attemptId:id(2),permitId:id(3),buyerId:id(4),sellerId:id(5),variantId:id(6),reference:'TH-UC-fixture',transactionId:'501',merchantId:'123456',currency:'NGN',netMinor:'10000',feeMinor:'100',grossMinor:'10100',approverId:id(7),approverBindingId:id(8),approverAuthVersion:2,approvalDigest:'a'.repeat(64),issuedAt:at(-1000).toISOString(),expiresAt:at(60000).toISOString()};
-const settings={APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_EXECUTION_SUSPENDED:'false',PAYSTACK_REFUND_ENABLED:'false',PAYSTACK_STANDARD_TEST_REFUND_ENABLED:'true',PAYSTACK_STANDARD_TEST_REFUND_SCOPE:JSON.stringify(scope),PAYSTACK_MERCHANT_ID:scope.merchantId,PAYSTACK_SECRET_KEY:['sk','test','a'.repeat(40)].join('_'),PAYSTACK_SANDBOX_ACTOR_IDS:scope.buyerId,SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED:'true',SELECTED_SIT_SUPERADMIN_BINDING_ENABLED:'true',SELECTED_SIT_SUPERADMIN_SETUP_ENABLED:'true',SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED:'true',SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED:'true'};
+const unsigned={version:'aru-standard-test-refund-v1',orderId:id(1),attemptId:id(2),permitId:id(3),buyerId:id(4),sellerId:id(5),variantId:id(6),reference:'TH-UC-fixture',transactionId:'501',merchantId:'123456',currency:'NGN',netMinor:'10000',feeMinor:'100',grossMinor:'10100',approverId:id(7),approverBindingId:id(8),approverAuthVersion:2,ownerNonceDigest:'a'.repeat(64),ownerCommentId:'12345',issuedAt:at(-1000).toISOString(),expiresAt:at(60000).toISOString()};
+const scope={...unsigned,approvalDigest:standardTestRefundOwnerCommitment(unsigned as any)};
+const canonicalScope=JSON.stringify(Object.fromEntries(['version','orderId','attemptId','permitId','buyerId','sellerId','variantId','reference','transactionId','merchantId','currency','netMinor','feeMinor','grossMinor','approverId','approverBindingId','approverAuthVersion','ownerNonceDigest','ownerCommentId','approvalDigest','issuedAt','expiresAt'].map(k=>[k,(scope as any)[k]])));
+const settings={APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_EXECUTION_SUSPENDED:'false',PAYSTACK_REFUND_ENABLED:'false',PAYSTACK_STANDARD_TEST_REFUND_ENABLED:'true',PAYSTACK_STANDARD_TEST_REFUND_SCOPE:canonicalScope,PAYSTACK_MERCHANT_ID:scope.merchantId,PAYSTACK_SECRET_KEY:['sk','test','a'.repeat(40)].join('_'),PAYSTACK_SANDBOX_ACTOR_IDS:scope.buyerId,SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED:'true',SELECTED_SIT_SUPERADMIN_BINDING_ENABLED:'true',SELECTED_SIT_SUPERADMIN_SETUP_ENABLED:'true',SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED:'true',SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED:'true'};
 const box=(body:unknown)=>({ok:true,status:200,json:async()=>body}) as Response;
 describe('one scoped standard SIT test refund admission',()=>{
  const saved=process.env,oldFetch=global.fetch;
@@ -22,7 +24,7 @@ describe('one scoped standard SIT test refund admission',()=>{
    const order={id:scope.orderId,buyerId:scope.buyerId,brandId:scope.sellerId,paymentReference:scope.reference,status:'CANCELLED',paymentStatus:'PAID',currency:'NGN',cancellationWindow:'24h',createdAt:at(-30000),totalAmount:new Prisma.Decimal('100'),unifiedCheckoutSessionId:permit.checkoutSessionId,acceptedStandardSellerTerms:{version:1,pilotPermitId:permit.id,quoteId:permit.quoteId,checkoutSessionId:permit.checkoutSessionId,paymentAttemptId:scope.attemptId,sellerId:scope.sellerId,cancellationWindow:'24h',cancellationPolicyVersion:'{"cancellation":"24h"}',returnsPolicyVersion:'{"accepted":false,"conditions":[],"method":null,"window":null}'}};
    const marker={id:scope.approverBindingId,expiresAt:at(-120000),activation:{id:id(13),activatedAt:at(-180000),factorId:id(14)},revocation:null,reauthorizationLeases:[{id:id(15),bindingId:scope.approverBindingId,originalActivationId:id(13),baseAuthVersion:1,issuedAt:at(-60000),expiresAt:at(120000),activationDeadline:at(30000),actionExpiresAt:at(30000),activation:{leaseId:id(15),authVersion:2,activatedAt:at(-30000)},revocation:null}],user:{role:'SuperAdmin',status:'ACTIVE',authVersion:2,isEmailVerified:true,mustResetPassword:false,passwordCredentialStatus:'ENABLED',password:'synthetic',securityFactors:[{id:id(14),kind:'TOTP',expiresAt:null}]}};
    markers=[];
-   tx={$queryRaw:jest.fn().mockResolvedValue([]),
+   tx={$queryRaw:jest.fn(async (q:any)=>String(q).includes('clock_timestamp')?[{now:new Date(Date.now())}]:[]),
      order:{findUnique:jest.fn().mockResolvedValue(order),count:jest.fn().mockResolvedValue(1)},
      standardDeliveryPilotPermit:{findUnique:jest.fn().mockResolvedValue(permit)},
      paymentAttempt:{findUnique:jest.fn().mockResolvedValue({buyerId:scope.buyerId,checkoutSessionId:permit.checkoutSessionId,status:'PAID',reference:scope.reference,providerTransactionId:scope.transactionId,orderIds:[order.id]})},
@@ -35,6 +37,7 @@ describe('one scoped standard SIT test refund admission',()=>{
  afterEach(()=>{process.env=saved;global.fetch=oldFetch;jest.useRealTimers();});
  it('rejects default, global-on, wrong environment, actor, merchant, malformed/expired scope and noncanonical/duplicate fields',()=>{
    expect(readStandardTestRefundScope()).toEqual(scope);
+   for(const patch of [{approvalDigest:'b'.repeat(64)},{ownerNonceDigest:'b'.repeat(64)},{reference:'TH-UC-other'},{ownerCommentId:'0'}])expect(readStandardTestRefundScope({...process.env,PAYSTACK_STANDARD_TEST_REFUND_SCOPE:JSON.stringify({...JSON.parse(canonicalScope),...patch})})).toBeNull();
    for(const patch of [{PAYSTACK_STANDARD_TEST_REFUND_ENABLED:'false'},{APP_ENV:'production'},{PAYSTACK_REFUND_ENABLED:'true'},{PAYSTACK_EXECUTION_SUSPENDED:'true'},{PAYSTACK_SANDBOX_ACTOR_IDS:id(99)},{PAYSTACK_MERCHANT_ID:'123457'},{PAYSTACK_STANDARD_TEST_REFUND_SCOPE:JSON.stringify({...scope,grossMinor:'10101'})},{PAYSTACK_STANDARD_TEST_REFUND_SCOPE:JSON.stringify({...scope,expiresAt:now.toISOString()})},{PAYSTACK_STANDARD_TEST_REFUND_SCOPE:'{"version":"other",'+JSON.stringify(scope).slice(1)}])expect(readStandardTestRefundScope({...process.env,...patch})).toBeNull();
  });
  it('fails closed for wrong actor, wrong capture, history, wrong epoch and mismatched monetary context',async()=>{
@@ -43,6 +46,8 @@ describe('one scoped standard SIT test refund admission',()=>{
    tx.customOrderQueueRefund.count.mockResolvedValueOnce(1);await expect(prepareStandardTestRefundAdmission(tx,row,'lease')).rejects.toThrow();
    tx.user.findUnique.mockResolvedValueOnce({status:'ACTIVE',role:'SuperAdmin',authVersion:1});await expect(prepareStandardTestRefundAdmission(tx,row,'lease')).rejects.toThrow();
    await expect(prepareStandardTestRefundAdmission(tx,{...row,amount:new Prisma.Decimal('101')},'lease')).rejects.toThrow();
+   tx.$queryRaw.mockImplementationOnce(async()=>[]).mockImplementationOnce(async()=>[{now:at(120000)}]);
+   await expect(prepareStandardTestRefundAdmission(tx,row,'lease')).rejects.toThrow();
    expect(markers).toHaveLength(0);expect(fetchMock).not.toHaveBeenCalled();
  });
  it('permits precisely one net POST only after actual capture and empty history proof plus a fresh locked authorization',async()=>{

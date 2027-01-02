@@ -3,7 +3,9 @@
  * is possible without the existing durable canonical refund lease, current
  * selected approver authority, one APPLIED capture and a one-use audit marker.
  * Configuration is deliberately absent by default and owner provisioning is
- * a separate reviewed operation. */
+ * a separate reviewed operation. The protected host adapter must verify the
+ * personally posted exact owner commitment, stable owner ID, unedited comment,
+ * release, runtime and expiry before setting this configuration. */
 import { Prisma, StandardOrderRefund } from '@prisma/client';
 import { ConflictException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
@@ -24,14 +26,18 @@ const digits = /^[1-9][0-9]{0,14}$/;
 const hex = /^[a-f0-9]{64}$/;
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
-const keys = ['version','orderId','attemptId','permitId','buyerId','sellerId','variantId','reference','transactionId','merchantId','currency','netMinor','feeMinor','grossMinor','approverId','approverBindingId','approverAuthVersion','approvalDigest','issuedAt','expiresAt'] as const;
+const keys = ['version','orderId','attemptId','permitId','buyerId','sellerId','variantId','reference','transactionId','merchantId','currency','netMinor','feeMinor','grossMinor','approverId','approverBindingId','approverAuthVersion','ownerNonceDigest','ownerCommentId','approvalDigest','issuedAt','expiresAt'] as const;
 export type StandardTestRefundScope = {
   version: 'aru-standard-test-refund-v1'; orderId: string; attemptId: string; permitId: string;
   buyerId: string; sellerId: string; variantId: string; reference: string; transactionId: string;
   merchantId: string; currency: 'NGN'; netMinor: string; feeMinor: string; grossMinor: string;
-  approverId: string; approverBindingId: string; approverAuthVersion: number; approvalDigest: string;
+  approverId: string; approverBindingId: string; approverAuthVersion: number; ownerNonceDigest: string; ownerCommentId: string; approvalDigest: string;
   issuedAt: string; expiresAt: string;
 };
+export function standardTestRefundOwnerCommitment(s:Omit<StandardTestRefundScope,'approvalDigest'>|StandardTestRefundScope) {
+  const v=s as unknown as Record<string,unknown>;
+  return createHash('sha256').update(JSON.stringify(keys.filter(k=>k!=='approvalDigest'&&k!=='ownerCommentId').map(k=>v[k]))).digest('hex');
+}
 const validDate = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString()===s;
 export function readStandardTestRefundScope(env=process.env, now=Date.now()): StandardTestRefundScope | null {
   if (env.APP_ENV!=='sit' || env.PAYSTACK_DEPLOYMENT!=='sit' || env.PAYSTACK_EXECUTION_SUSPENDED!=='false' ||
@@ -51,7 +57,8 @@ export function readStandardTestRefundScope(env=process.env, now=Date.now()): St
        [s.netMinor,s.feeMinor,s.grossMinor].some(v=>typeof v!=='string'||!digits.test(v)) ||
        BigInt(s.netMinor)+BigInt(s.feeMinor)!==BigInt(s.grossMinor) ||
        !Number.isSafeInteger(s.approverAuthVersion)||s.approverAuthVersion<0||
-       typeof s.approvalDigest!=='string'||!hex.test(s.approvalDigest)||
+       typeof s.ownerNonceDigest!=='string'||!hex.test(s.ownerNonceDigest)||typeof s.ownerCommentId!=='string'||!/^[1-9][0-9]{0,19}$/.test(s.ownerCommentId)||
+       typeof s.approvalDigest!=='string'||!hex.test(s.approvalDigest)||s.approvalDigest!==standardTestRefundOwnerCommitment(s)||
        !validDate(s.issuedAt)||!validDate(s.expiresAt)||
        Date.parse(s.issuedAt)>now||now>=Date.parse(s.expiresAt)||
        Date.parse(s.expiresAt)-Date.parse(s.issuedAt)>15*60_000||
@@ -61,7 +68,7 @@ export function readStandardTestRefundScope(env=process.env, now=Date.now()): St
 }
 const digest=(s:StandardTestRefundScope)=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
 const same=(a:StandardTestRefundScope,b:StandardTestRefundScope)=>digest(a)===digest(b);
-export type StandardTestRefundAdmission = Readonly<{kind:'standard-sit-refund-v1';scope:StandardTestRefundScope;scopeDigest:string;refundId:string;leaseToken:string;validUntil:number}>;
+export type StandardTestRefundAdmission = Readonly<{kind:'standard-sit-refund-v1';scope:StandardTestRefundScope;scopeDigest:string;refundId:string;leaseToken:string;preparedAt:number;validUntil:number}>;
 const prepared=new WeakSet<StandardTestRefundAdmission>();
 const verified=new WeakMap<StandardTestRefundAdmission,number>();
 const submitted=new WeakSet<StandardTestRefundAdmission>();
@@ -90,20 +97,28 @@ export function markStandardAdmissionVerified(c:RefundCapture,a:StandardTestRefu
 }
 export function markStandardAdmissionSubmitted(c:RefundCapture,t:RefundTarget,a:StandardTestRefundAdmission) {
   checkedStandardAdmissionGross(c,a);
-  const when=verified.get(a),authorized=freshPostAuthorization.get(a);
-  if(submitted.has(a)||when===undefined||Date.now()-when>60_000||authorized===undefined||Date.now()-authorized>10_000||c.sandboxSubjectId!==a.scope.buyerId||
+  const now=Date.now(),when=verified.get(a),authorized=freshPostAuthorization.get(a);
+  if(submitted.has(a)||when===undefined||when>now||now-when>60_000||authorized===undefined||authorized>now||now-authorized>10_000||c.sandboxSubjectId!==a.scope.buyerId||
     t.currency!=='NGN'||toExactMinorUnits(t.amount,'NGN')!==BigInt(a.scope.netMinor))return deny();
   submitted.add(a);
+}
+async function trustedNow(tx:Tx) {
+  const [value]=await tx.$queryRaw<Array<{now:Date}>>`SELECT clock_timestamp() AS now`;
+  const db=value?.now instanceof Date?value.now.getTime():NaN,app=Date.now();
+  if(!Number.isFinite(db)||!Number.isFinite(app)||Math.abs(db-app)>30_000)return deny();
+  return Math.max(db,app);
 }
 async function currentAuthority(tx:Tx,s:StandardTestRefundScope) {
   // NOWAIT observes concurrent reauthorization/revocation without lock inversion.
   await tx.$queryRaw`SELECT "_id" FROM "User" WHERE "_id"=${s.approverId}::uuid FOR SHARE NOWAIT`;
   const u=await tx.user.findUnique({where:{id:s.approverId},select:{status:true,role:true,authVersion:true,mustResetPassword:true,selectedSitSuperAdminBinding:selectedSitSuperAdminBindingAuthSelect}});
-  const now=Date.now();
+  const now=await trustedNow(tx);
+  const current=readStandardTestRefundScope(process.env,now);
+  if(!current||!same(current,s))return deny();
   if(!u||u.status!=='ACTIVE'||u.role!=='SuperAdmin'||u.authVersion!==s.approverAuthVersion||u.mustResetPassword||u.selectedSitSuperAdminBinding?.id!==s.approverBindingId)return deny();
   const deadline=selectedSitSuperAdminEffectiveDeadline(u.selectedSitSuperAdminBinding,now);
   if(deadline===null||!Number.isFinite(deadline)||now>=deadline||Date.parse(s.expiresAt)>deadline)return deny();
-  return Math.min(deadline,Date.parse(s.expiresAt));
+  return {deadline:Math.min(deadline,Date.parse(s.expiresAt)),now};
 }
 export async function hasStandardTestRefundAdmission(tx:Pick<Tx,'paymentEvent'>,attemptId:string) {
   return (await tx.paymentEvent.count({where:{paymentAttemptId:attemptId,type:EVENT}}))>0;
@@ -163,9 +178,9 @@ export async function prepareStandardTestRefundAdmission(tx:Tx,row:Row,leaseToke
   const s=readStandardTestRefundScope();
   if(!s||(s.orderId!==row.orderId&&s.attemptId!==row.paymentAttemptId))return null;
   if(s.orderId!==row.orderId||s.attemptId!==row.paymentAttemptId)return deny();
-  const end=await exactContext(tx,row,s,leaseToken);
-  const a=Object.freeze({kind:'standard-sit-refund-v1' as const,scope:s,scopeDigest:digest(s),refundId:row.id,leaseToken,validUntil:Math.min(end,Date.now()+120_000)});
-  await tx.paymentEvent.create({data:{paymentAttemptId:s.attemptId,type:EVENT,source:SOURCE,payload:{refundId:row.id,scopeDigest:a.scopeDigest,approvalDigest:s.approvalDigest,reference:s.reference,netMinor:s.netMinor,grossMinor:s.grossMinor}}});
+  const time=await exactContext(tx,row,s,leaseToken);
+  const a=Object.freeze({kind:'standard-sit-refund-v1' as const,scope:s,scopeDigest:digest(s),refundId:row.id,leaseToken,preparedAt:time.now,validUntil:Math.min(time.deadline,time.now+120_000)});
+  await tx.paymentEvent.create({data:{paymentAttemptId:s.attemptId,type:EVENT,source:SOURCE,payload:{refundId:row.id,scopeDigest:a.scopeDigest,approvalDigest:s.approvalDigest,ownerCommentId:s.ownerCommentId,ownerNonceDigest:s.ownerNonceDigest,reference:s.reference,netMinor:s.netMinor,grossMinor:s.grossMinor}}});
   prepared.add(a);return a;
 }
 /** Fresh current lock/approval immediately before provider POST, no network in transaction. */
@@ -175,8 +190,8 @@ export async function authorizeStandardTestRefundPost(tx:Tx,row:Row,a:StandardTe
   const events=await tx.paymentEvent.findMany({where:{paymentAttemptId:s.attemptId,type:EVENT},take:2});
   const payload=object(events[0]?.payload);
   if(events.length!==1||events[0].source!==SOURCE||payload.refundId!==a.refundId||
-     payload.scopeDigest!==a.scopeDigest||payload.approvalDigest!==s.approvalDigest)return deny();
-  await exactContext(tx,row,s,a.leaseToken);
-  if(Date.now()>=a.validUntil)return deny();
+     payload.scopeDigest!==a.scopeDigest||payload.approvalDigest!==s.approvalDigest||payload.ownerCommentId!==s.ownerCommentId||payload.ownerNonceDigest!==s.ownerNonceDigest)return deny();
+  const time=await exactContext(tx,row,s,a.leaseToken);
+  if(time.now<a.preparedAt||time.now>=a.validUntil||Date.now()>=a.validUntil)return deny();
   freshPostAuthorization.set(a,Date.now());
 }

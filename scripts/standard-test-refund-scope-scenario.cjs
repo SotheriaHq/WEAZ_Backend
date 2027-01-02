@@ -3,6 +3,7 @@
 const assert=require('node:assert/strict');
 const {randomUUID,createHash}=require('node:crypto');
 const {StoreService}=require('../src/store/store.service');
+const {standardTestRefundOwnerCommitment}=require('../src/finance/standard-test-refund-admission');
 const {PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY}=require('../src/payment/paystack-customer-fee');
 const {selectedSitSuperAdminBindingAuthSelect,selectedSitSuperAdminEffectiveDeadline}=require('../src/auth/access/selected-sit-superadmin-normal-authority');
 const sha=s=>createHash('sha256').update(s).digest('hex');
@@ -35,7 +36,8 @@ module.exports=async({prisma,refunds,escrow,simulator,buyer,ownerId,brandId,paid
   simulator.state.transactions.set(reference,{id:Number(transactionId),amount:gross,currency:'NGN'});
   await prisma.$transaction(tx=>escrow.ensureHoldsForPaidOrders(tx,[order],100,'NGN'),{timeout:20000});
   const held=await prisma.escrowHold.findUniqueOrThrow({where:{orderId}});assert.equal(held.status,'HELD');assert.equal(held.firstReleasedAt,null);
-  scope={version:'aru-standard-test-refund-v1',orderId,attemptId,permitId,buyerId:buyer,sellerId:brandId,variantId,reference,transactionId,merchantId:settings.PAYSTACK_MERCHANT_ID,currency:'NGN',netMinor:String(net),feeMinor:String(fee),grossMinor:String(gross),approverId:approver.id,approverBindingId:binding.id,approverAuthVersion:approver.authVersion,approvalDigest:sha(randomUUID()),issuedAt:new Date(Date.now()-1000).toISOString(),expiresAt:new Date(Date.now()+600000).toISOString()};
+  scope={version:'aru-standard-test-refund-v1',orderId,attemptId,permitId,buyerId:buyer,sellerId:brandId,variantId,reference,transactionId,merchantId:settings.PAYSTACK_MERCHANT_ID,currency:'NGN',netMinor:String(net),feeMinor:String(fee),grossMinor:String(gross),approverId:approver.id,approverBindingId:binding.id,approverAuthVersion:approver.authVersion,ownerNonceDigest:sha(randomUUID()),ownerCommentId:'12345',approvalDigest:'',issuedAt:new Date(Date.now()-1000).toISOString(),expiresAt:new Date(Date.now()+600000).toISOString()};
+  scope.approvalDigest=standardTestRefundOwnerCommitment(scope);
   process.env.PAYSTACK_STANDARD_TEST_REFUND_SCOPE=JSON.stringify(scope);
   // Canonical shopper service owns cancellation and reserve transaction; repeat
   // is read-only. Only UI response shaping is stubbed in this disposable runner.
