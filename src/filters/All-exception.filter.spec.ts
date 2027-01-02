@@ -91,6 +91,48 @@ describe('AllExceptionsFilter', () => {
     );
   });
 
+  it('forwards only exact capped product IDs on authenticated collection add 409 without logging them', () => {
+    const filter = new AllExceptionsFilter();
+    const logger = jest.spyOn((filter as any).logger, 'error');
+    const actorId='00000000-0000-4000-8000-000000000001';
+    const collectionId='00000000-0000-4000-8000-000000000002';
+    const productIds=['00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000004'];
+    const path='/collections/'+collectionId+'/add-products';
+    const response={status:jest.fn().mockReturnThis(),json:jest.fn()};
+    const request={method:'POST',path,url:path,user:{id:actorId}};
+    const host={switchToHttp:()=>({getResponse:()=>response,getRequest:()=>request})} as any;
+    filter.catch(new HttpException({message:'Product already belongs to maximum 3 collections.',
+      code:'COLLECTION_MAX_MEMBERSHIP',productIds,conflictingCollectionIds:[collectionId],internalNote:'must not leak'},409),host);
+    expect(response.json.mock.calls[0][0]).toMatchObject({statusCode:409,code:'COLLECTION_MAX_MEMBERSHIP',productIds});
+    expect(response.json.mock.calls[0][0]).not.toHaveProperty('conflictingCollectionIds');
+    expect(response.json.mock.calls[0][0]).not.toHaveProperty('internalNote');
+    for(const id of productIds) expect(JSON.stringify(logger.mock.calls)).not.toContain(id);
+  });
+
+  it('does not forward arbitrary, duplicate, oversized or unrelated product ID fields', () => {
+    const filter=new AllExceptionsFilter();
+    const id='00000000-0000-4000-8000-000000000001';
+    const validPath='/collections/'+id+'/add-products';
+    const cases=[
+      {path:validPath,method:'POST',user:{id},status:409,code:'OTHER',ids:[id]},
+      {path:validPath,method:'POST',user:{id},status:400,code:'COLLECTION_MAX_MEMBERSHIP',ids:[id]},
+      {path:validPath,method:'POST',user:{id},status:409,code:'COLLECTION_MAX_MEMBERSHIP',ids:[id,id]},
+      {path:validPath,method:'POST',user:{id},status:409,code:'COLLECTION_MAX_MEMBERSHIP',ids:['not-an-id']},
+      {path:validPath,method:'POST',user:{id},status:409,code:'COLLECTION_MAX_MEMBERSHIP',ids:Array(101).fill(id)},
+      {path:validPath,method:'GET',user:{id},status:409,code:'COLLECTION_MAX_MEMBERSHIP',ids:[id]},
+      {path:'/other-route',method:'POST',user:{id},status:409,code:'COLLECTION_MAX_MEMBERSHIP',ids:[id]},
+      {path:validPath,method:'POST',user:undefined,status:409,code:'COLLECTION_MAX_MEMBERSHIP',ids:[id]},
+    ];
+    for(const c of cases){
+      const response={status:jest.fn().mockReturnThis(),json:jest.fn()};
+      const request={method:c.method,path:c.path,url:c.path,user:c.user};
+      filter.catch(new HttpException({message:'Capacity conflict',code:c.code,productIds:c.ids},c.status),{
+        switchToHttp:()=>({getResponse:()=>response,getRequest:()=>request})
+      } as any);
+      expect(response.json.mock.calls[0][0]).not.toHaveProperty('productIds');
+    }
+  });
+
   it('redacts sensitive validation values and removes query strings', () => {
     const filter = new AllExceptionsFilter();
     const { host, response } = createHost();

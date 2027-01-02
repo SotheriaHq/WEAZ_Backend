@@ -69,3 +69,16 @@ describe('CollectionsController market feed', () => {
     expect(collectionsService.getMarketFeed).not.toHaveBeenCalled();
   });
 });
+
+describe('Collection membership capacity controller', () => {
+  it('passes exact authenticated actor and scoped request to the read-only service', async () => {
+    const collectionsService = {
+      getProductMembershipCapacity: jest.fn().mockResolvedValue({products:[]}),
+    };
+    const controller = new CollectionsController(collectionsService as any, {} as any, {} as any);
+    await expect(controller.getProductMembershipCapacity(
+      {user:{id:'owner'}}, {productIds:['product'], collectionId:'collection'}
+    )).resolves.toEqual({products:[]});
+    expect(collectionsService.getProductMembershipCapacity).toHaveBeenCalledWith('owner',['product'],'collection');
+  });
+});

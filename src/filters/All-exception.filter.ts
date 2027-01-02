@@ -77,6 +77,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     let errors: any = undefined;
     let code: string | undefined;
     let challenge: Record<string, unknown> | undefined;
+    let cappedProductIds: string[] | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -98,6 +99,20 @@ export class AllExceptionsFilter implements ExceptionFilter {
             typeof responseObj.code === 'string' && responseObj.code.trim()
               ? responseObj.code.trim()
               : undefined;
+          // Exact owner-authorized collection mutation only. Keep this
+          // separate from generic errors/logging and never forward foreign
+          // collection identities or arbitrary exception fields.
+          const actorId = (request as Request & { user?: { id?: unknown } }).user?.id;
+          const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          const isCollectionAdd = /^\/(?:collections|store-collections)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/add-products\/?$/i.test(safePath);
+          if (status === HttpStatus.CONFLICT && code === 'COLLECTION_MAX_MEMBERSHIP' &&
+              request.method === 'POST' && isCollectionAdd && typeof actorId === 'string' && uuid.test(actorId) &&
+              Array.isArray(responseObj.productIds) && responseObj.productIds.length >= 1 &&
+              responseObj.productIds.length <= 100 &&
+              Array.from(responseObj.productIds).every((id: unknown) => typeof id === 'string' && uuid.test(id))) {
+            const ids = responseObj.productIds.map((id: string) => id.toLowerCase());
+            if (new Set(ids).size === ids.length) cappedProductIds = ids;
+          }
           if (
             status === HttpStatus.PRECONDITION_REQUIRED &&
             code &&
@@ -145,6 +160,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       ...(code && { code }),
       ...(reference && { reference }),
       ...(challenge ?? {}),
+      ...(cappedProductIds && { productIds: cappedProductIds }),
       ...(errors && { errors }),
     };
 
