@@ -104,7 +104,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
           // collection identities or arbitrary exception fields.
           const actorId = (request as Request & { user?: { id?: unknown } }).user?.id;
           const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-          const isCollectionAdd = /^\/collections\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/add-products\/?$/i.test(safePath);
+          const isCollectionAdd = /^\/(?:collections|store-collections)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/add-products\/?$/i.test(safePath);
           if (status === HttpStatus.CONFLICT && code === 'COLLECTION_MAX_MEMBERSHIP' &&
               request.method === 'POST' && isCollectionAdd && typeof actorId === 'string' && uuid.test(actorId) &&
               Array.isArray(responseObj.productIds) && responseObj.productIds.length >= 1 &&
