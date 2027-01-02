@@ -1,5 +1,6 @@
 import { assertBrandPermissionInTransaction } from 'src/brands/permissions/brand-permission-tx';
 import { lockForTransaction } from 'src/common/transaction-lock.util';
+import { lockOrderDisputeAccountParties } from 'src/auth/access/lock-security-account';
 import {
   forwardRef,
   BadRequestException,
@@ -4247,6 +4248,10 @@ export class MessagingService {
       ? `${deliveryProblem === 'NON_DELIVERY' ? 'Non-delivery' : 'Damage'}: ${detail}`
       : detail;
     const dispute = await this.prisma.$transaction(async (tx) => {
+      await lockOrderDisputeAccountParties(tx, context.orderId, {
+        id: actorId, expectedBuyerId: context.buyerId,
+        expectedBrandId: context.brandId, expectedOwnerId: context.brandOwnerUserId,
+      });
       // Match escrow's order-row -> canonical dispute lock ordering. Explicit
       // delivery reporting must revalidate actor/status/payment after acquiring both.
       if (deliveryReport) {

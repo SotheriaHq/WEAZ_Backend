@@ -2,6 +2,11 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { AuthService } = require('../src/auth/auth.service');
+const { AdminDisputesService } = require('../src/admin/disputes/admin-disputes.service');
+const { MessagingService } = require('../src/messaging/messaging.service');
+const { findAccountDeletionBlockers } = require('../src/auth/access/account-deletion-blockers');
+const { isSecurityTransactionConflict } = require('../src/auth/access/security-transaction-error');
+
 const { FeedPreferencesService } = require('../src/users/feed-preferences.service');
 const { marketAffinityAccountLockSql, marketAffinityLockSql, marketAffinityRefreshSql } = require('../src/market/intelligence/market-affinity.sql');
 
@@ -107,6 +112,147 @@ module.exports = async ({ prisma, record }) => {
       } while (Date.now() < deadline);
       assert.fail('Expected precise lock blocker before worker timeout');
     };
+    // Exact current production blocker and order-dispute writers on the
+    // parent-created migrated disposable database. No provider or live account.
+    const adminId = randomUUID();
+    await prisma.user.create({data:{id:adminId,username:'dispute-admin-'+adminId,email:adminId+'@example.invalid',role:'Admin'}});
+    const req={headers:{},socket:{}};
+    const older=()=>new Date(Date.now()-8*86400000);
+    const oldOrder=async(buyer,seller,id=randomUUID())=>prisma.order.create({data:{
+      id,buyerId:buyer.id,brandId:seller.brandId,customerName:'Synthetic old delivery',items:[],totalAmount:1,
+      status:'DELIVERED',paymentStatus:'PAID',deliveredAt:older(),createdAt:older()
+    }});
+    const support=(client=prisma)=>new AdminDisputesService(client);
+    const openAdmin=(service,order,reporter)=>service.create({type:'ORDER',reporterId:reporter.id,
+      targetType:' order ',targetId:order.id,description:'Synthetic active dispute'},adminId,req);
+    const addStored=async(order,reporter,status,targetType='ORDER')=>prisma.dispute.create({data:{
+      id:randomUUID(),type:'ORDER',reporterId:reporter.id,targetType,targetId:order.id,
+      description:'Disposable scope fixture',status,
+    }});
+    const disputeBlocker=async actor=>(await findAccountDeletionBlockers(prisma,{userId:actor.id,brandId:actor.brandId})).find(x=>x.code==='OPEN_DISPUTES');
+    const checkPair=async()=>{
+      const buyer=await make(),seller=await make(true),unrelated=await make(),otherSeller=await make(true);
+      const prefix=randomUUID().slice(0,8),a=await oldOrder(buyer,seller,prefix+randomUUID().slice(8)),
+        b=await oldOrder(buyer,seller,prefix+randomUUID().slice(8));
+      const c=await oldOrder(buyer,seller),d=await oldOrder(buyer,seller),closed=await oldOrder(buyer,seller),
+        nonOrder=await oldOrder(buyer,seller),foreignOrder=await oldOrder(unrelated,otherSeller);
+      const pa=await prisma.product.create({data:{id:randomUUID(),brandId:seller.brandId,name:'Synthetic disputed product',price:1}});
+      const addSizing=async(order,storedBuyer,status)=>{const item=await prisma.orderItem.create({data:{
+        orderId:order.id,productId:pa.id,brandId:seller.brandId,buyerId:buyer.id,unitPrice:1,totalPrice:1
+      }});return prisma.sizingDispute.create({data:{orderItemId:item.id,brandId:seller.brandId,buyerId:storedBuyer.id,status}})};
+      await addSizing(a,buyer,'OPEN');await addSizing(b,unrelated,'IN_PROGRESS');
+      await addStored(a,buyer,'OPEN');await addStored(b,buyer,'ASSIGNED');await addStored(c,buyer,'IN_PROGRESS',' order ');
+      await addStored(d,buyer,'REOPENED');await addStored(closed,buyer,'RESOLVED');await addStored(closed,buyer,'CLOSED');
+      await addStored(nonOrder,buyer,'OPEN','PRODUCT');
+      await addStored(foreignOrder,unrelated,'OPEN');
+      for(let n=0;n<80;n++)await prisma.dispute.create({data:{id:randomUUID(),type:'ORDER',reporterId:unrelated.id,
+        targetType:'ORDER',targetId:randomUUID(),status:'OPEN',description:'Unrelated synthetic historical target'}});
+      for(const actor of [buyer,seller]){
+        const blocker=await disputeBlocker(actor);
+        assert.equal(blocker.count,4);
+        assert.ok(blocker.message.includes('#'+prefix.toUpperCase()));
+        const before=await snapshot(actor);
+        await assert.rejects(remove(actor),e=>e.getStatus?.()===409&&e.getResponse?.().blockers?.some(x=>x.code==='OPEN_DISPUTES'&&x.count===4));
+        assert.deepEqual(await snapshot(actor),before);
+      }
+      const unrelatedBlocker=await disputeBlocker(unrelated);assert.equal(unrelatedBlocker.count,1);
+      assert.ok(unrelatedBlocker.message.includes('#'+foreignOrder.id.slice(0,8).toUpperCase()));
+      assert.ok(!unrelatedBlocker.message.includes('#'+prefix.toUpperCase()));
+      const isolated=await make(),isolatedSeller=await make(true);
+      const inactive=await oldOrder(isolated,isolatedSeller);
+      await addStored(inactive,isolated,'RESOLVED');await addStored(inactive,isolated,'CLOSED');
+      assert.equal(await disputeBlocker(isolated),undefined);
+      record('PRIV01 active old standard sizing/admin ORDER disputes block only canonical buyer/owner; all active statuses, exact full-ID count, same-prefix distinct, normalized target, resolved/non-order/foreign exclusions, inconsistent stored sizing actor and 80 unrelated targets');
+    };
+    await checkPair();
+
+    // Pause inside the real writer or deletion transaction and observe the
+    // competing PostgreSQL transaction's exact blocking PID.
+    for(const kind of ['shopper-create','admin-create','admin-reopen'])for(const disputeFirst of [true,false])for(const serializable of [false,true]){
+      const buyer=await make(),seller=await make(true),order=await oldOrder(buyer,seller);
+      const historical=kind==='admin-reopen'?await addStored(order,buyer,'RESOLVED'):null;
+      if(historical)await prisma.dispute.update({where:{id:historical.id},data:{assignedToId:adminId}});
+      const buyerBefore=await snapshot(buyer);
+      const writerStarted=deferred(),deleteStarted=deferred(),ownerReady=deferred(),releaseOwner=deferred();
+      let writerTask,deleteTask;
+      const instrument=(isWriter)=>new Proxy(prisma,{get(source,name){
+        if(name==='$transaction')return(callback,opts)=>source.$transaction(async tx=>{
+          (isWriter?writerStarted:deleteStarted).resolve(await backendPid(tx));
+          return callback(new Proxy(tx,{get(transaction,field){
+            const wanted=isWriter?'dispute':'userProfile';
+            const methodName=isWriter?(historical?'update':'create'):'updateMany';
+            if(field===wanted)return new Proxy(transaction[field],{get(model,method){
+              if(method===methodName)return async args=>{
+                const result=await model[method](args);
+                if(isWriter===disputeFirst){ownerReady.resolve();await releaseOwner.promise;}
+                return result;
+              };
+              const value=Reflect.get(model,method);return typeof value==='function'?value.bind(model):value;
+            }});
+            const value=Reflect.get(transaction,field);return typeof value==='function'?value.bind(transaction):value;
+          }}));
+        },isWriter?opts:{...opts,isolationLevel:serializable?'Serializable':'ReadCommitted'});
+        const value=Reflect.get(source,name);return typeof value==='function'?value.bind(source):value;
+      }});
+      const writer=()=>{
+        const client=instrument(true);
+        if(kind==='shopper-create'){
+          const service=Object.assign(Object.create(MessagingService.prototype),{prisma:client,
+            policy:{resolveThreadStatusForOrder:()=> 'OPEN'},createActionMessageForContext:async()=>({id:'synthetic-no-send'}),
+          });
+          writerTask=service.openStandardOrderDispute(buyer.id,{
+            orderId:order.id,status:order.status,brandId:seller.brandId,buyerId:buyer.id,brandOwnerUserId:seller.id
+          },'Synthetic old order dispute','BUYER','BUYER');
+        }else if(historical)writerTask=support(client).reopen(historical.id,'Synthetic re-open',adminId,'Admin',req);
+        else writerTask=openAdmin(support(client),order,buyer);
+        writerTask.catch(()=>{});
+      };
+      const deletion=()=>{deleteTask=remove(buyer,auth(instrument(false)));deleteTask.catch(()=>{})};
+      let failure;
+      try{
+        if(disputeFirst){writer();await Promise.race([ownerReady.promise,writerTask.then(()=>{throw Error('writer failed to hold account lock')})]);
+          deletion();await Promise.race([deleteStarted.promise,deleteTask.then(()=>{throw Error('deletion did not enter')})]);
+          await waitBlocked(await deleteStarted.promise,await writerStarted.promise);
+        }else{deletion();await Promise.race([ownerReady.promise,deleteTask.then(()=>{throw Error('deletion failed to hold account lock')})]);
+          writer();await Promise.race([writerStarted.promise,writerTask.then(()=>{throw Error('writer did not enter')})]);
+          await waitBlocked(await writerStarted.promise,await deleteStarted.promise);
+        }
+      }catch(error){failure=error}finally{releaseOwner.resolve()}
+      const [wr,del]=await Promise.allSettled([writerTask,deleteTask]);
+      if(failure)throw failure;
+      if(disputeFirst){
+        assert.equal(wr.status,'fulfilled');assert.equal(del.status,'rejected');
+        if(serializable)assert.ok(isSecurityTransactionConflict(del.reason)||del.reason.getResponse?.().code==='SECURITY_TRANSACTION_CONFLICT'||del.reason.getResponse?.().code==='ACCOUNT_DELETION_BLOCKED',
+          'serializable deletion must fail closed on version conflict or explicit blocker');
+        if(serializable)assert.ok(![del.reason,del.reason.meta,del.reason.cause,del.reason.meta?.driverAdapterError?.cause].some(x=>x?.code==='40P01'||x?.originalCode==='40P01'),'no explicit deadlock SQLSTATE');
+        else assert.equal(del.reason.getResponse?.().code,'ACCOUNT_DELETION_BLOCKED');
+        assert.deepEqual(await snapshot(buyer),buyerBefore);
+        assert.equal((await disputeBlocker(buyer)).count,1);
+        await assert.rejects(remove(buyer),e=>e.getResponse?.().code==='ACCOUNT_DELETION_BLOCKED');
+      }else{
+        assert.equal(del.status,'fulfilled');
+        assert.equal((await snapshot(buyer)).user.status,'DEACTIVATED');
+        if(kind==='shopper-create'){
+          assert.equal(wr.status,'rejected');assert.equal(wr.reason.getStatus?.(),403);
+          assert.equal(await prisma.dispute.count({where:{targetId:order.id}}),0);
+          // An independently authorized active counterparty must still be able
+          // to raise support on retained records; do not resurrect the deleted actor.
+          const remaining=Object.assign(Object.create(MessagingService.prototype),{prisma,
+            policy:{resolveThreadStatusForOrder:()=> 'OPEN'},createActionMessageForContext:async()=>({id:'synthetic-no-send'}),
+          });
+          const opened=await remaining.openStandardOrderDispute(seller.id,{
+            orderId:order.id,status:order.status,brandId:seller.brandId,buyerId:buyer.id,brandOwnerUserId:seller.id
+          },'Synthetic active counterparty dispute','BRAND_OWNER','BRAND');
+          assert.equal(opened.statusCode,201);
+        }else assert.equal(wr.status,'fulfilled');
+        assert.equal((await snapshot(buyer)).user.status,'DEACTIVATED');
+        assert.equal((await disputeBlocker(seller)).count,1);
+      }
+      assert.equal(await prisma.dispute.count({where:{targetId:order.id,status:{in:['OPEN','ASSIGNED','IN_PROGRESS','REOPENED']}}}),1);
+      assert.deepEqual(await prisma.order.findUniqueOrThrow({where:{id:order.id}}),order);
+      record('PRIV01 real PG '+kind+' '+(serializable?'Serializable':'ReadCommitted')+' '+(disputeFirst?'dispute-first blocks deletion':'deletion-first preserves legitimate independent support, denies stale shopper')+' exact blocking PID; no partial order mutation');
+    }
+
     for (const workerFirst of [true, false]) {
       const actor = await make(false, false, product.id);
       assert.equal(await prisma.userMarketAffinity.findUnique({ where: { userId: actor.id } }), null);

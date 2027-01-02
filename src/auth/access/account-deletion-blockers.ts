@@ -131,7 +131,7 @@ export async function findAccountDeletionBlockers(
     { buyerId: userId },
     ...(brandId ? [{ brandId }] : []),
   ];
-  const [asShopper, asBrand, disputed, standardRefunds, customRefunds] =
+  const [asShopper, asBrand, disputed, standardDisputed, standardRefunds, customRefunds] =
     await Promise.all([
       openOrders(tx, { buyerId: userId }, now),
       brandId ? openOrders(tx, { brandId }, now) : [],
@@ -161,6 +161,30 @@ export async function findAccountDeletionBlockers(
         select: { id: true },
         orderBy: { createdAt: 'asc' },
       }),
+      // The authoritative order's buyer/owned brand is the only visibility
+      // boundary. An inconsistent historical sizing-dispute party must not
+      // borrow another person's order; the canonical linked order is still
+      // conservatively blocked until that active dispute is resolved.
+      tx.$queryRaw<Array<{ id: string }>>`
+        SELECT o."_id"::text AS id
+        FROM "Order" o
+        WHERE (o."buyerId" = ${userId}::uuid OR o."brandId" = ${brandId}::uuid)
+          AND (
+            EXISTS (
+              SELECT 1 FROM "OrderItem" oi
+              JOIN "SizingDispute" sd ON sd."orderItemId" = oi.id
+              WHERE oi."orderId" = o."_id"
+                AND sd.status IN ('OPEN', 'IN_PROGRESS')
+            )
+            OR EXISTS (
+              SELECT 1 FROM "Dispute" d
+              WHERE d."targetId" = o."_id"
+                AND upper(btrim(d."targetType")) = 'ORDER'
+                AND d.status IN ('OPEN', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED')
+            )
+          )
+        ORDER BY o."createdAt" ASC, o."_id" ASC
+      `,
       tx.standardOrderRefund.findMany({
         where: { status: { not: 'SETTLED' }, order: { OR: either } },
         select: { orderId: true },
@@ -177,8 +201,9 @@ export async function findAccountDeletionBlockers(
     codes: string[],
     one: string,
     many: string,
+    distinctReferences = false,
   ) => {
-    const unique = [...new Set(codes)];
+    const unique = distinctReferences ? codes : [...new Set(codes)];
     if (unique.length)
       found.push({
         code: blocker,
@@ -200,9 +225,13 @@ export async function findAccountDeletionBlockers(
   );
   add(
     'OPEN_DISPUTES',
-    disputed.map(({ id }) => code(id, true)),
+    [
+      ...[...new Set(disputed.map(({ id }) => id))].map(id => code(id, true)),
+      ...[...new Set(standardDisputed.map(({ id }) => id))].map(id => code(id)),
+    ],
     'a dispute or delivery issue is still open',
     'disputes or delivery issues are still open',
+    true,
   );
   add(
     'REFUNDS_IN_PROGRESS',
