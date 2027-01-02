@@ -1,3 +1,7 @@
+import { AdminQueueOwnership } from 'src/admin/queue-ownership';
+import { AdminPayoutsService } from 'src/admin/payouts/admin-payouts.service';
+import { BrandVerificationService } from 'src/brand-verification/brand-verification.service';
+import { OptionalEnumPipe } from 'src/common/pipes/optional-enum.pipe';
 import { AdminBrandsService } from 'src/admin/brands/admin-brands.service';
 import { AdminUsersService } from 'src/admin/users/admin-users.service';
 import { resolveDecisionDueAt } from '../custom-order-dispute-resolution.policy';
@@ -1022,6 +1026,232 @@ integration('paid queue PostgreSQL transaction integration', () => {
     } finally {
       await prisma.customOrderDispute.deleteMany({where:{customOrderId:order.id}});
       await prisma.customOrder.delete({where:{id:order.id}});
+    }
+  }, 30000);
+
+  it('OP01: filters assigned, mine, others, unclaimed and overdue across tied disposable PostgreSQL pages', async () => {
+    // Both existing mandatory CI steps migrate isolated queue databases:
+    // verify-subscription-queue-postgres.cjs uses a random UUID + UTC option;
+    // the later explicit integration step uses the exact CI run/attempt.
+    const url = new URL(databaseUrl!);
+    const source = new URL(process.env.DATABASE_URL ?? '');
+    const expectedDatabase = `/wiez_queue_validation_${process.env.GITHUB_RUN_ID}_${process.env.GITHUB_RUN_ATTEMPT}`;
+    const randomHarness = /^\/wiez_queue_validation_[a-f0-9]{32}$/.test(url.pathname) &&
+      [...url.searchParams.keys()].length === 1 &&
+      url.searchParams.get('options') === '-c timezone=UTC' && source.href === url.href;
+    const runHarness = url.pathname === expectedDatabase && !url.search &&
+      source.pathname === '/postgres' && !source.search && !source.hash &&
+      source.protocol === url.protocol && source.hostname === url.hostname &&
+      source.port === url.port && source.username === url.username && source.password === url.password &&
+      process.env.RUN_WAVE0_CONCURRENCY_PG_TESTS === '1';
+    if (process.env.GITHUB_ACTIONS !== 'true' || process.env.THREADLY_PRISMA_SKIP_SEED !== 'true' ||
+        url.protocol !== 'postgresql:' || !['localhost', '127.0.0.1'].includes(url.hostname) ||
+        !/^\/wiez_queue_validation_\d+_\d+$/.test(expectedDatabase) || url.hash ||
+        url.username !== 'postgres' || url.password !== 'ci-disposable-only' || url.port !== '5432' ||
+        !(randomHarness || runHarness)) {
+      throw new Error('OP01 requires the dedicated migrated CI loopback queue database');
+    }
+    const actualDatabase = await prisma.$queryRaw<Array<{ name: string }>>`SELECT current_database()::text AS name`;
+    expect(actualDatabase).toEqual([{ name: url.pathname.slice(1) }]);
+    const marker = 'OP01Ownership-' + randomUUID();
+    const actor = randomUUID(), otherActor = randomUUID();
+    const noSideEffects = new Proxy({}, { get() { throw new Error('No side effects permitted in worklist proof'); } });
+    const disputes = new CustomOrderDisputeService(prisma as any, noSideEffects as any, noSideEffects as any);
+    const previousFetch = global.fetch;
+    const forbiddenFetch = jest.fn(async () => { throw new Error('Provider call forbidden in worklist proof'); });
+    global.fetch = forbiddenFetch as any;
+    let orderId: string | undefined;
+    try {
+      const order = await prisma.customOrder.create({ data: {
+        brandId, buyerId, configurationId, configurationVersionId, sourceType: 'DESIGN',
+        sourceId: randomUUID(), sourceTitleSnapshot: marker,
+        baseProductionChargeSnapshot: 1000, fabricCostPerYardSnapshot: 0, computedYards: 0,
+        internalPriceBreakdownJson: {}, buyerPriceSummaryJson: {}, measurementSnapshotJson: {},
+        measurementConfirmedAt: new Date(), productionLeadDaysSnapshot: 3,
+        deliveryMinDaysSnapshot: 1, deliveryMaxDaysSnapshot: 2,
+      } });
+      orderId = order.id;
+      const now = Date.now(), day = 86400000;
+      const oldClaim = new Date(now - 20 * day), recentClaim = new Date(now - day);
+      const openedAt = new Date(now - 30 * day), claimDueAt = new Date(now - 29 * day);
+      const pastDue = new Date(now - day), futureDue = new Date(now + 30 * day);
+      const base = { customOrderId: order.id, openedById: buyerId, reasonType: 'OTHER' as const, openedAt, claimDueAt };
+      const unclaimed = Array.from({length: 25}, () => ({...base, id: randomUUID(), status: 'OPEN' as const}));
+      const mine = Array.from({length: 26}, (_, i) => ({
+        ...base, id: randomUUID(), status: 'ADMIN_REVIEW' as const, claimedByAdminId: actor,
+        claimedAt: oldClaim, decisionDueAt: i < 12 ? pastDue : futureDue,
+      }));
+      const others = Array.from({length: 23}, (_, i) => ({
+        ...base, id: randomUUID(), status: 'AWAITING_PARTY_CONSENT' as const, claimedByAdminId: otherActor,
+        claimedAt: i < 10 ? oldClaim : recentClaim, decisionDueAt: null,
+      }));
+      const terminal = Array.from({length: 5}, (_, i) => ({
+        ...base, id: randomUUID(), status: i % 2 ? 'RESOLVED' as const : 'CLOSED' as const,
+        claimedByAdminId: actor, claimedAt: oldClaim, decisionDueAt: pastDue,
+      }));
+      const allRows = [...unclaimed, ...mine, ...others, ...terminal];
+      const baseline = (await disputes.listQueue({search: marker, activeOnly: true}, actor)).data;
+      expect(baseline.total).toBe(0);
+      await prisma.customOrderDispute.createMany({ data: allRows });
+      const expectedCounts = {
+        unclaimed: baseline.counts.unclaimed + 25,
+        mine: baseline.counts.mine + 26,
+        overdue: baseline.counts.overdue + 47,
+      };
+      const modes = [
+        {ownership: undefined, rows: [...unclaimed, ...mine, ...others]},
+        {ownership: 'assigned', rows: [...mine, ...others]},
+        {ownership: 'mine', rows: mine},
+        {ownership: 'others', rows: others},
+        {ownership: 'unclaimed', rows: unclaimed},
+        {ownership: 'overdue', rows: [...unclaimed, ...mine.slice(0, 12), ...others.slice(0, 10)]},
+      ] as const;
+      for (const {ownership, rows} of modes) {
+        const expected = rows.map(row => row.id).sort();
+        const actual: string[] = [];
+        const dto = plainToInstance(QueryDisputeQueueDto, {activeOnly: 'true', ownership, page: '1', limit: '20'});
+        expect(validateSync(dto)).toHaveLength(0);
+        const pages = Math.ceil(expected.length / 20);
+        for (let page = 1; page <= pages + 1; page++) {
+          const result = (await disputes.listQueue({search: marker, activeOnly: true, ownership, page, limit: 20}, actor)).data;
+          expect(result.total).toBe(expected.length);
+          expect(result.counts).toEqual(expectedCounts);
+          expect(result.page).toBe(page);
+          expect(result.items.map(row => row.id)).toEqual(expected.slice((page - 1) * 20, page * 20));
+          if (ownership === 'overdue') {
+            expect(result.items.every(row => row.claimOverdue || row.decisionOverdue)).toBe(true);
+          }
+          actual.push(...result.items.map(row => row.id));
+        }
+        expect(actual).toEqual(expected);
+        expect(new Set(actual).size).toBe(expected.length);
+      }
+      expect(validateSync(plainToInstance(QueryDisputeQueueDto, {ownership: 'invalid'})).some(error => error.property === 'ownership')).toBe(true);
+      const terminalOnly = (await disputes.listQueue({search: marker, activeOnly: true, status: 'RESOLVED', ownership: 'assigned'}, actor)).data;
+      expect(terminalOnly.items).toEqual([]);
+      expect(terminalOnly.total).toBe(0);
+      expect(await prisma.customOrderDispute.count({where:{customOrderId:order.id}})).toBe(79);
+      expect(forbiddenFetch).not.toHaveBeenCalled();
+    } finally {
+      global.fetch = previousFetch;
+      if (orderId) {
+        await prisma.customOrderDispute.deleteMany({where:{customOrderId:orderId}});
+        await prisma.customOrder.delete({where:{id:orderId}});
+      }
+    }
+  }, 30000);
+
+  it('OP01: filters verification and payout ownership across tied disposable PostgreSQL pages without actions', async () => {
+    // Both existing mandatory CI steps migrate isolated queue databases:
+    // verify-subscription-queue-postgres.cjs uses a random UUID + UTC option;
+    // the later explicit integration step uses the exact CI run/attempt.
+    const url = new URL(databaseUrl!);
+    const source = new URL(process.env.DATABASE_URL ?? '');
+    const expectedDatabase = `/wiez_queue_validation_${process.env.GITHUB_RUN_ID}_${process.env.GITHUB_RUN_ATTEMPT}`;
+    const randomHarness = /^\/wiez_queue_validation_[a-f0-9]{32}$/.test(url.pathname) &&
+      [...url.searchParams.keys()].length === 1 &&
+      url.searchParams.get('options') === '-c timezone=UTC' && source.href === url.href;
+    const runHarness = url.pathname === expectedDatabase && !url.search &&
+      source.pathname === '/postgres' && !source.search && !source.hash &&
+      source.protocol === url.protocol && source.hostname === url.hostname &&
+      source.port === url.port && source.username === url.username && source.password === url.password &&
+      process.env.RUN_WAVE0_CONCURRENCY_PG_TESTS === '1';
+    if (process.env.GITHUB_ACTIONS !== 'true' || process.env.THREADLY_PRISMA_SKIP_SEED !== 'true' ||
+        url.protocol !== 'postgresql:' || !['localhost', '127.0.0.1'].includes(url.hostname) ||
+        !/^\/wiez_queue_validation_\d+_\d+$/.test(expectedDatabase) || url.hash ||
+        url.username !== 'postgres' || url.password !== 'ci-disposable-only' || url.port !== '5432' ||
+        !(randomHarness || runHarness)) {
+      throw new Error('OP01 requires the dedicated migrated CI loopback queue database');
+    }
+    const actualDatabase = await prisma.$queryRaw<Array<{ name: string }>>`SELECT current_database()::text AS name`;
+    expect(actualDatabase).toEqual([{ name: url.pathname.slice(1) }]);
+    const marker = 'OP01VerificationPayout-' + randomUUID();
+    const actor = randomUUID(), other = randomUUID();
+    const noActions = new Proxy({}, { get() { throw new Error('No side effects permitted in read-only worklist proof'); } });
+    const verification = new BrandVerificationService(prisma as any, noActions as any, noActions as any, noActions as any, noActions as any, noActions as any);
+    const payouts = new AdminPayoutsService(prisma as any, noActions as any, noActions as any, noActions as any);
+    const previousFetch = global.fetch;
+    const forbiddenFetch = jest.fn(async () => { throw new Error('Provider calls forbidden in ownership proof'); });
+    global.fetch = forbiddenFetch as any;
+    const time = new Date('2026-09-01T10:00:00.000Z');
+    const brandRows = [
+      ...Array.from({length: 25}, () => ({status: 'PENDING' as const, reviewer: null, kind: 'unclaimed'})),
+      ...Array.from({length: 26}, (_, i) => ({status: i % 2 ? 'IN_REVIEW' as const : 'ADDITIONAL_INFO_REQUESTED' as const, reviewer: actor, kind: 'mine'})),
+      ...Array.from({length: 24}, (_, i) => ({status: i % 2 ? 'IN_REVIEW' as const : 'ADDITIONAL_INFO_REQUESTED' as const, reviewer: other, kind: 'others'})),
+      {status: 'PENDING' as const, reviewer: actor, kind: 'unknown'},
+      {status: 'IN_REVIEW' as const, reviewer: null, kind: 'unknown'},
+      {status: 'APPROVED' as const, reviewer: actor, kind: 'terminal'},
+    ].map(row => ({...row, id: randomUUID(), ownerId: randomUUID()}));
+    const payoutBrand = brandRows[0].id;
+    const payoutRows = (['PENDING_APPROVAL', 'RECONCILIATION_REVIEW'] as const).flatMap(status => [
+      ...Array.from({length: 25}, () => ({status, reviewer: null, kind: 'unclaimed'})),
+      ...Array.from({length: 26}, () => ({status, reviewer: actor, kind: 'mine'})),
+      ...Array.from({length: 24}, () => ({status, reviewer: other, kind: 'others'})),
+    ]).map(row => ({...row, id: randomUUID(), brandId: payoutBrand}));
+    const extras = [
+      {id: randomUUID(), brandId: payoutBrand, status: 'PAID' as const, reviewer: actor, kind: 'terminal'},
+      {id: randomUUID(), brandId: brandId, status: 'PENDING_APPROVAL' as const, reviewer: actor, kind: 'foreign'},
+    ];
+    const allPayouts = [...payoutRows, ...extras];
+    const expectedIds = (rows: Array<{id: string;kind: string}>, ownership: AdminQueueOwnership | undefined) => rows
+      .filter(row => !ownership || (ownership === AdminQueueOwnership.Assigned ? ['mine','others'].includes(row.kind) : row.kind === ownership))
+      .map(row => row.id).sort();
+    const ownershipModes = [undefined, AdminQueueOwnership.Mine, AdminQueueOwnership.Others, AdminQueueOwnership.Assigned, AdminQueueOwnership.Unclaimed] as const;
+    const verifyPages = async (expected: string[], fetchPage: (cursor?: string) => Promise<{items: Array<{id: string}>; nextCursor?: string}>) => {
+      const actual: string[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < Math.max(1, Math.ceil(expected.length / 20)); page++) {
+        const result = await fetchPage(cursor);
+        const ids = expected.slice(page * 20, (page + 1) * 20);
+        expect(result.items.map(row => row.id)).toEqual(ids);
+        const next = expected.length > (page + 1) * 20 ? ids[ids.length - 1] : undefined;
+        expect(result.nextCursor).toBe(next);
+        actual.push(...result.items.map(row => row.id));
+        cursor = result.nextCursor;
+      }
+      expect(actual).toEqual(expected);
+      expect(new Set(actual).size).toBe(expected.length);
+    };
+    try {
+      const initialPending = (await verification.getQueue({search: marker})).totalPending;
+      await prisma.user.createMany({data: [
+        ...[actor, other].map(id => ({id, username: id, email: id+'@example.invalid', role: 'Admin' as const})),
+        ...brandRows.map(row => ({id: row.ownerId, username: row.ownerId, email: row.ownerId+'@example.invalid', type:'BRAND' as const})),
+      ]});
+      await prisma.brand.createMany({data: brandRows.map(row => ({
+        id: row.id, ownerId: row.ownerId, name: marker, verificationStatus: row.status,
+        verificationReviewedById: row.reviewer, verificationSubmittedAt: time,
+      }))});
+      await prisma.payout.createMany({data: allPayouts.map(row => ({
+        id: row.id, brandId: row.brandId, status: row.status, assignedAdminId: row.reviewer, amount: 100, createdAt: time,
+      }))});
+      const active = brandRows.filter(row => row.kind !== 'terminal');
+      for (const ownership of ownershipModes) {
+        await verifyPages(expectedIds(active, ownership), async cursor => {
+          const result = await verification.getQueue({search: marker, limit: 20, ownership, actorId: actor, cursor});
+          expect(result.totalPending).toBe(initialPending + 26);
+          return result;
+        });
+        for (const status of ['PENDING_APPROVAL','RECONCILIATION_REVIEW'] as const) {
+          const rows = payoutRows.filter(row => row.status === status);
+          await verifyPages(expectedIds(rows, ownership), cursor => payouts.list({brandId: payoutBrand, status, take: 20, ownership, actorId: actor, cursor}));
+        }
+      }
+      await verifyPages([], cursor => verification.getQueue({search: marker, status: 'APPROVED', ownership: AdminQueueOwnership.Mine, actorId: actor, cursor, limit: 20}));
+      await verifyPages([], cursor => verification.getQueue({search: marker+'-absent', ownership: AdminQueueOwnership.Assigned, actorId: actor, cursor, limit: 20}));
+      await verifyPages([], cursor => payouts.list({brandId: randomUUID(), status:'PENDING_APPROVAL', ownership: AdminQueueOwnership.Assigned, actorId: actor, cursor, take: 20}));
+      await expect(verification.getQueue({ownership: AdminQueueOwnership.Mine})).rejects.toThrow('Authenticated administrator required');
+      await expect(payouts.list({ownership: AdminQueueOwnership.Mine})).rejects.toThrow('Authenticated administrator required');
+      const pipe = new OptionalEnumPipe(AdminQueueOwnership);
+      await expect(pipe.transform('invalid', {type:'query', data:'ownership'})).rejects.toThrow();
+      expect(await prisma.brand.count({where:{id:{in:brandRows.map(row=>row.id)}}})).toBe(brandRows.length);
+      expect(await prisma.payout.count({where:{id:{in:allPayouts.map(row=>row.id)}}})).toBe(allPayouts.length);
+      expect(forbiddenFetch).not.toHaveBeenCalled();
+    } finally {
+      global.fetch = previousFetch;
+      await prisma.payout.deleteMany({where:{id:{in:allPayouts.map(row=>row.id)}}});
+      await prisma.brand.deleteMany({where:{id:{in:brandRows.map(row=>row.id)}}});
+      await prisma.user.deleteMany({where:{id:{in:[actor,other,...brandRows.map(row=>row.ownerId)]}}});
     }
   }, 30000);
 

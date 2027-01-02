@@ -1,3 +1,4 @@
+import { AdminQueueOwnership } from '../admin/queue-ownership';
 import { assertKnownBrandLocation } from '../locations/known-brand-location';
 import { hasBrandLocationChange } from '../brands/brand-location-patch';
 import { identityHistory, requestIdentityReverification } from './identity-review';
@@ -849,6 +850,8 @@ export class BrandVerificationService {
     limit?: number;
     search?: string;
     status?: string;
+    ownership?: AdminQueueOwnership;
+    actorId?: string;
   }) {
     const take = Math.min(params.limit ?? 30, 100);
     const statuses = params.status
@@ -861,9 +864,33 @@ export class BrandVerificationService {
           BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED,
         ];
 
+    const ownedStatuses = [BrandVerificationStatus.IN_REVIEW, BrandVerificationStatus.ADDITIONAL_INFO_REQUESTED];
+    let ownershipWhere: Prisma.BrandWhereInput | undefined;
+    if (params.ownership) {
+      if ((params.ownership === AdminQueueOwnership.Mine || params.ownership === AdminQueueOwnership.Others) && !params.actorId) {
+        throw new BadRequestException('Authenticated administrator required for ownership filter');
+      }
+      switch (params.ownership) {
+        case AdminQueueOwnership.Unclaimed:
+          ownershipWhere = { verificationStatus: BrandVerificationStatus.PENDING, verificationReviewedById: null };
+          break;
+        case AdminQueueOwnership.Mine:
+          ownershipWhere = { verificationStatus: { in: ownedStatuses }, verificationReviewedById: params.actorId };
+          break;
+        case AdminQueueOwnership.Others:
+          ownershipWhere = { verificationStatus: { in: ownedStatuses }, verificationReviewedById: { not: null, notIn: [params.actorId!] } };
+          break;
+        case AdminQueueOwnership.Assigned:
+          ownershipWhere = { verificationStatus: { in: ownedStatuses }, verificationReviewedById: { not: null } };
+          break;
+        default:
+          throw new BadRequestException('Invalid ownership filter');
+      }
+    }
     const items = await this.prisma.brand.findMany({
       where: {
         verificationStatus: { in: statuses },
+        ...(ownershipWhere ? { AND: [ownershipWhere] } : {}),
         ...(params.search
           ? {
               OR: [
@@ -920,7 +947,7 @@ export class BrandVerificationService {
           },
         },
       },
-      orderBy: { verificationSubmittedAt: 'asc' },
+      orderBy: [{ verificationSubmittedAt: 'asc' }, { id: 'asc' }],
       take: take + 1,
       ...(params.cursor ? { cursor: { id: params.cursor }, skip: 1 } : {}),
     });

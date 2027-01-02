@@ -76,7 +76,7 @@ export interface DisputeQueueQuery {
   limit?: number;
   status?: CustomOrderDisputeStatus;
   activeOnly?: boolean;
-  ownership?: 'unclaimed' | 'mine' | 'others' | 'overdue';
+  ownership?: 'unclaimed' | 'mine' | 'others' | 'assigned' | 'overdue';
   reasonType?: string;
   search?: string;
 }
@@ -231,6 +231,9 @@ export class CustomOrderDisputeService {
         break;
       case 'others':
         where.claimedByAdminId = { not: null, notIn: [adminId] };
+        break;
+      case 'assigned':
+        where.claimedByAdminId = { not: null };
         break;
       case 'overdue':
         where.AND = [disputeOverdueWhere(now)];

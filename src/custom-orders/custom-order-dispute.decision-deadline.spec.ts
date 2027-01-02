@@ -224,6 +224,50 @@ describe('custom order dispute decision deadline', () => {
     expect(resolved.data.total).toBe(0);
   });
 
+  it('filters assigned active disputes before pagination with deterministic tied ordering', async () => {
+    const activeStatus = CustomOrderDisputeStatus.ADMIN_REVIEW;
+    const rows = Array.from({ length: 53 }, (_, index) => ({
+      id: String(index).padStart(3, '0'),
+      status: index === 52 ? CustomOrderDisputeStatus.RESOLVED : activeStatus,
+      reasonType: 'QUALITY',
+      openedAt: fridayClaim,
+      claimedByAdminId: index < 25 ? null : index % 2 ? 'admin-a' : 'admin-b',
+      claimedAt: fridayClaim,
+      claimDueAt: fridayClaim,
+      decisionDueAt: dueAfterWeekends,
+      customOrder: null,
+      handoverRequestedAt: null,
+    }));
+    const matches = (row: typeof rows[number], where: any) =>
+      (!where.status?.in || where.status.in.includes(row.status)) &&
+      (where.claimedByAdminId === undefined ||
+        (where.claimedByAdminId?.not === null
+          ? row.claimedByAdminId !== null
+          : row.claimedByAdminId === where.claimedByAdminId));
+    const prisma: any = {
+      customOrderDispute: {
+        findMany: jest.fn(async ({ where, skip, take }) =>
+          rows.filter(row => matches(row, where)).slice(skip, skip + take)),
+        count: jest.fn(async ({ where }) => rows.filter(row => matches(row, where)).length),
+      },
+      user: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn(async (operations: Promise<unknown>[]) => Promise.all(operations)),
+    };
+    const service = new CustomOrderDisputeService(prisma, {} as any, {} as any);
+    const first = await service.listQueue({ ownership: 'assigned', activeOnly: true, page: 1, limit: 20 }, 'admin-a');
+    const second = await service.listQueue({ ownership: 'assigned', activeOnly: true, page: 2, limit: 20 }, 'admin-a');
+    expect(first.data.total).toBe(27);
+    expect(second.data.total).toBe(27);
+    expect([...first.data.items, ...second.data.items].map(row => row.id))
+      .toEqual(rows.slice(25, 52).map(row => row.id));
+    expect(prisma.customOrderDispute.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      where: expect.objectContaining({ claimedByAdminId: { not: null } }),
+      orderBy: [{ claimDueAt: 'asc' }, { openedAt: 'asc' }, { id: 'asc' }],
+      skip: 0, take: 20,
+    }));
+    expect(prisma.customOrderDispute.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ skip: 20, take: 20 }));
+  });
+
   it.each([dueAfterWeekends, null])(
     'preserves the original decision due date after reassignment (stored: %s)',
     async (decisionDueAt) => {
