@@ -7,9 +7,17 @@ const {standardTestRefundOwnerCommitment}=require('../src/finance/standard-test-
 const {PAYSTACK_LOCAL_CUSTOMER_FEE_POLICY}=require('../src/payment/paystack-customer-fee');
 const {selectedSitSuperAdminBindingAuthSelect,selectedSitSuperAdminEffectiveDeadline}=require('../src/auth/access/selected-sit-superadmin-normal-authority');
 const sha=s=>createHash('sha256').update(s).digest('hex');
-module.exports=async({prisma,refunds,escrow,simulator,buyer,ownerId,brandId,paid,request,only,refundRow,posts,providerRefund,settledJournals})=>{
- const [db]=await prisma.$queryRawUnsafe('SELECT current_database()::text db,host(inet_server_addr()) server');
- assert(/^wiez_refund_integrity_[a-f0-9]{32}$/.test(db.db)&&['127.0.0.1','::1'].includes(db.server));
+module.exports=async({prisma,refunds,escrow,simulator,buyer,ownerId,brandId,paid,request,only,refundRow,posts,providerRefund,settledJournals,admin,database})=>{
+ // The parent runner connects to a strictly loopback URL and creates this random DB.
+ // PostgreSQL in the isolated CI container sees its private server interface, not the host's forwarding endpoint.
+ assert(/^wiez_refund_integrity_[a-f0-9]{32}$/.test(database),'Disposable database name required');
+ await prisma.$transaction(async tx=>{
+  const [db]=await tx.$queryRawUnsafe('SELECT current_database()::text db,host(inet_server_addr()) server,inet_server_port() port,pg_backend_pid() pid');
+  const {rows:[parent]}=await admin.query('SELECT host(inet_server_addr()) server,inet_server_port() port');
+  assert(db.db===database&&typeof db.server==='string'&&db.server===parent.server&&Number.isInteger(db.port)&&db.port===parent.port&&Number.isInteger(db.pid)&&db.pid>0,'Exact loopback-runner server identity required');
+  const activity=await admin.query('SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND pid=$2 AND backend_type=\'client backend\'',[database,db.pid]);
+  assert.equal(activity.rowCount,1,'Exact parent-created disposable database connection required');
+ });
  const settings={APP_ENV:'sit',PAYSTACK_DEPLOYMENT:'sit',PAYSTACK_REFUND_ENABLED:'false',PAYSTACK_STANDARD_TEST_REFUND_ENABLED:'true',PAYSTACK_MERCHANT_ID:'123456',PAYSTACK_SANDBOX_ACTOR_IDS:buyer,SELECTED_SIT_SUPERADMIN_RESERVATION_ENABLED:'true',SELECTED_SIT_SUPERADMIN_BINDING_ENABLED:'true',SELECTED_SIT_SUPERADMIN_SETUP_ENABLED:'true',SELECTED_SIT_SUPERADMIN_ACTIVATION_ENABLED:'true',SELECTED_SIT_SUPERADMIN_REAUTHORIZATION_ENABLED:'true'};
  const old=Object.fromEntries([...Object.keys(settings),'PAYSTACK_STANDARD_TEST_REFUND_SCOPE'].map(k=>[k,process.env[k]]));
  let scope;

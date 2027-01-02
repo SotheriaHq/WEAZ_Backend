@@ -910,7 +910,7 @@ async function main() {
     assert.equal(posts(fresh.reference), 1);
     delete process.env.PAYSTACK_FEE_REFUND_TEST_REFERENCES;
     evidence.cases.push('fee-bearing standard refund rechecks the proven gross against the loopback transaction, submits one authorized net refund and settles once; unallowlisted and historical mismatches never submit or retry even after allowlisting');
-    evidence.cases.push(await require('./standard-test-refund-scope-scenario.cjs')({prisma,refunds,escrow,simulator,buyer,ownerId:owner3,brandId:brand3,paid,request,only,refundRow,posts,providerRefund,settledJournals}));
+    evidence.cases.push(await require('./standard-test-refund-scope-scenario.cjs')({prisma,refunds,escrow,simulator,buyer,ownerId:owner3,brandId:brand3,paid,request,only,refundRow,posts,providerRefund,settledJournals,admin,database}));
     }
     const payoutProof = await require('./payout-transfer-concurrency-scenarios.cjs')({prisma, ledger, balance, paid, adminId});
     evidence.cases.push(...payoutProof.cases);
